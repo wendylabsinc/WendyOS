@@ -175,7 +175,7 @@ func IsDPoPBound(auth *config.AuthConfig) bool {
 
 // DPoPTokenProvider returns the current access token and its bound signing key
 // for a per-RPC proof. The CLI's provider refreshes an expired token, and the
-// MCP server uses it too (mcp.SetDPoPTokenProvider).
+// MCP server uses it too (mcp.Server.SetCloudProfile).
 type DPoPTokenProvider func(ctx context.Context) (token string, key crypto.Signer, err error)
 
 // DPoPDialOptions installs per-RPC DPoP proof injection (unary + streaming) for

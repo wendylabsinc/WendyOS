@@ -112,3 +112,50 @@ func TestAccountControl(t *testing.T) {
 	}
 	second.discard()
 }
+
+func TestEncodedBrowserAttemptOwnership(t *testing.T) {
+	h := newAccount(deployment, nil, func() {}).Handle
+	defer closeHandle(h)
+	control := func(op, attempt string) reply {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{"op": op, "handle": h, "attempt": attempt, "redirect": "https://orchard.example/auth/callback", "callback": "https://orchard.example/auth/callback?error=access_denied"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(run(start(), raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var response reply
+		if err := json.Unmarshal(data, &response); err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	a := control("begin", "")
+	if a.URL == "" || a.Attempt == "" || control("cancelLogin", a.Attempt).Error != "" {
+		t.Fatal("first login could not be dismissed")
+	}
+	b := control("begin", "")
+	if b.URL == "" || b.Attempt == "" || b.Attempt == a.Attempt {
+		t.Fatal("missing or reused attempt ID")
+	}
+	for _, op := range []string{"cancelLogin", "complete"} {
+		if got := control(op, "").Error; got != "invalid" {
+			t.Fatalf("%s without attempt = %q", op, got)
+		}
+	}
+	if got := control("cancelLogin", a.Attempt).Error; got != "" {
+		t.Fatal(got)
+	}
+	if got := control("complete", a.Attempt).Error; got != "closed" {
+		t.Fatalf("late completion = %q", got)
+	}
+	// A rejected browser response reaches validation only for the live attempt.
+	if got := control("complete", b.Attempt).Error; got != "invalid" {
+		t.Fatalf("current completion = %q", got)
+	}
+	if got := control("complete", b.Attempt).Error; got != "closed" {
+		t.Fatalf("replayed completion = %q", got)
+	}
+}

@@ -73,7 +73,7 @@ func TestMCPListCloudAssetsPaginates(t *testing.T) {
 				CloudGRPC:    startFakeCloudAssetServer(t, fake),
 				Certificates: []config.CertificateInfo{{OrganizationID: 7}},
 			}
-			got, err := mcpListCloudAssets(context.Background(), auth, "test-filter", onlineOnly)
+			got, err := New(nil, nil).listCloudAssets(context.Background(), auth, "test-filter", onlineOnly)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -747,14 +747,14 @@ func TestCloudErrResult_NamesCorrelationID(t *testing.T) {
 // a DPoP failure, which sends nothing, with none.
 func TestMCPDialCloudGRPC_CorrelatesCallsAfterDPoP(t *testing.T) {
 	srv := cloudrequesttest.GRPC(t)
-	conn, err := mcpDialCloudGRPC(&config.AuthConfig{CloudGRPC: srv.Addr, APIKey: "k", Certificates: []config.CertificateInfo{{}}})
+	conn, err := (&cloudProfile{}).dialCloudGRPC(&config.AuthConfig{CloudGRPC: srv.Addr, APIKey: "k", Certificates: []config.CertificateInfo{{}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
 	srv.Check(t, cloudrequesttest.Call(conn))
 
-	conn, err = mcpDialCloudGRPC(&config.AuthConfig{CloudGRPC: srv.Addr, APIKey: "k", Certificates: []config.CertificateInfo{{}},
+	conn, err = (&cloudProfile{}).dialCloudGRPC(&config.AuthConfig{CloudGRPC: srv.Addr, APIKey: "k", Certificates: []config.CertificateInfo{{}},
 		OAuthIssuer: "https://auth.example/realms/acme", DPoPPrivateKey: "not a key"})
 	if err != nil {
 		t.Fatal(err)

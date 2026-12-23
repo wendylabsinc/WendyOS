@@ -39,7 +39,7 @@ func (d mcpCloudDevice) openDatagram(ctx context.Context, brokerConn *grpc.Clien
 	if err != nil {
 		return nil, err
 	}
-	conn, err := mcpDialCloudGRPC(auth)
+	conn, err := d.profile.dialCloudGRPC(auth)
 	if err != nil {
 		return nil, err
 	}

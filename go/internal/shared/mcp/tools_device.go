@@ -219,16 +219,20 @@ func (s *mcpServer) listSimulatorDevices(ctx context.Context) ([]map[string]any,
 }
 
 func (s *mcpServer) listCloudDevices(ctx context.Context, cloudGRPC string) ([]map[string]any, error) {
-	if len(s.currentConfig().Auth) == 0 && cloudGRPC == "" {
+	cfg, err := s.currentConfig()
+	if err != nil {
+		return nil, err
+	}
+	if (cfg == nil || len(cfg.Auth) == 0) && cloudGRPC == "" {
 		return nil, nil // Local-only installations do not require cloud login.
 	}
-	auth, err := s.cloudAuthEntry(cloudGRPC)
+	auth, err := s.resolveCloudAuth(cfg, cloudGRPC)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	devices, err := discoverCloudDevices(ctx, auth, "", true)
+	devices, err := s.discoverCloudDevices(ctx, auth, "", true)
 	if err != nil {
 		return nil, err
 	}

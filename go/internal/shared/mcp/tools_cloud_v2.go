@@ -12,18 +12,18 @@ import (
 
 func int32Ptr(v int32) *int32 { return &v }
 
-// mcpListCloudAssetsV2 lists compute-device assets on the v2 AssetService,
-// tenant-scoped by the session's SPIFFE principal. The v1 mcpListCloudAssets
+// listCloudAssetsV2 lists compute-device assets on the v2 AssetService,
+// tenant-scoped by the session's SPIFFE principal. The v1 listCloudAssets
 // sends cert.OrganizationID, which is 0 for a v2 (UUID-identity) session, so it
 // silently queried org 0 and returned nothing (WDY-3146). Mirrors the CLI's
 // commands/fetchCloudAssetsV2, reimplemented here because the mcp package
 // cannot import cli/commands.
-func mcpListCloudAssetsV2(ctx context.Context, auth *config.AuthConfig, filter string, onlineOnly bool) ([]*cloudpbv2.Asset, error) {
+func (s *mcpServer) listCloudAssetsV2(ctx context.Context, auth *config.AuthConfig, filter string, onlineOnly bool) ([]*cloudpbv2.Asset, error) {
 	identity, err := certs.ParsePrincipal(auth.Certificates[0].PrincipalURI)
 	if err != nil {
 		return nil, fmt.Errorf("reading cloud organization: %w", err)
 	}
-	conn, err := mcpDialCloudGRPC(auth)
+	conn, err := s.profile.dialCloudGRPC(auth)
 	if err != nil {
 		return nil, err
 	}

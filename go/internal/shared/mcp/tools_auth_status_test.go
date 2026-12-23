@@ -118,11 +118,9 @@ func TestWendyStatus_AuthLoggedInWhenAnySessionValid(t *testing.T) {
 // config.json; status must read it as it is now, not the startup snapshot.
 func TestWendyStatus_AuthReadsConfigFromDisk(t *testing.T) {
 	valid := authTestCertPEM(t, time.Now().Add(24*time.Hour))
-	prev := reloadConfigFn
-	reloadConfigFn = func() (*config.Config, error) { return authConfigWith(valid), nil }
-	t.Cleanup(func() { reloadConfigFn = prev })
-
-	out := statusOf(t, New(&config.Config{}, nil))
+	s := New(&config.Config{}, nil)
+	s.profile.load = func() (*config.Config, error) { return authConfigWith(valid), nil }
+	out := statusOf(t, s)
 	if out["auth"] != "logged_in" {
 		t.Fatalf("auth = %v, want logged_in from the reloaded config", out["auth"])
 	}

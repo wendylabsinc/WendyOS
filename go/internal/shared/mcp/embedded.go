@@ -14,6 +14,10 @@ type embeddedRunKey struct{}
 // Embedded starts the same protocol and tool catalog without stdio or a child
 // process. The caller must close it before releasing its device session.
 func (s *mcpServer) Embedded(ctx context.Context) (*server.MCPServer, func(), error) {
+	// The installer worker re-executes the current binary, which may be
+	// a graphical application here. Never queue jobs or advise elevating it.
+	s.installation.Start, s.installation.Resume = nil, nil
+	s.pinEmbeddedProfile()
 	srv, err := s.newProtocolServer()
 	if err != nil {
 		return nil, nil, err

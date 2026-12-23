@@ -101,13 +101,8 @@ func newEmbeddedServer(deviceFlag string, toolGroups []string) (*wendymcp.Server
 }
 
 func embeddedServerForConfig(cfg *config.Config, deviceFlag string, toolGroups []string) (*wendymcp.Server, error) {
-	// Long-lived: read credentials fresh rather than from the snapshot
-	// loaded below (see wendymcp.EnableConfigReload).
-	wendymcp.EnableConfigReload(config.Load)
-	// The server outlives wendy-auth's one-hour access token: renew it per
-	// RPC, as terminal commands do.
-	wendymcp.SetDPoPTokenProvider(cliDPoPTokenProvider)
 	srv := wendymcp.NewServer(cfg, connectMCPDevice, assets.FS)
+	srv.SetCloudProfile(config.Load, EnsureCloudAccessToken)
 	srv.SetWiFiSetupConnect(connectMCPWiFiDevice)
 	srv.SetTransientConnectError(isTransientDeviceConnectError)
 	srv.SetLoginRenewer(renewConnectionLogin)

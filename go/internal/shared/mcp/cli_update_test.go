@@ -92,8 +92,8 @@ func TestMCPNightlyUsesOnlyNightlyCache(t *testing.T) {
 func TestWendyStatusCLIUpdateReloadsCache(t *testing.T) {
 	releasedCLI(t)
 	useConfigDir(t)
-	enableReload(t, config.Load)
 	s := New(&config.Config{}, nil)
+	s.profile.load = config.Load
 	for _, connected := range []bool{false, true} {
 		if connected {
 			conn, _ := startFakeAgentServer(t, &fakeAgentServer{})
@@ -135,8 +135,8 @@ func TestWendyStatusCLIUpdateReloadsCache(t *testing.T) {
 func TestCLIUpdateStatusRetainsReleaseAfterNewerCLIUpdated(t *testing.T) {
 	releasedCLI(t)
 	useConfigDir(t)
-	enableReload(t, config.Load)
 	s := New(&config.Config{}, nil)
+	s.profile.load = config.Load
 	// A newly installed CLI observed the latest release and no longer needs
 	// an update itself. This server still runs its old in-memory version.
 	const release = "2026.10.05-134249"
@@ -241,8 +241,8 @@ func TestCLIUpdateNoticePerSessionAndRelease(t *testing.T) {
 	})
 	t.Cleanup(func() { analytics.SetTrackHookForTesting(nil) })
 	useConfigDir(t)
-	enableReload(t, config.Load)
 	s := New(&config.Config{}, nil)
+	s.profile.load = config.Load
 	srv, err := s.newProtocolServer()
 	if err != nil {
 		t.Fatal(err)

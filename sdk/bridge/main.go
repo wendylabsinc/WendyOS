@@ -19,6 +19,7 @@ import (
 )
 
 type request struct {
+	Attempt  string                `json:"attempt"`
 	Settings deviceclient.Settings `json:"settings"`
 	Email    string                `json:"email"`
 	Redirect string                `json:"redirect"`
@@ -33,6 +34,7 @@ type request struct {
 	Login      []byte `json:"login"`
 }
 type reply struct {
+	Attempt     string                `json:"attempt,omitempty"`
 	cancelLogin func()                // Private cleanup if the caller never receives the sign-in URL.
 	URL         string                `json:"url,omitempty"`
 	Profile     *deviceclient.Profile `json:"profile,omitempty"`

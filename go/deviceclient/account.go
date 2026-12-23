@@ -2,6 +2,7 @@ package deviceclient
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/http"
@@ -48,6 +49,7 @@ type Account struct {
 }
 
 type attempt struct {
+	id       string
 	session  *browserauth.Session
 	redirect string
 }
@@ -113,7 +115,33 @@ func (a *Account) BeginAttempt(ctx context.Context, email, redirect string) (str
 	if err != nil {
 		return "", nil, err
 	}
-	return start, func() { a.cancel(pending) }, nil
+	return start, func() { a.cancel(pending.id) }, nil
+}
+
+// BeginLogin returns an opaque attempt ID for event-driven hosts to pass
+// back with the browser result or dismissal, independently of request IDs.
+func (a *Account) BeginLogin(ctx context.Context, email, redirect string) (url, id string, err error) {
+	url, pending, err := a.begin(ctx, email, redirect)
+	if err != nil {
+		return "", "", err
+	}
+	return url, pending.id, nil
+}
+
+// CancelLogin ignores a delayed dismissal from an earlier browser attempt.
+func (a *Account) CancelLogin(id string) {
+	if id != "" {
+		a.cancel(id)
+	}
+}
+
+// CompleteLogin consumes the specified attempt even if the browser returned
+// an invalid callback. A stale ID cannot consume a newer attempt.
+func (a *Account) CompleteLogin(ctx context.Context, id, callback string) (Profile, error) {
+	if id == "" {
+		return Profile{}, ErrInvalid
+	}
+	return a.complete(ctx, callback, id)
 }
 
 func (a *Account) begin(ctx context.Context, email, redirect string) (string, *attempt, error) {
@@ -127,7 +155,7 @@ func (a *Account) begin(ctx context.Context, email, redirect string) (string, *a
 	if a.pending != nil {
 		return "", nil, fmt.Errorf("%w: sign-in already pending", ErrInvalid)
 	}
-	next := &attempt{session: a.fresh(), redirect: redirect}
+	next := &attempt{id: rand.Text(), session: a.fresh(), redirect: redirect}
 	start, err := next.session.Begin(ctx, email, "", redirect)
 	if err != nil {
 		return "", nil, accountError(err)
@@ -141,12 +169,12 @@ func (a *Account) begin(ctx context.Context, email, redirect string) (string, *a
 
 // Cancel discards an outstanding browser request. To interrupt a network call
 // already in progress, cancel the context supplied to Begin or Complete.
-func (a *Account) Cancel() { a.cancel(nil) }
+func (a *Account) Cancel() { a.cancel("") }
 
-func (a *Account) cancel(want *attempt) {
+func (a *Account) cancel(want string) {
 	a.gate <- struct{}{}
 	defer a.unlock()
-	if want == nil || a.pending == want {
+	if want == "" || a.pending != nil && a.pending.id == want {
 		a.pending = nil
 	}
 }
@@ -162,32 +190,37 @@ func (a *Account) SignIn(ctx context.Context, email, redirect string, present fu
 	if err != nil {
 		return Profile{}, err
 	}
-	defer a.cancel(pending)
+	defer a.cancel(pending.id)
 	callback, err := present(ctx, start)
 	if err != nil {
 		return Profile{}, err
 	}
-	return a.complete(ctx, callback, pending)
+	return a.complete(ctx, callback, pending.id)
 }
 
 // Complete consumes only a callback for the pending state, even if its
 // exchange fails. Cancel on dismissal or a callback without usable state.
 func (a *Account) Complete(ctx context.Context, callback string) (Profile, error) {
-	return a.complete(ctx, callback, nil)
+	return a.complete(ctx, callback, "")
 }
 
-func (a *Account) complete(ctx context.Context, callback string, want *attempt) (Profile, error) {
+func (a *Account) complete(ctx context.Context, callback string, want string) (Profile, error) {
 	if err := a.lock(ctx); err != nil {
 		return Profile{}, err
 	}
 	defer a.unlock()
 	pending := a.pending
-	if pending == nil || want != nil && want != pending {
+	if pending == nil || want != "" && want != pending.id {
 		return Profile{}, context.Canceled
 	}
 	base, query, ok := strings.Cut(callback, "?")
 	q, err := url.ParseQuery(query)
 	if err != nil || len(q["state"]) != 1 || !pending.session.MatchesState(q.Get("state")) {
+		// An explicit attempt ID already matched under the account lock.
+		// Unscoped callbacks need a matching state to identify their owner.
+		if want != "" {
+			a.pending = nil
+		}
 		return Profile{}, fmt.Errorf("%w: invalid callback state", ErrInvalid)
 	}
 	a.pending = nil
