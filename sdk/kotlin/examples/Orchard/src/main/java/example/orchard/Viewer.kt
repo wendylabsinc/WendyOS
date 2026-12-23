@@ -75,7 +75,9 @@ internal class OrchardModel(app: Application) : AndroidViewModel(app) {
             } catch (error: CameraException) {
                 if (error.reason != Failure.SIGN_IN) {
                     retry = action
-                    message = error.reason.message()
+                    message = if (action == Action.SIGN_OUT) {
+                        "Sign-out was incomplete. Credentials may still be saved."
+                    } else error.reason.message()
                 }
             } finally {
                 busy = false
@@ -98,8 +100,11 @@ private fun Orchard(model: OrchardModel, signingIn: Boolean) {
         Text("Orchard", style = MaterialTheme.typography.headlineLarge)
         when {
             model.busy -> LinearProgressIndicator(Modifier.fillMaxWidth())
-            retry != null -> Button(onClick = { model.updateAccount(retry) }) {
-                Text(if (retry == OrchardModel.Action.SIGN_OUT) "Retry sign out" else "Retry restore")
+            retry != null -> {
+                Button(onClick = { model.updateAccount(retry) }) {
+                    Text(if (retry == OrchardModel.Action.SIGN_OUT) "Retry sign out" else "Retry restore")
+                }
+                if (retry == OrchardModel.Action.RESTORE) ClearSavedLogin(model)
             }
             session is AccountState.SignedIn -> key(session.profile) {
                 val profile = session.profile
@@ -129,11 +134,34 @@ private fun Orchard(model: OrchardModel, signingIn: Boolean) {
                 }
             }
             else -> {
-                if (account != null) BrowserLogin(account) { model.message = it }
+                if (account != null) {
+                    BrowserLogin(account) { model.message = it }
+                    if (!signingIn) ClearSavedLogin(model)
+                }
                 if (!signingIn) ExportedLogin(model)
             }
         }
         if (model.message.isNotEmpty()) Text(model.message, color = MaterialTheme.colorScheme.error)
+    }
+}
+
+@Composable
+private fun ClearSavedLogin(model: OrchardModel) {
+    var confirming by remember { mutableStateOf(false) }
+    TextButton(onClick = { confirming = true }) { Text("Clear saved login") }
+    if (confirming) {
+        AlertDialog(
+            onDismissRequest = { confirming = false },
+            title = { Text("Remove the saved login from this device?") },
+            text = { Text("You will need to sign in again.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirming = false
+                    model.updateAccount(OrchardModel.Action.SIGN_OUT)
+                }) { Text("Clear saved login") }
+            },
+            dismissButton = { TextButton(onClick = { confirming = false }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -196,7 +224,7 @@ private fun <T> InventoryList(inventory: Inventory<T>, empty: String, items: @Co
 @Composable
 private fun Cameras(connect: suspend () -> Device, disconnect: (String) -> Unit) {
     var viewer by remember { mutableStateOf<Pair<Device, Inventory<Camera>>?>(null) }
-    var selection by remember { mutableStateOf<String?>(null) }
+    var selection by rememberSaveable { mutableStateOf<String?>(null) }
     BackHandler { disconnect("") }
     LaunchedEffect(Unit) {
         try {
@@ -218,28 +246,39 @@ private fun Cameras(connect: suspend () -> Device, disconnect: (String) -> Unit)
         LinearProgressIndicator(Modifier.fillMaxWidth())
     } else {
         val (device, inventory) = connection
-        InventoryList(inventory, "No cameras available.") { cameras ->
-            val camera = cameras.firstOrNull { it.id == selection } ?: cameras.first()
-            var aspect by remember(camera.id) { mutableFloatStateOf(4f / 3f) }
-            val state = rememberCameraViewState()
-            val playback by state.playback.collectAsStateWithLifecycle()
-            CameraView(
-                device, camera, Modifier.fillMaxWidth().aspectRatio(aspect),
-                onResolution = { width, height -> aspect = width.toFloat() / height },
-                state = state,
-                reconnectOnStall = true,
-            ) { disconnect(it.message()) }
-            when (playback.phase) {
-                PlaybackPhase.OPENING -> Text("Starting camera…")
-                PlaybackPhase.STALLED -> Text("Waiting for a new picture…")
-                PlaybackPhase.RECOVERING -> Text("Reconnecting to the camera…")
-                else -> Unit
+        val unavailable = "Camera unavailable. Refresh or choose another camera."
+        InventoryList(inventory, if (selection == null) "No cameras available." else unavailable) { cameras ->
+            val selectedID = cameras.selectionID(selection)
+            // Persist even the implicit first choice before displaying a picture.
+            if (selection == null) {
+                LaunchedEffect(selectedID) { selection = selectedID }
+                return@InventoryList
+            }
+            val camera = cameras.singleOrNull { it.id == selectedID }
+            if (camera == null) {
+                Text(unavailable)
+            } else key(camera.id) {
+                var aspect by remember(camera.id) { mutableFloatStateOf(4f / 3f) }
+                val state = rememberCameraViewState()
+                val playback by state.playback.collectAsStateWithLifecycle()
+                CameraView(
+                    device, camera, Modifier.fillMaxWidth().aspectRatio(aspect),
+                    onResolution = { width, height -> aspect = width.toFloat() / height },
+                    state = state,
+                    reconnectOnStall = true,
+                ) { disconnect(it.message()) }
+                when (playback.phase) {
+                    PlaybackPhase.OPENING -> Text("Starting camera…")
+                    PlaybackPhase.STALLED -> Text("Waiting for a new picture…")
+                    PlaybackPhase.RECOVERING -> Text("Reconnecting to the camera…")
+                    else -> Unit
+                }
             }
             cameras.forEach { choice ->
                 FilterChip(
                     selected = choice == camera,
                     onClick = { selection = choice.id },
-                    label = { Text(choice.name.ifBlank { choice.id }) },
+                    label = { Text(if (choice.name.isBlank()) choice.id else "${choice.name} (${choice.id})") },
                 )
             }
         }

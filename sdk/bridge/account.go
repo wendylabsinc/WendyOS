@@ -77,7 +77,11 @@ func (a *accountHandle) call(parent context.Context, r request) (response reply)
 	x := a.account
 	switch r.Op {
 	case "begin":
-		u, id, e := x.BeginLogin(ctx, r.Email, r.Redirect)
+		begin := x.BeginLogin
+		if r.UnlockAfterRedirect {
+			begin = x.BeginLoginBeforeUnlock
+		}
+		u, id, e := begin(ctx, r.Email, r.Redirect)
 		if e != nil {
 			return reply{Error: bridgeFailure(e)}
 		}

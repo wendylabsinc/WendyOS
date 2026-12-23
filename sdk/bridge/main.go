@@ -19,11 +19,12 @@ import (
 )
 
 type request struct {
-	Attempt  string                `json:"attempt"`
-	Settings deviceclient.Settings `json:"settings"`
-	Email    string                `json:"email"`
-	Redirect string                `json:"redirect"`
-	Callback string                `json:"callback"`
+	Attempt             string                `json:"attempt"`
+	Settings            deviceclient.Settings `json:"settings"`
+	Email               string                `json:"email"`
+	UnlockAfterRedirect bool                  `json:"unlockAfterRedirect,omitempty"`
+	Redirect            string                `json:"redirect"`
+	Callback            string                `json:"callback"`
 
 	OnlineOnly bool   `json:"onlineOnly"`
 	Op         string `json:"op"`

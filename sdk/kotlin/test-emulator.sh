@@ -8,6 +8,10 @@ port=${VIEWER_PORT:-5584}
 serial=emulator-$port
 adb="$sdk/platform-tools/adb"
 device() { "$adb" -s "$serial" "$@"; }
+if ! "$sdk/emulator/emulator" -list-avds | grep -Fx "$avd" >/dev/null; then
+    echo "Missing test AVD: $avd. Check ANDROID_AVD_HOME before building." >&2
+    exit 1
+fi
 if "$adb" devices | awk '{print $1}' | grep -Fx "$serial"; then
     echo "Emulator port already occupied. Set VIEWER_PORT to a free even port." >&2
     exit 1
@@ -41,7 +45,8 @@ deadline=$((SECONDS+60))
 while (( SECONDS < deadline )); do
     log=$(device logcat -d -v brief -s Orchard AndroidRuntime:E)
     if grep -Eq 'E/Orchard|FATAL EXCEPTION' <<<"$log"; then break; fi
-    if grep -Fq 'PASS browser rotation' <<<"$log" &&
+    if grep -Fq 'PASS locked browser start for both policies' <<<"$log" &&
+        grep -Fq 'PASS browser rotation' <<<"$log" &&
         grep -Fq 'PASS account lifecycle, display' <<<"$log"; then
         echo "$log"
         exit 0
