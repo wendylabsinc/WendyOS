@@ -249,7 +249,14 @@ func (client Client) RevokeInvite(ctx context.Context, account, org, id string) 
 	if id == "" {
 		return errors.New("Choose an invitation.")
 	}
-	return client.write(ctx, account, org, func(ctx context.Context, c grpc.ClientConnInterface, a *Session) error {
+	a, err := client.session(account, org)
+	if err != nil {
+		return err
+	}
+	if a.WithCloud == nil {
+		return errors.New("missing Cloud connection")
+	}
+	return a.WithCloud(ctx, func(ctx context.Context, c grpc.ClientConnInterface) error {
 		_, e := invite.NewOrganizationInviteServiceClient(c).RevokeOrganizationInvite(ctx, &invite.RevokeOrganizationInviteRequest{OrganizationId: org, Id: id})
 		return e
 	})
