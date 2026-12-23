@@ -4,14 +4,10 @@ package recordings
 
 import (
 	"archive/zip"
-	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path"
 	"strings"
@@ -53,57 +49,6 @@ func ValidateBatch(ids []string) error {
 			return errors.New("recording IDs must be nonempty and unique")
 		}
 		seen[id] = true
-	}
-	return nil
-}
-
-// Download verifies length, chunk order and SHA-256. Discard any partial
-// output if an error is returned.
-func Download(ctx context.Context, client pb.DataServiceClient, episode string, file File, limit int64, target io.Writer) error {
-	if file.Size < 0 || file.Size > limit || file.Path == "" || file.Path == ".." || file.Path == "." || path.Clean(file.Path) != file.Path || strings.HasPrefix(file.Path, "/") || strings.HasPrefix(file.Path, "../") {
-		return errors.New("invalid episode file metadata")
-	}
-	want, err := hex.DecodeString(file.SHA256)
-	if err != nil || len(want) != sha256.Size {
-		return errors.New("file has no valid checksum")
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	s, err := client.Download(ctx, &pb.DataDownloadRequest{Episode: episode, Path: file.Path})
-	if err != nil {
-		return err
-	}
-	digest := sha256.New()
-	writer := io.MultiWriter(target, digest)
-	var received int64
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		chunk, err := s.Recv()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		if chunk.GetPath() != file.Path || chunk.GetOffset() != received || chunk.GetSize() != file.Size || chunk.GetSha256() != file.SHA256 || int64(len(chunk.GetData())) > file.Size-received {
-			return errors.New("download metadata or offsets do not match the manifest")
-		}
-		n, err := writer.Write(chunk.GetData())
-		if err != nil {
-			return err
-		}
-		received += int64(n)
-		if chunk.GetEof() {
-			break
-		}
-	}
-	if received != file.Size {
-		return errors.New("download ended before the complete file arrived")
-	}
-	if !bytes.Equal(digest.Sum(nil), want) {
-		return errors.New("download checksum mismatch")
 	}
 	return nil
 }
