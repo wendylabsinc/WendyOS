@@ -2,8 +2,8 @@ package mcp
 
 import (
 	"context"
-	"fmt"
-	"strconv"
+	"errors"
+	"math"
 	"strings"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
@@ -107,13 +107,12 @@ func (s *mcpServer) handleCameraControls(ctx context.Context, req mcpgo.CallTool
 	if err != nil {
 		return errResultf(errCodeInvalidArgument, "%v", err), nil
 	}
-	resp, err := conn.VideoService.GetCameraControls(ctx,
-		&agentpb.GetCameraControlsRequest{DeviceId: id})
+	controls, err := camera.ListControls(ctx, conn.VideoService, id)
 	if err != nil {
 		return errResult(codeFromGRPC(err), grpcErrString(err)), nil
 	}
-	out := make([]map[string]any, 0, len(resp.GetControls()))
-	for _, c := range resp.GetControls() {
+	out := make([]map[string]any, 0, len(controls))
+	for _, c := range controls {
 		out = append(out, map[string]any{
 			"name":    c.GetName(),
 			"value":   c.GetValue(),
@@ -138,64 +137,19 @@ func (s *mcpServer) handleCameraSetControl(ctx context.Context, req mcpgo.CallTo
 		return errResultf(errCodeInvalidArgument, "%v", err), nil
 	}
 
-	var controls []*agentpb.CameraControlSetting
-	for _, pair := range splitList(stringParam(req, "controls")) {
-		name, val, ok := strings.Cut(pair, "=")
-		name = strings.TrimSpace(name)
-		if !ok || name == "" {
-			return errResultf(errCodeInvalidArgument, "expected name=value, got %q", pair), nil
-		}
-		n, convErr := strconv.ParseInt(strings.TrimSpace(val), 10, 32)
-		if convErr != nil {
-			return errResultf(errCodeInvalidArgument, "control %q: value %q is not an integer", name, val), nil
-		}
-		controls = append(controls, &agentpb.CameraControlSetting{Name: name, Value: int32(n)})
+	controls, err := camera.ParseControlSettings(splitList(stringParam(req, "controls")))
+	if err != nil {
+		return errResult(errCodeInvalidArgument, err.Error()), nil
 	}
-
-	resetNames := splitList(stringParam(req, "reset"))
-	if req.GetBool("reset_all", false) {
-		// Ask the camera what it has rather than keeping a list here, so this
-		// covers whatever the attached hardware exposes -- and every control,
-		// not only the currently mutable ones: a control gated inactive by a
-		// mode is exactly the one that would otherwise stay pinned.
-		got, listErr := conn.VideoService.GetCameraControls(ctx,
-			&agentpb.GetCameraControlsRequest{DeviceId: id})
-		if listErr != nil {
-			return errResult(codeFromGRPC(listErr), grpcErrString(listErr)), nil
-		}
-		for _, c := range got.GetControls() {
-			resetNames = append(resetNames, c.GetName())
-		}
+	allResults, err := camera.ApplyControls(ctx, conn.VideoService, id, camera.ControlChanges{
+		Set: controls, Persist: req.GetBool("persist", true),
+		Reset: splitList(stringParam(req, "reset")), ResetAll: req.GetBool("reset_all", false),
+	})
+	if errors.Is(err, camera.ErrNoControlChanges) {
+		return errResult(errCodeInvalidArgument, "nothing to do: give controls, reset, or reset_all"), nil
 	}
-	if len(controls) == 0 && len(resetNames) == 0 {
-		return errResultf(errCodeInvalidArgument,
-			"nothing to do: give controls, reset, or reset_all"), nil
-	}
-
-	// Setting and resetting are separate RPCs: reset changes what is PERSISTED,
-	// not just the value. Both may appear in one call, so both are sent and the
-	// results reported as one list.
-	var allResults []*agentpb.CameraControlResult
-	if len(controls) > 0 {
-		resp, err := conn.VideoService.SetCameraControls(ctx, &agentpb.SetCameraControlsRequest{
-			DeviceId: id,
-			Controls: controls,
-			Persist:  req.GetBool("persist", true),
-		})
-		if err != nil {
-			return errResult(codeFromGRPC(err), grpcErrString(err)), nil
-		}
-		allResults = append(allResults, resp.GetResults()...)
-	}
-	if len(resetNames) > 0 {
-		resp, err := conn.VideoService.ResetCameraControls(ctx, &agentpb.ResetCameraControlsRequest{
-			DeviceId: id,
-			Names:    resetNames,
-		})
-		if err != nil {
-			return errResult(codeFromGRPC(err), grpcErrString(err)), nil
-		}
-		allResults = append(allResults, resp.GetResults()...)
+	if err != nil {
+		return errResult(codeFromGRPC(err), grpcErrString(err)), nil
 	}
 	results := make([]map[string]any, 0, len(allResults))
 	for _, r := range allResults {
@@ -214,11 +168,8 @@ func (s *mcpServer) handleCameraSetControl(ctx context.Context, req mcpgo.CallTo
 // cameraDeviceID reads the required device_id. Cameras are addressed by the N
 // in /dev/videoN, which camera_list reports.
 func cameraDeviceID(req mcpgo.CallToolRequest) (uint32, error) {
-	n := intParam(req, "device_id", -1)
-	if n < 0 {
-		return 0, fmt.Errorf("device_id is required (see camera_list)")
-	}
-	return uint32(n), nil
+	n, err := cameraInteger(req, "device_id", -1, 0, math.MaxUint32)
+	return uint32(n), err
 }
 
 // splitList turns "a,b , c" into [a b c], dropping empties so a trailing comma

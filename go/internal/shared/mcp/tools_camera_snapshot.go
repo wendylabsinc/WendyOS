@@ -73,17 +73,17 @@ type cameraSnapshot struct {
 }
 
 func cameraSnapshotResult(ctx context.Context, req mcpgo.CallToolRequest, capture func(context.Context, *agentpb.StreamVideoRequest) (cameraSnapshot, error)) (*mcpgo.CallToolResult, error) {
-	id, err := snapshotInteger(req, "device_id", -1, 0, math.MaxUint32)
+	id, err := cameraDeviceID(req)
 	if err != nil {
 		return errResult(errCodeInvalidArgument, err.Error()), nil
 	}
-	seconds, err := snapshotInteger(req, "timeout_seconds", 15, 1, 30)
+	seconds, err := cameraInteger(req, "timeout_seconds", 15, 1, 30)
 	if err != nil {
 		return errResult(errCodeInvalidArgument, err.Error()), nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(seconds)*time.Second)
 	defer cancel()
-	shot, err := capture(ctx, &agentpb.StreamVideoRequest{DeviceId: uint32(id), Codec: agentpb.VideoCodec_VIDEO_CODEC_H264})
+	shot, err := capture(ctx, &agentpb.StreamVideoRequest{DeviceId: id, Codec: agentpb.VideoCodec_VIDEO_CODEC_H264})
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return errResult(errCodeTimeout, "Camera snapshot timed out; the temporary stream was canceled. Check that the camera is online and try again."), nil
@@ -108,7 +108,7 @@ func cameraSnapshotResult(ctx context.Context, req mcpgo.CallToolRequest, captur
 	return result, nil
 }
 
-func snapshotInteger(req mcpgo.CallToolRequest, name string, fallback int64, minimum, maximum int64) (int64, error) {
+func cameraInteger(req mcpgo.CallToolRequest, name string, fallback int64, minimum, maximum int64) (int64, error) {
 	value, exists := req.GetArguments()[name]
 	if !exists {
 		if fallback >= minimum && fallback <= maximum {
