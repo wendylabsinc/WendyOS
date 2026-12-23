@@ -9,7 +9,6 @@
 package nanproxy
 
 import (
-	"bytes"
 	"errors"
 	"net"
 	"os"
@@ -60,7 +59,9 @@ type Proxy struct {
 	// handles are the discovery handles this app's own publish and subscribe
 	// calls were given. wpa_supplicant lets any client cancel, update or send
 	// as any handle, and the mesh's are on the same interface.
-	handles map[string]bool
+	handles   map[string]bool
+	discovery *discovery
+	closed    bool
 }
 
 // relay is the proxy's own connection to wpa_supplicant on behalf of one of the
@@ -70,7 +71,6 @@ type relay struct {
 	upstream *net.UnixConn
 	address  string // the app's socket, pinned; see pinSocket
 	unpin    func()
-	pending  []string // commands awaiting their reply, oldest first
 	used     time.Time
 }
 
@@ -96,6 +96,12 @@ func Start(cfg Config) (*Proxy, error) {
 func (p *Proxy) Close() error {
 	err := p.conn.Close()
 	p.mu.Lock()
+	p.closed = true
+	if p.discovery != nil {
+		closeUpstream(p.discovery.conn)
+		p.discovery = nil
+		clear(p.handles)
+	}
 	for client := range p.clients {
 		p.dropLocked(client)
 	}
@@ -216,7 +222,14 @@ func (p *Proxy) check(command string) (verb, reason string) {
 // forward sends command to wpa_supplicant from the relay that belongs to
 // client, starting one when this is the client's first command.
 func (p *Proxy) forward(client, verb string, command []byte) error {
+	if verb == "NAN_PUBLISH" || verb == "NAN_SUBSCRIBE" {
+		return p.discover(client, command)
+	}
 	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return net.ErrClosed
+	}
 	r := p.clients[client]
 	if r == nil {
 		var err error
@@ -226,7 +239,6 @@ func (p *Proxy) forward(client, verb string, command []byte) error {
 		}
 	}
 	r.used = time.Now()
-	r.pending = append(r.pending, verb)
 	if verb == "NAN_CANCEL_PUBLISH" || verb == "NAN_CANCEL_SUBSCRIBE" {
 		// wpa_supplicant may give the number to someone else next.
 		for _, word := range strings.Fields(string(command))[1:] {
@@ -259,8 +271,7 @@ func (p *Proxy) startRelayLocked(client string) (*relay, error) {
 		return nil, err
 	}
 	p.nextID++
-	local := &net.UnixAddr{Name: filepath.Join(p.cfg.UpstreamDir, strconv.Itoa(p.nextID)), Net: "unixgram"}
-	upstream, err := net.DialUnix("unixgram", local, &net.UnixAddr{Name: p.cfg.Upstream, Net: "unixgram"})
+	upstream, err := p.dial(strconv.Itoa(p.nextID))
 	if err != nil {
 		unpin()
 		return nil, err
@@ -280,11 +291,6 @@ func (p *Proxy) relayReplies(client string, r *relay) {
 		if err != nil {
 			return // dropped, or the proxy closed
 		}
-		// An event starts with its priority, "<3>"; anything else answers the
-		// oldest command still waiting on this socket.
-		if !bytes.HasPrefix(buf[:n], []byte("<")) {
-			p.noteReply(r, string(buf[:n]))
-		}
 		if err := p.send(r.address, buf[:n]); err != nil {
 			p.drop(client, r)
 			return
@@ -292,22 +298,20 @@ func (p *Proxy) relayReplies(client string, r *relay) {
 	}
 }
 
-// noteReply records the handle a publish or subscribe was given.
-func (p *Proxy) noteReply(r *relay, reply string) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if len(r.pending) == 0 {
-		return
+// The upstream directory is private to this agent and app. Reclaim a
+// pathname left behind when a previous agent exited without closing.
+func (p *Proxy) dial(name string) (*net.UnixConn, error) {
+	local := &net.UnixAddr{Name: filepath.Join(p.cfg.UpstreamDir, name), Net: "unixgram"}
+	if err := os.Remove(local.Name); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
-	verb := r.pending[0]
-	r.pending = r.pending[1:]
-	if verb != "NAN_PUBLISH" && verb != "NAN_SUBSCRIBE" {
-		return
-	}
-	handle := strings.TrimSpace(reply)
-	if id, err := strconv.ParseUint(handle, 10, 32); err == nil && id > 0 {
-		p.handles[handle] = true
-	}
+	return net.DialUnix("unixgram", local, &net.UnixAddr{Name: p.cfg.Upstream, Net: "unixgram"})
+}
+
+func closeUpstream(conn *net.UnixConn) {
+	local := conn.LocalAddr().String()
+	_ = conn.Close()
+	_ = os.Remove(local)
 }
 
 // refuse answers a command that was not passed on, as wpa_supplicant answers
@@ -343,8 +347,6 @@ func (p *Proxy) dropLocked(client string) {
 		return
 	}
 	delete(p.clients, client)
-	local := r.upstream.LocalAddr().String()
-	_ = r.upstream.Close()
-	_ = os.Remove(local)
+	closeUpstream(r.upstream)
 	r.unpin()
 }

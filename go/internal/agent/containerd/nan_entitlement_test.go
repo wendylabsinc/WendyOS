@@ -97,13 +97,28 @@ func TestEnsureNANRelayServesTheAppsControlSocket(t *testing.T) {
 		t.Fatalf("a running relay was replaced: %v", err)
 	}
 
+	// Filesystems can immediately reuse the relay socket's inode. Compare
+	// relay instances and check the new upstream independently.
+	currentRelay := func() *nanRelay {
+		nanRelays.Lock()
+		defer nanRelays.Unlock()
+		return nanRelays.byApp[appID]
+	}
+	previous := currentRelay()
 	// wpa_supplicant restarted: what the old relay was attached to is gone.
 	listenSupplicant(t, host)
 	if err := ensureNANRelay(zap.NewNop(), appID, nanAppNDI(appID)); err != nil {
 		t.Fatal(err)
 	}
-	if replaced, err := os.Lstat(socket); err != nil || os.SameFile(first, replaced) {
-		t.Fatalf("the relay still serves a supplicant socket that was replaced: %v", err)
+	if replaced, err := os.Lstat(socket); err != nil || replaced.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("missing replacement relay socket: %v", err)
+	}
+	hostInfo, err := os.Stat(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if previous == currentRelay() || nanRelayStale(appID, hostInfo) {
+		t.Fatal("relay was not renewed for the replacement supplicant")
 	}
 
 	stopNANRelay(appID)

@@ -61,6 +61,10 @@ func start(t *testing.T) fixture {
 				return
 			}
 			command := string(buf[:n])
+			if command == "ATTACH" && filepath.Base(from.Name) == "discovery" {
+				_, _ = s.conn.WriteToUnix([]byte("OK\n"), from)
+				continue
+			}
 			s.commands <- command
 			s.peers <- from
 			reply := "OK\n"
@@ -262,5 +266,60 @@ func TestProxyIgnoresASenderOutsideTheClientDirectory(t *testing.T) {
 	}
 	if got := receive(outside, 200*time.Millisecond); got != "" {
 		t.Fatalf("the proxy replied %q to a path outside the client directory", got)
+	}
+}
+
+// The client never attaches. The proxy still observes the end of both
+// discovery types, and can learn a fresh allocation of the same number.
+func TestDiscoveryLifetimeWithoutClientAttach(t *testing.T) {
+	for _, tc := range []struct{ create, id, event, use, barrier string }{
+		{"NAN_PUBLISH service_name=demo ttl=1", "7", "NAN-PUBLISH-TERMINATED publish_id=7 reason=timeout", "NAN_UPDATE_PUBLISH publish_id=7 ssi=00", "NAN_SUBSCRIBE service_name=other"},
+		{"NAN_SUBSCRIBE service_name=demo ttl=1", "8", "NAN-SUBSCRIBE-TERMINATED subscribe_id=8 reason=timeout", "NAN_TRANSMIT handle=8 req_instance_id=2", "NAN_PUBLISH service_name=other"},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			f := start(t)
+			app := f.client(t)
+			send(t, app, tc.create)
+			if got := f.supplicant.received(time.Second); got != tc.create {
+				t.Fatalf("got %q", got)
+			}
+			monitor := <-f.supplicant.peers
+			if got := receive(app, time.Second); got != tc.id+"\n" {
+				t.Fatalf("got %q", got)
+			}
+			if _, err := f.supplicant.conn.WriteToUnix([]byte("<3>"+tc.event), monitor); err != nil {
+				t.Fatal(err)
+			}
+			// A second discovery reply on the same socket follows the event.
+			relayed(t, f, app, tc.barrier)
+			send(t, app, tc.use)
+			if got := receive(app, time.Second); got != "FAIL\n" {
+				t.Fatalf("expired handle returned %q", got)
+			}
+			relayed(t, f, app, tc.create)
+			if got := relayed(t, f, app, tc.use); got != "OK\n" {
+				t.Fatalf("renewed handle returned %q", got)
+			}
+		})
+	}
+}
+func TestRelayRecoversAfterUncleanShutdown(t *testing.T) {
+	f := start(t)
+	for _, name := range []string{"1", "discovery"} {
+		path := filepath.Join(filepath.Dir(f.clientDir), "up", name)
+		conn := listen(t, path)
+		if err := conn.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := f.client(t)
+	if got := relayed(t, f, app, "PING"); got != "OK\n" {
+		t.Fatalf("ping returned %q", got)
+	}
+	if got := relayed(t, f, app, "NAN_PUBLISH service_name=demo"); got != "7\n" {
+		t.Fatalf("publish returned %q", got)
 	}
 }
