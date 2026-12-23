@@ -15,7 +15,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -643,15 +645,62 @@ func TestPKICertificateGETRestrictsDestination(t *testing.T) {
 	defer srv.Close()
 	directory := srv.URL + "/" + testTenantID + "/acme/directory"
 	for _, certURL := range []string{srv.URL + "/other/acme/cert/1", srv.URL + "/" + testTenantID + "/acme/order/1", srv.URL + "/" + testTenantID + "/acme/cert/1?secret=value", "https://other.example/" + testTenantID + "/acme/cert/1"} {
-		if _, err := fetchPKICertificate(context.Background(), directory, certURL); err == nil {
+		if _, err := fetchPKICertificate(context.Background(), directory, certURL, nil); err == nil {
 			t.Fatal("unexpected certificate destination accepted")
 		}
 	}
 	if calls != 0 {
 		t.Fatal("GET reached an untrusted certificate endpoint")
 	}
-	_, err := fetchPKICertificate(context.Background(), directory, srv.URL+"/"+testTenantID+"/acme/cert/1")
+	_, err := fetchPKICertificate(context.Background(), directory, srv.URL+"/"+testTenantID+"/acme/cert/1", nil)
 	if err == nil || !strings.Contains(err.Error(), "HTTP 404") || calls != 1 {
 		t.Fatalf("missing certificate download error: %v", err)
+	}
+}
+
+// RoundTrippers may finish reading or closing a body after RoundTrip returns.
+// An unsent registration must stay unreadable once its durable claim is undone.
+type registrationRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f registrationRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestRegistrationClaimFollowsSignedPayload(t *testing.T) {
+	for _, read := range []bool{false, true} {
+		t.Run(fmt.Sprintf("payload_read_%v", read), func(t *testing.T) {
+			var sent *http.Request
+			var released bool
+			transport := accountRegistrationTransport{
+				before: func(context.Context) (func() error, error) {
+					return func() error { released = true; return nil }, nil
+				},
+				base: registrationRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+					sent = r
+					defer r.Body.Close()
+					if read {
+						var first [1]byte
+						if _, err := io.ReadFull(r.Body, first[:]); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return nil, errors.New("connection interrupted")
+				}),
+			}
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://acme.example/account", strings.NewReader("signed payload"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := transport.RoundTrip(req); err == nil || released == read {
+				t.Fatalf("interrupted POST = %v, claim released = %v", err, released)
+			}
+			replay, err := sent.GetBody()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer replay.Close()
+			body, err := io.ReadAll(replay)
+			if released && (!errors.Is(err, io.ErrClosedPipe) || len(body) != 0) {
+				t.Fatalf("signed body became readable after rollback: %q, %v", body, err)
+			}
+		})
 	}
 }

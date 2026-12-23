@@ -11,6 +11,28 @@ enum BuildDeliveryContract {
         let description: String
         init(_ message: String) { self.description = message }
     }
+    /// How far the operator's clock may be off from this device's, either way,
+    /// when judging iat, admit_before and exp (WDY-4643).
+    static let clockAllowance: Int64 = 60
+
+    /// Refuses a contract outside its admission window by this device's clock,
+    /// naming the clock and both times.
+    static func admissionWindow(_ c: Claims, at time: Int64) throws {
+        func utc(_ t: Int64) -> String {
+            ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double(t)))
+        }
+        if c.iat > time + clockAllowance {
+            throw Failure(
+                "delivery contract iat \(utc(c.iat)) is \(c.iat - time)s ahead of this device's clock (\(utc(time))): one of the two clocks is off by more than \(clockAllowance)s"
+            )
+        }
+        for (name, end) in [("admit_before", c.admit_before), ("exp", c.exp)]
+        where time >= end + clockAllowance {
+            throw Failure(
+                "delivery contract \(name) \(utc(end)) passed \(time - end)s ago by this device's clock (\(utc(time))): it has expired, or one of the two clocks is off by more than \(clockAllowance)s"
+            )
+        }
+    }
     struct Claims: Codable, Sendable {
         var v: Int
         var jti: String
@@ -159,13 +181,13 @@ enum BuildDeliveryContract {
         guard c.v == 1, canonicalUUID(c.jti), op.tenant == destination.tenant,
             builder.tenant == destination.tenant,
             c.aud == target, c.iat > 0, c.admit_before > c.iat, c.exp > c.iat,
-            c.exp - c.iat <= 86_400, c.admit_before <= c.exp, time >= c.iat, time < c.admit_before,
-            time < c.exp,
+            c.exp - c.iat <= 86_400, c.admit_before <= c.exp,
             c.operations == ["stage", "publish"], c.max_bytes > 0, c.max_bytes <= 1 << 40,
             try decodeURL(c.builder_spki_sha256).count == 32,
             try decodeURL(c.input_sha256).count == 32,
             c.expected_digest.isEmpty || BlobStore.isValidSHA256Digest(c.expected_digest)
         else { throw Failure("invalid delivery claims or admission window") }
+        try admissionWindow(c, at: time)
         _ = try reference(c.reference)
         var total = 0
         let certificates: [Certificate] = try header.x5c.map { encoded in

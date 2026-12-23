@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
 
@@ -58,8 +59,9 @@ type LANEvent struct {
 
 // LANProber verifies a device by talking to its agent. On success the
 // returned device carries refreshed AgentVersion/DeviceType/OS/OSVersion/
-// CPUArchitecture and IsMTLS reflecting the actual connection. On failure it
-// may carry a safe ProbeFailure diagnostic; all other returned fields are ignored.
+// CPUArchitecture and IsMTLS reflecting the actual connection, and the
+// PrincipalURI/TenantUUID TLS proved (empty if none). On failure it may carry
+// a safe ProbeFailure diagnostic; all other returned fields are ignored.
 // It must bound its connection attempts and return when ctx is cancelled.
 // The stream supplies the session context without an additional timeout:
 // the budget needed for each address and credential belongs to the prober.
@@ -139,10 +141,8 @@ var (
 	// single sweep.
 	probeRetryInterval = 5 * time.Second
 	// cacheRefreshInterval is how often an unchanged, still-announcing device
-	// re-stamps its cache entry's LastSeen. Repeat announcements otherwise
-	// write nothing (see handleSighting), which is what keeps a long-lived
-	// picker session from rewriting the cache file on every sweep; this bounds
-	// how stale a still-present device's entry can get in such a session.
+	// re-stamps its cache entry's LastSeen. Between refreshes, a repeat
+	// announcement updates only the saved access value if it differs.
 	cacheRefreshInterval = 5 * time.Minute
 )
 
@@ -302,6 +302,30 @@ type lanDeviceState struct {
 	probeGen       int
 	offline        bool
 	retryScheduled bool
+	// hint is the identity the latest sighting advertised; proven is the one
+	// the latest successful probe's TLS handshake verified.
+	hint, proven deviceIdentity
+}
+
+type deviceIdentity struct{ principal, tenant string }
+
+func identityOf(dev models.LANDevice) deviceIdentity {
+	return deviceIdentity{dev.PrincipalURI, dev.TenantUUID}
+}
+
+// setIdentity stamps the row's identity: the advertised one when the device
+// advertises one, otherwise the one TLS proved if it names the row's own id.
+func (st *lanDeviceState) setIdentity(dev *models.LANDevice) {
+	id := st.hint
+	if id.principal == "" && provesDeviceID(st.proven.principal, dev.ID) {
+		id = st.proven
+	}
+	dev.PrincipalURI, dev.TenantUUID = id.principal, id.tenant
+}
+
+func provesDeviceID(principal, id string) bool {
+	d, err := meshid.DeviceFromPrincipal(principal)
+	return err == nil && d.UUID().String() == id
 }
 
 // cableAnswer is whether one advertised cable answered as its device.
@@ -579,6 +603,7 @@ func (s *lanStream) reportNeverListened(listened bool, err error) {
 
 // handleSighting folds one live mDNS answer into the session.
 func (s *lanStream) handleSighting(svc MDNSService) {
+	now := time.Now()
 	dev := lanDeviceFromService(svc)
 	key := discoverycache.Key(dev.ID, dev.DisplayName)
 	if key == "" {
@@ -607,7 +632,6 @@ func (s *lanStream) handleSighting(svc MDNSService) {
 		return
 	}
 	s.annotate(&dev)
-	now := time.Now()
 
 	s.retireCachedHostAliases(key, dev)
 	superseded := s.supersedeHostDerived(key, dev)
@@ -627,10 +651,10 @@ func (s *lanStream) handleSighting(svc MDNSService) {
 
 	st, known := s.states[key]
 	if !known {
-		st = &lanDeviceState{dev: dev, advertised: advertised, heard: unionAddresses(nil, dev.IPAddress), confirmed: true, sighted: true}
+		st = &lanDeviceState{dev: dev, advertised: advertised, heard: unionAddresses(nil, dev.IPAddress), confirmed: true, sighted: true, hint: identityOf(dev)}
 		st.dev.WiredAddresses = st.cables()
 		s.states[key] = st
-		s.persist(st, now)
+		s.persist(st, now, true)
 		s.emit(LANEvent{Kind: LANFound, Device: st.dev, Supersedes: superseded})
 		s.scheduleProbe(key, st)
 		s.askCables(key, st)
@@ -648,6 +672,8 @@ func (s *lanStream) handleSighting(svc MDNSService) {
 		updated = preferStableTarget(st.dev, updated)
 	}
 	targetMoved := probeTargetChanged(st.dev, updated)
+	st.hint = identityOf(dev)
+	st.setIdentity(&updated)
 	changed := mdnsFieldsChanged(st.dev, updated)
 	returning := !st.confirmed
 	// preferStableTarget picks ONE primary IPAddress, but a multi-homed device
@@ -677,17 +703,18 @@ func (s *lanStream) handleSighting(svc MDNSService) {
 		// A cached (or offlined) row just proved it is on the network.
 		st.confirmed = true
 		st.offline = false
-		s.persist(st, now)
+		s.persist(st, now, true)
 		s.emitConfirmation(LANEvent{Kind: LANFound, Device: updated, Probed: st.probeConfirmed, Supersedes: superseded}, st)
 	case changed || superseded != "":
-		s.persist(st, now)
+		s.persist(st, now, true)
 		s.emitConfirmation(LANEvent{Kind: LANUpdated, Device: updated, Probed: st.probeConfirmed, Supersedes: superseded}, st)
 	default:
-		// An unchanged re-announcement: no event, and no cache write beyond
-		// the occasional LastSeen refresh, so a long-lived session does not
-		// flush the cache file on every sweep.
 		if now.Sub(st.persisted) >= cacheRefreshInterval {
-			s.persist(st, now)
+			s.persist(st, now, true)
+		} else if s.cache != nil {
+			// Another stream may have saved a different access value.
+			s.cache.ReconcileAccess(key, updated.Access, now)
+			s.dirty = true
 		}
 	}
 
@@ -762,7 +789,7 @@ func (s *lanStream) handleCableAnswer(a cableAnswer) {
 		return
 	}
 	st.dev.WiredAddresses = wired
-	s.persist(st, time.Now())
+	s.persist(st, time.Now(), false)
 	s.emit(LANEvent{Kind: LANUpdated, Device: st.dev, Probed: st.probeConfirmed, ProbeFailed: st.reportedFailure})
 }
 
@@ -967,7 +994,9 @@ func (s *lanStream) handleProbeResult(res lanProbeResult) {
 	st.probeFailed = false
 	st.probeConfirmed = true
 	st.offline = false
+	st.proven = identityOf(res.dev)
 	st.dev = applyProbe(st.dev, res.dev)
+	st.setIdentity(&st.dev)
 	if s.excluded(st.dev) {
 		// The probe is what revealed it -- an agent that reports a VM board
 		// but advertises no devicetype record -- so the row shown on the
@@ -975,7 +1004,7 @@ func (s *lanStream) handleProbeResult(res lanProbeResult) {
 		s.retract(res.key)
 		return
 	}
-	s.persist(st, time.Now())
+	s.persist(st, time.Now(), false)
 
 	kind := LANUpdated
 	if !st.confirmed {
@@ -1114,16 +1143,19 @@ func (s *lanStream) emit(ev LANEvent) {
 // persist records a device in the cache; the write itself is debounced by the
 // flush ticker. A session without a cache keeps everything in memory.
 //
-// Replace, not Upsert: dev is the session's complete current view of the
-// device (a live sighting's fields plus whatever a probe confirmed), so
-// Upsert's non-zero-wins merge would only ever resurrect a value the device
-// has since dropped — an mTLS flag or an orgid TXT record that went away.
-func (s *lanStream) persist(st *lanDeviceState, now time.Time) {
+// The session's complete view replaces the cached row so fields that were
+// cleared stay cleared. Access is refreshed only by an mDNS sighting.
+func (s *lanStream) persist(st *lanDeviceState, now time.Time, advertised bool) {
 	if s.cache == nil {
 		return
 	}
 	st.persisted = now
-	s.cache.Replace(discoverycache.EntryFromDevice(st.dev), now)
+	entry := discoverycache.EntryFromDevice(st.dev)
+	if advertised {
+		s.cache.Replace(entry, now)
+	} else {
+		s.cache.ReplacePreservingAccess(entry, now)
+	}
 	s.dirty = true
 }
 
@@ -1146,7 +1178,8 @@ func (s *lanStream) flush() {
 // orgid, name) is actually cleared rather than kept alive by a stale value.
 // Only the fields no mDNS answer can speak for, the ones an agent probe fills
 // in, survive from the previous view: a re-announcement must not blank a
-// probed agent version until the next probe replaces it.
+// probed agent version until the next probe replaces it. The principal is
+// then reconciled with any probe proof by lanDeviceState.setIdentity.
 func applySighting(stored, sighted models.LANDevice) models.LANDevice {
 	dev := sighted
 	dev.ProbeFailure = stored.ProbeFailure
@@ -1285,6 +1318,7 @@ func mdnsFieldsChanged(old, updated models.LANDevice) bool {
 	return probeTargetChanged(old, updated) ||
 		old.DisplayName != updated.DisplayName ||
 		old.IsMTLS != updated.IsMTLS ||
+		old.Access != updated.Access ||
 		old.AssetID != updated.AssetID ||
 		old.OrgID != updated.OrgID ||
 		old.MeshName != updated.MeshName ||

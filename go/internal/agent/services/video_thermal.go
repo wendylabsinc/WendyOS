@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/agent/data/thermal"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/thermal"
 	"google.golang.org/protobuf/proto"
 )
 

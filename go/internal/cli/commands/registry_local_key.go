@@ -3,9 +3,11 @@ package commands
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
+	"sync/atomic"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/localkey"
@@ -16,25 +18,35 @@ import (
 // a plain dial of the device's address: the cloud tunnel, or, on a Closed
 // device reached with this computer's key, TLS with that key. nil means dial
 // the address directly over plain HTTP, as for an Open device.
-func registryDialerFor(ctx context.Context, conn *grpcclient.AgentConnection) (func(context.Context, int) (net.Conn, error), error) {
+func registryDialerFor(conn *grpcclient.AgentConnection) (func(context.Context, int) (net.Conn, error), error) {
 	if !conn.IsLocalOperator {
 		return conn.RegistryDialer, nil
-	}
-	access, err := agentpbv2.NewWendyAccessServiceClient(conn.Conn).GetAccess(ctx, &agentpbv2.GetAccessRequest{})
-	if err != nil {
-		return nil, fmt.Errorf("reading the device's access shape for its registry: %w", err)
-	}
-	if access.GetKeylessApps() {
-		return nil, nil // keyless apps on: the registry is plain HTTP, as on an Open device
 	}
 	cfg, err := localRegistryTLSConfig(conn)
 	if err != nil {
 		return nil, err
 	}
+	var keylessHTTP atomic.Bool
 	return func(ctx context.Context, port int) (net.Conn, error) {
-		return tlsDialerWith(cfg, func(ctx context.Context) (net.Conn, error) {
+		dial := func(ctx context.Context) (net.Conn, error) {
 			return deviceLinkDialFn(ctx, net.JoinHostPort(conn.Host, strconv.Itoa(port)))
-		})(ctx)
+		}
+		if keylessHTTP.Load() {
+			return dial(ctx)
+		}
+		tlsConn, err := tlsDialerWith(cfg, dial)(ctx)
+		var plainReply tls.RecordHeaderError
+		if err == nil || !errors.As(err, &plainReply) {
+			return tlsConn, err
+		}
+		// Older agents serve their registry only over plain HTTP while keyless
+		// apps are on. Use it only when the verified connection says they are.
+		access, accessErr := agentpbv2.NewWendyAccessServiceClient(conn.Conn).GetAccess(ctx, &agentpbv2.GetAccessRequest{})
+		if accessErr != nil || !access.GetKeylessApps() {
+			return nil, err
+		}
+		keylessHTTP.Store(true)
+		return dial(ctx)
 	}, nil
 }
 

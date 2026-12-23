@@ -3116,7 +3116,7 @@
       "package": "09",
       "status": "coverage_added_pending_ci",
       "audit_finding": "Go and Swift contract tests plus an ACME test server cover provisioning. A complete CLI-to-packaged-Mac-agent enrollment is not part of the regular fixture.",
-      "required_follow_up": "Require actual CLI enrollment, local ACME validation, persisted restart and mTLS refusal in the existing macOS26 native-app job. Signed-package acceptance has an executable exact reserved-Mac procedure; those cases remain not_run.",
+      "required_follow_up": "Require actual CLI enrollment, local ACME validation, persisted restart and mTLS refusal in the WendyAgentCore test job. Signed-package acceptance has an executable exact reserved-Mac procedure; those cases remain not_run.",
       "evidence": [
         {
           "tests": [
@@ -3124,7 +3124,7 @@
             "go/internal/testfixture/macenrollment/main.go",
             ".github/scripts/test-mac-enrollment.sh"
           ],
-          "result": "Exact-source native run passes actual CLI enrollment through production v2 Agent startup and local ACME peer validating EAB/JWS/CSR. Persisted software-key identity survives a fresh Agent and authenticates mTLS status; absent client certificate is refused. Legacy-only and unavailable services refuse before any Cloud/ACME issuance. Uses supported plaintext development Cloud transport and loopback disposable PKI, never user Keychain. All runtime source hashes match integrated files. Existing macOS26 native-app job builds the exact CLI and reuses one private core scratch; the production macOS26 capability guard remains active. Hosted CI and signed-package execution remain unverified."
+          "result": "Exact-source native run passes actual CLI enrollment through production v2 Agent startup and local ACME peer validating EAB/JWS/CSR. Persisted software-key identity survives a fresh Agent and authenticates mTLS status; absent client certificate is refused. Legacy-only and unavailable services refuse before any Cloud/ACME issuance. Uses supported plaintext development Cloud transport and loopback disposable PKI, never user Keychain. All runtime source hashes match integrated files. The WendyAgentCore test job reuses the watch fixture CLI and SwiftPM scratch directory; the production macOS26 capability guard remains active. Hosted CI and signed-package execution remain unverified."
         },
         {
           "tests": [

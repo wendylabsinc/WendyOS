@@ -112,6 +112,8 @@ func TestCarrierNodeTUNUsesNegotiatedAdmissionWithoutClosingOnLoss(t *testing.T)
 
 func TestCarrierNodeReceiveCapabilityDoesNotWidenOtherFrames(t *testing.T) {
 	packet, _ := assemblyPacket(t, TunnelMTU, 1)
+	n := &Node{events: make(chan nodeEvent, 1)}
+	authorizeTestPacket(n, packet)
 	whole := wholeIPFrame(1, packet)
 	for _, tc := range []struct {
 		name       string
@@ -134,8 +136,7 @@ func TestCarrierNodeReceiveCapabilityDoesNotWidenOtherFrames(t *testing.T) {
 			defer write.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			n := &Node{events: make(chan nodeEvent, 1)}
-			peer := &nodePeer{link: link, tun: write}
+			peer := &nodePeer{id: 7, link: link, tun: write}
 			done := make(chan error, 1)
 			go func() { done <- n.readLink(ctx, peer) }()
 			link.incoming <- tc.data
@@ -199,6 +200,62 @@ func TestCarrierNodeBabelRefusalKeepsHealthyLink(t *testing.T) {
 			stats := sender.snapshot()
 			if link.closed != tc.closed || stats.QueueDrops != tc.queueDrops || stats.SizeDrops != tc.sizeDrops || stats.Fragments != 0 || stats.Bytes != 0 || len(admission.calls) != 1 {
 				t.Fatalf("Babel refusal closed a healthy link or changed IP counters: closed=%d stats=%+v", link.closed, stats)
+			}
+		})
+	}
+}
+
+func TestNANIPBackpressureScope(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		transport string
+		protocol  byte
+		wantWait  bool
+	}{
+		{name: "borrowed IPv4", transport: "nan", protocol: 4, wantWait: true},
+		{name: "borrowed IPv6", transport: "nan", protocol: 41, wantWait: true},
+		{name: "mesh IPv6", transport: "nan", protocol: 17, wantWait: true},
+		{name: "Ethernet", transport: "ethernet", protocol: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			admission := &admissionFixture{capacity: 1356, outcomes: []error{quic.ErrDatagramQueueFull}}
+			sender := &carrierIPSender{sender: admission, negotiated: WholeIPDatagramLimit}
+			read, write, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer read.Close()
+			defer write.Close()
+
+			destination := netip.MustParseAddr("fd45:b891:567f::42")
+			packet, _ := assemblyPacket(t, TunnelMTU, 1)
+			packet[6] = tc.protocol
+			copy(packet[24:40], destination.AsSlice())
+			if _, err := write.Write(packet); err != nil {
+				t.Fatal(err)
+			}
+			if err := write.Close(); err != nil {
+				t.Fatal(err)
+			}
+
+			n := &Node{
+				forwardRoutes: []babel.Route{{Prefix: netip.PrefixFrom(destination, 128), Link: 7}},
+			}
+			peer := &nodePeer{id: 7, transport: tc.transport, link: &quicNodeLink{sendIP: sender}, tun: read}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			if err := n.readTUN(ctx, peer); !errors.Is(err, io.EOF) {
+				t.Fatalf("expected TUN EOF after forwarding one packet, got %v", err)
+			}
+
+			stats := sender.snapshot()
+			if tc.wantWait {
+				if stats.QueueWaits != 1 || stats.QueueWaitAccepted != 1 || stats.QueueDrops != 0 ||
+					len(admission.calls) != 2 || len(admission.accepted) != 1 {
+					t.Fatalf("expected one admitted retry, got %+v with %d offers", stats, len(admission.calls))
+				}
+			} else if stats.QueueWaits != 0 || stats.QueueDrops != 1 || len(admission.calls) != 1 {
+				t.Fatalf("expected one immediate drop, got %+v with %d offers", stats, len(admission.calls))
 			}
 		})
 	}

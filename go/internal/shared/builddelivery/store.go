@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/atomicfile"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/flock"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
@@ -123,7 +124,7 @@ func Open(dir string, roots []*x509.Certificate, target meshid.Device, clock fun
 		if entry.Name() != id+".json" || r.AdmittedAt.After(now) {
 			return nil, errors.New("invalid delivery record name or future admission")
 		}
-		if now.Unix() >= v.claims.ValidUntil {
+		if expired(v.claims, now) {
 			if err = os.Remove(filepath.Join(dir, entry.Name())); err != nil {
 				return nil, err
 			}
@@ -160,7 +161,7 @@ func (s *Store) Admit(compact string, peer *x509.Certificate) (string, error) {
 		return "", errors.New("authenticated admission caller required")
 	}
 	now := s.now()
-	if !now.Before(peer.NotAfter) {
+	if !now.Before(peer.NotAfter.Add(clockskew.Allowance)) {
 		return "", errors.New("admission caller certificate expired")
 	}
 	id := sessionID(compact)
@@ -171,7 +172,7 @@ func (s *Store) Admit(compact string, peer *x509.Certificate) (string, error) {
 				return "", err
 			}
 		}
-		if now.Unix() >= old.verified.claims.ValidUntil {
+		if expired(old.verified.claims, now) {
 			return "", errors.New("delivery session expired")
 		}
 		return id, nil
@@ -191,7 +192,7 @@ func (s *Store) Admit(compact string, peer *x509.Certificate) (string, error) {
 		}
 	}
 	for oldID, entry := range s.sessions {
-		if now.Unix() >= entry.verified.claims.ValidUntil {
+		if expired(entry.verified.claims, now) {
 			if err = os.Remove(filepath.Join(s.dir, oldID+".json")); err != nil {
 				return "", err
 			}
@@ -238,9 +239,11 @@ func (s *Store) authorize(id string, peer *x509.Certificate, now time.Time) (*se
 	if err = checkBuilder(entry.verified.claims, peer); err != nil {
 		return nil, err
 	}
-	if !now.Before(peer.NotAfter) {
+	if !now.Before(peer.NotAfter.Add(clockskew.Allowance)) {
 		return nil, errors.New("builder certificate expired")
 	}
+	// An admitted session ends at the signed exp by this clock, as the upload
+	// deadline does; only admission and retention take clockskew.Allowance.
 	if now.Unix() >= entry.verified.claims.ValidUntil || now.Before(entry.record.AdmittedAt) {
 		return nil, errors.New("delivery session expired or clock regressed")
 	}

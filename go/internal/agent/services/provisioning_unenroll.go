@@ -7,6 +7,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/interceptor"
 	"github.com/wendylabsinc/wendy/go/internal/agent/timesync"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/unenrollproof"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc/codes"
@@ -47,8 +48,12 @@ func (s *ProvisioningService) requirePKIOperator(ctx context.Context, windows ..
 	if len(windows) > 0 {
 		leaf := tlsInfo.State.PeerCertificates[0]
 		window := windows[0]
-		if window.Earliest.Before(leaf.NotBefore) || window.Latest.After(leaf.NotAfter) {
-			return status.Error(codes.PermissionDenied, "operator certificate is not valid throughout the authenticated time interval")
+		err := clockskew.NotBefore("operator certificate NotBefore", leaf.NotBefore, window.Earliest)
+		if err == nil {
+			err = clockskew.NotAfter("operator certificate NotAfter", leaf.NotAfter, window.Latest)
+		}
+		if err != nil {
+			return status.Error(codes.PermissionDenied, "operator certificate is not valid throughout the authenticated time interval: "+err.Error())
 		}
 	}
 	return nil

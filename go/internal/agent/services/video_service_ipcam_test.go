@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -46,17 +47,15 @@ type fakeLoopback struct {
 	removed            []uint32
 	shutdownCalled     bool
 
-	// Auxiliary-node state backs the two-plane camera data path and camera
-	// share nodes. aux holds the nodes that exist, by number, with their label:
-	// allocation hands out the highest free number in 200-255, as the real
-	// module does, so a removed number is reused. auxErr forces the
-	// band-exhausted path; shareErr fails EnsureShareNode. auxCreated,
-	// shareMade, auxRemoved and allocated record the calls; onRemove, when set,
-	// runs inside RemoveAuxNode.
+	// Auxiliary-node state backs camera share nodes. aux holds the nodes that
+	// exist, by number, with their label: allocation hands out the highest
+	// free number in 200-255, as the real module does, so a removed number is
+	// reused. auxErr forces the band-exhausted path; shareErr fails
+	// EnsureShareNode. shareMade, auxRemoved and allocated record the calls;
+	// onRemove, when set, runs inside RemoveAuxNode.
 	aux        map[int]string
 	auxErr     error
 	shareErr   error
-	auxCreated []int
 	shareMade  []auxCall
 	auxRemoved []int
 	allocated  []int
@@ -84,10 +83,6 @@ func newFakeLoopback() *fakeLoopback {
 		releaseCount: make(map[uint32]int),
 		aux:          make(map[int]string),
 	}
-}
-
-func (f *fakeLoopback) AllocateAuxNodeNumber() (int, error) {
-	return f.AllocateAuxNodeNumberSkipping(nil)
 }
 
 func (f *fakeLoopback) AllocateAuxNodeNumberSkipping(skip func(nr int) bool) (int, error) {
@@ -118,16 +113,6 @@ func (f *fakeLoopback) AllocateAuxNodeNumberSkipping(skip func(nr int) bool) (in
 		return nr, nil
 	}
 	return 0, ipcam.ErrBandExhausted
-}
-
-func (f *fakeLoopback) EnsureAuxNode(_ context.Context, nr int, label string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.auxCreated = append(f.auxCreated, nr)
-	if _, ok := f.aux[nr]; !ok {
-		f.aux[nr] = label
-	}
-	return nil
 }
 
 func (f *fakeLoopback) EnsureShareNode(_ context.Context, nr int, label string) error {
@@ -329,8 +314,9 @@ type fakeVideoStream struct {
 	grpc.ServerStreamingServer[agentpb.VideoFrame]
 	ctx context.Context
 
-	mu     sync.Mutex
-	frames [][]byte
+	mu         sync.Mutex
+	frames     [][]byte
+	timestamps []uint64
 }
 
 func newFakeVideoStream(ctx context.Context) *fakeVideoStream {
@@ -343,6 +329,7 @@ func (f *fakeVideoStream) Send(frame *agentpb.VideoFrame) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.frames = append(f.frames, frame.GetData())
+	f.timestamps = append(f.timestamps, frame.GetTimestampNs())
 	return nil
 }
 
@@ -402,8 +389,8 @@ func pairTestCamera(t *testing.T, s *VideoService, cam ipcam.Camera) {
 
 // A network camera nobody has stored a login for may be a neighbour's camera on
 // a shared network (a Tapo C200 on a home LAN was the report). It is left out of
-// every listing an app, the Companion app, MCP or the data and two-plane camera
-// paths see. Only a pairing flow sees it: ListVideoDevices with include_unpaired,
+// every listing an app, the Companion app, MCP, the data service or camera
+// sharing sees. Only a pairing flow sees it: ListVideoDevices with include_unpaired,
 // or RefreshCameras (TestRefreshCamerasListsUnpairedCamerasForPairing).
 func TestListHidesUnpairedIPCameras(t *testing.T) {
 	s := newIPTestService(t)
@@ -781,23 +768,23 @@ func TestStreamVideoIPForwardsFrames(t *testing.T) {
 	if err := s.credentials.Set(cam.MAC, ipcam.Credential{Username: "admin", Password: "p"}); err != nil {
 		t.Fatalf("set credential: %v", err)
 	}
+	key := testRecoveryAU(true)
 	s.runGStreamer = func(ctx context.Context, args []string, onFrame func([]byte)) error {
-		onFrame([]byte{0x00, 0x00, 0x00, 0x01, 0x67})
+		onFrame(key[:2])
+		onFrame(key[2:])
+		onFrame(testRecoveryAU(false)) // delimits the keyframe
 		return nil
 	}
 
 	fake := newFakeVideoStream(context.Background())
-	// The producer ends after its single frame, so StreamVideo returns the
-	// producer-stopped error; the frame must still have been delivered.
+	// The producer stops during its next picture. Only the delimited
+	// keyframe should reach the stream.
 	_ = s.StreamVideo(&agentpb.StreamVideoRequest{DeviceId: cam.ID}, fake)
 
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	if len(fake.frames) == 0 {
-		t.Fatal("no frames reached the stream")
-	}
-	if got := fake.frames[0]; len(got) != 5 || got[4] != 0x67 {
-		t.Fatalf("frame = %v, want the bytes the pipeline emitted", got)
+	if got := bytes.Join(fake.frames, nil); !bytes.Equal(got, key) {
+		t.Fatalf("stream = %x, want the complete keyframe %x", got, key)
 	}
 }
 
@@ -1046,7 +1033,8 @@ func TestStreamIPCamera_StreamsWhenLoopbackUnavailable(t *testing.T) {
 	}
 	s.loopback = nil
 	s.runGStreamer = func(ctx context.Context, args []string, onFrame func([]byte)) error {
-		onFrame([]byte{0x00, 0x00, 0x00, 0x01, 0x67})
+		onFrame(testRecoveryAU(true))
+		onFrame(testRecoveryAU(false))
 		return nil
 	}
 

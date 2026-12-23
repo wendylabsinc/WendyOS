@@ -136,6 +136,10 @@ func TestCleanupStaleNamespaceProcess(t *testing.T) {
 			t.Fatalf("cleanup changed foreign rules or retained owned rules: %s", out)
 		}
 	}
+	if !t.Run("interrupted grant revocation", testInterruptedGrantRevocation) {
+		return
+	}
+
 	// Fail initialization after base-rule acquisition, then fail its immediate
 	// cleanup too. Disabling participation must not lose the remaining owner.
 	bin := t.TempDir()
@@ -180,6 +184,83 @@ func TestCleanupStaleNamespaceProcess(t *testing.T) {
 	for _, key := range []string{"net.ipv4.ip_forward", "net.ipv6.conf.all.forwarding"} {
 		if strings.TrimSpace(run("sysctl", "-n", key)) != "1" {
 			t.Fatalf("changed foreign forwarding baseline %s", key)
+		}
+	}
+}
+
+// Run only inside the disposable cleanup namespace.
+func testInterruptedGrantRevocation(t *testing.T) {
+	ctx := context.Background()
+	credentials := controlTestCredentials(t)
+	peer := credentials(controlTestTenant, controlTestClient).Device
+	p := &linuxTunnelPolicy{
+		credentials:     credentials(controlTestTenant, controlTestGateway),
+		grants:          make(map[uint16]*grantedTunnel),
+		sharing:         "uplink1",
+		uplinkPrefixes6: []string{"2001:db8:1::/64"},
+	}
+	lease, err := p.Grant(ctx, peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.LeaseActive(peer, lease) {
+		t.Fatal("new lease must be active")
+	}
+	link := p.grants[lease.Slot].tunnel.link
+	// An ownership mismatch leaves the link live. Fail only the IPv4
+	// outbound ACCEPT deletion so an unsafe cleanup can still remove REJECTs.
+	if err := netlink.LinkSetAlias(link, "test-owner"); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	real, err := exec.LookPath("iptables")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case " $* " in
+  *" -D FORWARD -i %s "*" -j ACCEPT "*) exit 4 ;;
+esac
+exec %q "$@"
+`, link.Name, real)
+	if err := os.WriteFile(bin+"/iptables", []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := p.Revoke(ctx, peer, lease); err == nil {
+		t.Fatal("revocation succeeded despite ownership conflict")
+	}
+	if p.grants[lease.Slot] == nil || len(p.pool.used) != 1 || p.LeaseActive(peer, lease) {
+		t.Fatal("interrupted revocation must keep the slot reserved and the lease inactive")
+	}
+	for _, tool := range []string{"iptables", "ip6tables"} {
+		out, err := command(ctx, tool, "-S", "FORWARD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantAllows, wantGuards := 1, len(forbiddenTunnel4)
+		if tool == "ip6tables" {
+			wantAllows, wantGuards = 0, len(forbiddenTunnel6)+len(p.uplinkPrefixes6)
+		}
+		if strings.Count(out, "-j ACCEPT") != wantAllows || strings.Count(out, "-j REJECT") != wantGuards {
+			t.Fatalf("%s lost guards or failed to withdraw available grants: %s", tool, out)
+		}
+	}
+	if err := os.Remove(bin + "/iptables"); err != nil {
+		t.Fatal(err)
+	}
+	if err := netlink.LinkSetAlias(link, tunnelOwner); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Revoke(ctx, peer, lease); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.grants) != 0 || len(p.pool.used) != 0 {
+		t.Fatal("recovered revocation retained the lease")
+	}
+	for _, tool := range []string{"iptables", "ip6tables"} {
+		if out, err := command(ctx, tool, "-S", "FORWARD"); err != nil || strings.Contains(out, internetMarker) {
+			t.Fatalf("retry left %s rules: %v %s", tool, err, out)
 		}
 	}
 }

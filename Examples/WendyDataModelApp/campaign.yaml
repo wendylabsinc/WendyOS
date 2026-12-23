@@ -34,7 +34,8 @@ capture:
   # the predictions leading up to the detection are included, and it covers the
   # CAMERA stream, so the video reaches back before the detection too: a
   # buffered camera arms a standby subscription and keeps a keyframe-aligned
-  # ring of encoded frames. Audio and ROS 2 streams still start AT the trigger.
+  # ring of encoded frames. SensorLink sensor topics keep the buffer too. Audio
+  # and other ROS 2 streams still start AT the trigger.
   # The manifest records the offset each source actually achieved, which is
   # shorter than the request whenever the ring's byte cap was reached first.
   buffer: 10s

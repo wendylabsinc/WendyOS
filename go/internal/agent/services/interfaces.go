@@ -111,6 +111,14 @@ type NANSocketStalenessDetector interface {
 	StaleNANSocketContainers(ctx context.Context) ([]string, error)
 }
 
+// StrandedNamespaceDetector is an optional monitor capability. A service that
+// joined its app's shared virtual network keeps running in the old namespace
+// when only the namespace owner is replaced or restarted; the monitor
+// restarts such services so they join the running owner.
+type StrandedNamespaceDetector interface {
+	StrandedNamespaceMembers(ctx context.Context) ([]string, error)
+}
+
 // ImagePreparer is the optional fast-deploy capability that assembles
 // chunk-backed image layers and unpacks their snapshots before RunContainer.
 // It stays separate from ContainerdClient so older test doubles and alternate
@@ -333,8 +341,12 @@ type ROS2Target struct {
 	DomainID    int    // resolved ROS_DOMAIN_ID
 	RMW         string // resolved RMW_IMPLEMENTATION (e.g. "rmw_cyclonedds_cpp"); "" if unset
 	HostNetwork bool   // OCI spec explicitly omits a private/joined network namespace
+	SensorRead  bool   // holds the sensor-read entitlement
 	Running     bool
 	TaskPID     uint32 // pid of the container's init process; 0 when not running
+	// GraphUnresolved means a read failed before camera discovery could
+	// establish the container's liveness or network.
+	GraphUnresolved bool
 }
 
 // ROS2Sidecar describes one running ROS 2 CLI sidecar container. A device with

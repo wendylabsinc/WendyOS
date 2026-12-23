@@ -16,9 +16,24 @@ the builder role allows users in your organisation to run builds there. Use a
 host intended for shared builds.
 
 The role requires an explicit `enable` command. Installing the agent,
-provisioning the device, or installing BuildKit does not enable it.
+provisioning the device, or installing BuildKit does not enable it. Enrolling or
+unenrolling the device turns it off.
+
+In a terminal, `wendy run --build-host` offers to enable the role if it is off.
+With `--yes`, `--watch` or `--json`, and in scripts, it stops with an error
+instead.
 
 Enabling takes effect on the next build. There is no agent restart.
+
+WendyOS includes BuildKit on Jetson, x86, Dragonwing, Raspberry Pi 4 and 5, and
+Orange Pi 5 Pro. `enable` starts it. `disable` stops it and ends any running
+build. Other hosts need [their own BuildKit](#adopted-linux-hosts).
+
+## Choosing a build host
+
+For a team, use one device with a large disk and send the finished images to the
+others. Building on the target device suits one developer working on one board.
+Avoid it in production, where builds compete with apps for CPU, memory and disk.
 
 ## Who may change it
 
@@ -43,6 +58,10 @@ single-image app, and `<app>-<service>` for each service of a
 [multi-service app](../../../../apps/wendy-services.md#remote-build-host). The
 files are cleared and rewritten at the start of each build with that id, but
 are not deleted after the build finishes.
+
+Enrolling or unenrolling the device deletes the source files of past builds. On
+WendyOS it deletes the build cache too. A BuildKit you installed yourself keeps
+its cache: delete it by hand before you give the device to someone else.
 
 Builds with the same id are serialised on a host. Builds with different ids can
 run concurrently, so the services of one app build side by side and each keeps
@@ -125,8 +144,7 @@ Builds:       linux/arm64 natively
 - **Builder role** — whether `enable` has been run.
 - **BuildKit** — whether a buildkitd socket is present at
   `/run/buildkit/buildkitd.sock`, and the `buildctl` version found on `PATH`.
-  BuildKit is installed out-of-band (distro package, release tarball, or not at
-  all), so "which version is on that box" is otherwise invisible from the CLI.
+  The version depends on the WendyOS release, or on what was installed by hand.
 - **Cache** — BuildKit's state directory and the free and total space on its
   filesystem. If it reports `inspection failed`, remote builds are refused
   until the cache location and available space can be determined.
@@ -156,8 +174,12 @@ where BuildKit keeps its cache:
 - At least 8 GiB but less than 25 GiB free: the build proceeds with a warning.
 - At least 25 GiB free: the build proceeds without a cache-space notice.
 
-To move the cache, set buildkitd's `--root` option or put a top-level `root` in
-the TOML file selected by its service, then restart buildkitd. For example:
+On WendyOS the cache is in `/data/wendyos-buildkit`. After a build, BuildKit
+deletes old entries to keep the cache under 20 GB and 12 GB of the disk free.
+
+To move the cache on other hosts, set buildkitd's `--root` option or put a
+top-level `root` in the TOML file selected by its service, then restart
+buildkitd. For example:
 
 ```toml
 root = "/data/buildkit/state"

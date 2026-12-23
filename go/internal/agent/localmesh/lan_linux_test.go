@@ -176,7 +176,7 @@ func TestLANPeerProcess(t *testing.T) {
 		var listener net.Listener
 		deadline := time.Now().Add(8 * time.Second)
 		for time.Now().Before(deadline) {
-			listener, err = net.Listen("tcp", net.JoinHostPort(lanDevice(t, 460).MeshAddress().String(), "18080"))
+			listener, err = net.Listen("tcp", net.JoinHostPort(lanDevice(t, 460).MeshAddress().String(), "43022"))
 			if err == nil {
 				break
 			}
@@ -228,7 +228,7 @@ func TestLANPeerProcess(t *testing.T) {
 					timeout = 3 * time.Second
 				}
 				client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: timeout}
-				response, err := client.Get("http://" + net.JoinHostPort(lanDevice(t, 460).MeshAddress().String(), "18080") + "/")
+				response, err := client.Get("http://" + net.JoinHostPort(lanDevice(t, 460).MeshAddress().String(), "43022") + "/")
 				if err == nil {
 					body, readErr := io.ReadAll(response.Body)
 					response.Body.Close()
@@ -354,7 +354,7 @@ func testLANPairNamespacesWithLoss(t *testing.T, dual, loss bool) {
 		if err := os.MkdirAll(configDir, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(configDir, tcpConfigName), []byte("{\"ethernet\":true}"), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(configDir, CarrierConfigName), []byte("{\"ethernet\":true}"), 0600); err != nil {
 			t.Fatal(err)
 		}
 		processData, _ := json.Marshal(lanProcessConfig{Identity: TCPIdentity{Name: "lan-test", AgentPort: 50052, Certificate: cert, Chain: chain, Key: key}, Dir: configDir, Dual: dual, DisableFile: disableFile, Concurrent: concurrent})

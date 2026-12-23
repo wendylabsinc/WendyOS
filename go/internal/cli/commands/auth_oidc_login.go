@@ -11,6 +11,7 @@ import (
 	"crypto/subtle"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -25,6 +26,7 @@ import (
 	clitimesync "github.com/wendylabsinc/wendy/go/internal/cli/timesync"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -278,7 +280,7 @@ func runOIDCLogin(ctx context.Context, opts oidcLoginOptions, hooks oidcLoginHoo
 	// Rotate the same sender-constrained refresh-token family from the PKI
 	// audience to the Cloud API audience, and persist only this API token.
 	cloudToken, err := refreshOIDCToken(
-		ctx, key, meta, opts.ClientID, identityToken.RefreshToken, cloudResource,
+		ctx, key, meta, nil, opts.ClientID, identityToken.RefreshToken, cloudResource,
 	)
 	if err != nil {
 		return fmt.Errorf("obtaining Cloud API token after certificate enrollment: %w", err)
@@ -452,14 +454,8 @@ func requestPKIIdentityCertificate(
 	if expectedTenant != "" && identity.TenantUUID != expectedTenant {
 		return config.CertificateInfo{}, fmt.Errorf("pki-core returned tenant %q while renewing tenant %q", identity.TenantUUID, expectedTenant)
 	}
-	// Apply the same small issuance skew on initial sign-in and re-issue.
-	// Never extend expiry or accept an inverted validity interval.
-	now := timeNowFn()
-	if !now.Before(leaf.NotAfter) || !leaf.NotBefore.Before(leaf.NotAfter) {
-		return config.CertificateInfo{}, fmt.Errorf("pki-core returned an expired or invalid certificate validity interval")
-	}
-	if leaf.NotBefore.After(now.Add(certificateIssuanceSkew)) {
-		return config.CertificateInfo{}, fmt.Errorf("pki-core certificate is not yet valid; check this computer's clock")
+	if err := checkIssuedValidity(leaf, timeNowFn()); err != nil {
+		return config.CertificateInfo{}, err
 	}
 	return config.CertificateInfo{
 		PemCertificate:      leafPEM,
@@ -515,7 +511,7 @@ func refreshOIDCCertificate(ctx context.Context, auth *config.AuthConfig, lite b
 		return fmt.Errorf("loading OAuth refresh token: %w", err)
 	}
 	if refreshToken == "" {
-		return fmt.Errorf("OAuth session has no refresh token")
+		return oidcSignInRefusedError{errors.New("the saved session has no refresh token")}
 	}
 	privateKeyPEM, err := auth.OAuthDPoPKey()
 	if err != nil {
@@ -543,7 +539,7 @@ func refreshOIDCCertificate(ctx context.Context, auth *config.AuthConfig, lite b
 	}
 
 	identityToken, err := refreshOIDCToken(
-		ctx, key, meta, auth.OAuthClientID, refreshToken, identityResource,
+		ctx, key, meta, auth, auth.OAuthClientID, refreshToken, identityResource,
 	)
 	if err != nil {
 		return fmt.Errorf("obtaining pki-core identity token: %w", err)
@@ -601,7 +597,7 @@ func refreshOIDCCertificate(ctx context.Context, auth *config.AuthConfig, lite b
 		}
 	}
 	cloudToken, err := refreshOIDCToken(
-		ctx, key, meta, auth.OAuthClientID, identityToken.RefreshToken, auth.OAuthResource,
+		ctx, key, meta, auth, auth.OAuthClientID, identityToken.RefreshToken, auth.OAuthResource,
 	)
 	if err != nil {
 		return fmt.Errorf("restoring Cloud API token after certificate refresh: %w", err)
@@ -676,7 +672,7 @@ func ensureOAuthAccessToken(ctx context.Context, auth *config.AuthConfig) error 
 		return fmt.Errorf("loading OAuth refresh token: %w", err)
 	}
 	if refreshToken == "" {
-		return fmt.Errorf("OAuth session expired and has no refresh token; run 'wendy auth login --email <email>' again")
+		return oidcSignInRefusedError{errors.New("the saved session has no refresh token")}
 	}
 	keyPEM, err := auth.OAuthDPoPKey()
 	if err != nil {
@@ -690,7 +686,7 @@ func ensureOAuthAccessToken(ctx context.Context, auth *config.AuthConfig) error 
 	if err != nil {
 		return err
 	}
-	token, err := refreshOIDCToken(ctx, key, meta, auth.OAuthClientID, refreshToken, auth.OAuthResource)
+	token, err := refreshOIDCToken(ctx, key, meta, auth, auth.OAuthClientID, refreshToken, auth.OAuthResource)
 	if err != nil {
 		return fmt.Errorf("refreshing OAuth session: %w", err)
 	}
@@ -860,4 +856,17 @@ func oidcCallbackHandler(state, signedIn string, resultCh chan<- oidcCallbackRes
 		_, _ = io.WriteString(w, "Signed in. You can close this tab and return to the terminal.\n")
 		resultCh <- oidcCallbackResult{Code: code, State: gotState, Iss: q.Get("iss")}
 	}
+}
+
+// checkIssuedValidity applies the clock allowance to a certificate pki-core
+// just issued, on initial sign-in and re-issue. An inverted validity interval
+// is never accepted.
+func checkIssuedValidity(leaf *x509.Certificate, now time.Time) error {
+	if !leaf.NotBefore.Before(leaf.NotAfter) {
+		return fmt.Errorf("pki-core returned an invalid certificate validity interval")
+	}
+	if err := clockskew.Window("pki-core certificate", leaf.NotBefore, leaf.NotAfter, now); err != nil {
+		return fmt.Errorf("%w; check this computer's clock", err)
+	}
+	return nil
 }

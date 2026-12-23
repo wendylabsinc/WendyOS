@@ -1,0 +1,18 @@
+{
+    "appId": "sh.wendy.examples.thermalwall",
+    "platform": "linux",
+    "version": "1.0.0",
+    "isolation": "shared-ipc",
+    "frameworks": {
+        "ros2": { "domainId": 42, "rmw": "rmw_fastrtps_cpp", "distro": "humble" }
+    },
+    "entitlements": [
+        { "type": "network", "mode": "host" },
+        { "type": "http", "port": 18090 },
+        { "type": "sensor-read" },
+        { "type": "camera", "format": "native", "stamp": "time" },
+        { "type": "episode-write" },
+        { "type": "persist", "name": "sh.wendy.examples.thermalwall", "path": "/data" }
+    ],
+    "readiness": { "tcpSocket": { "port": 18090 }, "timeoutSeconds": 60 }
+}

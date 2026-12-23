@@ -1,10 +1,6 @@
 import ArgumentParser
 import Foundation
 
-#if canImport(FoundationXML)
-    import FoundationXML
-#endif
-
 let e2eRunOverviewFileName = "overview.json"
 let e2eRunOverviewSchemaID = "wendy.e2e.overview.v1"
 
@@ -118,17 +114,6 @@ func runOverviewURL(in runURL: URL) -> URL {
     runURL.appendingPathComponent(e2eRunOverviewFileName)
 }
 
-private struct OverviewResultKey: Hashable {
-    var suite: String
-    var name: String
-}
-
-private struct OverviewObservationResult {
-    var status: E2ERunOverviewStatus
-    var durationSeconds: Double?
-    var detail: String?
-}
-
 private struct OverviewOutcomeCounts {
     var passed = 0
     var flaked = 0
@@ -160,9 +145,8 @@ private struct OverviewTargetAccumulator {
 
 private func makeRunOverview(in runURL: URL) throws -> E2ERunOverview {
     var targetAccumulators: [String: OverviewTargetAccumulator] = [:]
-    var observedAttemptsByTarget: [String: Set<String>] = [:]
+    var failedAttemptsByTarget: [String: Set<String>] = [:]
     var summaryCounts = OverviewOutcomeCounts()
-    var uniqueTests = Set<String>()
     var testTargetCount = 0
     var attemptResultCount = 0
     var commandCount = 0
@@ -170,109 +154,58 @@ private func makeRunOverview(in runURL: URL) throws -> E2ERunOverview {
     var flakes: [E2ERunOverviewIssue] = []
     var unknowns: [E2ERunOverviewIssue] = []
 
-    for suiteURL in try overviewDirectoryChildren(of: e2eObservationsRootURL(in: runURL)) {
-        let suiteKey = suiteURL.lastPathComponent
-        guard !isE2EReviewDirectoryName(suiteKey) else { continue }
-
-        for testURL in try overviewDirectoryChildren(of: suiteURL) {
-            let testKey = testURL.lastPathComponent
-            guard !isE2EReviewDirectoryName(testKey) else { continue }
-            var hasTargetOutcome = false
-
-            for targetURL in try overviewDirectoryChildren(of: testURL) {
-                let targetName = targetURL.lastPathComponent
-                guard !isE2EReviewDirectoryName(targetName) else { continue }
-                var attempts: [E2ERunOverviewIssueAttempt] = []
-
-                for attemptURL in try overviewDirectoryChildren(of: targetURL) {
-                    let attemptName = attemptURL.lastPathComponent
-                    guard !isE2EReviewDirectoryName(attemptName) else { continue }
-                    let attemptArtifactsURL = e2eAttemptArtifactsURL(
-                        in: runURL,
-                        targetName: targetName,
-                        attempt: attemptName
-                    )
-                    if e2eAttemptInfrastructureFailureDetail(at: attemptArtifactsURL) != nil {
-                        continue
-                    }
-                    let result = try overviewObservationResult(
-                        observationURL: attemptURL,
-                        attemptArtifactsURL: attemptArtifactsURL
-                    )
-                    let artifacts = overviewArtifacts(
-                        observationURL: attemptURL,
-                        attemptArtifactsURL: attemptArtifactsURL,
-                        runURL: runURL
-                    )
-                    attempts.append(
-                        E2ERunOverviewIssueAttempt(
-                            attempt: attemptName,
-                            status: result.status,
-                            durationSeconds: result.durationSeconds,
-                            detail: result.detail,
-                            artifacts: artifacts
-                        )
-                    )
-                    attemptResultCount += 1
-                    commandCount += try overviewCommandCount(attemptURL: attemptURL)
-                }
-
-                attempts.sort { $0.attempt < $1.attempt }
-                guard !attempts.isEmpty else { continue }
-                let outcome = overviewOutcome(for: attempts.map(\.status))
-                hasTargetOutcome = true
-
-                testTargetCount += 1
-                summaryCounts.add(outcome)
-                var targetAccumulator = targetAccumulators[
-                    targetName,
-                    default: OverviewTargetAccumulator()
-                ]
-                targetAccumulator.attempts.formUnion(attempts.map(\.attempt))
-                observedAttemptsByTarget[targetName, default: []].formUnion(
-                    attempts.map(\.attempt)
-                )
-                targetAccumulator.tests += 1
-                targetAccumulator.counts.add(outcome)
-                targetAccumulators[targetName] = targetAccumulator
-
-                let issue = E2ERunOverviewIssue(
-                    suite: suiteKey,
-                    test: testKey,
-                    target: targetName,
-                    outcome: outcome,
-                    attempts: attempts
-                )
-                switch outcome {
-                case .failed:
-                    deterministicFailures.append(issue)
-                case .flaked:
-                    flakes.append(issue)
-                case .unknown:
-                    unknowns.append(issue)
-                case .passed, .skipped:
-                    break
-                }
+    let tests = try loadRunTestAttempts(in: runURL)
+    for (key, rows) in tests {
+        let recording = rows.compactMap(\.observationURL).sorted { $0.path < $1.path }.first
+        let testDirectory = recording?.deletingLastPathComponent().deletingLastPathComponent()
+        for (targetName, targetRows) in Dictionary(grouping: rows, by: \.target) {
+            let attempts = targetRows.map(\.result).sorted { $0.attempt < $1.attempt }
+            attemptResultCount += attempts.count
+            for url in targetRows.compactMap(\.observationURL) {
+                commandCount += try overviewCommandCount(attemptURL: url)
             }
+            let outcome = overviewOutcome(for: attempts.map(\.status))
+            testTargetCount += 1
+            summaryCounts.add(outcome)
+            var targetAccumulator = targetAccumulators[
+                targetName,
+                default: OverviewTargetAccumulator()
+            ]
+            targetAccumulator.attempts.formUnion(attempts.map(\.attempt))
+            failedAttemptsByTarget[targetName, default: []].formUnion(
+                attempts.filter { $0.status == .failed }.map(\.attempt)
+            )
+            targetAccumulator.tests += 1
+            targetAccumulator.counts.add(outcome)
+            targetAccumulators[targetName] = targetAccumulator
 
-            if hasTargetOutcome {
-                if let metadata = try firstE2ETestMetadata(in: testURL) {
-                    uniqueTests.insert(
-                        "\(metadata.sourceFilePath)/\(metadata.suiteName)/\(metadata.testName)"
-                    )
-                } else {
-                    uniqueTests.insert("\(suiteKey)/\(testKey)")
-                }
+            let issue = E2ERunOverviewIssue(
+                suite: testDirectory?.deletingLastPathComponent().lastPathComponent
+                    ?? slug(key.suite),
+                test: testDirectory?.lastPathComponent ?? slug(key.name + key.labels),
+                target: targetName,
+                outcome: outcome,
+                attempts: attempts
+            )
+            switch outcome {
+            case .failed:
+                deterministicFailures.append(issue)
+            case .flaked:
+                flakes.append(issue)
+            case .unknown:
+                unknowns.append(issue)
+            case .passed, .skipped:
+                break
             }
         }
     }
 
-    for targetURL in try overviewDirectoryChildren(of: e2eAttemptArtifactsRootURL(in: runURL)) {
+    for targetURL in try directoryChildren(of: e2eAttemptArtifactsRootURL(in: runURL)) {
         let targetName = targetURL.lastPathComponent
-        let observedAttempts = observedAttemptsByTarget[targetName, default: []]
-        for attemptURL in try overviewDirectoryChildren(of: targetURL) {
+        let failedAttempts = failedAttemptsByTarget[targetName, default: []]
+        for attemptURL in try directoryChildren(of: targetURL) {
             let attemptName = attemptURL.lastPathComponent
-            guard !observedAttempts.contains(attemptName) else {
+            guard !failedAttempts.contains(attemptName) else {
                 continue
             }
             let infrastructureFailure = e2eAttemptInfrastructureFailureDetail(at: attemptURL)
@@ -311,7 +244,7 @@ private func makeRunOverview(in runURL: URL) throws -> E2ERunOverview {
         schema: e2eRunOverviewSchemaID,
         generatedAt: ISO8601DateFormatter().string(from: Date()),
         summary: E2ERunOverviewSummary(
-            tests: uniqueTests.count,
+            tests: tests.count,
             testTargets: testTargetCount,
             attemptResults: attemptResultCount,
             commands: commandCount,
@@ -330,104 +263,6 @@ private func makeRunOverview(in runURL: URL) throws -> E2ERunOverview {
     )
 }
 
-private func overviewObservationResult(
-    observationURL: URL,
-    attemptArtifactsURL: URL
-) throws -> OverviewObservationResult {
-    guard let resultURL = e2eAttemptXUnitURL(at: attemptArtifactsURL) else {
-        return OverviewObservationResult(
-            status: .unknown,
-            durationSeconds: nil,
-            detail: "test-results.xml not found"
-        )
-    }
-
-    let results: [OverviewResultKey: OverviewObservationResult]
-    do {
-        results = try overviewParseXUnitResults(at: resultURL)
-    } catch {
-        return OverviewObservationResult(
-            status: .unknown,
-            durationSeconds: nil,
-            detail: "Could not parse test-results.xml: \(error)"
-        )
-    }
-
-    let metadata: E2ETestMetadata
-    do {
-        metadata = try loadE2ETestMetadata(in: observationURL)
-    } catch {
-        return OverviewObservationResult(
-            status: .unknown,
-            durationSeconds: nil,
-            detail: "Could not read test.json for this recording: \(error)"
-        )
-    }
-
-    if let result = results[OverviewResultKey(suite: metadata.suiteName, name: metadata.testName)] {
-        return result
-    }
-
-    return OverviewObservationResult(
-        status: .unknown,
-        durationSeconds: nil,
-        detail:
-            "No Swift Testing result was found for \(metadata.suiteName) › \(metadata.testName) in test-results.xml"
-    )
-}
-
-private func overviewParseXUnitResults(
-    at resultURL: URL
-) throws -> [OverviewResultKey: OverviewObservationResult] {
-    let data = try Data(contentsOf: resultURL)
-    let parser = OverviewXUnitResultParser()
-    let xmlParser = XMLParser(data: data)
-    xmlParser.delegate = parser
-    guard xmlParser.parse() else {
-        throw ValidationError("Could not parse Swift Testing xUnit results: \(resultURL.path)")
-    }
-    return parser.results
-}
-
-private func overviewArtifacts(
-    observationURL: URL,
-    attemptArtifactsURL: URL,
-    runURL: URL
-) -> E2ERunOverviewArtifacts {
-    E2ERunOverviewArtifacts(
-        recording: overviewRelativeFilePath(
-            fileName: "recording.md",
-            attemptURL: observationURL,
-            runURL: runURL
-        ),
-        shell: overviewRelativeFilePath(
-            fileName: "recording.sh.txt",
-            attemptURL: observationURL,
-            runURL: runURL
-        ),
-        testResults: overviewRelativeFilePath(
-            fileName: e2eAttemptXUnitURL(at: attemptArtifactsURL)?.lastPathComponent
-                ?? "test-results.xml",
-            attemptURL: attemptArtifactsURL,
-            runURL: runURL
-        )
-    )
-}
-
-private func overviewRelativeFilePath(fileName: String, attemptURL: URL, runURL: URL) -> String? {
-    let url = attemptURL.appendingPathComponent(fileName)
-    guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-    return overviewRelativePath(from: runURL, to: url)
-}
-
-private func overviewRelativePath(from baseURL: URL, to url: URL) -> String {
-    let basePath = baseURL.standardizedFileURL.path
-    let path = url.standardizedFileURL.path
-    let prefix = basePath.hasSuffix("/") ? basePath : basePath + "/"
-    guard path.hasPrefix(prefix) else { return url.lastPathComponent }
-    return String(path.dropFirst(prefix.count))
-}
-
 private func overviewCommandCount(attemptURL: URL) throws -> Int {
     let recordURL = attemptURL.appendingPathComponent("recording.md")
     guard FileManager.default.fileExists(atPath: recordURL.path) else { return 0 }
@@ -435,7 +270,7 @@ private func overviewCommandCount(attemptURL: URL) throws -> Int {
     return text.components(separatedBy: "\n## Command").count - 1
 }
 
-private func overviewOutcome(for statuses: [E2ERunOverviewStatus]) -> E2ERunOverviewOutcome {
+func overviewOutcome(for statuses: [E2ERunOverviewStatus]) -> E2ERunOverviewOutcome {
     guard !statuses.isEmpty else { return .unknown }
 
     let passed = statuses.contains(.passed)
@@ -474,217 +309,4 @@ private func overviewIssueSort(
     if lhs.suite != rhs.suite { return lhs.suite < rhs.suite }
     if lhs.test != rhs.test { return lhs.test < rhs.test }
     return lhs.target < rhs.target
-}
-
-private func overviewDirectoryChildren(of url: URL) throws -> [URL] {
-    guard FileManager.default.fileExists(atPath: url.path) else { return [] }
-    return try FileManager.default.contentsOfDirectory(
-        at: url,
-        includingPropertiesForKeys: [.isDirectoryKey],
-        options: [.skipsHiddenFiles]
-    )
-    .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
-    .sorted { $0.path < $1.path }
-}
-
-private final class OverviewXUnitResultParser: NSObject, XMLParserDelegate {
-    var results: [OverviewResultKey: OverviewObservationResult] = [:]
-
-    private var current:
-        (key: OverviewResultKey, failure: String?, skipped: String?, time: Double?)?
-    private var currentElement: String?
-    private var currentText = ""
-
-    func parser(
-        _: XMLParser,
-        didStartElement elementName: String,
-        namespaceURI _: String?,
-        qualifiedName _: String?,
-        attributes attributeDict: [String: String]
-    ) {
-        switch elementName {
-        case "testcase":
-            guard let classname = attributeDict["classname"], let name = attributeDict["name"],
-                let key = overviewTestResultKey(classname: classname, name: name)
-            else {
-                current = nil
-                return
-            }
-            current = (
-                key: key,
-                failure: nil,
-                skipped: nil,
-                time: attributeDict["time"].flatMap(Double.init)
-            )
-        case "failure", "skipped":
-            currentElement = elementName
-            currentText = ""
-            guard var current else { return }
-            if elementName == "failure" {
-                current.failure = attributeDict["message"] ?? ""
-            } else {
-                current.skipped = attributeDict["message"] ?? ""
-            }
-            self.current = current
-        default:
-            break
-        }
-    }
-
-    func parser(_: XMLParser, foundCharacters string: String) {
-        if currentElement == "failure" || currentElement == "skipped" {
-            currentText.append(string)
-        }
-    }
-
-    func parser(
-        _: XMLParser,
-        didEndElement elementName: String,
-        namespaceURI _: String?,
-        qualifiedName _: String?
-    ) {
-        switch elementName {
-        case "failure", "skipped":
-            guard var current else { return }
-            let text = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if elementName == "failure", current.failure?.isEmpty != false, !text.isEmpty {
-                current.failure = text
-            } else if elementName == "skipped", current.skipped?.isEmpty != false, !text.isEmpty {
-                current.skipped = text
-            }
-            self.current = current
-            currentElement = nil
-            currentText = ""
-        case "testcase":
-            guard let current else { return }
-            let result: OverviewObservationResult
-            if let skipped = current.skipped {
-                result = OverviewObservationResult(
-                    status: .skipped,
-                    durationSeconds: current.time,
-                    detail: skipped.isEmpty ? nil : skipped
-                )
-            } else if let failure = current.failure {
-                result = OverviewObservationResult(
-                    status: .failed,
-                    durationSeconds: current.time,
-                    detail: failure.isEmpty ? nil : failure
-                )
-            } else {
-                result = OverviewObservationResult(
-                    status: .passed,
-                    durationSeconds: current.time,
-                    detail: nil
-                )
-            }
-            results[current.key] = result
-            self.current = nil
-        default:
-            break
-        }
-    }
-}
-
-private func overviewTestResultKey(classname: String, name: String) -> OverviewResultKey? {
-    let suite = overviewNormalizedClassname(classname)
-    let testName = overviewNormalizedTestName(name)
-    guard !suite.isEmpty, !testName.isEmpty else { return nil }
-    return OverviewResultKey(suite: suite, name: testName)
-}
-
-private func overviewNormalizedClassname(_ classname: String) -> String {
-    if classname.last == "`", let start = classname.dropLast().lastIndex(of: "`") {
-        let suiteStart = classname.index(after: start)
-        return String(classname[suiteStart..<classname.index(before: classname.endIndex)])
-    }
-    return overviewStripBackticks(String(classname.split(separator: ".").last ?? ""))
-}
-
-private func overviewNormalizedTestName(_ name: String) -> String {
-    var value = name
-    if value.hasSuffix("()") {
-        value.removeLast(2)
-    }
-    return overviewStripBackticks(value)
-}
-
-private func overviewStripBackticks(_ value: String) -> String {
-    if value.first == "`", value.last == "`" {
-        return String(value.dropFirst().dropLast())
-    }
-    return value
-}
-
-private func overviewSlug(_ value: String) -> String {
-    var result = ""
-    var needsSeparator = false
-    var previousKind: OverviewSlugCharacterKind?
-    let scalars = Array(value.unicodeScalars)
-
-    for index in scalars.indices {
-        let scalar = scalars[index]
-        guard let kind = OverviewSlugCharacterKind(scalar) else {
-            needsSeparator = !result.isEmpty
-            previousKind = nil
-            continue
-        }
-        let nextKind =
-            scalars.index(after: index) < scalars.endIndex
-            ? OverviewSlugCharacterKind(scalars[scalars.index(after: index)]) : nil
-        if !result.isEmpty,
-            needsSeparator
-                || overviewNeedsCamelCaseSeparator(
-                    previousKind: previousKind,
-                    currentKind: kind,
-                    nextKind: nextKind
-                )
-        {
-            result.append("-")
-        }
-        result.append(Character(scalar).lowercased())
-        needsSeparator = false
-        previousKind = kind
-    }
-
-    return result
-}
-
-private enum OverviewSlugCharacterKind {
-    case uppercase
-    case lowercase
-    case digit
-
-    init?(_ scalar: UnicodeScalar) {
-        switch scalar.value {
-        case 48...57:
-            self = .digit
-        case 65...90:
-            self = .uppercase
-        case 97...122:
-            self = .lowercase
-        default:
-            return nil
-        }
-    }
-}
-
-private func overviewNeedsCamelCaseSeparator(
-    previousKind: OverviewSlugCharacterKind?,
-    currentKind: OverviewSlugCharacterKind,
-    nextKind: OverviewSlugCharacterKind?
-) -> Bool {
-    guard let previousKind else { return false }
-    if currentKind == .digit {
-        return previousKind != .digit
-    }
-    if previousKind == .digit {
-        return true
-    }
-    if currentKind == .uppercase, previousKind == .lowercase {
-        return true
-    }
-    if currentKind == .uppercase, previousKind == .uppercase, nextKind == .lowercase {
-        return true
-    }
-    return false
 }

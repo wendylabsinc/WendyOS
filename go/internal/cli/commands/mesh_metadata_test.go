@@ -208,3 +208,29 @@ func TestMeshAdvertisedMetadataNeedsNoRPC(t *testing.T) {
 		}
 	})
 }
+
+// A mesh row's identity comes from the authenticated router observation; a
+// metadata probe that proves no identity of its own must not erase it.
+func TestMeshMetadataProbeKeepsMeshIdentity(t *testing.T) {
+	const principal = "spiffe://wendy.sh/tenant/5c9e14bb-49c0-4178-9cc5-493a151f9885/device/6863c970-2f6b-49ea-9b70-ff43a46fe0c7"
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	input := make(chan discovery.LANEvent, 1)
+	events := probeMeshDiscovery(ctx, input, func(_ context.Context, dev models.LANDevice) (models.LANDevice, error) {
+		dev.AgentVersion = "agent-version"
+		dev.PrincipalURI, dev.TenantUUID = "", ""
+		return dev, nil
+	}, time.Hour)
+	input <- discovery.LANEvent{Kind: discovery.LANFound, Device: models.LANDevice{ID: "nano", DisplayName: "jetson-nano-bk", Hostname: "mesh:nano", Mesh: true, IsMTLS: true, PrincipalURI: principal, TenantUUID: "5c9e14bb-49c0-4178-9cc5-493a151f9885"}}
+	meshMetadataEvent(t, ctx, events) // pending row
+	event := meshMetadataEvent(t, ctx, events)
+	if !event.Probed || event.Device.AgentVersion != "agent-version" {
+		t.Fatalf("want the probed row, got %+v", event)
+	}
+	if event.Device.PrincipalURI != principal || event.Device.TenantUUID != "5c9e14bb-49c0-4178-9cc5-493a151f9885" {
+		t.Fatalf("probe erased the mesh identity: %q/%q", event.Device.PrincipalURI, event.Device.TenantUUID)
+	}
+	cancel()
+	for range events {
+	}
+}

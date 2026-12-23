@@ -56,7 +56,7 @@ func TestUnenrollRejectsDirectV2FlagsBeforeCloudOrLiteCleanup(t *testing.T) {
 					t.Fatal("unsupported direct-device flag reached cloud cleanup")
 					return nil, "", nil
 				}
-				connectLiteUnenrollmentFn = func(models.ExternalDevice) (liteUnenrollmentDevice, error) {
+				connectLiteUnenrollmentFn = func(context.Context, models.ExternalDevice) (liteUnenrollmentDevice, error) {
 					t.Fatal("unsupported direct-device flag connected to a Lite board")
 					return nil, nil
 				}

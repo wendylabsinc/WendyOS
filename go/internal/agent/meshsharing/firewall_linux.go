@@ -11,10 +11,11 @@ import (
 	"strings"
 
 	"github.com/vishvananda/netlink"
+	"github.com/wendylabsinc/wendy/go/internal/agent/hostnetwork"
 	"golang.org/x/sys/unix"
 )
 
-const internetMarker = "wendy-mesh-internet"
+const internetMarker = hostnetwork.MeshInternetMarker
 
 type internetRule struct {
 	family, table, chain string
@@ -64,7 +65,9 @@ func reclaimInternetRules(ctx context.Context) error {
 						owned = true
 					}
 				}
-				if !owned {
+				// Recreating sharing while carriers are active must preserve
+				// the base ingress policy. Older agents detach it on rollback.
+				if !owned || slices.Contains(fields, hostnetwork.MeshIngressChain) {
 					continue
 				}
 				for i := range fields {
@@ -100,19 +103,30 @@ func flushLease(lease tunnelLease) error {
 	return errors.Join(flushTunnelConntrack(netip.PrefixFrom(lease.address4(), 32)), flushTunnelConntrack(netip.PrefixFrom(lease.address6(), 128)))
 }
 
-var forbiddenTunnel4 = []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "240.0.0.0/4", leaseIPv4Pool, "10.99.0.0/16"}
+// 10/8 also covers the lease pool and Wendy Net service addresses.
+var forbiddenTunnel4 = []string{
+	"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+	"172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4",
+}
 var forbiddenTunnel6 = []string{"::/128", "::1/128", "fe80::/10", "ff00::/8", "fc00::/7"}
 
-func grantTunnelEgress(ctx context.Context, rules *[]internetRule, tunnel, uplink string, lease tunnelLease) error {
+func grantTunnelEgress(ctx context.Context, grant *grantedTunnel, uplink string, uplinkPrefixes6 []string) error {
+	tunnel, lease := grant.tunnel.link.Name, grant.lease
 	for _, family := range []struct {
 		tool, source string
 		forbidden    []string
-	}{{"iptables", lease.address4().String(), forbiddenTunnel4}, {"ip6tables", lease.address6().String(), forbiddenTunnel6}} {
+	}{
+		{"iptables", lease.address4().String(), forbiddenTunnel4},
+		{"ip6tables", lease.address6().String(), slices.Concat(forbiddenTunnel6, uplinkPrefixes6)},
+	} {
 		if family.tool == "ip6tables" && !lease.IPv6 {
 			continue
 		}
 		add := func(table, chain string, args ...string) error {
-			return addInternetRule(ctx, rules, family.tool, table, chain, args...)
+			return addInternetRule(ctx, &grant.rules, family.tool, table, chain, args...)
+		}
+		allow := func(args ...string) error {
+			return addInternetRule(ctx, &grant.acceptRules, family.tool, "filter", "FORWARD", append(args, "-j", "ACCEPT")...)
 		}
 		for _, direction := range []string{"-i", "-o"} {
 			if err := add("mangle", "FORWARD", direction, tunnel, "-p", "tcp", "--tcp-flags", "SYN,RST", "SYN", "-j", "TCPMSS", "--clamp-mss-to-pmtu"); err != nil {
@@ -122,7 +136,7 @@ func grantTunnelEgress(ctx context.Context, rules *[]internetRule, tunnel, uplin
 		if err := add("nat", "POSTROUTING", "-s", family.source, "-o", uplink, "-j", "MASQUERADE"); err != nil {
 			return err
 		}
-		if err := add("filter", "FORWARD", "-i", tunnel, "-o", uplink, "-s", family.source, "-j", "ACCEPT"); err != nil {
+		if err := allow("-i", tunnel, "-o", uplink, "-s", family.source); err != nil {
 			return err
 		}
 		for _, prefix := range family.forbidden {
@@ -130,7 +144,7 @@ func grantTunnelEgress(ctx context.Context, rules *[]internetRule, tunnel, uplin
 				return err
 			}
 		}
-		if err := add("filter", "FORWARD", "-i", uplink, "-o", tunnel, "-d", family.source, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"); err != nil {
+		if err := allow("-i", uplink, "-o", tunnel, "-d", family.source, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED"); err != nil {
 			return err
 		}
 	}

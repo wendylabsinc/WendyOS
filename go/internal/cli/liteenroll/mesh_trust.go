@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/estcacerts"
 )
 
@@ -94,7 +95,7 @@ func meshTrustBundle(path, twins, regular []*x509.Certificate, tenant string, no
 	}
 	var devices, operators bool
 	for _, ca := range regular {
-		if !ca.IsCA || !ca.MaxPathLenZero || now.Before(ca.NotBefore) || !now.Before(ca.NotAfter) ||
+		if !ca.IsCA || !ca.MaxPathLenZero || clockskew.Window("CA certificate", ca.NotBefore, ca.NotAfter, now) != nil ||
 			!bytes.Equal(ca.RawIssuer, parent.RawSubject) {
 			continue
 		}

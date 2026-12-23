@@ -130,6 +130,7 @@ class ReleasePolicyTests(unittest.TestCase):
                 values = dict(line.split("=", 1) for line in output.read_text().splitlines())
                 stable = row["github"]["event_name"] == "workflow_dispatch" and row["inputs"]["publish"]
                 self.assertEqual(values["is_release"], str(stable).lower())
+                self.assertEqual(values["channel"], "stable" if stable else "nightly")
                 self.assertEqual(values["is_prerelease"], str(not stable).lower())
                 self.assertEqual(values["tag_name"], values["version"])
                 self.assertEqual(values["version"], "2026.11.12-120000" +

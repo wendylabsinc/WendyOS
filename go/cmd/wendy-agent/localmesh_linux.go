@@ -5,7 +5,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -15,11 +14,13 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/bleprovider"
+	"github.com/wendylabsinc/wendy/go/internal/agent/bluetooth"
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 	"github.com/wendylabsinc/wendy/go/internal/agent/mesh"
 	"github.com/wendylabsinc/wendy/go/internal/agent/meshsharing"
 	"github.com/wendylabsinc/wendy/go/internal/agent/nanprovider"
 	"github.com/wendylabsinc/wendy/go/internal/agent/services"
+	"github.com/wendylabsinc/wendy/go/internal/agent/usbprovider"
 	"go.uber.org/zap"
 )
 
@@ -58,7 +59,7 @@ func runConfiguredNetCarriers(ctx context.Context, configDir string, id localmes
 }
 
 func runEnabledMeshCarriers(ctx context.Context, configDir string, id localmesh.TCPIdentity, logger *zap.Logger, catalog *meshCatalogManager, vips *mesh.VIPTable, sharing *meshSharingManager, observe func(func() localmesh.NodeSnapshot), agent ...func(context.Context, net.Conn) error) (runErr error) {
-	path := filepath.Join(configDir, "local-mesh.json")
+	path := filepath.Join(configDir, localmesh.CarrierConfigName)
 	initial, err := localmesh.ReadTCPConfigSnapshot(path)
 	if err != nil {
 		epoch := sharing.carriers.begin("unreadable configuration", []string{"local-net"})
@@ -69,10 +70,9 @@ func runEnabledMeshCarriers(ctx context.Context, configDir string, id localmesh.
 		sharing.carriers.begin("", nil)
 		return nil
 	}
-	var cfg localmesh.TCPConfig
-	err = json.Unmarshal(initial, &cfg)
+	cfg, err := localmesh.DecodeTCPConfig(initial)
 	var names []string
-	if err == nil {
+	if cfg != nil {
 		if cfg.Listen != "" || len(cfg.Peers) != 0 {
 			names = append(names, "tcp")
 		}
@@ -86,7 +86,10 @@ func runEnabledMeshCarriers(ctx context.Context, configDir string, id localmesh.
 		if cfg.BLE {
 			names = append(names, "ble")
 		}
-		names = append(names, lanCarrierNames(&cfg)...)
+		if cfg.LiteUSBEnabled() {
+			names = append(names, localmesh.CarrierLiteUSB)
+		}
+		names = append(names, lanCarrierNames(cfg)...)
 	}
 	if len(names) == 0 {
 		// A present document without enabled carriers still needs a status
@@ -103,12 +106,11 @@ func runEnabledMeshCarriers(ctx context.Context, configDir string, id localmesh.
 		sharing.carriers.fail(epoch, err)
 		return err
 	}
-	parsed, err := localmesh.ParseTCPConfig(initial, credentials.Device)
-	if err != nil {
+	if err := cfg.ResolvePeers(credentials.Device); err != nil {
 		sharing.carriers.fail(epoch, err)
 		return err
 	}
-	if parsed == nil {
+	if !cfg.HasCarrier() {
 		sharing.carriers.end(epoch)
 		return nil
 	}
@@ -144,7 +146,7 @@ func runEnabledMeshCarriers(ctx context.Context, configDir string, id localmesh.
 	var stopProviders context.CancelFunc
 	var providersDone sync.WaitGroup
 	defer func() { runErr = errors.Join(runErr, sharing.Deactivate()) }()
-	return localmesh.RunTCPConfigWithNode(runCtx, configDir, id, parsed, func(node *localmesh.Node, cfg *localmesh.TCPConfig) {
+	return localmesh.RunTCPConfigWithNode(runCtx, configDir, id, cfg, func(node *localmesh.Node, cfg *localmesh.TCPConfig) {
 		if node == nil {
 			// The final defer retries and propagates any retained sharing
 			// cleanup failure after all carriers and the node have drained.
@@ -171,7 +173,7 @@ func runEnabledMeshCarriers(ctx context.Context, configDir string, id localmesh.
 			logger.Error("net service catalog unavailable", zap.Error(err))
 		}
 		sharing.Activate(runCtx, node)
-		if !cfg.NAN && !cfg.BLE && !cfg.Ethernet && !cfg.InfrastructureWiFi {
+		if !cfg.LiteUSBEnabled() && !cfg.NAN && !cfg.BLE && !cfg.Ethernet && !cfg.InfrastructureWiFi {
 			return
 		}
 		providerCtx, cancel := context.WithCancel(runCtx)
@@ -191,27 +193,36 @@ func runEnabledMeshCarriers(ctx context.Context, configDir string, id localmesh.
 				}, run)
 			}()
 		}
+		if cfg.LiteUSBEnabled() {
+			start([]string{localmesh.CarrierLiteUSB}, func(ctx context.Context, status func(localmesh.CarrierStatus)) error {
+				return usbprovider.Run(ctx, node, status)
+			})
+		}
 		if cfg.NAN {
-			provider := nanprovider.Provider{Credentials: node.Credentials, Node: node, Selection: selection, Logger: logger}
+			provider := nanprovider.Provider{Limits: cfg.Limits, Credentials: node.Credentials, Node: node, Selection: selection, Logger: logger, DataSchedule: cfg.NANSchedule}
 			start([]string{"nan"}, func(ctx context.Context, status func(localmesh.CarrierStatus)) error {
 				provider.Status = status
 				return provider.Run(ctx)
 			})
 		}
 		// The BLE runtime owns the physical adapter setup and connection limits.
-		blePolicy := localmesh.NewConnectionPolicy(node.Credentials.Device, false, localmesh.ConnectionLimits{Outgoing: localmesh.BLEMaxOutgoing, Attempts: localmesh.BLEMaxOutgoingAttempts, Total: localmesh.BLEMaxConnections})
+		blePolicy := localmesh.NewConnectionPolicy(node.Credentials.Device, false, cfg.Limits.Effective("ble"))
 		bleCandidates := &localmesh.CandidateQueue{}
 		blePacer := &bleprovider.DialPacer{}
 
 		if cfg.BLE {
 			ble := bleprovider.Config{Pacer: blePacer, Policy: blePolicy, Candidates: bleCandidates, Credentials: node.Credentials, Node: node, Selection: selection, NetworkName: fmt.Sprintf("tenant:%s:default", node.Credentials.Device.Tenant()), Logger: logger}
+			var monitor bluetooth.RegistrationMonitor
 			start([]string{"ble"}, func(ctx context.Context, status func(localmesh.CarrierStatus)) error {
 				ble.Status = status
-				return bleprovider.Run(ctx, ble)
+				err := bleprovider.Run(ctx, ble)
+				// The failed provider has released its sockets and BlueZ ownership.
+				// Only a subsequent successful setup can report readiness.
+				return monitor.Observe(ctx, bleprovider.FailedAdvertisementIndex(err), err, logger)
 			})
 		}
 		if names := lanCarrierNames(cfg); len(names) != 0 {
-			lan := localmesh.LANConfig{Credentials: node.Credentials, Node: node, Ethernet: cfg.Ethernet, InfrastructureWiFi: cfg.InfrastructureWiFi, Selection: selection, Logger: logger}
+			lan := localmesh.LANConfig{Limits: cfg.Limits, Credentials: node.Credentials, Node: node, Ethernet: cfg.Ethernet, InfrastructureWiFi: cfg.InfrastructureWiFi, Selection: selection, Logger: logger}
 			lan.TransportStatus = func(name string, status localmesh.CarrierStatus) {
 				sharing.carriers.report(epoch, name, status)
 			}

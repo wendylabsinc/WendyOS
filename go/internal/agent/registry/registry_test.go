@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/netip"
 	"sync"
 	"testing"
 	"time"
@@ -397,5 +398,18 @@ func TestPushBlobChunkedResumeGenuineMismatch(t *testing.T) {
 	}
 	if cs.abortCalled {
 		t.Error("must not abort the ingest on a genuine mid-stream mismatch")
+	}
+}
+
+func TestMeshPortRequiresBoundMeshListener(t *testing.T) {
+	mesh := netip.MustParseAddr("fd45:b891:567f::1")
+	if (*Server)(nil).MeshPort(mesh) != 0 || (&Server{}).MeshPort(mesh) != 0 {
+		t.Fatal("absent registry opened ingress")
+	}
+	for addr, want := range map[string]uint16{"[::]:5000": 5000, "[fd45:b891:567f::1]:5555": 5555, "[fd45:b891:567f::2]:5000": 0, "[::1]:5000": 0, "127.0.0.1:5000": 0, "0.0.0.0:5000": 0} {
+		srv := &Server{listen: netip.MustParseAddrPort(addr)}
+		if got := srv.MeshPort(mesh); got != want {
+			t.Errorf("%s got %d, want %d", addr, got, want)
+		}
 	}
 }

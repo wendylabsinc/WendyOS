@@ -136,7 +136,7 @@ func (s *Session) connectLiteReporter(ctx context.Context, cc *grpc.ClientConn, 
 		conn, err := grpc.NewClient("passthrough:///"+target, opts...)
 		return conn, ctx, err
 	}
-	cfg, err := literelay.DeviceTLSConfig(ctx, certificate, options.DeviceTrustChainPEM, expected.EntityID, options.DeviceTrustFallback)
+	cfg, err := literelay.DeviceTLSConfig(ctx, certificate, options.DeviceTrustChainPEM, expected.EntityID, options.DeviceTrustFallback, nil)
 	if err != nil {
 		return nil, err
 	}

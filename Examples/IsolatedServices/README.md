@@ -21,8 +21,8 @@ With `isolation: isolated` Wendy (PR #897):
    app always gets the same block.
 2. **`/etc/hosts` bind-mount** — a read-only `/etc/hosts` file containing
    `<ip>\t<service-name>` entries for every sibling is bind-mounted into each
-   container.  It is updated atomically after each successful CNI ADD, so
-   later-starting containers see the IPs of already-running siblings.
+   container.  It is updated in place when a service gets or gives up its
+   IP, so every running container sees the current IPs of its siblings.
 
 This means services can call each other by **service name** (`http://api:8080`,
 `http://worker:9090`, …) without a sidecar DNS server or host networking.

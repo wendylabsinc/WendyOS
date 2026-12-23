@@ -4,7 +4,7 @@ inputs:
   devices:
     description: >-
       JSON list of the devices this run covers. A deferral records the ones
-      whose update job has not finished. Empty means every discovered device.
+      whose update job has not finished. Empty means every eligible CI device.
     required: false
     default: ''
 outputs:

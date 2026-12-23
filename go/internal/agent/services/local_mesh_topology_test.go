@@ -62,11 +62,15 @@ func TestLocalMeshTopologyWithRetiredCarrierConfig(t *testing.T) {
 		if _, err := svc.ConfigureLocalMesh(ctx, &pb.ConfigureLocalMeshRequest{Ethernet: &enabled}); err != nil {
 			t.Fatalf("configure with retired config: %v", err)
 		}
-		saved, err := os.ReadFile(path)
+		legacy, err := os.ReadFile(path)
+		if err != nil || string(legacy) != body {
+			t.Fatalf("changed retired config needed for rollback: %s %v", legacy, err)
+		}
+		saved, err := os.ReadFile(svc.carrierPath)
 		if err != nil || bytes.Contains(saved, []byte("leaf")) {
 			t.Fatalf("retired fields persisted: %s %v", saved, err)
 		}
-		cfg, err := localmesh.LoadTCPConfig(path, self)
+		cfg, err := localmesh.LoadTCPConfig(svc.carrierPath, self)
 		if err != nil || cfg == nil || !cfg.Ethernet || cfg.TLSListen != "" {
 			t.Fatalf("saved carriers: %+v %v", cfg, err)
 		}

@@ -39,13 +39,16 @@ func (l *handshakeTestLink) recv(time.Duration) (*wendypb.WendyComMessage, error
 }
 
 func TestHandshakePreservesTransportErrors(t *testing.T) {
-	for _, cause := range []error{io.EOF, os.ErrDeadlineExceeded} {
+	for _, cause := range []error{io.EOF, os.ErrDeadlineExceeded, errFrameReadTimeout} {
 		t.Run(cause.Error(), func(t *testing.T) {
 			client := NewWendyLiteClient()
 			client.link = &handshakeTestLink{err: cause}
 			err := client.handshake()
 			if !errors.Is(err, cause) {
 				t.Fatalf("handshake error = %v, want wrapped %v", err, cause)
+			}
+			if errors.Is(err, ErrNoHandshakeResponse) != (cause == errFrameReadTimeout) {
+				t.Fatalf("unexpected classification of %v", err)
 			}
 			if strings.Contains(err.Error(), "support") {
 				t.Fatalf("transport failure suggests unsupported protocol: %v", err)

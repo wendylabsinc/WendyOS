@@ -76,13 +76,11 @@ func newOSCacheListCmd() *cobra.Command {
 	}
 
 	return &cobra.Command{
-		Use:   "list",
-		Short: "List cached OS images",
-		Args:  cobra.NoArgs,
+		Use:         "list",
+		Annotations: map[string]string{textByDefault: "true"},
+		Short:       "List cached OS images",
+		Args:        cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			// jsonOutput is auto-enabled for non-interactive commands; os cache list
-			// keeps plain text there unless --json was explicitly requested.
-			explicitJSON := jsonOutput && cmd.Root().PersistentFlags().Changed("json")
 			dir, err := osCacheDir()
 			if err != nil {
 				return err
@@ -91,7 +89,7 @@ func newOSCacheListCmd() *cobra.Command {
 			items, err := listOSCacheEntries(dir)
 			if err != nil {
 				if os.IsNotExist(err) {
-					if explicitJSON {
+					if jsonOutput {
 						return printJSON(nil)
 					}
 					fmt.Println("No cached OS images.")
@@ -100,7 +98,7 @@ func newOSCacheListCmd() *cobra.Command {
 				return fmt.Errorf("reading cache: %w", err)
 			}
 
-			if explicitJSON {
+			if jsonOutput {
 				return printJSON(items)
 			}
 

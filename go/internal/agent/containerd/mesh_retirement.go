@@ -108,7 +108,7 @@ func meshRetirementIP(containerID, appID, cachedIP string) (string, error) {
 // c.mu is held; a recovered task may instead be proven by its pinned IPAM lease.
 // Failure revokes admission but preserves the allocation and proof for retry.
 func (c *Client) retireMeshNetwork(containerID string, labels map[string]string, cachedIP string) error {
-	entitlements := parseEntitlementsFromAnnotations(labels)
+	entitlements := networkWiringEntitlements(labels)
 	if _, ok := findMeshEntitlement(entitlements); !ok {
 		return nil
 	}
@@ -130,7 +130,7 @@ func (c *Client) retireMeshNetwork(containerID string, labels map[string]string,
 // This makes stop followed by delete idempotent without mistaking a cached
 // live address whose lease vanished for an already-retired allocation.
 func (c *Client) forgetRetiredMeshIP(labels map[string]string) {
-	if _, meshApp := findMeshEntitlement(parseEntitlementsFromAnnotations(labels)); meshApp {
+	if _, meshApp := findMeshEntitlement(networkWiringEntitlements(labels)); meshApp {
 		delete(c.serviceIPs[labels[labelKeyAppID]], labels[labelKeyServiceName])
 	}
 }

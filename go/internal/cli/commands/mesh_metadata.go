@@ -108,7 +108,10 @@ func probeMeshDiscovery(ctx context.Context, events <-chan discovery.LANEvent, p
 				row.event.Probed = result.err == nil
 				row.event.ProbeFailed = result.err != nil
 				if result.err == nil {
+					// The authenticated router observation owns a mesh row's identity.
+					principal, tenant := row.event.Device.PrincipalURI, row.event.Device.TenantUUID
 					row.event.Device = result.device
+					row.event.Device.PrincipalURI, row.event.Device.TenantUUID = principal, tenant
 					// Agent/OS metadata changes infrequently. Leave bandwidth for
 					// commands and for devices whose first probe has not completed.
 					row.next = time.Now().Add(max(refresh, 5*time.Minute))

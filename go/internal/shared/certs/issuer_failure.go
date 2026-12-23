@@ -38,7 +38,7 @@ func ClassifyIssuerFailure(err error, leaf *x509.Certificate, peers, roots []*x5
 	if path := new(IssuerPathError); errors.As(err, &path) {
 		original = path.Err
 	}
-	if leafNow.Before(leaf.NotBefore) || now.After(leaf.NotAfter) ||
+	if LeafTimeError(leaf, now, leafNow) != nil ||
 		len(leaf.UnhandledCriticalExtensions) != 0 || !permitsUsage(leaf, usage) {
 		return original
 	}

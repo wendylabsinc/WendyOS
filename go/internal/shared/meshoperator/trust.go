@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
 
@@ -121,7 +122,7 @@ func verifyPrimary(chain [][]byte, roots []*x509.Certificate, tenant meshid.Tena
 	if err != nil {
 		return result, err
 	}
-	if !base.Before(window.NotAfter) || policy != nil && !window.Valid() {
+	if clockskew.NotAfter("operator path", window.NotAfter, base) != nil || policy != nil && !window.Valid() {
 		return result, errors.New("operator primary path expired")
 	}
 	hashes := make([][]byte, len(parsed))

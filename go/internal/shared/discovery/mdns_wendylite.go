@@ -47,7 +47,7 @@ func LANDeviceFromWendyLiteService(svc MDNSService) models.LANDevice {
 
 	dev := models.LANDevice{
 		ID:               id,
-		DisplayName:      displayName,
+		DisplayName:      SanitiseDisplayName(displayName),
 		Hostname:         svc.Hostname,
 		IPAddress:        svc.IPAddress,
 		Port:             svc.Port,

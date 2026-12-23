@@ -20,6 +20,9 @@ import (
 
 const DiscordSupportPrompt = "Get support in our Discord community: https://discord.gg/wendylabsinc"
 
+// textByDefault marks commands whose piped output is text unless --json is set.
+const textByDefault = "textByDefault"
+
 var (
 	jsonOutput bool
 	deviceFlag string
@@ -54,7 +57,7 @@ func NewRootCmd() *cobra.Command {
 			}
 
 			if !cmd.Root().PersistentFlags().Changed("json") && !isInteractiveTerminal() {
-				jsonOutput = true
+				jsonOutput = cmd.Annotations[textByDefault] != "true"
 			}
 
 			// Provider availability is probed lazily on first use (see
@@ -63,7 +66,7 @@ func NewRootCmd() *cobra.Command {
 			// provider at all.
 			premark := phaseTimer()
 
-			cfg, err := config.Load()
+			cfg, err := loadCLISettings()
 			if err != nil {
 				return err
 			}
@@ -95,7 +98,7 @@ func NewRootCmd() *cobra.Command {
 			}
 
 			// mcp serve owns a cancellable periodic checker for its lifetime.
-			if cmd.CommandPath() != "wendy mcp serve" && cmd.Name() != cobra.ShellCompRequestCmd && !backgroundCLIUpdatesDisabled() && !strings.HasPrefix(cmd.CommandPath(), "wendy completion") {
+			if cmd.CommandPath() != "wendy mcp serve" && cmd.Name() != cobra.ShellCompRequestCmd && !jsonOutput && !backgroundCLIUpdatesDisabled() && !strings.HasPrefix(cmd.CommandPath(), "wendy completion") {
 				cmd.SetContext(context.WithValue(cmd.Context(), cliUpdateNoticeEligible{}, true))
 				if dueCLIUpdateCheck(cfg) {
 					scheduleCLIUpdateCheck()

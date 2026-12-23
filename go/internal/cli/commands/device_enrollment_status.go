@@ -55,7 +55,7 @@ func newDeviceEnrollmentStatusCmd() *cobra.Command {
 			if target.External == nil || target.External.ProviderKey != "wendy-lite" || target.External.ConnectionType() != "USB" {
 				return fmt.Errorf("select a Wendy Lite USB device with --device")
 			}
-			client, err := connectLiteEnrollmentFn(*target.External)
+			client, err := connectLiteEnrollmentFn(ctx, *target.External)
 			if err != nil {
 				return err
 			}

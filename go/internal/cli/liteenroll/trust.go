@@ -11,6 +11,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	litepb "github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 )
 
@@ -113,7 +114,7 @@ func validateTrustBundleSize(data []byte, limit int) error {
 		if !cert.BasicConstraintsValid || !cert.IsCA {
 			return fmt.Errorf("trust entries must be CA certificates")
 		}
-		if now := time.Now(); now.Before(cert.NotBefore) || !now.Before(cert.NotAfter) {
+		if clockskew.Window("certificate", cert.NotBefore, cert.NotAfter, time.Now()) != nil {
 			return fmt.Errorf("CA certificate is not currently valid")
 		}
 		count++

@@ -335,6 +335,11 @@ func (e *Engine) receive(l *linkState, m wireMessage) {
 			h.seq = m.Seqno
 			h.seen = true
 			if m.Interval > 0 {
+				// Advertise the finite receive cost as soon as Hellos start
+				// or resume after both Hello histories expired.
+				if l.hellos[0].expires <= e.now && l.hellos[1].expires <= e.now {
+					l.nextIHU = e.now
+				}
 				h.expires = e.now + hold(time.Duration(m.Interval)*10*time.Millisecond)
 			}
 		}
@@ -877,4 +882,20 @@ func (e *Engine) requestKeys() []sourceKey {
 		return 0
 	})
 	return keys
+}
+
+// VisitIngressOrigins enumerates live, policy-authorized advertisements on
+// their receiving links. Feasibility prevents forwarding loops, but a peer
+// can legitimately send via a different path at the same advertised metric.
+// Serialize with Step. The visitor must not mutate e.
+func (e *Engine) VisitIngressOrigins(visit func(RouterID, netip.Prefix, uint16, LinkID)) {
+	if e.stopped || e.pending != 0 {
+		return
+	}
+	for _, r := range e.routes {
+		if _, local := e.local[r.prefix]; local || r.link == 0 || r.expires <= e.now || r.advertised == Infinity || e.metric(r) == Infinity {
+			continue
+		}
+		visit(r.id, r.prefix, r.seq, r.link)
+	}
 }

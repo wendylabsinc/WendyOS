@@ -420,7 +420,7 @@ func (v projectValidator) compatibility(cfg *appconfig.AppConfig, opts wendymcp.
 	resolved := resolveAgentPlatform(platform, opts.Device.GetOs(), opts.Device.GetCpuArchitecture())
 	projectOS, projectArch, _ := strings.Cut(resolved, "/")
 	projectArch, _, _ = strings.Cut(projectArch, "/")
-	deviceOS, deviceArch := normalizePlatformOS(strings.ToLower(opts.Device.GetOs())), opts.Device.GetCpuArchitecture()
+	deviceOS, deviceArch := agentPlatformOS(opts.Device.GetOs()), opts.Device.GetCpuArchitecture()
 	if deviceOS == "" || deviceArch == "" {
 		add("platform", "unknown", "Device did not report both operating system and CPU architecture.")
 	} else if projectArch != deviceArch || (projectOS != deviceOS && !(deviceOS == "darwin" && projectOS == "linux")) {

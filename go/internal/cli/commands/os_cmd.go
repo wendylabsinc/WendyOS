@@ -230,6 +230,13 @@ func osVersionWithBuild(osVersion string, build osBuild) string {
 	return osVersion + " (" + strings.Join(parts, ", ") + ")"
 }
 
+// prBuildLabel is the build label of the image built from pull request pr.
+// The Builder makes it from the number alone, so it does not depend on the
+// version the pull request's manifest lists the image under.
+func prBuildLabel(pr int) string {
+	return fmt.Sprintf("pr-%d", pr)
+}
+
 // checkRequestedOSBuild compares the build a device reports after an update
 // with the build that was asked for. want is empty when no particular build
 // was asked for, and nothing is checked. It returns a line to print, empty
@@ -247,6 +254,61 @@ func checkRequestedOSBuild(want string, running osBuild) (string, error) {
 		return fmt.Sprintf("The device is not running build %s: it reports build %s. "+
 				"Check `wendy os update-status` for the slot it booted.", want, running.label),
 			errors.New("device is not running the requested OS build")
+	}
+}
+
+// reportRunningOSBuild asks the agent the device runs now for its OS build and
+// judges it against want with checkRequestedOSBuild, printing the line that
+// returns. A device that cannot be reached fails the check: the build was asked
+// for and nothing confirms it, unlike an agent that answers without a build.
+func reportRunningOSBuild(ctx context.Context, prior *grpcclient.AgentConnection, want string) error {
+	if want == "" {
+		return nil
+	}
+	running, err := readRunningOSBuild(ctx, prior)
+	if err != nil {
+		if errors.Is(err, errDeviceIdentityRefused) || ctx.Err() != nil {
+			return err
+		}
+		fmt.Printf("Could not confirm that the device is running build %s: the device could not be reached (%v). "+
+			"Run `wendy device info` once it is back to see its build.\n", want, err)
+		return errors.New("could not reach the device to confirm the requested OS build")
+	}
+	note, err := checkRequestedOSBuild(want, running)
+	if note != "" {
+		fmt.Println(note)
+	}
+	return err
+}
+
+// readRunningOSBuild returns the OS build the device's agent reports. It tries
+// again for a short while when the device cannot be reached, as the agent may
+// still be restarting, but not when the device's identity is refused.
+func readRunningOSBuild(ctx context.Context, prior *grpcclient.AgentConnection) (osBuild, error) {
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		conn, err := dialOSUpdateAgent(callCtx, prior)
+		var ver *agentpb.GetAgentVersionResponse
+		if err == nil {
+			ver, err = conn.AgentService.GetAgentVersion(callCtx, &agentpb.GetAgentVersionRequest{})
+			conn.Close()
+		}
+		cancel()
+		if err == nil {
+			return osBuildOf(ver), nil
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return osBuild{}, ctxErr
+		}
+		if errors.Is(err, errDeviceIdentityRefused) || time.Now().After(deadline) {
+			return osBuild{}, err
+		}
+		select {
+		case <-ctx.Done():
+			return osBuild{}, ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
 	}
 }
 
@@ -510,9 +572,7 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 			baseline := readOSUpdateBaseline(ctx, conn)
 			baseline.preVersion = preUpdateOSVersion
 			if prNumber > 0 {
-				// The PR manifest names its image by the label the image is
-				// stamped with ("pr-<N>").
-				baseline.wantBuild = targetVersion
+				baseline.wantBuild = prBuildLabel(prNumber)
 			}
 			recordCleared, err := applyOSUpdate(ctx, conn, artifactURL)
 			baseline.recordCleared = recordCleared
@@ -826,7 +886,8 @@ type osUpdateBaseline struct {
 	// The build label of the image a --pr update asked for ("pr-343"). A PR
 	// image has the version of the release it is based on, so only the build
 	// the device reports afterwards shows that it runs. Empty for any other
-	// update: nothing is checked.
+	// update: nothing is checked. `device update` leaves it empty too and
+	// checks the build itself, after a --binary agent is put back.
 	wantBuild string
 }
 

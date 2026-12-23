@@ -263,18 +263,39 @@ func (s *Store) CheckLocal(names []string, leaf *x509.Certificate) error {
 	return nil
 }
 
-// ForgetLocal removes every local pin of the device key spki: a device that
-// was opened no longer serves that key, and a pin would refuse it.
-func (s *Store) ForgetLocal(spki []byte) error {
+// ForgetLocal retires local pins matching spki. Enrollment supplies the names
+// now bound to the cloud identity. Opening a device retires all its local pins.
+func (s *Store) ForgetLocal(spki []byte, names ...string) error {
+	release, err := flock.Acquire(s.path+".lock", storeLockTimeout)
+	if err != nil {
+		return fmt.Errorf("locking pin store: %w", err)
+	}
+	defer release()
+	current, err := OpenForLocalKeys(filepath.Dir(s.path))
+	if err != nil {
+		return err
+	}
 	sum := sha256.Sum256(spki)
 	fingerprint := "sha256:" + hex.EncodeToString(sum[:])
-	for key, d := range s.devices {
-		if strings.HasPrefix(key, "local:") && d.SPKIFingerprint == fingerprint {
-			delete(s.devices, key)
-			s.dirty[key] = true
+	keys := make(map[string]bool, len(names))
+	for _, name := range names {
+		if name != "" {
+			keys[LocalPinKey(name)] = true
 		}
 	}
-	return s.flush()
+	for key, d := range current.devices {
+		if strings.HasPrefix(key, "local:") && d.SPKIFingerprint == fingerprint && (len(names) == 0 || keys[key]) {
+			delete(current.devices, key)
+			current.dirty[key] = true
+		}
+	}
+	if len(current.dirty) > 0 {
+		if err := current.flushLocked(); err != nil {
+			return err
+		}
+	}
+	s.devices = current.devices
+	return nil
 }
 
 // Has reports whether a pin is recorded for an identity key. Remove treats an

@@ -45,6 +45,8 @@ The interactive picker has Linux, Mac, and Microcontrollers tabs, matching `wend
 
 Press Enter to open a group, then select a project. **Back to deployment groups** returns to the group picker. **No template** starts manual setup. A bare `--template` also uses the groups, with projects limited to `--target` when supplied. A concrete `--template <name>` skips group browsing.
 
+The ESP32 project list shows each template's **Runtime**. WebAssembly is experimental, so init prints a warning before scaffolding a WebAssembly starter or template. In the wizard, press **Y** to continue or **Enter** or **N** to go back. Headless runs and commands that name a template continue after the warning.
+
 Catalog authors can set a Linux template's optional `deployment` field in `meta.json` to `edge-ai`, `unitree-g1`, `unitree-go2`, or `rosmaster`. Existing catalogs work without this field: `g1-*` and `go2-*` projects go into their robot groups, `rc-car` and `rosmaster-*` projects go into ROSMaster, and other Linux projects go into Edge AI.
 
 | `--target` | `platform` written to `wendy.json` | Languages |
@@ -57,7 +59,7 @@ Templates may offer additional languages (for example `rust`, `node`, or `cpp`) 
 
 **Language resolution.** `wendy-lite` accepts `c` for native apps and `swift` for WASM apps. `darwin` accepts `swift` or `mojo`; with a template, the language must be one the template offers, and an unsupported choice is rejected with the languages it does offer.
 
-For ESP32, regular native ESP-IDF projects are recommended. Create them with the standard ESP-IDF tooling and add a `wendy.json` whose platform is `wendy-lite`; you do not need `wendy init`. The `wendy-lite` wizard target remains available for scaffolding an optional Swift/WASM guest.
+Run `wendy init --target wendy-lite --language c` in the project directory to scaffold a native ESP-IDF app. The interactive wizard offers C and Swift, and scripts that omit `--language` default to Swift/WASM. Use `wendy run` with a native-enabled device to configure, build, and deploy a native app.
 
 ## Flags
 
@@ -68,7 +70,7 @@ For ESP32, regular native ESP-IDF projects are recommended. Create them with the
 | `--app-id <id>` | Application ID written to `wendy.json`. Creates a subdirectory of that name. |
 | `--here` | Scaffold into the current directory instead of creating a subdirectory. With no `[app-id]`/`--app-id`, infers the app ID from the current directory's name. |
 | `--target <name>` | Target platform: `wendyos`, `darwin`, or `wendy-lite`. Required when running non-interactively. |
-| `--language <name>` | Project language. `swift` or `python` for the plain wizard (`swift` on `darwin`); templates may offer more, including `mojo` on `darwin`. |
+| `--language <name>` | Project language. The plain wizard supports `swift` or `python` on WendyOS, `c` or `swift` on Wendy Lite, and `swift` on macOS. Templates may offer more languages. |
 | `--git-init <yes\|no>` | Initialize a git repo in the project directory. |
 
 ### Template flags
@@ -179,7 +181,7 @@ $ wendy init
 Available targets:
   WendyOS - Full Linux-based edge device (Jetson, Raspberry Pi, ...)
   macOS - Native macOS app deployed to Wendy Agent for Mac
-  ESP32 - Microcontroller running WASM (ESP32)
+  ESP32 - Native ESP-IDF and WebAssembly apps
 Error: --target is required when running non-interactively (valid: wendyos, darwin, wendy-lite)
 
 $ wendy init --app-id my-app --target wendyos --template

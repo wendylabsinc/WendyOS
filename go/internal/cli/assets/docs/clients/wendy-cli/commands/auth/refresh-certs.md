@@ -50,8 +50,9 @@ command remains available.
 
 Automatic re-issuance only uses the current context. A saved selector for another
 context quietly keeps using its still-valid certificate. Once it expires, switch
-to that context explicitly. When a device does not reveal its organization and
-several contexts hold certificates, Wendy lists them and refreshes none.
+to that context explicitly. When connecting directly to a device that does not
+reveal its organization, Wendy lists the possible contexts and refreshes none
+if several hold certificates. See [discovery](../discover.md) for scan behavior.
 
 A replacement must match the tenant, operator and requested key and have more
 than its own renewal margin remaining. These checks also apply to explicit

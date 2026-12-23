@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -52,7 +53,7 @@ func connectMeshLite(ctx context.Context, client *liteclient.WendyLiteClient, de
 	if err != nil {
 		return err
 	}
-	return connectWithScopedCLIPrincipal(ctx, info.Tenant, 0, info.OperatorPrincipal, func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain) error {
+	return connectWithScopedCLIPrincipal(ctx, info.Tenant, 0, info.OperatorPrincipal, func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain, fallback liteclient.LiteOperatorLeaf) error {
 		leaf, err := x509.ParseCertificate(cert.Certificate[0])
 		if err != nil {
 			return err
@@ -64,7 +65,7 @@ func connectMeshLite(ctx context.Context, client *liteclient.WendyLiteClient, de
 		return client.ConnectWithPKIDialerContext(ctx, info.Address, cert, chain, info.Device, lite, meshLitePins{directory},
 			func(dial context.Context, _, _ string) (net.Conn, error) {
 				return sessionbroker.DialOperatorLite(dial, selector)
-			})
+			}, fallback)
 	})
 }
 
@@ -78,4 +79,30 @@ func (p meshLitePins) CheckAndUpdate(leaf *x509.Certificate, name string) error 
 		return err
 	}
 	return store.CheckAndUpdate(leaf, name)
+}
+
+var readLiteMeshDirectory = sessionbroker.ReadOperatorDirectory
+
+// A logical picker selection can advertise physical and signed mesh access.
+// Decide before opening a session. Authentication or pin errors after choosing
+// the route are final for this invocation.
+func preferredMeshLite(ctx context.Context, physical models.ExternalDevice) (*models.ExternalDevice, error) {
+	directory, err := readLiteMeshDirectory(ctx)
+	if errors.Is(err, sessionbroker.ErrUnavailable) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, info := range directory.Devices {
+		if info.Selector != physical.MeshSelector {
+			continue
+		}
+		if info.Tenant != physical.ConnectionInfo["tenantId"] || info.Device != physical.LiteDedupID() {
+			return nil, fmt.Errorf("selected Lite identity changed")
+		}
+		routed, err := MeshLiteDevice(info)
+		return &routed, err
+	}
+	return nil, nil
 }

@@ -3,6 +3,8 @@ package commands
 import (
 	"context"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -153,7 +155,12 @@ var (
 func discoverLocalTargets(ctx context.Context, opts discovery.DiscoveryOptions) (*models.DevicesCollection, error) {
 	var vms []models.LANDevice
 	var mesh sessionbroker.OperatorDirectory
+	var liteUSB []models.ExternalDevice
 	var wg sync.WaitGroup
+	if slices.Contains(opts.Types, models.InterfaceUSB) && !shouldIncludeExternal(opts) {
+		wg.Add(1)
+		go func() { defer wg.Done(); liteUSB = providers.DiscoverLiteUSB(ctx, discovery.NewSerialDiscovery()) }()
+	}
 	if includeMeshDiscovery(opts) {
 		wg.Add(1)
 		go func() { defer wg.Done(); mesh = readMeshDiscovery(ctx) }()
@@ -172,6 +179,7 @@ func discoverLocalTargets(ctx context.Context, opts discovery.DiscoveryOptions) 
 	if collection == nil {
 		collection = &models.DevicesCollection{}
 	}
+	collection.ExternalDevices = append(collection.ExternalDevices, liteUSB...)
 	// Merged in even when LAN discovery failed, so the rows are there for a
 	// caller that renders a partial result. Both of today's callers surface
 	// the error instead, which is why the error is still returned.

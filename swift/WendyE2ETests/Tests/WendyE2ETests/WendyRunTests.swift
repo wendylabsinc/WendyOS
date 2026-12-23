@@ -397,6 +397,34 @@ struct `'wendy run'` {
     }
 
     /**
+     An app whose camera entitlement states `format` and `stamp` reads a camera
+     node that carries that format (`pixels`, `native`, or `h264`) with that
+     stamp (`time` or `frame`).
+     */
+    @Test(
+        .disabled(
+            "DEVICE: a camera node per format and stamp needs a WendyOS device with a camera attached; no host-only fixture."
+        )
+    )
+    func `gives a camera app the node that 'format' and 'stamp' state`() async throws {
+        // TODO: enable with a device-bound camera fixture.
+    }
+
+    /**
+     An app whose camera entitlement states `size` reads pictures scaled down
+     to exactly that size, and one that states `preset` with format `h264` has
+     the camera's software encoder run at that preset.
+     */
+    @Test(
+        .disabled(
+            "DEVICE: camera node size and encoder preset need a WendyOS device with a camera attached; no host-only fixture."
+        )
+    )
+    func `scales and encodes the camera node as 'size' and 'preset' state`() async throws {
+        // TODO: enable with a device-bound camera fixture.
+    }
+
+    /**
      Validates local run options before selecting or contacting a target device.
 
      Invalid option combinations fail without discovery, build, deployment, or

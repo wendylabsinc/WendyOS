@@ -35,13 +35,14 @@ func TestRootSkipsHousekeepingUnderSudo(t *testing.T) {
 	run := func() string {
 		t.Helper()
 		// A pending update notice, and an update check that is due.
-		cfg := &config.Config{AvailableCLIUpdate: "2026.02.01-000000"}
+		cfg := &config.Config{CLIUpdateCache: config.CLIUpdateCache{AvailableCLIUpdate: "2026.02.01-000000"}}
 		if err := config.Save(cfg); err != nil {
 			t.Fatal(err)
 		}
 		root := NewRootCmd()
 		root.AddCommand(&cobra.Command{Use: "noop", RunE: func(*cobra.Command, []string) error { return nil }})
-		root.SetArgs([]string{"noop"})
+		// Noninteractive runs default to JSON, which suppresses update reminders.
+		root.SetArgs([]string{"noop", "--json=false"})
 		var stderr bytes.Buffer
 		root.SetErr(&stderr)
 		root.SetOut(io.Discard)

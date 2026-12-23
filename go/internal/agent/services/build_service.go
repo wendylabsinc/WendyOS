@@ -56,6 +56,23 @@ const maxContextBytes = 2 << 30
 // org certificate.
 const buildHostEnabledFile = "build-host-enabled"
 
+// buildDataStaleFile marks the data of past builds for removal by SyncBuildkit,
+// which deletes the marker last so that a power cut cannot skip the removal.
+const buildDataStaleFile = "build-data-stale"
+
+// ResetBuildHost runs when a device changes owner. The role lets a whole
+// organization build on the device, so each one turns it on itself, and none may
+// see what another one built.
+func ResetBuildHost(configPath string) error {
+	if err := writeProvisioningFile(configPath, buildDataStaleFile, nil); err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(configPath, buildHostEnabledFile)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 // DefaultBuildkitAddress is where buildkitd listens on a WendyOS device — the
 // same socket the on-device buildctl path already uses.
 const DefaultBuildkitAddress = "unix:///run/buildkit/buildkitd.sock"
@@ -155,6 +172,8 @@ type BuildServiceOptions struct {
 	// and leaves internet_check_supported false, as an older agent would, so a
 	// test constructing this service never touches the network.
 	CheckInternet InternetCheck
+	// SyncBuildkit runs after a role change. Nil leaves BuildKit alone.
+	SyncBuildkit func() error
 }
 
 // BuildService lets a CLI delegate an image build to this device. See the
@@ -179,6 +198,7 @@ type BuildService struct {
 	// checkInternet is nil when the check is off. See internetStatus.
 	checkInternet        InternetCheck
 	internetCheckTimeout time.Duration
+	syncBuildkit         func() error
 
 	// contextLocks serialises builds that share a context directory. See
 	// lockContextDir.
@@ -223,6 +243,7 @@ func NewBuildService(logger *zap.Logger, opts BuildServiceOptions) *BuildService
 		buildkitConfigPath:   defaultBuildkitConfigPath,
 		checkInternet:        opts.CheckInternet,
 		internetCheckTimeout: defaultInternetCheckTimeout,
+		syncBuildkit:         opts.SyncBuildkit,
 	}
 }
 
@@ -250,9 +271,11 @@ func (s *BuildService) lockContextDir(dir string) func() {
 // builderEnabled reports whether this device has opted in to serving builds.
 // Read per call rather than cached, so SetBuildHostEnabled takes effect on the
 // next RPC without restarting the agent.
+//
+// Off while the previous owner's builds are still being removed.
 func (s *BuildService) builderEnabled() bool {
-	_, err := os.Stat(s.buildHostEnabledPath)
-	return err == nil
+	return fileExists(s.buildHostEnabledPath) &&
+		!fileExists(filepath.Join(filepath.Dir(s.buildHostEnabledPath), buildDataStaleFile))
 }
 
 // SetBuildHostEnabled turns the builder role on or off, so opting a device in
@@ -288,6 +311,12 @@ func (s *BuildService) SetBuildHostEnabled(ctx context.Context, req *agentpbv2.S
 			zap.Bool("enabled", req.GetEnabled()),
 			zap.Int32("actorOrg", actor.OrgID),
 			zap.String("actorUser", actor.EntityID))
+	}
+
+	if s.syncBuildkit != nil {
+		if err := s.syncBuildkit(); err != nil {
+			return nil, status.Errorf(codes.Internal, "the builder role changed, but BuildKit did not follow: %v", err)
+		}
 	}
 	return &agentpbv2.SetBuildHostEnabledResponse{Enabled: req.GetEnabled()}, nil
 }

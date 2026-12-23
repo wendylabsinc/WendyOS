@@ -95,6 +95,20 @@ func InitializeDesktop(cliPath string) error {
 	return nil
 }
 
+// desktopNearbyStreamOptions is the LAN scan behind Nearby. Nearby ids key on
+// the advertised identity, so a proof one refresh makes and the next misses
+// must not change them: the probe's proven identity is left out.
+func desktopNearbyStreamOptions(ctx context.Context) discovery.StreamOptions {
+	options := cliLANStreamOptions(ctx)
+	probe := options.Prober
+	options.Prober = func(ctx context.Context, dev models.LANDevice) (models.LANDevice, error) {
+		got, err := probe(ctx, dev)
+		got.PrincipalURI, got.TenantUUID = "", ""
+		return got, err
+	}
+	return options
+}
+
 func DesktopNearby(ctx context.Context) ([]DesktopDevice, error) {
 	var devices []models.LANDevice
 	var lite []models.ExternalDevice
@@ -104,7 +118,7 @@ func DesktopNearby(ctx context.Context) ([]DesktopDevice, error) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		options := cliLANStreamOptions(ctx)
+		options := desktopNearbyStreamOptions(ctx)
 		options.OnBackendError = browse.record
 		options.Supplemental = meshDiscoveryStream
 		if runtime.GOOS == "ios" || runtime.GOOS == "android" {

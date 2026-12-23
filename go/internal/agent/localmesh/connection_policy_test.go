@@ -20,6 +20,7 @@ func TestConnectionPolicyIndependentLimits(t *testing.T) {
 		{"BLE", ConnectionLimits{BLEMaxOutgoing, BLEMaxOutgoingAttempts, BLEMaxConnections}},
 		{"NAN", ConnectionLimits{NANMaxOutgoing, NANMaxOutgoingAttempts, NANMaxConnections}},
 		{"LAN", ConnectionLimits{LANMaxOutgoing, LANMaxOutgoingAttempts, LANMaxConnections}},
+		{"configured Wi-Fi", CarrierLimits{CarrierInfrastructureWiFi: {Outgoing: 2, Max: 3}}.Effective(CarrierInfrastructureWiFi)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := NewConnectionPolicy(selectionDevice(1), true, tc.limits)

@@ -614,7 +614,10 @@ func (s *Synchronizer) receive(m ControlMessage, now time.Time, slots ...int) (r
 			s.discardManifest(*m.Manifest)
 			return nil, nil, nil
 		}
-		if s.gossip != nil && (e == nil || errors.Is(e, ErrStaleManifest)) {
+		// A conflicting body at the current revision is verified like a stale
+		// one and treated the same: the body admitted first stays.
+		stale := errors.Is(e, ErrStaleManifest) || errors.Is(e, ErrConflictingManifest)
+		if s.gossip != nil && (e == nil || stale) {
 			s.resolveManifest(*m.Manifest, now, e == nil)
 		}
 		// A superseded envelope was never authenticated: release its claim
@@ -625,7 +628,7 @@ func (s *Synchronizer) receive(m ControlMessage, now time.Time, slots ...int) (r
 		}
 		// Reordering across relays and leases expiring in transit are normal,
 		// not grounds to disconnect an authenticated neighbour.
-		if errors.Is(e, ErrStaleManifest) || unverified {
+		if stale || unverified {
 			return nil, nil, nil
 		}
 		signatureMismatch := errors.Is(e, ErrInvalidManifestSignature)

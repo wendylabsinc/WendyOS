@@ -24,4 +24,11 @@ OUT=$(echo "$PRIOR" | jq -f "$FILTER" --arg version 2026.07.21-3 --argjson is_re
 check "nightly.latest_nightly" "2026.07.21-3" "$(echo "$OUT" | jq -r .latest_nightly)"
 check "nightly.keeps_latest"   "2026.01.01-9" "$(echo "$OUT" | jq -r .latest)"
 
+# A delayed job or retry cannot rewind either channel.
+PRIOR='{"latest":"2026.12.01-183139","latest_nightly":"2026.12.01-190000"}'
+for release in true false; do
+  OUT=$(echo "$PRIOR" | jq -c -f "$FILTER" --arg version 2026.12.01-162223 --argjson is_release "$release")
+  check "older publish (release=$release)" "$PRIOR" "$OUT"
+done
+
 exit $fail

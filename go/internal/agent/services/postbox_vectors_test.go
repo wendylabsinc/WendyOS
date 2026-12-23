@@ -25,9 +25,10 @@ import (
 )
 
 // readVectors regenerates a service-protos conformance file with its own
-// deterministic generator (vendored from 061f1ba5 under testdata/postbox; the
-// files themselves are too large for the PR review budgets) and checks the
-// output is byte for byte the file at that commit.
+// deterministic generator (vendored under testdata/postbox: checkpoint from
+// aeb31dc, entry from 061f1ba5 with aeb31dc's clock-rule vectors; the files
+// themselves are too large for the PR review budgets) and checks the output
+// is byte for byte the pinned file.
 func readVectors(t *testing.T, gen, file, sha string, v any) {
 	t.Helper()
 	out := t.TempDir()
@@ -40,7 +41,7 @@ func readVectors(t *testing.T, gen, file, sha string, v any) {
 		t.Fatal(err)
 	}
 	if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != sha {
-		t.Fatalf("%s is not service-protos 061f1ba5's (sha256 %x)", file, sum)
+		t.Fatalf("%s is not the pinned service-protos vectors (sha256 %x)", file, sum)
 	}
 	if err := json.Unmarshal(raw, v); err != nil {
 		t.Fatal(err)
@@ -60,7 +61,7 @@ func b64Cert(t *testing.T, s string) *x509.Certificate {
 	return c
 }
 
-// service-protos conformance/postbox checkpoint-vectors-v1.json: 18 vectors,
+// service-protos conformance/postbox checkpoint-vectors-v1.json: 19 vectors,
 // each ending in its expect and refusal code.
 func TestPostboxCheckpointVectors(t *testing.T) {
 	var doc struct {
@@ -77,12 +78,12 @@ func TestPostboxCheckpointVectors(t *testing.T) {
 			Checkpoint string `json:"checkpoint_b64"`
 		} `json:"vectors"`
 	}
-	readVectors(t, "checkpoint", "checkpoint-vectors-v1.json", "5932852a7bd47a24ad1a74e399aca68b49be89ac7f38eeecb1ebaab70dec4c42", &doc)
+	readVectors(t, "checkpoint", "checkpoint-vectors-v1.json", "61e3b8180d927ebc89b8f07235026e1615349e03e11d511db61ab8fd6b9a63af", &doc)
 	roots := x509.NewCertPool()
 	roots.AddCert(b64Cert(t, doc.Root))
 	tsaCA := b64Cert(t, doc.TSACA)
-	if len(doc.Vectors) != 18 {
-		t.Fatalf("%d vectors, want 18", len(doc.Vectors))
+	if len(doc.Vectors) != 19 {
+		t.Fatalf("%d vectors, want 19", len(doc.Vectors))
 	}
 	tenantWide := 0
 	for _, v := range doc.Vectors {
@@ -164,14 +165,14 @@ func (c *orgCAClient) GetOrgCAs(_ context.Context, in *cloudpbv2.GetOrgCAsReques
 	return c.resp, c.err
 }
 
-// The 13 vectors of conformance/postbox-entry: 4 GetOrgCAs answers through
+// The 14 vectors of conformance/postbox-entry: 4 GetOrgCAs answers through
 // the device's resolveIssuer, 9 validity cases through its signature, chain
 // and validity checks.
 func TestPostboxEntryVectors(t *testing.T) {
 	var doc postboxEntryVectors
-	readVectors(t, "entry", "postbox-entry/postbox-entry-vectors-v1.json", "0efab9298df96d7a5ce8bf37cf323a5684103150731363f272d6c2f7791f4f94", &doc)
+	readVectors(t, "entry", "postbox-entry/postbox-entry-vectors-v1.json", "1bcdf7d810dbc66893fa8bfe258cc95dce389139027421af64b49cf70094dd7b", &doc)
 	orgCA := b64Cert(t, doc.OrgCA)
-	if len(doc.OrgCAVectors)+len(doc.ValidityVectors) != 13 || doc.PlatformCap != int64(postboxPlatformCap/time.Second) || doc.CapTolerance != int64(postboxCapTolerance/time.Second) {
+	if len(doc.OrgCAVectors)+len(doc.ValidityVectors) != 14 || doc.PlatformCap != int64(postboxPlatformCap/time.Second) || doc.CapTolerance != int64(postboxCapTolerance/time.Second) {
 		t.Fatalf("%d+%d vectors, platform cap %d, cap tolerance %d", len(doc.OrgCAVectors), len(doc.ValidityVectors), doc.PlatformCap, doc.CapTolerance)
 	}
 	deviceUUID := doc.Device[strings.LastIndex(doc.Device, "/")+1:]

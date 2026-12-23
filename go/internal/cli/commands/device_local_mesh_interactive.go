@@ -22,11 +22,12 @@ func interactiveLocalMeshRequest(ctx context.Context, client pb.WendyLocalMeshAd
 		return nil, fmt.Errorf("agent returned no saved Wendy Net settings")
 	}
 	req := &pb.ConfigureLocalMeshRequest{}
-	fields := []struct {
+	type choice struct {
 		key, label, description string
 		current                 bool
 		dest                    **bool
-	}{
+	}
+	fields := []choice{
 		{"participate", "Participate", "Join and relay Wendy Net; disabling keeps carrier choices", current.GetParticipate(), &req.Participate},
 		{"roam", "Use Wendy Net Internet", "Use a peer's Internet when this device has no independent uplink", current.GetRoam(), &req.Roam},
 		{"share-uplink", "Share Internet", "Offer this device's independent uplink to peers", current.GetShareUplink(), &req.ShareUplink},
@@ -34,6 +35,9 @@ func interactiveLocalMeshRequest(ctx context.Context, client pb.WendyLocalMeshAd
 		{"ble", "Bluetooth", "Connect over BLE L2CAP", current.GetBle(), &req.Ble},
 		{"ethernet", "Ethernet", "Discover local peers over Ethernet", current.GetEthernet(), &req.Ethernet},
 		{"infrastructure-wifi", "Wi-Fi network", "Discover local peers on the connected Wi-Fi network", current.GetInfrastructureWifi(), &req.InfrastructureWifi},
+	}
+	if current.LiteUsb != nil {
+		fields = append(fields, choice{"lite-usb", "Lite USB", "Discover attached Wendy Lite relays over USB", current.GetLiteUsb(), &req.LiteUsb})
 	}
 	items := make([]tui.ChecklistItem, 0, len(fields))
 	for _, field := range fields {
