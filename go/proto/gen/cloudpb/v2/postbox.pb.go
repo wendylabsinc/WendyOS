@@ -199,7 +199,10 @@ type PullChangesRequest struct {
 	// agent that predates this field. Device-asserted and descriptive: it
 	// authorizes nothing, and the device still checks every entry. Cloud holds
 	// back an entry whose operation the pull does not list (a detach: see
-	// AssetApp.detach_state) and delivers it once a pull lists it.
+	// AssetApp.detach_state) and delivers it once a pull lists it. Likewise
+	// "wendycloud.v2.LteModemService/SetLteIntent" and ".../RemoveLteIntent"
+	// (WDY-4690): an agent lists them only when it implements
+	// wendycloud/v2/lte.proto and wendy/agent/apps/v1/lte_modem.proto.
 	AcceptedOperations []string `protobuf:"bytes,3,rep,name=accepted_operations,json=acceptedOperations,proto3" json:"accepted_operations,omitempty"`
 	// Payload fields this agent applies that an older agent would silently
 	// ignore (fully-qualified field names). Empty from an agent that predates

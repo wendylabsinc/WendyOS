@@ -442,13 +442,9 @@ func TestCheckDriversDir(t *testing.T) {
 // Piped into CI there is nobody to ask, so the pre-flight has to fail with a
 // message naming what would be lost and the way to override it.
 func TestConfirmDriverPreflight_NonInteractiveAborts(t *testing.T) {
-	orig := isInteractiveTerminalFn
-	isInteractiveTerminalFn = func() bool { return false }
-	t.Cleanup(func() { isInteractiveTerminalFn = orig })
-
 	err := confirmDriverPreflight(driverPreflight{
 		unstaged: []unstagedAddon{{"acme-nic", "no rebuild published for 0.20.0"}},
-	})
+	}, false)
 	if err == nil {
 		t.Fatal("a non-interactive run was allowed to proceed")
 	}

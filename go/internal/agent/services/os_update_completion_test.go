@@ -19,8 +19,14 @@ type scriptedUpdater struct {
 	fn func(ctx context.Context, onProgress func(string, int32)) error
 }
 
-func (u scriptedUpdater) install(ctx context.Context, _ string, onProgress func(string, int32)) error {
-	return u.fn(ctx, onProgress)
+func (u scriptedUpdater) install(ctx context.Context, _ string, gate driverGate, onProgress func(string, int32)) error {
+	if err := u.fn(ctx, onProgress); err != nil {
+		return err
+	}
+	if gate != nil {
+		return gate(ctx, "")
+	}
+	return nil
 }
 
 // heldAckWait outlasts every wait in these tests, so only a client cancel or a
