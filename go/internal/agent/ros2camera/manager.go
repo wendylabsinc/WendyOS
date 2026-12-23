@@ -624,6 +624,10 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 			h264 = &probe.h264
 		}
 	}
+	if h264 != nil && !h264.acceptSequence(sample.SN) {
+		m.mu.Unlock()
+		return
+	}
 	interval := frameInterval(typeName, len(sample.Payload), probe != nil)
 	charge := now
 	limited := now.Sub(*lastFrame) < interval

@@ -378,8 +378,8 @@ func TestManagerRecoveredH264ToleratesJitter(t *testing.T) {
 // Three 640x360 pictures, red then green twice. The second green picture
 // depends on the first one. Dropping it produces two red pictures without
 // a decoder error. Exclude the encoder metadata from the reference.
-func TestManagerKeepsReferenceDuringH264Validation(t *testing.T) {
-	requireH264Decoder(t)
+func colorSequence(t *testing.T) (key, ref, dependent []byte) {
+	t.Helper()
 	parse := func(s string) []byte {
 		data, err := hex.DecodeString(s)
 		if err != nil {
@@ -387,10 +387,16 @@ func TestManagerKeepsReferenceDuringH264Validation(t *testing.T) {
 		}
 		return data
 	}
-	key := parse("000000010910000000016764001eacb405017fcb8088000003000800000301e078b1750000000168ef0f2c8b" +
+	key = parse("000000010910000000016764001eacb405017fcb8088000003000800000301e078b1750000000168ef0f2c8b" +
 		"0000016588840bfffedb5bf32c960a2ab0c9b1c2e6aebf5c3ab2f770a940d19433b4f25ea66000000300000300000a39781f5a640f09a95000000760018109485403e43b03543c050c758a7100204000000300000300000300000300002de1")
-	ref := parse("000000010930000001419a21cf03f008281f808e05601fe857fffe384000000300001b30")
-	dependent := parse("000000010930000001419a46213ffdf10000030000030041c1")
+	ref = parse("000000010930000001419a21cf03f008281f808e05601fe857fffe384000000300001b30")
+	dependent = parse("000000010930000001419a46213ffdf10000030000030041c1")
+	return key, ref, dependent
+}
+
+func TestManagerKeepsReferenceDuringH264Validation(t *testing.T) {
+	requireH264Decoder(t)
+	key, ref, dependent := colorSequence(t)
 	for _, tc := range []struct {
 		name             string
 		reopen, overflow bool
@@ -464,3 +470,72 @@ type h264Recorder struct{ bytes.Buffer }
 
 func (w *h264Recorder) WriteFrame(frame Frame) error { _, err := w.Write(frame.Data); return err }
 func (*h264Recorder) Close() error                   { return nil }
+
+func TestManagerRejectsH264ReferenceGap(t *testing.T) {
+	requireH264Decoder(t)
+	key, _, dependent := colorSequence(t)
+	for _, tc := range []struct {
+		name            string
+		pending, reopen bool
+	}{
+		{"during takeover", true, false},
+		{"after takeover", false, false},
+		{"during rejoin", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, next := imagePublisher(1), imagePublisher(2)
+				old.Type, next.Type = TypeGo2FrontVideo, TypeGo2FrontVideo
+				f := newPublisherFixture(t, old)
+				var out h264Recorder
+				f.manager.newWriter = func(string) cameraWriter { return &out }
+				f.announce(old, next)
+				view := f.open(t.Context())
+				time.Sleep(writerSilence)
+				f.checkSubscriptions(t, old, next)
+				if tc.reopen {
+					f.publish(next, go2video.Payload(key, 0))
+					f.requireView(t, view)()
+					f.announce(next)
+					out.Reset()
+					view = f.open(t.Context())
+					f.checkSubscriptions(t, next)
+				}
+				ready := make(chan struct{})
+				f.manager.h264Decoder = func() h264Decoder {
+					return func(data []byte) bool { <-ready; return systemH264Decoder()(data) }
+				}
+				send := func(data []byte, sn rtps.SequenceNumber) {
+					f.lease.samples <- rtps.Sample{Writer: next.GUID, SN: sn, Payload: go2video.Payload(data, uint64(sn))}
+					synctest.Wait()
+				}
+				send(key, 10)
+				if !tc.pending {
+					close(ready)
+					synctest.Wait()
+					time.Sleep(70 * time.Millisecond)
+				}
+				// The transport can drop a complete sample before the
+				// manager sees it. A late copy must not restore continuity.
+				send(dependent, 12)
+				if tc.pending {
+					close(ready)
+					synctest.Wait()
+				}
+				defer f.requireView(t, view)()
+				time.Sleep(70 * time.Millisecond)
+				send(dependent, 11)
+				send(dependent, 13)
+				if !bytes.Equal(out.Bytes(), key) {
+					t.Fatal("showed a picture without its reference")
+				}
+				time.Sleep(70 * time.Millisecond)
+				send(key, 14)
+				send(key, 14)
+				if !bytes.Equal(out.Bytes(), bytes.Repeat(key, 2)) {
+					t.Fatal("failed to resume exactly once on an independent picture")
+				}
+			})
+		})
+	}
+}

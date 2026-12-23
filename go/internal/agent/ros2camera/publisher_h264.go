@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/camera"
+	"github.com/wendylabsinc/wendy/go/internal/rtps"
 )
 
 type h264Decoder func([]byte) bool
@@ -20,6 +21,26 @@ type h264Probe struct {
 	size     int
 	inSync   bool
 	pending  *h264Pending
+	lastSN   rtps.SequenceNumber
+}
+
+// A fragmented sample may finish late, or a full lease queue can lose
+// one before the manager sees it. Count settings as well as pictures.
+// Never append a late reference to a newer stream.
+func (p *h264Probe) acceptSequence(sn rtps.SequenceNumber) bool {
+	if sn > 0 && p.lastSN > 0 {
+		if sn <= p.lastSN {
+			return false
+		}
+		if sn != p.lastSN+1 {
+			p.inSync = false
+			if p.pending != nil {
+				p.pending.lost = true
+			}
+		}
+	}
+	p.lastSN = sn
+	return true
 }
 
 // Keep just the latest definition of each ID. DDS buffers can contain much
