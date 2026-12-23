@@ -17,6 +17,8 @@ const MaxAssets = 10_000
 // credentials on conn can omit authorize. Other callers supply a fresh
 // context for each page, retaining control over rotation and persistence.
 func Assets(ctx context.Context, conn grpc.ClientConnInterface, tenant string, onlineOnly bool, authorize func(context.Context) (context.Context, error)) ([]*cloudpbv2.Asset, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel() // Also release the stream if the server exceeds MaxAssets.
 	client := cloudpbv2.NewAssetServiceClient(conn)
 	assets := make([]*cloudpbv2.Asset, 0)
 	const pageSize = 200

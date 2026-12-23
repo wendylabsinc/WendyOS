@@ -234,6 +234,14 @@ func (s *Session) restore(ctx context.Context, rotate bool) (*Profile, error) {
 	// Validate into a temporary session; a failed restore cannot replace an
 	// authenticated in-memory identity. Store is shared to retain token rotation.
 	restored := &Session{Settings: s.Settings, Client: s.Client, Store: s.Store, RequireHostedMCPPolicy: s.RequireHostedMCPPolicy, meta: meta, key: key, privatePEM: saved.PrivateKey, certificate: saved.Certificate, tokens: saved.Tokens, profile: saved.Profile}
+	// Rotation can spend the active token even if this restore later fails.
+	// Drop only that stale snapshot. A successful restore installs the new
+	// token before this check, and unrelated active logins are unaffected.
+	defer func() {
+		if s.tokens.Refresh == saved.Tokens.Refresh && restored.tokens.Refresh != saved.Tokens.Refresh {
+			s.clearLocked()
+		}
+	}()
 	refresh := restored.refreshCloudToken
 	if rotate {
 		refresh = restored.rotateCloudToken

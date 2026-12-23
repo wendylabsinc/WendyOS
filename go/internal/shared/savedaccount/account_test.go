@@ -52,3 +52,27 @@ func TestAccountPickerSelectsExactSavedContext(t *testing.T) {
 		t.Fatal("selection changed unrelated configuration")
 	}
 }
+
+func TestSelectPickedRechecksPrincipalAndReturnsRotatedRecord(t *testing.T) {
+	t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
+	t.Setenv("WENDY_SECRET_STORE", "file")
+	const prefix = "spiffe://wendy.sh/tenant/11111111-1111-4111-8111-111111111111/operator/"
+	saved := config.AuthConfig{Name: "picked", CloudGRPC: "cloud.example:443", Certificates: []config.CertificateInfo{{PrincipalURI: prefix + "one", PemCertificate: "new"}}}
+	if err := config.Save(&config.Config{CurrentContext: "first", Auth: []config.AuthConfig{{Name: "first", CloudGRPC: "first.example:443"}, saved}}); err != nil {
+		t.Fatal(err)
+	}
+	chosen := saved
+	chosen.Certificates = []config.CertificateInfo{{PrincipalURI: prefix + "two", PemCertificate: "old"}}
+	if _, err := SelectPicked(chosen); err == nil {
+		t.Fatal("accepted a different principal in the same organization")
+	}
+	cfg, err := config.Load()
+	if err != nil || cfg.CurrentContext != "first" {
+		t.Fatalf("default changed after failed selection: %v", err)
+	}
+	chosen.Certificates[0].PrincipalURI = prefix + "one"
+	got, err := SelectPicked(chosen)
+	if err != nil || got.Certificates[0].PemCertificate != "new" {
+		t.Fatalf("did not return the renewed record: %v", err)
+	}
+}

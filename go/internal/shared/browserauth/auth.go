@@ -299,6 +299,14 @@ func (s *Session) exchange(ctx context.Context, form url.Values) (token, error) 
 	}
 	return token{}, errors.New("DPoP nonce retry failed")
 }
+// MatchesState routes a browser callback without consuming the request.
+// Complete checks the state again before exchanging the authorization code.
+func (s *Session) MatchesState(state string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state != "" && subtle.ConstantTimeCompare([]byte(state), []byte(s.state)) == 1
+}
+
 func (s *Session) Complete(ctx context.Context, code, state, issuer string) (Profile, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
