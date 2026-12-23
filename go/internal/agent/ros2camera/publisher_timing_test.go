@@ -391,3 +391,65 @@ func TestManagerResumesDisplacedWriterAfterShortBurst(t *testing.T) {
 		f.checkSubscriptions(t, live)
 	})
 }
+
+// A lone packet or a batch of announcements can occupy both trial slots.
+// The next active publisher still needs a turn before the viewer gives up.
+func TestManagerTracksTrafficWithTwoTrials(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		playing, grouped       bool
+		writers, live          int
+		trigger, first, period time.Duration
+	}{
+		{"stale packet on open", false, false, 4, 3, 11100 * time.Millisecond, 12600 * time.Millisecond, 100 * time.Millisecond},
+		{"stale packet during playback", true, false, 4, 3, 7800 * time.Millisecond, 9 * time.Second, 100 * time.Millisecond},
+		{"group on open", false, true, 7, 7, 3500 * time.Millisecond, 12600 * time.Millisecond, 100 * time.Millisecond},
+		{"group during playback", true, true, 6, 6, 3500 * time.Millisecond, 7300 * time.Millisecond, time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				eps := make([]rtps.Endpoint, tc.writers)
+				for i := range eps {
+					eps[i] = imagePublisher(byte(i + 1))
+				}
+				f := newPublisherFixture(t, eps[0])
+				if tc.grouped {
+					f.announce(eps[:2]...)
+				} else {
+					f.announce(eps...)
+				}
+				view := f.open(t.Context())
+				deadline := firstFrameTimeout
+				if tc.playing {
+					defer f.streamBeforeSilence(t, eps[0], view)()
+					deadline = writerIdleLimit
+				}
+				start, before := time.Now(), f.writer.frames
+				time.Sleep(tc.trigger)
+				if tc.grouped {
+					f.announce(eps...)
+				} else {
+					f.publish(eps[1], f.frame)
+				}
+				live := eps[tc.live-1]
+				for at := tc.first; at < deadline && f.writer.frames == before; at += tc.period {
+					time.Sleep(at - time.Since(start))
+					f.publish(live, f.frame)
+					f.lease.mu.Lock()
+					n := len(f.lease.subs)
+					f.lease.mu.Unlock()
+					if n > 3 {
+						t.Fatalf("got %d subscriptions, want original and at most two trials", n)
+					}
+				}
+				if f.writer.frames == before {
+					t.Fatalf("no frame by %s", deadline)
+				}
+				if !tc.playing {
+					defer f.requireView(t, view)()
+				}
+				f.checkSubscriptions(t, live)
+			})
+		})
+	}
+}

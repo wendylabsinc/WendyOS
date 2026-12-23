@@ -253,7 +253,12 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 	// across turns so even short probes can observe slow senders.
 	now := time.Now()
 	r.probeDeadline = now.Add(delay)
-	checkLate := r.candidate != nil && r.overlap == nil && len(r.writers) > 2 && r.attempts < len(r.writers)
+	// Two occupied slots can finish a sweep long before the viewer
+	// deadline. Keep checking for traffic on other writers until then.
+	checkLate := r.candidate != nil && len(r.writers) > 2 && r.attempts < len(r.writers)
+	if r.overlap != nil {
+		checkLate = len(r.writers) > 3 && !r.overlap.finishing && now.Before(cam.lastSuccess.Add(cam.viewerTimeout()))
+	}
 	if checkLate {
 		if r.checkedAt.IsZero() {
 			r.checkedAt = now
@@ -292,7 +297,7 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 				// until the only keyframe before the deadline. Keep the
 				// current reader for the rest of its turn and listen to at
 				// most one other active writer. Share the validation budget.
-				if left := time.Until(r.probeDeadline); r.candidate.waitingForKeyframe && left > 0 {
+				if left := time.Until(r.probeDeadline); r.overlap == nil && r.candidate.waitingForKeyframe && left > 0 {
 					r.deferHint(active)
 					r.overlap = m.subscribeTrialLocked(cam, active)
 					m.scheduleProbeLocked(cam, left)
@@ -481,7 +486,7 @@ func activeBackup(cam *cameraState, since time.Time) (rtps.GUID, bool) {
 		if _, ok := slices.BinarySearchFunc(cam.recovery.writers, ep.GUID, compareWriters); !ok {
 			continue
 		}
-		if trial := cam.recovery.candidate; trial != nil && ep.GUID == trial.GUID {
+		if cam.recovery.trial(ep.GUID) != nil {
 			continue
 		}
 		if cam.recovery.deferred[ep.GUID] {
@@ -501,6 +506,13 @@ func compareWriters(a, b rtps.GUID) int {
 	return cmp.Compare(a.EntityID, b.EntityID)
 }
 
+func (cam *cameraState) viewerTimeout() time.Duration {
+	if cam.readyClosed {
+		return writerIdleLimit
+	}
+	return firstFrameTimeout
+}
+
 // Give each backup one continuous share of the remaining deadline. Short
 // disjoint probes can miss every sparse frame. A sole backup stays subscribed
 // indefinitely, so only a failed attempt needs a retry timer.
@@ -508,10 +520,7 @@ func (r *writerRecovery) probeWindow(cam *cameraState) time.Duration {
 	backups := len(r.writers) - 1
 	initial := writerProbe
 	if backups > 1 {
-		timeout := firstFrameTimeout
-		if cam.readyClosed {
-			timeout = writerIdleLimit
-		}
+		timeout := cam.viewerTimeout()
 		initial = (timeout - cam.grace) / time.Duration(backups)
 		if left := backups - r.attempts; left > 0 {
 			// Discovery may arrive after the silence timer was due.
