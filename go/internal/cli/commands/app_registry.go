@@ -26,6 +26,7 @@ import (
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -392,6 +393,13 @@ func newAppRotateCmd() *cobra.Command {
 	return cmd
 }
 
+// sentStatement is an assignment Cloud accepted: its postbox entry, 0 while
+// Cloud holds it, and its signed correlation id.
+type sentStatement struct {
+	entry         int64
+	correlationID string
+}
+
 // registryOp is one operator session's view of the registry.
 type registryOp struct {
 	conn        grpc.ClientConnInterface // cloud
@@ -403,7 +411,7 @@ type registryOp struct {
 	roots       []*x509.Certificate
 	custodian   []byte
 	custodianID string
-	sent        map[string]int64 // device URI -> postbox entry of the statement this run sent it
+	sent        map[string]sentStatement // device URI -> the statement this run signed for it
 }
 
 // newRegistryOp loads this machine's registry key (registering it when Cloud
@@ -861,7 +869,8 @@ type keyedDeployment struct {
 	manifestDigest string
 	key            []byte
 	sealed         *cloudpb.SealedContentKey
-	validity       time.Duration // the keep-trying time the operator was shown; 0 = the stated default
+	validity       time.Duration  // the keep-trying time the operator was shown; 0 = the stated default
+	secrets        []deploySecret // the revision's secrets, verified
 }
 
 // newDeploymentKey seals the content key under a fresh deployment key and
@@ -898,6 +907,7 @@ type deployPlan struct {
 	deviceIDs, tags, siteIDs             []string          // the selection as given
 	devices                              []string          // every device it resolved to, as shown
 	moves                                map[string]string // device UUID -> the deployment it moves out of
+	secrets                              []deploySecret
 }
 
 // deploy creates the deployment at revision 1 and signs each device's
@@ -911,19 +921,20 @@ func (op *registryOp) deploy(ctx context.Context, p deployPlan, m *cloudpb.Artif
 	if err := cloudrequest.Invoke(ctx, op.conn, op.auth, cloudpb.DeploymentService_CreateDeploymentV2_FullMethodName, &cloudpb.CreateDeploymentRequest{
 		OrganizationId: op.org, AppReleaseId: p.releaseID, Running: p.desired, TargetDeviceIds: p.deviceIDs, TargetTags: p.tags, TargetSiteIds: p.siteIDs,
 		Name: p.name, ConfigJson: p.config, Note: p.note, MoveDevices: len(moves) > 0, Validity: durationpb.New(p.validity),
+		Secrets: secretRefs(p.secrets),
 	}, resp); err != nil {
 		return nil, fmt.Errorf("creating the deployment: %w", err)
 	}
 	d := resp.GetDeployment()
 	if !canonicalUUID(d.GetId()) || d.GetAppReleaseId() != p.releaseID || d.GetAppId() != p.appID || d.GetName() != p.name || d.GetRevision() != 1 ||
-		d.GetConfigJson() != p.config || d.GetDesiredState() != p.desired {
+		d.GetConfigJson() != p.config || d.GetDesiredState() != p.desired || !sameSecrets(d.GetSecrets(), secretRefs(p.secrets)) {
 		return nil, fmt.Errorf("Cloud created a deployment that differs from the one asked for (%s, revision %d); nothing was sent to devices", d.GetId(), d.GetRevision())
 	}
 	kd, err := op.newDeploymentKey(ctx, d, m, contentKey)
 	if err != nil {
 		return d, fmt.Errorf("deployment %s: %w", d.GetId(), err)
 	}
-	kd.validity = p.validity
+	kd.validity, kd.secrets = p.validity, p.secrets
 	must := uris(op.org, p.devices)
 	return d, op.signPending(ctx, confirmed{d: d, kd: kd, appID: p.appID, revision: 1, assign: keys, moves: moves, must: must}, resp.GetToSign(), resp.GetNextPageToken())
 }
@@ -1059,12 +1070,69 @@ func (op *registryOp) signPending(ctx context.Context, c confirmed, rows []*clou
 		}
 		rows, next = page.GetStatements(), page.GetNextPageToken()
 	}
+	var missing []string
 	for _, dev := range slices.Sorted(maps.Keys(c.must)) {
 		if !asked[dev] {
-			errs = append(errs, fmt.Errorf("%s: Cloud did not ask for its instruction", dev))
+			missing = append(missing, dev)
 		}
 	}
+	holds := map[string]bool{}
+	if len(missing) > 0 {
+		var err error
+		if holds, err = op.holding(ctx, c); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for _, dev := range missing {
+		if holds[dev] {
+			cliLogln("%s already has the instruction for this content", dev)
+			continue
+		}
+		errs = append(errs, fmt.Errorf("%s: Cloud did not ask for its instruction", dev))
+	}
 	return errors.Join(errs...)
+}
+
+// holding is the devices that already have c's content from an earlier
+// revision, so Cloud rightly asks for no statement: one that missed the
+// revision a rollback undoes. Cloud must say it owes the device nothing, and
+// the history must show an earlier revision with the same content that
+// reached for the device. A removal is never excused.
+func (op *registryOp) holding(ctx context.Context, c confirmed) (map[string]bool, error) {
+	rows, err := op.appDeviceStates(ctx, c.appID, c.d.GetId())
+	if err != nil {
+		return nil, err
+	}
+	current := map[string]bool{}
+	for _, r := range rows {
+		uri, s := certs.DeviceSPIFFEURI(op.org, r.GetAssetId()), r.GetState()
+		current[uri] = !c.remove[uri] && !s.GetStatementPending() && !s.GetUnassigned() && s.GetDeploymentId() == c.d.GetId() &&
+			s.GetAppReleaseId() == c.d.GetAppReleaseId() && s.GetDesiredState() == c.d.GetDesiredState()
+	}
+	history, err := pages(func(token string) ([]*cloudpb.DeploymentRevision, string, error) {
+		page, err := cloudpb.NewDeploymentServiceClient(op.conn).ListDeploymentRevisions(ctx, &cloudpb.ListDeploymentRevisionsRequest{DeploymentId: c.d.GetId(), PageSize: 50, PageToken: token})
+		return page.GetRevisions(), page.GetNextPageToken(), err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reading the history: %w", err)
+	}
+	out := map[string]bool{}
+	for _, r := range history {
+		if r.GetRevision() >= c.revision || r.GetRemoved() || r.GetAppReleaseId() != c.d.GetAppReleaseId() || r.GetConfigJson() != c.d.GetConfigJson() ||
+			r.GetDesiredState() != c.d.GetDesiredState() || !sameSecrets(r.GetSecrets(), c.d.GetSecrets()) {
+			continue
+		}
+		ids, err := op.revisionDevices(ctx, c.d.GetId(), r.GetRevision())
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			if uri := certs.DeviceSPIFFEURI(op.org, id); current[uri] {
+				out[uri] = true
+			}
+		}
+	}
+	return out, nil
 }
 
 // signRow signs one listed statement if it is one the operator confirmed.
@@ -1109,6 +1177,14 @@ const maxRevision = 2147483647
 // signAssign signs device's statement for revision d at kd's key, carrying
 // the device's own wrap of that key.
 func (op *registryOp) signAssign(ctx context.Context, d *cloudpb.Deployment, kd *keyedDeployment, appID, device string, pub []byte, replaces string, replacesRevision int32) error {
+	// Never a statement without the secrets its revision carries.
+	if !sameSecrets(d.GetSecrets(), secretRefs(kd.secrets)) {
+		return fmt.Errorf("the deployment's secrets (%s) are not the ones confirmed (%s)", secretNames(d.GetSecrets()), secretNames(secretRefs(kd.secrets)))
+	}
+	secrets, err := op.deviceSecrets(kd.secrets, device, pub)
+	if err != nil {
+		return err
+	}
 	keyID := registrycrypto.KeyID(kd.key)
 	w, err := op.wrap(registrycrypto.ScopeDeployment, d.GetId(), keyID, kd.key, cloudpb.RecipientKind_RECIPIENT_KIND_DEVICE, device, pub)
 	if err != nil {
@@ -1118,19 +1194,29 @@ func (op *registryOp) signAssign(ctx context.Context, d *cloudpb.Deployment, kd 
 	if err != nil {
 		return err
 	}
+	// Signed with the statement and repeated in the device's report of it.
+	correlationID, err := cloudrequest.CorrelationID(ctx)
+	if err != nil {
+		return err
+	}
+	ctx = metadata.AppendToOutgoingContext(ctx, "x-correlation-id", correlationID)
 	var resp cloudpb.DeviceStatementResponse
 	if err := cloudrequest.Invoke(ctx, op.conn, op.auth, cloudpb.DeploymentService_AssignDevice_FullMethodName, &cloudpb.DeviceAssignment{
 		OrganizationId: op.org, DeploymentId: d.GetId(), Device: device, AppId: appID, AppReleaseId: d.GetAppReleaseId(),
 		ManifestDigest: kd.manifestDigest, DeploymentKeyId: keyID, DesiredState: d.GetDesiredState(), DeviceWrap: w,
 		ExpiresAt: timestamppb.New(expires), ConfigJson: d.GetConfigJson(), Revision: d.GetRevision(),
-		ReplacesDeploymentId: replaces, ReplacesRevision: replacesRevision,
+		ReplacesDeploymentId: replaces, ReplacesRevision: replacesRevision, Secrets: secrets,
 	}, &resp); err != nil {
 		return err
 	}
 	if op.sent == nil {
-		op.sent = map[string]int64{}
+		op.sent = map[string]sentStatement{}
 	}
-	op.sent[device] = resp.GetPostboxEntryId()
+	op.sent[device] = sentStatement{entry: resp.GetPostboxEntryId(), correlationID: correlationID}
+	if resp.GetPostboxEntryId() == 0 {
+		cliLogln("Signed for %s: deployment %s revision %d. %s", device, d.GetId(), d.GetRevision(), heldDetail)
+		return nil
+	}
 	cliLogln("Sent %s deployment %s revision %d (postbox entry %d)", device, d.GetId(), d.GetRevision(), resp.GetPostboxEntryId())
 	return nil
 }
@@ -1162,6 +1248,10 @@ func (op *registryOp) rotate(ctx context.Context, deploymentID, appID string, de
 	if err := keys.problems(); err != nil {
 		return err
 	}
+	secrets, err := op.openSecrets(ctx, appID, d.GetConfigJson(), d.GetSecrets())
+	if err != nil {
+		return err
+	}
 	s := old.sealed
 	contentKey, err := registrycrypto.SealedKey{
 		OrganizationID: op.org, DeploymentID: deploymentID, ManifestDigest: s.GetManifestDigest(),
@@ -1176,7 +1266,7 @@ func (op *registryOp) rotate(ctx context.Context, deploymentID, appID string, de
 	if err != nil {
 		return fmt.Errorf("deployment %s: %w", deploymentID, err)
 	}
-	kd.validity = d.GetValidity().AsDuration()
+	kd.validity, kd.secrets = d.GetValidity().AsDuration(), secrets
 	cliLogln("Deployment %s now uses key %s; offline devices keep trying for %s", deploymentID, registrycrypto.KeyID(kd.key), keepTryingFor(kd.validity))
 	var errs []error
 	for _, device := range slices.Sorted(maps.Keys(keys.verified)) {

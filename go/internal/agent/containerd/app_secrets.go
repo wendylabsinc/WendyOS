@@ -81,27 +81,34 @@ func hostID(id uint32, mappings []specs.LinuxIDMapping) (uint32, error) {
 	return 0, errors.New("app secret owner has no host ID mapping")
 }
 
+func readAppSecretAssignment(labels map[string]string, ext typeurl.Any) (*cloudpbv2.DeviceAssignment, error) {
+	if ext == nil {
+		if labels[secretContentLabel] != "" {
+			return nil, errors.New("missing encrypted app secrets")
+		}
+		return nil, nil
+	}
+	a := &cloudpbv2.DeviceAssignment{}
+	if err := proto.Unmarshal(ext.GetValue(), a); err != nil {
+		return nil, errors.New("invalid encrypted app secrets")
+	}
+	if a.GetAppId() != labels[labelKeyAppID] || services.SecretContentID(a) != labels[secretContentLabel] {
+		return nil, errors.New("app secret binding mismatch")
+	}
+	return a, nil
+}
+
 func (c *Client) prepareAppSecrets(ctx context.Context, ctr containerd.Container) (string, error) {
 	info, err := ctr.Info(ctx)
 	if err != nil {
 		return "", err
 	}
-	ext := info.Extensions[secretExtension]
-	if ext == nil {
-		if info.Labels[secretContentLabel] != "" {
-			return "", errors.New("missing encrypted app secrets")
-		}
-		return "", nil
+	a, err := readAppSecretAssignment(info.Labels, info.Extensions[secretExtension])
+	if a == nil || err != nil {
+		return "", err
 	}
 	if !c.SupportsAppSecrets() {
 		return "", errors.New("app secret mounts unavailable")
-	}
-	a := &cloudpbv2.DeviceAssignment{}
-	if err = proto.Unmarshal(ext.GetValue(), a); err != nil {
-		return "", errors.New("invalid encrypted app secrets")
-	}
-	if a.GetAppId() != info.Labels[labelKeyAppID] || services.SecretContentID(a) != info.Labels[secretContentLabel] {
-		return "", errors.New("app secret binding mismatch")
 	}
 	spec, err := ctr.Spec(ctx)
 	if err != nil {

@@ -31,6 +31,7 @@ import (
 type deployAnswers struct {
 	app, release, digest, name, configFile, keepTrying, note, cloudGRPC string
 	devices, tags, sites, config, remove                                []string
+	secrets                                                             []string // NAME or NAME@VERSION, never a value
 	required                                                            []string // settings the release requires; filled from the release
 	run, installOnly, move, yes, wait                                   bool
 	waitTimeout                                                         time.Duration
@@ -102,6 +103,7 @@ func (a *deployAnswers) bindSteps(cmd *cobra.Command) {
 	f.StringArrayVar(&a.config, "config", nil, "4  What configuration? NAME=VALUE (repeatable)")
 	f.StringVar(&a.configFile, "config-file", "", "4  What configuration? A JSON object of named values")
 	f.StringArrayVar(&a.remove, "remove-config", nil, "4  What configuration? Leave a setting out, by name (repeatable)")
+	f.StringArrayVar(&a.secrets, "secret", nil, "4  Which secrets? NAME, or NAME@VERSION (repeatable; those the release requires are included)")
 	f.BoolVar(&a.run, "run", false, "5  Run it now")
 	f.BoolVar(&a.installOnly, "install-only", false, "5  Install only, keep it stopped")
 	f.StringVar(&a.keepTrying, "keep-trying", "", "5  How long offline devices keep trying: 7d, 30d, 60d (default) or 1y")
@@ -121,7 +123,8 @@ func (a *deployAnswers) checkSteps() error {
 	if a.wait && a.waitTimeout <= 0 {
 		return usageErrorf("--wait-timeout must be longer than 0, e.g. 30m.")
 	}
-	return nil
+	// Before the retry command repeats them: NAME=VALUE holds a value.
+	return checkSecretArgs(a.secrets)
 }
 
 // missing is the error for an unanswered question without a terminal.
@@ -346,6 +349,9 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 		return err
 	}
 	plan.config = config
+	if plan.secrets, err = op.deploySecrets(ctx, rel, config, a.secrets); err != nil {
+		return err
+	}
 
 	// 5  Should it run now?
 	if !a.run && !a.installOnly {
@@ -389,6 +395,7 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 	say("6/7  Review")
 	say("     %s: %s %s to %s, %s, %s.", plan.name, a.app, rel.GetName(), plural(len(plan.devices), "device"), runWords, plural(changed, "value")+" changed")
 	say("     Devices: %s", deviceNames(assets, plan.devices))
+	op.reviewSecrets(ctx, plan.secrets, say)
 	if offline > 0 {
 		say("     %s offline. Offline devices keep trying for %s.", plural(offline, "device is", "devices are"), keepTryingFor(plan.validity))
 	} else {
@@ -411,13 +418,19 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 		usageErrorf("Not confirmed. Add --yes to deploy without a terminal."), errors.New("nothing was deployed")); err != nil {
 		return err
 	}
-	op.sent = make(map[string]int64) // Follow only the instructions sent by this deploy.
+	op.sent = make(map[string]sentStatement) // Follow only the instructions sent by this deploy.
 	d, sendErr := op.deploy(ctx, plan, manifest, contentKey, keys)
 	if d == nil {
 		return sendErr
 	}
 	if sendErr != nil {
-		say("Sent instructions to %d of %s.", len(op.sent), plural(len(plan.devices), "device"))
+		sent := 0
+		for _, st := range op.sent {
+			if st.entry > 0 {
+				sent++
+			}
+		}
+		say("Sent instructions to %d of %s.", sent, plural(len(plan.devices), "device"))
 		say("Send them later with: wendy app deployment resume %s/%s", a.app, plan.name)
 		if len(op.sent) == 0 {
 			return &deployedError{a.app, plan.name, sendErr}
@@ -472,6 +485,7 @@ func deployCommand(a deployAnswers) string {
 	add("--config", a.config...)
 	add("--config-file", a.configFile)
 	add("--remove-config", a.remove...)
+	add("--secret", a.secrets...)
 	add("--keep-trying", a.keepTrying)
 	add("--note", a.note)
 	add("--digest", a.digest)
@@ -636,7 +650,7 @@ func emptyRequired(config string, required []string) (string, error) {
 // (above 0) has passed, which is an error naming the devices not done.
 // Ctrl-C leaves it: the deployment goes on. It returns how many devices
 // failed; whether that is a command failure is the caller's to say.
-func (op *registryOp) progress(ctx context.Context, d *cloudpb.Deployment, release string, online map[string]bool, sent map[string]int64, follow bool, timeout time.Duration, say func(string, ...any)) (int, error) {
+func (op *registryOp) progress(ctx context.Context, d *cloudpb.Deployment, release string, online map[string]bool, sent map[string]sentStatement, follow bool, timeout time.Duration, say func(string, ...any)) (int, error) {
 	shown := map[string]string{}
 	deadline := time.Now().Add(timeout)
 	left := func(err error) (int, error) {
@@ -657,13 +671,18 @@ func (op *registryOp) progress(ctx context.Context, d *cloudpb.Deployment, relea
 		var notDone []string
 		for _, r := range rows {
 			uri := certs.DeviceSPIFFEURI(op.org, r.GetAssetId())
-			entry, wasSent := sent[uri]
+			statement, wasSent := sent[uri]
 			if sent != nil && !wasSent {
 				continue
 			}
 			delete(unreported, uri)
 			total++
-			state, detail := deviceState(r.GetState(), online[r.GetAssetId()], entry)
+			state, detail := deviceState(r.GetState(), online[r.GetAssetId()], statement.entry)
+			// Held by Cloud, so without an entry: only a report that carries its
+			// signed correlation id is about it.
+			if wasSent && statement.entry == 0 && r.GetState().GetCorrelationId() != statement.correlationID {
+				state, detail = "waiting", heldDetail
+			}
 			counts[state]++
 			if state != "running" && state != "installed" && state != "failed" {
 				notDone = append(notDone, r.GetAssetName())
@@ -746,6 +765,9 @@ func deviceState(s *cloudpb.AssetApp, isOnline bool, sent int64) (string, string
 	}
 	return waitingState(isOnline)
 }
+
+// heldDetail is the state of an instruction Cloud holds.
+const heldDetail = "Not sent yet: Cloud is waiting for the device to report that it supports secrets."
 
 func waitingState(isOnline bool) (string, string) {
 	if !isOnline {
@@ -999,6 +1021,9 @@ func (op *registryOp) showDeployment(ctx context.Context, appID, name string, ou
 	}
 	say("%s/%s: release %s, %s, revision %d.", appID, name, release, run, d.GetRevision())
 	say("Configuration: %s", d.GetConfigJson())
+	if len(d.GetSecrets()) > 0 {
+		say("Secrets: %s", secretNames(d.GetSecrets()))
+	}
 	_, online, err := op.devices(ctx)
 	if err != nil {
 		return err

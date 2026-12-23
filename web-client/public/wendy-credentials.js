@@ -42,6 +42,32 @@ self.wendyCredentials = (() => {
     if (!aad.startsWith("operator-key:")) throw new Error("Invalid key label");
     return aad.slice("operator-key:".length);
   };
+  const KEY_KINDS = ["registry", "approval"];
+  // This browser's session keys (WDY-4375 "Also ruled": the machine's key
+  // survives logout and login of the same account) live outside the sign-in
+  // records, one entry per account: "keys:" + a label naming the auth issuer,
+  // tenant and subject. Sign-out never touches them; nothing else reads them.
+  const KEYS = "keys:";
+  const keysOf = (label) => {
+    if (typeof label !== "string" || !label.startsWith("session-key\n"))
+      throw new Error("Invalid key label");
+    return KEYS + label;
+  };
+  // registry: registryWrappingKey, registryIV, wrappedRegistryKey; likewise approval.
+  const keyFields = (kind) => {
+    if (!KEY_KINDS.includes(kind)) throw new Error("Invalid key kind");
+    const Kind = kind[0].toUpperCase() + kind.slice(1);
+    return { wrapping: kind + "WrappingKey", iv: kind + "IV", wrapped: "wrapped" + Kind + "Key" };
+  };
+  // The auth issuer a saved sign-in (record or session JSON) was made with.
+  const issuerOf = (record) => {
+    try {
+      const issuer = JSON.parse(sessionOf(record))?.profile?.issuer;
+      return typeof issuer === "string" ? issuer : "";
+    } catch {
+      return "";
+    }
+  };
   const sessionOf = (record) =>
     typeof record === "string" ? record : (record?.session ?? "");
   async function migrate() {
@@ -75,9 +101,71 @@ self.wendyCredentials = (() => {
       (key) =>
         key !== CURRENT &&
         key !== LEGACY &&
+        !key.startsWith(KEYS) &&
         (!tenant || key.startsWith(tenant + ":")),
     );
   }
+  async function putSessionKey(label, key, kind) {
+    keyFields(kind);
+    const wrappingKey = await crypto.subtle.generateKey(
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"],
+    );
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const wrapped = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: new TextEncoder().encode(kind + "\n" + label) },
+      wrappingKey,
+      key,
+    );
+    const slot = keysOf(label);
+    const entry = (await get(slot)) || {};
+    await transaction("readwrite", (store) =>
+      store.put({ ...entry, [kind]: { wrappingKey, iv, wrapped } }, slot),
+    );
+  }
+
+  // A key an earlier worker kept in a sign-in record moves to the account's
+  // key store before the record is removed or replaced by another account,
+  // when the record names a complete identity: its profile's issuer, tenant
+  // and subject, and the slot it is in. Otherwise it goes with the record.
+  // Never blocks the removal: a key that cannot move is dropped.
+  async function rescueRecordKeys(slot) {
+    try {
+      const record = await get(slot);
+      if (typeof record !== "object" || !record) return;
+      let profile;
+      try {
+        profile = JSON.parse(sessionOf(record))?.profile;
+      } catch {
+        return;
+      }
+      const { issuer, tenant, subject } = profile ?? {};
+      const complete = [issuer, tenant, subject].every(
+        (f) => typeof f === "string" && f !== "" && !f.includes("\n"),
+      );
+      if (!complete || slot !== tenant + ":" + subject) return;
+      const label = "session-key\n" + issuer + "\n" + tenant + "\n" + subject;
+      const aad = "operator-key:" + slot;
+      for (const kind of KEY_KINDS) {
+        const f = keyFields(kind);
+        if (!record[f.wrapped] || (await get(keysOf(label)))?.[kind]) continue;
+        const key = new Uint8Array(
+          await crypto.subtle.decrypt(
+            { name: "AES-GCM", iv: record[f.iv], additionalData: new TextEncoder().encode(kind + "-" + aad) },
+            record[f.wrapping],
+            record[f.wrapped],
+          ),
+        );
+        try {
+          await putSessionKey(label, key, kind);
+        } finally {
+          key.fill(0);
+        }
+      }
+    } catch {}
+  }
+
   // WDY-3920, as the console does: the operator key's ML-DSA seed is
   // AES-GCM-encrypted under a NON-extractable WebCrypto key stored next to it
   // as a CryptoKey. Page script cannot export that key, but script running in
@@ -136,80 +224,104 @@ self.wendyCredentials = (() => {
         wrappingKey,
         seed,
       );
-      // A token refresh rewrites the record; this browser's registry key stays.
+      // A token refresh of the same account (issuer, tenant and subject)
+      // rewrites the record and keeps its LTE report state and any registry
+      // or approval key not yet moved to the key store. Any other sign-in to
+      // this slot starts without them.
       const previous = await get(slot);
-      const { registryWrappingKey, registryIV, wrappedRegistryKey } =
-        typeof previous === "object" && previous ? previous : {};
+      const kept = {};
+      if (
+        typeof previous === "object" && previous &&
+        issuerOf(previous) !== "" &&
+        issuerOf(previous) === issuerOf(session)
+      ) {
+        for (const kind of KEY_KINDS)
+          for (const field of Object.values(keyFields(kind)))
+            if (previous[field] !== undefined) kept[field] = previous[field];
+        if (previous.lteKept !== undefined) kept.lteKept = previous.lteKept;
+      } else await rescueRecordKeys(slot);
       await transaction("readwrite", (store) => {
-        store.put(
-          {
-            session,
-            wrappingKey,
-            iv,
-            wrappedSeed,
-            registryWrappingKey,
-            registryIV,
-            wrappedRegistryKey,
-          },
-          slot,
-        );
+        store.put({ session, wrappingKey, iv, wrappedSeed, ...kept }, slot);
         return store.put(slot, CURRENT);
       });
       current = slot;
     },
-    // This browser's registry encryption key (one per operator device, WDY-3968),
-    // wrapped like the seed under its own non-extractable key, in the sign-in's
-    // record: it survives token refreshes and goes with sign-out.
-    loadRegistryKey: async (aad) => {
+    // Before the per-account key store, the registry key was kept in the
+    // sign-in record; the worker reads it once to move it (loadSessionKey).
+    // Only for the account the record was signed in as: issuer included.
+    loadRegistryKey: async (aad, kind, issuer) => {
+      const f = keyFields(kind);
       const record = await get(slotOf(aad));
-      if (!record?.wrappedRegistryKey) return undefined;
+      if (!record?.[f.wrapped] || !issuer || issuerOf(record) !== issuer)
+        return undefined;
       return new Uint8Array(
         await crypto.subtle.decrypt(
           {
             name: "AES-GCM",
-            iv: record.registryIV,
-            additionalData: new TextEncoder().encode("registry-" + aad),
+            iv: record[f.iv],
+            additionalData: new TextEncoder().encode(kind + "-" + aad),
           },
-          record.registryWrappingKey,
-          record.wrappedRegistryKey,
+          record[f.wrapping],
+          record[f.wrapped],
         ),
       );
     },
-    saveRegistryKey: async (aad, key) => {
+    // Removes a moved key from the sign-in record, once the key store holds it.
+    dropRegistryKey: async (aad, kind) => {
+      const f = keyFields(kind);
       const slot = slotOf(aad);
-      const registryWrappingKey = await crypto.subtle.generateKey(
-        { name: "AES-GCM", length: 256 },
-        false,
-        ["encrypt", "decrypt"],
-      );
-      const registryIV = crypto.getRandomValues(new Uint8Array(12));
-      const wrappedRegistryKey = await crypto.subtle.encrypt(
-        {
-          name: "AES-GCM",
-          iv: registryIV,
-          additionalData: new TextEncoder().encode("registry-" + aad),
-        },
-        registryWrappingKey,
-        key,
-      );
+      // The worker holds the credentials lock across this read and write.
+      const record = await get(slot);
+      if (typeof record !== "object" || !record) return;
+      const { [f.wrapping]: _w, [f.iv]: _i, [f.wrapped]: _k, ...rest } = record;
+      await transaction("readwrite", (store) => store.put(rest, slot));
+    },
+    // The last LTE report shown per device and intent_id (WDY-4690), so a
+    // replayed older report is refused after a reload. Per sign-in; goes with
+    // sign-out. Values are JSON strings written by the worker.
+    loadLteKept: async (aad, device) => {
+      const record = await get(slotOf(aad));
+      return record?.lteKept?.[device] ?? "";
+    },
+    saveLteKept: async (aad, device, value) => {
+      const slot = slotOf(aad);
       const record = await get(slot);
       if (typeof record?.session !== "string")
-        throw new Error("No saved sign-in for the registry key");
+        throw new Error("No saved sign-in for LTE reports");
       await transaction("readwrite", (store) =>
         store.put(
-          { ...record, registryWrappingKey, registryIV, wrappedRegistryKey },
+          { ...record, lteKept: { ...record.lteKept, [device]: value } },
           slot,
         ),
       );
     },
+    // An account's session key of kind ("registry" or "approval"), wrapped
+    // under its own non-extractable AES-GCM key with the label and kind as
+    // additional data, so an entry copied to another account does not open.
+    loadSessionKey: async (label, kind) => {
+      keyFields(kind);
+      const entry = (await get(keysOf(label)))?.[kind];
+      if (!entry) return undefined;
+      return new Uint8Array(
+        await crypto.subtle.decrypt(
+          { name: "AES-GCM", iv: entry.iv, additionalData: new TextEncoder().encode(kind + "\n" + label) },
+          entry.wrappingKey,
+          entry.wrapped,
+        ),
+      );
+    },
+    saveSessionKey: putSessionKey,
     clear: async () => {
       const slot = await currentSlot();
-      if (slot) await transaction("readwrite", (store) => store.delete(slot));
+      if (!slot) return;
+      await rescueRecordKeys(slot);
+      await transaction("readwrite", (store) => store.delete(slot));
     },
     // Removes every saved sign-in to tenant, or every saved sign-in.
     forget: async (tenant) => {
       await currentSlot();
       const doomed = await slots(tenant);
+      for (const slot of doomed) await rescueRecordKeys(slot);
       if (!tenant) doomed.push(CURRENT);
       if (doomed.length)
         await transaction("readwrite", (store) => {

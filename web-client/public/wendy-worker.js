@@ -86,7 +86,16 @@ self.onmessage = ({ data }) => {
           "credential",
           "sign",
           "registry-key",
+          "registry-key-prepare",
           "registry-unwrap",
+          "registry-recipients",
+          "registry-approve",
+          "lte-intent",
+          "lte-status",
+          "lte-recovery-open",
+          "secret-set",
+          "secret-verify",
+          "secret-grant",
         ].includes(data.method);
         if (shared && self.navigator?.locks)
           await self.navigator.locks.request("wendy-credentials", run);

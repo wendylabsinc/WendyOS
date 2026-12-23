@@ -431,6 +431,13 @@ func (m *AppDataSocketManager) verifyPeer(appID string, c net.Conn) error {
 // no such scope component is present, which is the signal that the peer is not
 // a wendy-managed app container.
 func appIDFromCgroup(cgroup string) (string, bool) {
+	appID, _, ok := appServiceFromCgroup(cgroup)
+	return appID, ok
+}
+
+// appServiceFromCgroup is appIDFromCgroup that also returns the service
+// suffix, "" for a single-service app.
+func appServiceFromCgroup(cgroup string) (appID, serviceName string, ok bool) {
 	svc := sharedenv.SystemdServiceName()
 	prefix := svc + "-"
 	for _, line := range strings.Split(cgroup, "\n") {
@@ -451,15 +458,16 @@ func appIDFromCgroup(cgroup string) (string, bool) {
 			default:
 				continue
 			}
+			service := ""
 			if at := strings.IndexByte(id, '@'); at >= 0 {
-				id = id[:at]
+				id, service = id[:at], id[at+1:]
 			}
 			if id != "" {
-				return id, true
+				return id, service, true
 			}
 		}
 	}
-	return "", false
+	return "", "", false
 }
 
 type dataAck struct {

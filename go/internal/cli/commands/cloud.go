@@ -78,6 +78,7 @@ func newCloudDeviceCmd() *cobra.Command {
 			BrokerURL:  brokerURL,
 		}
 	})
+	cmd.AddCommand(newCloudDeviceLTECmd())
 	// Enrollment needs a direct LAN/USB path to a device that is not in Cloud
 	// yet, so the mirror's copy of `wendy device enroll` stays off the help page.
 	// It remains runnable (wrapCloudDeviceCommands leaves it on the local path),

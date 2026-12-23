@@ -5,7 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"google.golang.org/grpc/peer"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
@@ -19,13 +22,18 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/localsocket"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
+	"github.com/wendylabsinc/wendy/go/proto/gen/ltemodempb"
 	systempb "github.com/wendylabsinc/wendy/go/proto/gen/systempb"
 )
 
 const (
 	SystemAPICapabilityNotifications = "notifications"
-	SystemAPISocketFilename          = "system.sock"
-	appSystemAPIGroupGID             = 2000
+	// SystemAPICapabilityLTEModem serves the device's LTE binding, passwords
+	// included, to the LTE app (WDY-4690, LteModemHandoffService).
+	SystemAPICapabilityLTEModem = "lte-modem"
+	SystemAPISocketFilename     = "system.sock"
+	appSystemAPIGroupGID        = 2000
 )
 
 // AppSystemAPISocketRootPath is disk-backed so a container's directory bind
@@ -37,9 +45,24 @@ type appSystemAPIIdentity struct {
 }
 
 type appSystemAPISocket struct {
+	conns  *systemAPIListener
 	appID  string
 	server *grpc.Server
 	owners map[string]map[string]struct{}
+	// streams are the live streams, each ended when the app loses its
+	// capability.
+	streams map[*systemAPIStream]struct{}
+}
+
+type systemAPIStream struct {
+	capability string
+	// owner is the service the stream was authorized as, for capabilities
+	// granted per calling container (LTE); "" for those granted per app.
+	owner string
+	// launch is the init pid of the container the LTE stream was opened
+	// from; the stream lasts only while that is the service's running task.
+	launch int32
+	cancel context.CancelFunc
 }
 
 // AppSystemAPISocketManager owns one private System API gRPC server per app.
@@ -48,12 +71,27 @@ type appSystemAPISocket struct {
 // final entitled service is deleted. SECURITY: the private mount is the caller
 // credential; requests carry no app identity, and OCI grants GID 2000 only with
 // the System API mount (covered by positive, negative, admin, and cross-app tests).
+//
+// The LTE capability is narrower: it belongs to one service, not to the app,
+// and every LTE call is attributed to the calling container by the kernel
+// (SO_PEERCRED at accept, that pid's cgroup at each call). A sibling service
+// sharing the socket, or a caller that cannot be attributed, is refused.
 type AppSystemAPISocketManager struct {
 	ctx                context.Context
 	logger             *zap.Logger
 	notificationSender NotificationSender
+	lte                *LTE // nil: no LTE handoff
 	mu                 sync.RWMutex
 	sockets            map[string]*appSystemAPISocket
+	// peerCred and cgroupOfPID are the seams over SO_PEERCRED and /proc, as
+	// in AppDataSocketManager.
+	peerCred    func(net.Conn) (peerCredentials, error)
+	cgroupOfPID func(pid int32) (string, error)
+	parentOfPID func(pid int32) (int32, error)
+	// launchPID is the init process of an app service's running container,
+	// nil refuses every LTE caller.
+	launchPID     func(appID, serviceName string) (int32, error)
+	lteAssignment func(context.Context, string, string) (*cloudpbv2.DeviceAssignment, error)
 }
 
 func NewAppSystemAPISocketManager(
@@ -66,6 +104,9 @@ func NewAppSystemAPISocketManager(
 		logger:             logger,
 		notificationSender: notificationSender,
 		sockets:            make(map[string]*appSystemAPISocket),
+		peerCred:           readPeerCredentials,
+		cgroupOfPID:        readProcCgroup,
+		parentOfPID:        readProcParent,
 	}
 	go func() {
 		<-ctx.Done()
@@ -90,7 +131,7 @@ func (m *AppSystemAPISocketManager) Ensure(appID, serviceName string, capabiliti
 		return "", fmt.Errorf("at least one System API capability is required")
 	}
 	for _, capability := range capabilities {
-		if capability != SystemAPICapabilityNotifications {
+		if capability != SystemAPICapabilityNotifications && capability != SystemAPICapabilityLTEModem {
 			return "", fmt.Errorf("unsupported System API capability %q", capability)
 		}
 	}
@@ -106,6 +147,7 @@ func (m *AppSystemAPISocketManager) Ensure(appID, serviceName string, capabiliti
 			return "", fmt.Errorf("System API identity collision")
 		}
 		socket.owners[owner] = capabilitySet(capabilities)
+		socket.revoke()
 		return directory, nil
 	}
 
@@ -140,18 +182,26 @@ func (m *AppSystemAPISocketManager) Ensure(appID, serviceName string, capabiliti
 		}
 	}
 
+	conns := &systemAPIListener{Listener: listener, conns: map[string]*systemAPIConn{}, peerCred: m.peerCred}
+	listener = conns
 	socket := &appSystemAPISocket{
-		appID:  appID,
-		owners: map[string]map[string]struct{}{owner: capabilitySet(capabilities)},
+		conns:   conns,
+		appID:   appID,
+		owners:  map[string]map[string]struct{}{owner: capabilitySet(capabilities)},
+		streams: map[*systemAPIStream]struct{}{},
 	}
 	server := grpc.NewServer(
 		grpc.MaxRecvMsgSize(16*1024),
 		grpc.MaxConcurrentStreams(16),
 		grpc.UnaryInterceptor(m.authorize(socket)),
+		grpc.StreamInterceptor(m.authorizeStream(socket)),
 		grpc.KeepaliveParams(keepalive.ServerParameters{MaxConnectionIdle: 2 * time.Minute}),
 	)
 	socket.server = server
 	systempb.RegisterNotificationServiceServer(server, NewSystemNotificationService(appID, m.notificationSender))
+	if m.lte != nil {
+		ltemodempb.RegisterLteModemHandoffServiceServer(server, m.lte)
+	}
 	m.sockets[key] = socket
 
 	go func() {
@@ -179,6 +229,7 @@ func (m *AppSystemAPISocketManager) Release(appID, serviceName string) {
 	}
 	delete(socket.owners, owner)
 	if len(socket.owners) != 0 {
+		socket.revoke()
 		m.mu.Unlock()
 		return
 	}
@@ -265,25 +316,331 @@ func (m *AppSystemAPISocketManager) authorize(socket *appSystemAPISocket) grpc.U
 		if capability == "" {
 			return nil, status.Error(codes.PermissionDenied, "System API method is not authorized")
 		}
+		owner, launch, err := m.callerOwner(ctx, socket, capability)
+		if err != nil {
+			return nil, err
+		}
 		m.mu.RLock()
-		allowed := socketHasCapability(socket, capability)
+		allowed := ownerHasCapability(socket, owner, capability)
 		m.mu.RUnlock()
 		if !allowed {
 			return nil, status.Error(codes.PermissionDenied, "System API capability is not authorized for this app")
+		}
+		ctx, err = m.withLTEAssignment(ctx, socket.appID, owner, launch)
+		if err != nil {
+			return nil, err
 		}
 		return handler(ctx, req)
 	}
 }
 
+// authorizeStream checks a stream like a unary call when it opens, then
+// keeps it only while the app holds the capability (see revoke).
+func (m *AppSystemAPISocketManager) authorizeStream(socket *appSystemAPISocket) grpc.StreamServerInterceptor {
+	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		capability := systemAPICapabilityForMethod(info.FullMethod)
+		if capability == "" {
+			return status.Error(codes.PermissionDenied, "System API method is not authorized")
+		}
+		owner, launch, err := m.callerOwner(ss.Context(), socket, capability)
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithCancel(ss.Context())
+		defer cancel()
+		live := &systemAPIStream{capability: capability, owner: owner, launch: launch, cancel: cancel}
+		m.mu.Lock()
+		allowed := ownerHasCapability(socket, owner, capability)
+		if allowed {
+			socket.streams[live] = struct{}{}
+		}
+		m.mu.Unlock()
+		if !allowed {
+			return status.Error(codes.PermissionDenied, "System API capability is not authorized for this app")
+		}
+		defer func() {
+			m.mu.Lock()
+			delete(socket.streams, live)
+			m.mu.Unlock()
+		}()
+		if p, ok := peer.FromContext(ctx); ok && p.Addr != nil {
+			ctx = context.WithValue(ctx, systemAPIConnKey{}, socket.conns.closer(p.Addr.String()))
+		}
+		if owner != "" {
+			ctx = context.WithValue(ctx, systemAPILaunchKey{}, func() bool {
+				if m.stillLaunched(socket.appID, owner, launch) {
+					return true
+				}
+				cancel()
+				return false
+			})
+		}
+		ctx, err = m.withLTEAssignment(ctx, socket.appID, owner, launch)
+		if err != nil {
+			return err
+		}
+		err = handler(srv, &systemAPIServerStream{ServerStream: ss, ctx: ctx})
+		if ctx.Err() != nil && ss.Context().Err() == nil {
+			return status.Error(codes.PermissionDenied, "System API capability was revoked for this app")
+		}
+		return err
+	}
+}
+
+// systemAPIListener names each connection uniquely, so a stream's handler
+// can close its own connection: the only way to end a Send blocked on a
+// client that stopped reading.
+type systemAPIListener struct {
+	net.Listener
+	mu       sync.Mutex
+	next     uint64
+	conns    map[string]*systemAPIConn
+	peerCred func(net.Conn) (peerCredentials, error)
+}
+
+type systemAPIConn struct {
+	net.Conn
+	addr *net.UnixAddr
+	l    *systemAPIListener
+	// cred is the peer the kernel reported at connect, credErr why there is
+	// none.
+	cred    peerCredentials
+	credErr error
+}
+
+func (c *systemAPIConn) RemoteAddr() net.Addr { return c.addr }
+
+func (c *systemAPIConn) Close() error {
+	c.l.mu.Lock()
+	delete(c.l.conns, c.addr.Name)
+	c.l.mu.Unlock()
+	return c.Conn.Close()
+}
+
+func (l *systemAPIListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	c := &systemAPIConn{Conn: conn, l: l, credErr: errPeerCredUnavailable}
+	if l.peerCred != nil {
+		c.cred, c.credErr = l.peerCred(conn)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.next++
+	c.addr = &net.UnixAddr{Name: fmt.Sprintf("system-api-conn-%d", l.next), Net: "unix"}
+	l.conns[c.addr.Name] = c
+	return c, nil
+}
+
+// credential is the kernel-reported peer of a live connection.
+func (l *systemAPIListener) credential(addr string) (peerCredentials, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	c := l.conns[addr]
+	if c == nil {
+		return peerCredentials{}, errors.New("connection is gone")
+	}
+	return c.cred, c.credErr
+}
+
+func (l *systemAPIListener) closer(addr string) func() {
+	return func() {
+		l.mu.Lock()
+		c := l.conns[addr]
+		l.mu.Unlock()
+		if c != nil {
+			_ = c.Close()
+		}
+	}
+}
+
+type systemAPIConnKey struct{}
+
+type systemAPILaunchKey struct{}
+
+// systemAPIStillLaunched reports, before each send of a per-launch stream
+// (LTE), whether the container it was opened from is still the service's
+// running task, ending the stream if not; nil outside such a stream.
+func systemAPIStillLaunched(ctx context.Context) func() bool {
+	f, _ := ctx.Value(systemAPILaunchKey{}).(func() bool)
+	return f
+}
+
+// stillLaunched: launch is still the running task of owner's service.
+func (m *AppSystemAPISocketManager) stillLaunched(appID, owner string, launch int32) bool {
+	if m.launchPID == nil {
+		return false
+	}
+	serviceName := owner
+	if owner == systemAPIOwner("") {
+		serviceName = ""
+	}
+	pid, err := m.launchPID(appID, serviceName)
+	return err == nil && pid == launch
+}
+
+// systemAPIConnCloser closes the connection of a System API stream, nil
+// outside one.
+func systemAPIConnCloser(ctx context.Context) func() {
+	f, _ := ctx.Value(systemAPIConnKey{}).(func())
+	return f
+}
+
+type systemAPIServerStream struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+func (s *systemAPIServerStream) Context() context.Context { return s.ctx }
+
+// revoke ends the live streams whose capability the app, or for LTE the
+// service the stream was opened as, no longer holds. The caller holds m.mu.
+func (socket *appSystemAPISocket) revoke() {
+	for live := range socket.streams {
+		if !ownerHasCapability(socket, live.owner, live.capability) {
+			live.cancel()
+		}
+	}
+}
+
+// callerOwner is the owner a call is authorized as: "" (the whole app) for
+// notifications, the calling container's service for LTE. For LTE it fails
+// closed: no kernel credential, an unreadable cgroup, or a container of
+// another app is a refusal.
+func (m *AppSystemAPISocketManager) callerOwner(ctx context.Context, socket *appSystemAPISocket, capability string) (string, int32, error) {
+	if capability != SystemAPICapabilityLTEModem {
+		return "", 0, nil
+	}
+	owner, launch, err := m.peerOwner(ctx, socket)
+	if err != nil {
+		m.logger.Warn("app System API refused an LTE caller it cannot attribute", zap.String("app_id", socket.appID), zap.Error(err))
+		return "", 0, status.Error(codes.PermissionDenied, "System API capability is not authorized for this caller")
+	}
+	return owner, launch, nil
+}
+
+// peerOwner reads the service of the container on the far end of the call.
+// The pid is the one the kernel captured at connect; its cgroup is read now,
+// so a caller that has since exited no longer resolves. The caller must also
+// descend from the container's init process: a process exec'd into the
+// container afterwards is in its cgroup but not of its launch.
+func (m *AppSystemAPISocketManager) peerOwner(ctx context.Context, socket *appSystemAPISocket) (string, int32, error) {
+	p, ok := peer.FromContext(ctx)
+	if !ok || p.Addr == nil {
+		return "", 0, errors.New("no peer address")
+	}
+	cred, err := socket.conns.credential(p.Addr.String())
+	if err != nil {
+		return "", 0, fmt.Errorf("peer credentials: %w", err)
+	}
+	if m.cgroupOfPID == nil {
+		return "", 0, errors.New("no cgroup reader")
+	}
+	cgroup, err := m.cgroupOfPID(cred.PID)
+	if err != nil || cgroup == "" {
+		return "", 0, fmt.Errorf("peer pid %d cgroup is unreadable", cred.PID)
+	}
+	appID, serviceName, ok := appServiceFromCgroup(cgroup)
+	if !ok || appID != socket.appID {
+		return "", 0, fmt.Errorf("peer pid %d is not a container of this app", cred.PID)
+	}
+	if m.launchPID == nil || m.parentOfPID == nil {
+		return "", 0, errors.New("container launches cannot be checked")
+	}
+	launch, err := m.launchPID(appID, serviceName)
+	if err != nil {
+		return "", 0, fmt.Errorf("container launch: %w", err)
+	}
+	for pid := cred.PID; pid != launch; {
+		if pid <= 1 {
+			return "", 0, fmt.Errorf("peer pid %d is not of the container's launch", cred.PID)
+		}
+		if pid, err = m.parentOfPID(pid); err != nil {
+			return "", 0, fmt.Errorf("peer pid %d ancestry: %w", cred.PID, err)
+		}
+	}
+	return systemAPIOwner(serviceName), launch, nil
+}
+
+// RecheckLaunches ends the app's live LTE streams whose container is no longer
+// the service's running task: call it once a container stops. The owners
+// stay, so notifications and a restart are unaffected; a restarted
+// container's processes are checked afresh when they call.
+func (m *AppSystemAPISocketManager) RecheckLaunches(appID string) {
+	m.mu.RLock()
+	socket := m.sockets[appSystemAPIKey(appID)]
+	var live []*systemAPIStream
+	if socket != nil && socket.appID == appID {
+		for stream := range socket.streams {
+			if stream.owner != "" {
+				live = append(live, stream)
+			}
+		}
+	}
+	m.mu.RUnlock()
+	// Outside m.mu: launchPID asks containerd.
+	for _, stream := range live {
+		if !m.stillLaunched(appID, stream.owner, stream.launch) {
+			stream.cancel()
+		}
+	}
+}
+
+// SetLaunchPID gives the init process of an app service's running container.
+func (m *AppSystemAPISocketManager) SetLaunchPID(f func(appID, serviceName string) (int32, error)) {
+	m.launchPID = f
+}
+
+type lteAssignmentKey struct{}
+
+func (m *AppSystemAPISocketManager) SetLTEAssignment(f func(context.Context, string, string) (*cloudpbv2.DeviceAssignment, error)) {
+	m.lteAssignment = f
+}
+
+func (m *AppSystemAPISocketManager) withLTEAssignment(ctx context.Context, appID, owner string, launch int32) (context.Context, error) {
+	if owner == "" {
+		return ctx, nil
+	}
+	if m.lteAssignment == nil {
+		return nil, status.Error(codes.PermissionDenied, "LTE caller's secret assignment is unavailable")
+	}
+	service := owner
+	if owner == systemAPIOwner("") {
+		service = ""
+	}
+	a, err := m.lteAssignment(ctx, appID, service)
+	if err != nil || !m.stillLaunched(appID, owner, launch) {
+		return nil, status.Error(codes.PermissionDenied, "LTE caller's secret assignment is unavailable")
+	}
+	return context.WithValue(ctx, lteAssignmentKey{}, a), nil
+}
+
 func systemAPICapabilityForMethod(method string) string {
-	if method == systempb.NotificationService_Send_FullMethodName {
+	switch method {
+	case systempb.NotificationService_Send_FullMethodName:
 		return SystemAPICapabilityNotifications
+	case ltemodempb.LteModemHandoffService_WatchBinding_FullMethodName,
+		ltemodempb.LteModemHandoffService_BeginRotation_FullMethodName,
+		ltemodempb.LteModemHandoffService_FinishRotation_FullMethodName,
+		ltemodempb.LteModemHandoffService_LearnModem_FullMethodName,
+		ltemodempb.LteModemHandoffService_ReportState_FullMethodName:
+		return SystemAPICapabilityLTEModem
 	}
 	return ""
 }
 
-func socketHasCapability(socket *appSystemAPISocket, capability string) bool {
-	for _, capabilities := range socket.owners {
+// SetLTE serves the LTE handoff on sockets created from now on. Call it
+// before any socket is ensured.
+func (m *AppSystemAPISocketManager) SetLTE(l *LTE) { m.lte = l }
+
+// ownerHasCapability: owner "" asks whether any owner of the app holds it.
+func ownerHasCapability(socket *appSystemAPISocket, owner, capability string) bool {
+	for name, capabilities := range socket.owners {
+		if owner != "" && name != owner {
+			continue
+		}
 		if _, ok := capabilities[capability]; ok {
 			return true
 		}

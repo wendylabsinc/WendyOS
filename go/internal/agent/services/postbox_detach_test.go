@@ -238,7 +238,7 @@ func TestPostboxDetachCrashAfterCommit(t *testing.T) {
 }
 
 // Every pull says which relayed operations this agent accepts, DetachDevice
-// among them.
+// among them; the LTE statements only once it holds an LTE store.
 func TestPostboxSendsAcceptedOperations(t *testing.T) {
 	f := newPBFixture(t)
 	var mu sync.Mutex
@@ -257,7 +257,7 @@ func TestPostboxSendsAcceptedOperations(t *testing.T) {
 	}
 	for _, ops := range got {
 		if !slices.Equal(ops, postboxAccepted) || !slices.Contains(ops, "wendycloud.v2.DeploymentService/DetachDevice") ||
-			slices.Contains(ops, "wendycloud.v2.DeploymentService/CreateDeployment") || len(ops) != len(postboxOperations)-1 {
+			slices.Contains(ops, "wendycloud.v2.DeploymentService/CreateDeployment") || len(ops) != len(postboxOperations)-3 {
 			t.Fatalf("accepted_operations %v: want every applied operation, DetachDevice included, and not CreateDeployment", ops)
 		}
 	}

@@ -462,6 +462,13 @@ type ArtifactRegistryServiceClient interface {
 	// With scope unset it lists every wrap the caller holds, paged, optionally
 	// narrowed to one app: what a session passes on when it approves another
 	// session, or when its member unlocks a whole app for someone (WDY-4375).
+	// With lte_recovery_device set, reads only that device's retained recovery
+	// version. Require `device:lte-credential-read` on that device and a live
+	// approved own wrap for the requested recipient_key_id. Return that one
+	// wrap and SignedSecretVersion, or an empty response when the scope no
+	// longer matches or the caller lacks access. This lookup survives ordinary
+	// secret and app deletion. Retained copies stay out of ordinary reads,
+	// listings, assignments and wrap grants.
 	GetMyWraps(ctx context.Context, in *GetMyWrapsRequest, opts ...grpc.CallOption) (*GetMyWrapsResponse, error)
 	// What the registry stores for one organization (apps and deployments spec
 	// 6.8, G7): each release's artifact with its size, who published it and
@@ -490,6 +497,10 @@ type ArtifactRegistryServiceClient interface {
 	// Signed with `x5c` only (`kid` is refused): Cloud stores the request
 	// verbatim and serves it back as SignedSecretVersion.set_request, which is
 	// what lets a later client check who set the value.
+	// JWS target.resource is "org/<organization_id>/app/<value.app_id>"
+	// (organization_id a canonical lower-case UUID, app_id its exact text, never
+	// case-folded) and aud the environment's broker audience (WDY-4391,
+	// conformance/reqsig).
 	// Signed; payload_type "wendycloud.v2.SetSecretRequest".
 	SetSecret(ctx context.Context, in *SignedRequest, opts ...grpc.CallOption) (*SetSecretResponse, error)
 	// Removes one secret name: every version, its sealed value and every wrap.
@@ -499,6 +510,8 @@ type ArtifactRegistryServiceClient interface {
 	// rollback to a revision that carried a removed secret is refused
 	// (RollbackDeployment). Deleting the app removes its secrets. Same gate as
 	// SetSecret.
+	// JWS target.resource is "org/<organization_id>/app/<app_id>", with the
+	// id and audience rules of SetSecret (WDY-4391, conformance/reqsig).
 	// Signed; payload_type "wendycloud.v2.RemoveSecretRequest".
 	RemoveSecret(ctx context.Context, in *SignedRequest, opts ...grpc.CallOption) (*RemoveSecretResponse, error)
 	// The app's secrets at their current version, by name. Metadata only. Same
@@ -707,6 +720,13 @@ type ArtifactRegistryServiceServer interface {
 	// With scope unset it lists every wrap the caller holds, paged, optionally
 	// narrowed to one app: what a session passes on when it approves another
 	// session, or when its member unlocks a whole app for someone (WDY-4375).
+	// With lte_recovery_device set, reads only that device's retained recovery
+	// version. Require `device:lte-credential-read` on that device and a live
+	// approved own wrap for the requested recipient_key_id. Return that one
+	// wrap and SignedSecretVersion, or an empty response when the scope no
+	// longer matches or the caller lacks access. This lookup survives ordinary
+	// secret and app deletion. Retained copies stay out of ordinary reads,
+	// listings, assignments and wrap grants.
 	GetMyWraps(context.Context, *GetMyWrapsRequest) (*GetMyWrapsResponse, error)
 	// What the registry stores for one organization (apps and deployments spec
 	// 6.8, G7): each release's artifact with its size, who published it and
@@ -735,6 +755,10 @@ type ArtifactRegistryServiceServer interface {
 	// Signed with `x5c` only (`kid` is refused): Cloud stores the request
 	// verbatim and serves it back as SignedSecretVersion.set_request, which is
 	// what lets a later client check who set the value.
+	// JWS target.resource is "org/<organization_id>/app/<value.app_id>"
+	// (organization_id a canonical lower-case UUID, app_id its exact text, never
+	// case-folded) and aud the environment's broker audience (WDY-4391,
+	// conformance/reqsig).
 	// Signed; payload_type "wendycloud.v2.SetSecretRequest".
 	SetSecret(context.Context, *SignedRequest) (*SetSecretResponse, error)
 	// Removes one secret name: every version, its sealed value and every wrap.
@@ -744,6 +768,8 @@ type ArtifactRegistryServiceServer interface {
 	// rollback to a revision that carried a removed secret is refused
 	// (RollbackDeployment). Deleting the app removes its secrets. Same gate as
 	// SetSecret.
+	// JWS target.resource is "org/<organization_id>/app/<app_id>", with the
+	// id and audience rules of SetSecret (WDY-4391, conformance/reqsig).
 	// Signed; payload_type "wendycloud.v2.RemoveSecretRequest".
 	RemoveSecret(context.Context, *SignedRequest) (*RemoveSecretResponse, error)
 	// The app's secrets at their current version, by name. Metadata only. Same
@@ -1100,6 +1126,202 @@ var ArtifactRegistryService_ServiceDesc = grpc.ServiceDesc{
 			ClientStreams: true,
 		},
 	},
+	Metadata: "wendycloud/v2/registry.proto",
+}
+
+const (
+	DeviceSecretService_GetWriteState_FullMethodName = "/wendycloud.v2.DeviceSecretService/GetWriteState"
+	DeviceSecretService_SetSecret_FullMethodName     = "/wendycloud.v2.DeviceSecretService/SetSecret"
+)
+
+// DeviceSecretServiceClient is the client API for DeviceSecretService service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+//
+// Device mTLS. These methods grant access only to the named app secret.
+type DeviceSecretServiceClient interface {
+	// The current version of this name, for sealing the next version. Cloud
+	// checks the same current grant and peer as SetSecret. No values or wraps.
+	GetWriteState(ctx context.Context, in *DeviceSecretWriteTarget, opts ...grpc.CallOption) (*GetWriteStateResponse, error)
+	// Cloud locks and checks the current operator-authorized write grant and
+	// device/app association in the same transaction that stores the ordinary
+	// app secret version, wraps, and any retained recovery copy. Revoked or
+	// unknown grants and mismatched devices, tenants, apps or names are
+	// PERMISSION_DENIED.
+	// An old revision of the current grant, a changed recipient set, or a stale
+	// version is ABORTED. Retry after applying the current setup or reading the
+	// version, as appropriate. The grant confers no release, deployment,
+	// key-directory or other secret permissions.
+	// On first commit value.version is current + 1. With the grant still
+	// current, byte-identical payload at its already committed version returns
+	// the original result, even if a newer version was committed. This check
+	// follows authentication and the current grant check, before checking new
+	// wrap eligibility and the next version. A different payload at that version
+	// is ABORTED. Never recreate wraps or move the recovery pointer on a retry.
+	// The device persists the sealed payload until acknowledged and signs it
+	// afresh with its mTLS leaf for each attempt. A change of grant revision or
+	// version needs a newly sealed payload from the latest locally confirmed
+	// value. An old queued value must never overwrite a newer local confirmation.
+	// JWS operation "wendycloud.v2.DeviceSecretService/SetSecret"; the existing
+	// device-signer profile fixes target.resource to the device SPIFFE URI and
+	// aud to the configured broker audience. The signed payload binds the other
+	// target fields, the value and the wraps.
+	// Signed; payload_type "wendycloud.v2.SetDeviceSecretRequest".
+	SetSecret(ctx context.Context, in *SignedRequest, opts ...grpc.CallOption) (*SetSecretResponse, error)
+}
+
+type deviceSecretServiceClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewDeviceSecretServiceClient(cc grpc.ClientConnInterface) DeviceSecretServiceClient {
+	return &deviceSecretServiceClient{cc}
+}
+
+func (c *deviceSecretServiceClient) GetWriteState(ctx context.Context, in *DeviceSecretWriteTarget, opts ...grpc.CallOption) (*GetWriteStateResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetWriteStateResponse)
+	err := c.cc.Invoke(ctx, DeviceSecretService_GetWriteState_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *deviceSecretServiceClient) SetSecret(ctx context.Context, in *SignedRequest, opts ...grpc.CallOption) (*SetSecretResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetSecretResponse)
+	err := c.cc.Invoke(ctx, DeviceSecretService_SetSecret_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// DeviceSecretServiceServer is the server API for DeviceSecretService service.
+// All implementations must embed UnimplementedDeviceSecretServiceServer
+// for forward compatibility.
+//
+// Device mTLS. These methods grant access only to the named app secret.
+type DeviceSecretServiceServer interface {
+	// The current version of this name, for sealing the next version. Cloud
+	// checks the same current grant and peer as SetSecret. No values or wraps.
+	GetWriteState(context.Context, *DeviceSecretWriteTarget) (*GetWriteStateResponse, error)
+	// Cloud locks and checks the current operator-authorized write grant and
+	// device/app association in the same transaction that stores the ordinary
+	// app secret version, wraps, and any retained recovery copy. Revoked or
+	// unknown grants and mismatched devices, tenants, apps or names are
+	// PERMISSION_DENIED.
+	// An old revision of the current grant, a changed recipient set, or a stale
+	// version is ABORTED. Retry after applying the current setup or reading the
+	// version, as appropriate. The grant confers no release, deployment,
+	// key-directory or other secret permissions.
+	// On first commit value.version is current + 1. With the grant still
+	// current, byte-identical payload at its already committed version returns
+	// the original result, even if a newer version was committed. This check
+	// follows authentication and the current grant check, before checking new
+	// wrap eligibility and the next version. A different payload at that version
+	// is ABORTED. Never recreate wraps or move the recovery pointer on a retry.
+	// The device persists the sealed payload until acknowledged and signs it
+	// afresh with its mTLS leaf for each attempt. A change of grant revision or
+	// version needs a newly sealed payload from the latest locally confirmed
+	// value. An old queued value must never overwrite a newer local confirmation.
+	// JWS operation "wendycloud.v2.DeviceSecretService/SetSecret"; the existing
+	// device-signer profile fixes target.resource to the device SPIFFE URI and
+	// aud to the configured broker audience. The signed payload binds the other
+	// target fields, the value and the wraps.
+	// Signed; payload_type "wendycloud.v2.SetDeviceSecretRequest".
+	SetSecret(context.Context, *SignedRequest) (*SetSecretResponse, error)
+	mustEmbedUnimplementedDeviceSecretServiceServer()
+}
+
+// UnimplementedDeviceSecretServiceServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedDeviceSecretServiceServer struct{}
+
+func (UnimplementedDeviceSecretServiceServer) GetWriteState(context.Context, *DeviceSecretWriteTarget) (*GetWriteStateResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetWriteState not implemented")
+}
+func (UnimplementedDeviceSecretServiceServer) SetSecret(context.Context, *SignedRequest) (*SetSecretResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetSecret not implemented")
+}
+func (UnimplementedDeviceSecretServiceServer) mustEmbedUnimplementedDeviceSecretServiceServer() {}
+func (UnimplementedDeviceSecretServiceServer) testEmbeddedByValue()                             {}
+
+// UnsafeDeviceSecretServiceServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to DeviceSecretServiceServer will
+// result in compilation errors.
+type UnsafeDeviceSecretServiceServer interface {
+	mustEmbedUnimplementedDeviceSecretServiceServer()
+}
+
+func RegisterDeviceSecretServiceServer(s grpc.ServiceRegistrar, srv DeviceSecretServiceServer) {
+	// If the following call panics, it indicates UnimplementedDeviceSecretServiceServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&DeviceSecretService_ServiceDesc, srv)
+}
+
+func _DeviceSecretService_GetWriteState_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeviceSecretWriteTarget)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeviceSecretServiceServer).GetWriteState(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DeviceSecretService_GetWriteState_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeviceSecretServiceServer).GetWriteState(ctx, req.(*DeviceSecretWriteTarget))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DeviceSecretService_SetSecret_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SignedRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DeviceSecretServiceServer).SetSecret(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DeviceSecretService_SetSecret_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DeviceSecretServiceServer).SetSecret(ctx, req.(*SignedRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// DeviceSecretService_ServiceDesc is the grpc.ServiceDesc for DeviceSecretService service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var DeviceSecretService_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "wendycloud.v2.DeviceSecretService",
+	HandlerType: (*DeviceSecretServiceServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "GetWriteState",
+			Handler:    _DeviceSecretService_GetWriteState_Handler,
+		},
+		{
+			MethodName: "SetSecret",
+			Handler:    _DeviceSecretService_SetSecret_Handler,
+		},
+	},
+	Streams:  []grpc.StreamDesc{},
 	Metadata: "wendycloud/v2/registry.proto",
 }
 

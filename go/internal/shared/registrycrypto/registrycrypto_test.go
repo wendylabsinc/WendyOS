@@ -609,7 +609,7 @@ func TestRegistrationClaimsStrict(t *testing.T) {
 			valid = dv.Claims
 		}
 	}
-	if _, err := parseClaims([]byte(valid)); err != nil {
+	if _, err := parseClaims([]byte(valid), brokerAudience); err != nil {
 		t.Fatalf("vector claims refused: %v", err)
 	}
 	if !strings.HasPrefix(valid, `{"aud":"https://cloud.wendy.sh/broker",`) {
@@ -625,7 +625,7 @@ func TestRegistrationClaimsStrict(t *testing.T) {
 		"whitespace":     `{"aud": "https://cloud.wendy.sh/broker",` + rest,
 		"trailing value": valid + `{}`,
 	} {
-		if _, err := parseClaims([]byte(raw)); err == nil {
+		if _, err := parseClaims([]byte(raw), brokerAudience); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}

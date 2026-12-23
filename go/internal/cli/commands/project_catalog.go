@@ -36,6 +36,7 @@ func projectCatalog() []projectFeature {
 		"sensor-read": "SensorLink readings",
 		"build":       "Container builds", "video": "Video access (deprecated; use camera)",
 		"arduino-bridge": "Arduino UNO Q microcontroller bridge",
+		"lte-modem":      "LTE modem management",
 	}
 	for _, name := range appconfig.ValidEntitlementTypes {
 		features = append(features, projectFeature{name: name, label: labels[name], description: entitlementDescriptions[name], fields: projectFields(name)})

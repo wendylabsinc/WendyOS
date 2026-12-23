@@ -132,6 +132,7 @@ type BeforeUnprovisionedFunc func() error
 
 // ProvisioningService implements agentpb.WendyProvisioningServiceServer.
 type ProvisioningService struct {
+	lte *LTE // retired before a reset removes its file
 	agentpb.UnimplementedWendyProvisioningServiceServer
 	logger         *zap.Logger
 	configPath     string
@@ -180,7 +181,8 @@ func NewProvisioningService(logger *zap.Logger, configPath string, clock ...*tim
 			// retry during a reset's cleanup window can write it again after
 			// clearCredentialFiles; an unenrolled start removes that orphan.
 			// A postbox pull finishing in that window can rewrite its state.
-			for _, f := range []string{deviceEncryptionKeyFile, postboxStateFile} {
+			// So can the LTE store, sealed to the past enrollment's key.
+			for _, f := range []string{deviceEncryptionKeyFile, postboxStateFile, lteCredentialsFile} {
 				if err := os.Remove(filepath.Join(configPath, f)); err != nil && !os.IsNotExist(err) {
 					logger.Error("Removing a file of a past enrollment failed", zap.String("file", f), zap.Error(err))
 				}
@@ -584,8 +586,13 @@ func (s *ProvisioningService) clearCredentialFiles() error {
 		filepath.Join(s.configPath, "acme-account-key.pem"),
 		// Held deployment statements, config values in plaintext included.
 		filepath.Join(s.configPath, postboxStateFile),
+		// The LTE store: modem passwords, sealed to the enrollment's key.
+		filepath.Join(s.configPath, lteCredentialsFile),
 	}
 	for _, f := range files {
+		if s.lte != nil && f == filepath.Join(s.configPath, deviceEncryptionKeyFile) {
+			s.lte.SetPrincipal("") // block late writes before removing the sealing key
+		}
 		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("removing %s: %w", f, err)
 		}
@@ -602,6 +609,9 @@ func (s *ProvisioningService) clearCredentialFiles() error {
 	}
 	return nil
 }
+
+// SetLTE lets a reset retire the LTE store before removing it.
+func (s *ProvisioningService) SetLTE(l *LTE) { s.lte = l }
 
 func (s *ProvisioningService) statePath() string {
 	return filepath.Join(s.configPath, "provisioning.json")

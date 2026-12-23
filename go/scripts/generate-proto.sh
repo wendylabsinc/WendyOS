@@ -93,6 +93,7 @@ SHARED_GRPC_API_CONTRACTS_CLOUD_PROTOS=(
     "wendycloud/v2/device_enrollment.proto"
     "wendycloud/v2/pki_admin.proto"
     "wendycloud/v2/sites.proto"
+    "wendycloud/v2/lte.proto"
     "wendy/options.proto"
 )
 # PKIAdminService returns the PKI ledger's own response messages.
@@ -424,6 +425,11 @@ protoc --proto_path="$SHARED_GRPC_API_CONTRACTS_DIR" \
 # App recording envelopes (no generated SDK is needed for lightweight streams).
 protoc --proto_path="$SHARED_GRPC_API_CONTRACTS_DIR" --go_out="$SHARED_GRPC_API_CONTRACTS_DIR" --go_opt=module="$MODULE/go" \
     --go_opt=Mwendy/agent/apps/v1/recording.proto="$RECORDING_PKG" wendy/agent/apps/v1/recording.proto
+# The LTE modem handoff, served on the app System API socket (WDY-4690).
+protoc --proto_path="$SHARED_GRPC_API_CONTRACTS_DIR" \
+    --go_out="$SHARED_GRPC_API_CONTRACTS_DIR" --go_opt=module="$MODULE/go" \
+    --go-grpc_out="$SHARED_GRPC_API_CONTRACTS_DIR" --go-grpc_opt=module="$MODULE/go" \
+    wendy/agent/apps/v1/lte_modem.proto
 
 # Cloud-owned invite contract from cloud d840731bfb4a59bd6585efb359d67745d295a28d.
 # UUID identifiers and SignedRequest differ from the deferred shared v1 API.

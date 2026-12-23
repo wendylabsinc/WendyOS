@@ -57,8 +57,8 @@ func (f *pbFixture) mark(dep string) *postboxMark { return f.p.snapshot().Marks[
 
 func (f *pbFixture) held(dep string) *postboxAssignment { return f.p.snapshot().Assignments[dep] }
 
-// The allow-list is exactly the four relayed methods, the two moved names
-// and DetachDevice, so the deployment-level changes can never be applied on
+// The allow-list is exactly the four relayed methods, the two moved names,
+// DetachDevice and the two LTE statements, so the deployment-level changes can never be applied on
 // a device.
 func TestPostboxOperationsAllowList(t *testing.T) {
 	var got []string
@@ -74,6 +74,8 @@ func TestPostboxOperationsAllowList(t *testing.T) {
 		"wendycloud.v2.DeploymentService/CreateDeployment",
 		"wendycloud.v2.DeploymentService/DetachDevice",
 		"wendycloud.v2.DeploymentService/UnassignDevice",
+		"wendycloud.v2.LteModemService/RemoveLteIntent",
+		"wendycloud.v2.LteModemService/SetLteIntent",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("allow-list %v, want %v", got, want)

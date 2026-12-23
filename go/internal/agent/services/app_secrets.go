@@ -1,10 +1,7 @@
 package services
 
 import (
-	"bytes"
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/hpke"
 	"crypto/sha256"
 	"encoding/binary"
@@ -14,7 +11,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
@@ -71,7 +67,7 @@ func openAppSecrets(a *cloudpbv2.DeviceAssignment, key hpke.PrivateKey) (values 
 	}
 	total := 0
 	for _, secret := range a.GetSecrets() {
-		v, w := secret.GetValue(), secret.GetDeviceWrap()
+		v := secret.GetValue()
 		name := v.GetName()
 		_, duplicate := values[name]
 		if !appconfig.IsEnvVarName(name) || appconfig.IsAgentEnvName(name) || duplicate || configNames[name] || v.GetAppId() != a.GetAppId() || v.GetVersion() < 1 || len(v.GetCiphertext()) < 16 || len(v.GetCiphertext()) > (16<<10)+16 || len(v.GetNonce()) != 12 {
@@ -81,38 +77,30 @@ func openAppSecrets(a *cloudpbv2.DeviceAssignment, key hpke.PrivateKey) (values 
 		if total > 64<<10 {
 			return values, refuse()
 		}
-		scope := a.GetAppId() + "/" + name + "/" + strconv.Itoa(int(v.GetVersion()))
-		if w.GetSuite() != cloudpbv2.KemSuite_KEM_SUITE_MLKEM768_X25519 || w.GetRecipientKind() != cloudpbv2.RecipientKind_RECIPIENT_KIND_DEVICE || w.GetRecipient() != a.GetDevice() || w.GetRecipientKeyId() != registrycrypto.KeyID(key.PublicKey().Bytes()) || w.GetScope().GetSecretVersion() != scope || w.GetScope().GetKeyId() != v.GetSecretKeyId() {
-			return values, refuse()
-		}
-		secretKey, openErr := (registrycrypto.Wrap{OrganizationID: a.GetOrganizationId(), Scope: registrycrypto.ScopeSecret, ScopeID: scope, KeyID: v.GetSecretKeyId(), RecipientKind: 1, Recipient: a.GetDevice(), RecipientKeyID: w.GetRecipientKeyId()}).Open(key, w.GetEnc(), w.GetCiphertext())
-		if openErr != nil {
-			return values, refuse()
-		}
-		block, blockErr := aes.NewCipher(secretKey)
-		clear(secretKey)
-		if blockErr != nil {
-			return values, refuse()
-		}
-		gcm, gcmErr := cipher.NewGCM(block)
-		if gcmErr != nil {
-			return values, refuse()
-		}
-		aad := []byte("wendy-secret-seal-v1")
-		for _, s := range []string{a.GetOrganizationId(), a.GetAppId(), name, strconv.Itoa(int(v.GetVersion())), v.GetSecretKeyId()} {
-			aad = binary.BigEndian.AppendUint16(aad, uint16(len(s)))
-			aad = append(aad, s...)
-		}
-		value, openErr := gcm.Open(nil, v.GetNonce(), v.GetCiphertext(), aad)
+		value, openErr := openAssignedSecret(a, secret, key)
 		if openErr != nil {
 			return values, refuse()
 		}
 		values[name] = value
-		if !utf8.Valid(value) || bytes.IndexByte(value, 0) >= 0 {
-			return values, refuse()
-		}
 	}
 	return values, nil
+}
+
+// openAssignedSecret opens one value selected from a verified assignment.
+func openAssignedSecret(a *cloudpbv2.DeviceAssignment, secret *cloudpbv2.DeviceSecret, key hpke.PrivateKey) ([]byte, error) {
+	v, w := secret.GetValue(), secret.GetDeviceWrap()
+	name := v.GetName()
+	scope := a.GetAppId() + "/" + name + "/" + strconv.Itoa(int(v.GetVersion()))
+	if w.GetSuite() != cloudpbv2.KemSuite_KEM_SUITE_MLKEM768_X25519 || w.GetRecipientKind() != cloudpbv2.RecipientKind_RECIPIENT_KIND_DEVICE || w.GetRecipient() != a.GetDevice() || w.GetRecipientKeyId() != registrycrypto.KeyID(key.PublicKey().Bytes()) || w.GetScope().GetSecretVersion() != scope || w.GetScope().GetKeyId() != v.GetSecretKeyId() {
+		return nil, errors.New("app secrets: invalid device wrap")
+	}
+	secretKey, openErr := (registrycrypto.Wrap{OrganizationID: a.GetOrganizationId(), Scope: registrycrypto.ScopeSecret, ScopeID: scope, KeyID: v.GetSecretKeyId(), RecipientKind: registrycrypto.RecipientDevice, Recipient: a.GetDevice(), RecipientKeyID: w.GetRecipientKeyId()}).Open(key, w.GetEnc(), w.GetCiphertext())
+	if openErr != nil {
+		return nil, errors.New("app secrets: invalid device wrap")
+	}
+	defer clear(secretKey)
+	ref := registrycrypto.SecretRef{AppID: a.GetAppId(), Name: name, Version: v.GetVersion()}
+	return ref.OpenValue(a.GetOrganizationId(), v, secretKey)
 }
 
 // SecretContentID identifies only sealed values, so rewrapping an equal
@@ -177,10 +165,14 @@ func secretStartContext(ctx context.Context, s ReleaseStart) (context.Context, e
 
 func (p *Postbox) acceptedSecretFields() []string {
 	c, ok := p.control.(interface{ SupportsAppSecrets() bool })
-	if ok && c.SupportsAppSecrets() {
-		return []string{"wendycloud.v2.DeviceAssignment.secrets"}
+	if !ok || !c.SupportsAppSecrets() {
+		return nil
 	}
-	return nil
+	fields := []string{"wendycloud.v2.DeviceAssignment.secrets"}
+	if p.lte != nil && p.lte.Store() != nil {
+		fields = append(fields, "wendycloud.v2.LteModemIntent.secret_write")
+	}
+	return fields
 }
 
 func (c containerControl) UpdateAppSecretWraps(ctx context.Context, a *cloudpbv2.DeviceAssignment) error {

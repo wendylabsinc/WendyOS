@@ -1,0 +1,304 @@
+package services
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
+)
+
+// The service-protos conformance/lte vectors, as vendored with the
+// registrycrypto helpers (testdata/SOURCE names the revision).
+const lteVectorsPath = "../../shared/registrycrypto/testdata/lte-vectors-v1.json"
+
+type lteVectors struct {
+	Material struct {
+		Device    string `json:"device"`
+		DeviceIKM string `json:"device_kem_ikm_hex"`
+	} `json:"material"`
+	Resource []struct {
+		Name, Expect, Operation, Resource, Device string
+		Org                                       string `json:"organization_id"`
+		IntentID                                  string `json:"intent_id"`
+		PayloadType                               string `json:"payload_type"`
+		Receiving                                 string `json:"receiving_device"`
+	} `json:"resource_vectors"`
+	Intent []struct {
+		Name  string
+		Steps []struct {
+			Op, Expect, Factory string
+			IntentID            string `json:"intent_id"`
+			Revision            int32
+			Readers             int
+			Duplicate           bool `json:"duplicate_reader"`
+		}
+	} `json:"device_intent_vectors"`
+	Rotation []struct {
+		Name  string
+		Steps []map[string]any
+	} `json:"rotation_vectors"`
+}
+
+func loadLTEVectors(t *testing.T) *lteVectors {
+	t.Helper()
+	raw, err := os.ReadFile(lteVectorsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v lteVectors
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	return &v
+}
+
+func lteUnhex(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func lteIdentity(t *testing.T, uri string) *postboxIdentity {
+	t.Helper()
+	var tenant, uuid string
+	if _, err := fmt.Sscanf(uri, "spiffe://wendy.sh/tenant/%36s", &tenant); err != nil {
+		t.Fatal(err)
+	}
+	uuid = uri[len(uri)-36:]
+	return &postboxIdentity{tenant: tenant, uuid: uuid, uri: uri}
+}
+
+// resource_vectors through the postbox's target check.
+func TestLTEVectorsResource(t *testing.T) {
+	v := loadLTEVectors(t)
+	if len(v.Resource) == 0 {
+		t.Fatal("no resource vectors")
+	}
+	for _, r := range v.Resource {
+		if postboxOperations[r.Operation] != r.PayloadType {
+			t.Errorf("%s: operation %s not accepted with %s", r.Name, r.Operation, r.PayloadType)
+		}
+		var msg proto.Message = &cloudpbv2.LteModemIntent{OrganizationId: r.Org, Device: r.Device, IntentId: r.IntentID}
+		if r.PayloadType == "wendycloud.v2.LteModemRemoval" {
+			msg = &cloudpbv2.LteModemRemoval{OrganizationId: r.Org, Device: r.Device, IntentId: r.IntentID}
+		}
+		err := bindsThisDevice(msg, r.Resource, lteIdentity(t, r.Receiving))
+		if (r.Expect == "valid") != (err == nil) {
+			t.Errorf("%s: %v, want %s", r.Name, err, r.Expect)
+		}
+	}
+}
+
+// device_intent_vectors as operator-signed postbox entries through the
+// agent's pull, verification and apply, then a restart of the postbox and
+// the store: the applied state is durable.
+func TestLTEVectorsDeviceIntentThroughPostbox(t *testing.T) {
+	v := loadLTEVectors(t)
+	want := map[string]cloudpbv2.ApplyOutcome{
+		"applied": cloudpbv2.ApplyOutcome_APPLY_OUTCOME_APPLIED, "duplicate": cloudpbv2.ApplyOutcome_APPLY_OUTCOME_APPLIED,
+		"rejected_unwrap": cloudpbv2.ApplyOutcome_APPLY_OUTCOME_REJECTED_UNWRAP, "rejected_stale": cloudpbv2.ApplyOutcome_APPLY_OUTCOME_REJECTED_STALE,
+		"rejected_target": cloudpbv2.ApplyOutcome_APPLY_OUTCOME_REJECTED_TARGET,
+	}
+	if len(v.Intent) == 0 {
+		t.Fatal("no device intent vectors")
+	}
+	for _, vec := range v.Intent {
+		t.Run(vec.Name, func(t *testing.T) {
+			f := newPBFixture(t)
+			_, err := loadOrCreateDeviceEncryptionKey(zap.NewNop(), f.dir, f.uri)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lte := NewLTE(f.dir, zap.NewNop())
+			lte.SetPrincipal(f.uri)
+			if lte.Store() == nil {
+				t.Fatal("no store")
+			}
+			core, logs := observer.New(zap.InfoLevel)
+			f.p.logger = zap.New(core)
+			f.p.SetLTE(lte)
+			// Cloud holds LTE entries until the pull lists the operations.
+			f.cloud.onPull = func(in *cloudpbv2.PullChangesRequest) {
+				if !slices.Contains(in.GetAcceptedOperations(), lteSetOperation) || !slices.Contains(in.GetAcceptedOperations(), lteRemoveOperation) {
+					t.Errorf("LTE operations not accepted: %v", in.GetAcceptedOperations())
+				}
+			}
+			for i, s := range vec.Steps {
+				before := lte.Store().State()
+				f.lteEntry(t, s.Op, s.IntentID, s.Revision, s.Factory, s.Readers, s.Duplicate)
+				f.cycle()
+				var entries []observer.LoggedEntry
+				for _, e := range logs.TakeAll() {
+					if e.ContextMap()["audit"] == "postbox" {
+						entries = append(entries, e)
+					}
+				}
+				if len(entries) != 1 {
+					t.Fatalf("step %d: %d audit lines", i, len(entries))
+				}
+				if got := entries[0].ContextMap()["outcome"]; got != want[s.Expect].String() {
+					t.Fatalf("step %d (%s rev %d, factory %s): %v, want %s", i, s.Op, s.Revision, s.Factory, got, s.Expect)
+				}
+				after := lte.Store().State()
+				if s.Expect != "applied" && !reflect.DeepEqual(before, after) {
+					t.Fatalf("step %d: %s changed the store", i, s.Expect)
+				}
+				if s.Expect == "applied" && s.Op == "apply" && (after.IntentID != s.IntentID || after.Revision != s.Revision || after.Factory.GetName() != lteFactoryName) {
+					t.Fatalf("step %d: store %s rev %d", i, after.IntentID, after.Revision)
+				}
+			}
+			// Durable offline restart: the store reads the same from disk.
+			live := lte.Store().State()
+			reopened, err := OpenLTEStore(f.dir, f.uri)
+			if err != nil || !reflect.DeepEqual(reopened.State(), live) {
+				t.Fatalf("after restart: %v", err)
+			}
+		})
+	}
+}
+
+// lteEntry signs a SetLteIntent or RemoveLteIntent as an operator would and
+// queues it in the fixture's Cloud.
+func (f *pbFixture) lteEntry(t *testing.T, op, intentID string, revision int32, factory string, readers int, duplicate bool) {
+	t.Helper()
+	resource := "org/" + f.tenant + "/device/" + f.uuid + "/lte/" + intentID
+	validUntil := timestamppb.New(f.now.Add(time.Hour))
+	x5c := []*x509.Certificate{f.opLeaf, f.opCA}
+	if op == "remove" {
+		msg := &cloudpbv2.LteModemRemoval{OrganizationId: f.tenant, Device: f.uri, IntentId: intentID, ValidUntil: validUntil}
+		jws, payload, typ := f.sign(cloudpbv2.LteModemService_RemoveLteIntent_FullMethodName, msg, resource, x5c, f.opKey, nil)
+		f.cloud.add(jws, payload, typ)
+		return
+	}
+	msg := &cloudpbv2.LteModemIntent{OrganizationId: f.tenant, Device: f.uri, IntentId: intentID, Revision: revision, ValidUntil: validUntil}
+	for i := range readers {
+		key := make([]byte, 1216)
+		if !duplicate || i == 0 {
+			_, _ = rand.Read(key)
+		} else {
+			key = msg.Readers[0].GetPublicKey()
+		}
+		sum := sha256.Sum256(key)
+		msg.Readers = append(msg.Readers, &cloudpbv2.LteReader{
+			Principal: "spiffe://wendy.sh/tenant/" + f.tenant + "/operator/op-" + fmt.Sprint(i), PublicKey: key, RecipientKeyId: hex.EncodeToString(sum[:]),
+		})
+	}
+	msg.SecretWrite = lteGrant
+	switch factory {
+	case "opens", "valid":
+		msg.FactorySecret = lteFactoryRef
+	case "fails":
+		msg.FactoryPassword = &cloudpbv2.LteSealedPassword{}
+	}
+	jws, payload, typ := f.sign(cloudpbv2.LteModemService_SetLteIntent_FullMethodName, msg, resource, x5c, f.opKey, nil)
+	f.cloud.add(jws, payload, typ)
+}
+
+// rotation_vectors against the store, restarts reopening it from disk.
+func TestLTEVectorsRotation(t *testing.T) {
+	v := loadLTEVectors(t)
+	if len(v.Rotation) == 0 {
+		t.Fatal("no rotation vectors")
+	}
+	str := func(m map[string]any, k string) string { s, _ := m[k].(string); return s }
+	gen := func(m map[string]any, k string) uint32 { n, _ := m[k].(float64); return uint32(n) }
+	states := map[string]LTEModemState{
+		"not_found": LTEModemNotFound, "factory": LTEModemFactory, "mismatch": LTEModemMismatch,
+		"factory_password_rejected": LTEModemFactoryPasswordRejected, "rotated": LTEModemRotated, "replaced": LTEModemReplaced,
+	}
+	steps := 0
+	for _, vec := range v.Rotation {
+		t.Run(vec.Name, func(t *testing.T) {
+			dir := t.TempDir()
+			s := lteTestStore(t, dir)
+			revision := int32(1)
+			if _, err := s.ApplyIntent(lteIntent, revision, lteFactoryRef, lteGrant, []byte("readers"), false); err != nil {
+				t.Fatal(err)
+			}
+			for i, st := range vec.Steps {
+				before := s.State()
+				watch := s.Changed()
+				var err error
+				switch st["op"] {
+				case "restart":
+					s = lteReopen(t, dir)
+				case "remove":
+					err = s.Remove(lteIntent)
+				case "explicit_replace":
+					revision++
+					_, err = s.ApplyIntent(lteIntent, revision, nil, lteGrant, []byte("readers"), true)
+				case "learn":
+					_, err = s.LearnModem(t.Context(), lteIntent, gen(st, "generation"), []byte(str(st, "modem")), st["replace"].(bool), nil)
+				case "begin":
+					err = s.BeginRotation(t.Context(), lteIntent, gen(st, "generation"), str(st, "rotation_id"), []byte(str(st, "password")), []byte("FACTORY"))
+				case "finish":
+					err = s.FinishRotation(t.Context(), lteIntent, gen(st, "generation"), str(st, "rotation_id"), str(st, "outcome") == "committed", []byte(str(st, "logged_in_modem")))
+				case "report_state":
+					state := states[str(st, "state")]
+					if state == 0 {
+						t.Fatalf("step %d: state %v", i, st["state"])
+					}
+					err = s.ReportState(t.Context(), lteIntent, gen(st, "generation"), state, []byte(str(st, "logged_in_modem")))
+				default:
+					t.Fatalf("step %d: op %v", i, st["op"])
+				}
+				got := "ok"
+				switch {
+				case errors.Is(err, ErrLTEPrecondition):
+					got = "precondition"
+				case errors.Is(err, ErrLTEInvalid):
+					got = "invalid"
+				case err != nil:
+					t.Fatalf("step %d: %v", i, err)
+				}
+				if got != st["expect"] {
+					t.Fatalf("step %d (%v): %s, want %v", i, st["op"], got, st["expect"])
+				}
+				c := s.State()
+				if name, ok := st["modem_state"].(string); ok && (states[name] == 0 || c.ModemState != states[name]) {
+					t.Fatalf("step %d: modem state %d, want %s", i, c.ModemState, name)
+				}
+				if changed, ok := st["changed"].(bool); ok {
+					if changed {
+						if c.Changes != before.Changes+1 || !c.Owed || s.Changed() == watch {
+							t.Fatalf("step %d: missing report or watch event", i)
+						}
+					} else if !reflect.DeepEqual(before, c) || s.Changed() != watch {
+						t.Fatalf("step %d: unexpected state change or watch event", i)
+					}
+				}
+				if after, ok := st["after"].(map[string]any); ok {
+					pending := ""
+					if c.Pending != nil {
+						pending = c.Pending.RotationID
+					}
+					have := [5]any{c.ModemGen, string(c.Modem), pending, string(c.Rotated), c.RotatedModemGen}
+					wantState := [5]any{gen(after, "generation"), str(after, "learned"), str(after, "pending"), str(after, "rotated"), gen(after, "rotated_generation")}
+					if have != wantState {
+						t.Fatalf("step %d (%v): state %v, want %v", i, st["op"], have, wantState)
+					}
+				}
+				steps++
+			}
+		})
+	}
+	t.Logf("%d rotation vectors, %d steps", len(v.Rotation), steps)
+}

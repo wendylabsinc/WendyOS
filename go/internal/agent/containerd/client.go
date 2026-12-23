@@ -341,8 +341,22 @@ func (c *Client) SetAppDataSocketProvider(provider AppDataSocketProvider) {
 }
 
 type appSystemAPIOwner struct {
-	appID       string
-	serviceName string
+	appID        string
+	serviceName  string
+	capabilities []string
+}
+
+// systemAPICapabilities are the System API capabilities a container's
+// entitlements grant, from its trusted parsed configuration or labels.
+func systemAPICapabilities(entitlements []appconfig.Entitlement) []string {
+	var capabilities []string
+	if entitlementsContain(entitlements, appconfig.EntitlementNotifications) {
+		capabilities = append(capabilities, services.SystemAPICapabilityNotifications)
+	}
+	if entitlementsContain(entitlements, appconfig.EntitlementLTEModem) {
+		capabilities = append(capabilities, services.SystemAPICapabilityLTEModem)
+	}
+	return capabilities
 }
 
 func appSystemAPIOwnersFromLabels(labelSets []map[string]string) []appSystemAPIOwner {
@@ -353,8 +367,8 @@ func appSystemAPIOwnersFromLabels(labelSets []map[string]string) []appSystemAPIO
 		if appconfig.ValidateAppID(appID) != nil || (serviceName != "" && appconfig.ValidateServiceName(serviceName) != nil) {
 			continue
 		}
-		if entitlementsContain(parseEntitlementsFromAnnotations(labels), appconfig.EntitlementNotifications) {
-			owners = append(owners, appSystemAPIOwner{appID: appID, serviceName: serviceName})
+		if capabilities := systemAPICapabilities(parseEntitlementsFromAnnotations(labels)); len(capabilities) > 0 {
+			owners = append(owners, appSystemAPIOwner{appID: appID, serviceName: serviceName, capabilities: capabilities})
 		}
 	}
 	return owners
@@ -384,7 +398,7 @@ func (c *Client) RestoreAppSystemAPISockets(ctx context.Context) {
 	}
 	for _, owner := range appSystemAPIOwnersFromLabels(labelSets) {
 		if c.systemAPISocketProvider != nil {
-			if _, err := c.systemAPISocketProvider.Ensure(owner.appID, owner.serviceName, []string{services.SystemAPICapabilityNotifications}); err != nil {
+			if _, err := c.systemAPISocketProvider.Ensure(owner.appID, owner.serviceName, owner.capabilities); err != nil {
 				c.logger.Warn("restore app System API socket failed", zap.String(logfields.AppID, owner.appID), zap.Error(err))
 			}
 		}
@@ -1474,8 +1488,8 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	if hasAvahi(appCfg) && c.avahiManager == nil {
 		return fmt.Errorf("avahi bridge manager is not configured")
 	}
-	if appCfg.HasEntitlement(appconfig.EntitlementNotifications) && c.systemAPISocketProvider == nil {
-		return fmt.Errorf("notifications entitlement unavailable: app System API socket manager is not configured")
+	if len(systemAPICapabilities(appCfg.Entitlements)) > 0 && c.systemAPISocketProvider == nil {
+		return fmt.Errorf("notifications and lte-modem entitlements unavailable: app System API socket manager is not configured")
 	}
 	if appCfg.HasEntitlement(appconfig.EntitlementEpisodeWrite) && c.dataSocketProvider == nil {
 		return fmt.Errorf("episode-write entitlement unavailable: app data socket manager is not configured")
@@ -1918,7 +1932,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		if oldLabels, labelErr := existing.Labels(ctx); labelErr == nil {
 			oldSharedCamera = sharesCamera(oldLabels)
 			oldEntitlements := networkWiringEntitlements(oldLabels)
-			oldHadSystemAPI = entitlementsContain(oldEntitlements, appconfig.EntitlementNotifications)
+			oldHadSystemAPI = len(systemAPICapabilities(oldEntitlements)) > 0
 			oldHadData = entitlementsContain(oldEntitlements, appconfig.EntitlementEpisodeWrite)
 			oldHadNAN = hasNANEntitlement(oldEntitlements)
 			oldSpec, _ := existing.Spec(ctx)
@@ -2122,12 +2136,8 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	systemAPIRefOwned := false
 	var dataSocketDir string
 	dataRefOwned := false
-	if appCfg.HasEntitlement(appconfig.EntitlementNotifications) {
-		systemAPISocketDir, err = c.systemAPISocketProvider.Ensure(
-			appID,
-			serviceName,
-			[]string{services.SystemAPICapabilityNotifications},
-		)
+	if capabilities := systemAPICapabilities(appCfg.Entitlements); len(capabilities) > 0 {
+		systemAPISocketDir, err = c.systemAPISocketProvider.Ensure(appID, serviceName, capabilities)
 		if err != nil {
 			return fmt.Errorf("preparing app System API socket: %w", err)
 		}
@@ -5131,6 +5141,9 @@ func (c *Client) StopContainer(ctx context.Context, name string) error {
 			}
 		}
 	}
+	// Stopped containers keep their System API owners (notifications, a
+	// restart); their LTE streams end now, not at disconnect.
+	c.recheckLTELaunches(appID)
 	if nanEntitled {
 		if nanErr := c.releaseNANIfIdle(ctx, appID); nanErr != nil {
 			errs = append(errs, fmt.Errorf("cleaning up app NAN data interface: %w", nanErr))

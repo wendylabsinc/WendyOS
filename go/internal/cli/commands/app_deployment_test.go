@@ -141,6 +141,21 @@ func TestRollbackShowsAndSignsTheRestoredRevision(t *testing.T) {
 	}
 }
 
+func TestRollbackWithoutSecretsReusesInstructionsWithoutReadingStatus(t *testing.T) {
+	op, fake, _, _ := deployedFixture(t)
+	ctx := context.Background()
+	if err := runUpdate(ctx, op, "sh.wendy.example", "line-3", changeFlags{keepTrying: "7d", yes: true}, io.Discard, false); err != nil {
+		t.Fatal(err)
+	}
+	fake.report = func(*cloudpb.AssetApp) { t.Error("rollback requested device status") }
+	if err := runRollback(ctx, op, "sh.wendy.example", "line-3", changeFlags{to: 1, yes: true}, io.Discard, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.assigned) != 1 {
+		t.Fatalf("expected only the original instruction, got %d", len(fake.assigned))
+	}
+}
+
 // Remove sends each device a terminal removal at the maximum revision.
 func TestRemoveSignsTerminalRemovals(t *testing.T) {
 	op, fake, _, depID := deployedFixture(t)
@@ -274,6 +289,7 @@ func TestConfigIsCheckedLikeTheDevice(t *testing.T) {
 	}
 	// A setting a device refuses, signed before this check: update removes it.
 	fake.deploys[depID].ConfigJson = `{"LOG_LEVEL":"info","UPLOAD_INTERVAL_SECONDS":"30","my-var":"1"}`
+	fake.assigned[n-1].ConfigJson = fake.deploys[depID].ConfigJson
 	if err := runUpdate(ctx, op, "sh.wendy.example", "line-3", changeFlags{config: []string{"LOG_LEVEL=debug"}, yes: true}, io.Discard, false); err == nil || !strings.Contains(err.Error(), "--remove-config") {
 		t.Fatalf("a refused setting kept: %v", err)
 	}

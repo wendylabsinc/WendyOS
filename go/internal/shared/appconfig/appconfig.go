@@ -78,6 +78,10 @@ const (
 	// EntitlementNotifications grants access only to the app-attributed Wendy
 	// System Notification API. It does not expose the Agent control plane.
 	EntitlementNotifications = "notifications"
+	// EntitlementLTEModem lets the app manage the device's LTE modem binding
+	// through its private System API socket, including the modem passwords
+	// (WDY-4690). Like notifications it exposes no Agent control plane.
+	EntitlementLTEModem = "lte-modem"
 	// EntitlementAdmin grants full, unauthenticated local control of the agent
 	// via its local unix socket — the most security-sensitive entitlement.
 	// See entitlements.md for the blast radius.
@@ -122,6 +126,7 @@ var ValidEntitlementTypes = []string{
 	EntitlementDisplay,
 	EntitlementEpisodeWrite,
 	EntitlementNotifications,
+	EntitlementLTEModem,
 	EntitlementAdmin,
 	EntitlementSensorRead,
 	EntitlementBuild,
@@ -164,6 +169,7 @@ var allowedKeys = map[string][]string{
 	EntitlementDisplay:       {"type"},
 	EntitlementEpisodeWrite:  {"type", "streams"},
 	EntitlementNotifications: {"type"},
+	EntitlementLTEModem:      {"type"},
 	EntitlementAdmin:         {"type"},
 	EntitlementSensorRead:    {"type"},
 	EntitlementBuild:         {"type"},
@@ -1374,14 +1380,16 @@ func validateEntitlements(entitlements []Entitlement, prefix string) error {
 		return fmt.Errorf("at most one display entitlement is allowed in %s, found %d", prefix, displayCount)
 	}
 
-	notificationsCount := 0
-	for _, e := range entitlements {
-		if e.Type == EntitlementNotifications {
-			notificationsCount++
+	for _, single := range []string{EntitlementNotifications, EntitlementLTEModem} {
+		count := 0
+		for _, e := range entitlements {
+			if e.Type == single {
+				count++
+			}
 		}
-	}
-	if notificationsCount > 1 {
-		return fmt.Errorf("at most one notifications entitlement is allowed in %s, found %d", prefix, notificationsCount)
+		if count > 1 {
+			return fmt.Errorf("at most one %s entitlement is allowed in %s, found %d", single, prefix, count)
+		}
 	}
 
 	adminCount := 0

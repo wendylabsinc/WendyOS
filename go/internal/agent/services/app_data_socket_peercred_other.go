@@ -20,3 +20,7 @@ func readPeerCredentials(net.Conn) (peerCredentials, error) {
 func readProcCgroup(int32) (string, error) {
 	return "", errPeerCredUnsupported
 }
+
+func readProcParent(int32) (int32, error) {
+	return 0, errPeerCredUnsupported
+}

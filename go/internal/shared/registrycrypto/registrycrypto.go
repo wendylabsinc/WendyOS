@@ -284,10 +284,13 @@ type Wrap struct {
 // info = "wendy-registry-wrap-v1" ‖ lp(org) ‖ u8 scope kind ‖ lp(scope id) ‖
 // lp(key_id) ‖ u8 recipient_kind ‖ lp(recipient) ‖ lp(recipient_key_id).
 func (w Wrap) info() ([]byte, error) {
-	if w.Scope == ScopeSecret && w.RecipientKind == 3 {
-		return nil, errors.New("custodian wraps are forbidden for app secrets")
-	}
-	if w.Scope != ScopeDeployment && w.Scope != ScopeRelease && w.Scope != ScopeSecret {
+	switch w.Scope {
+	case ScopeDeployment, ScopeRelease:
+	case ScopeSecret:
+		if w.RecipientKind == RecipientCustodian {
+			return nil, errors.New("custodian wraps are forbidden for app secrets")
+		}
+	default:
 		return nil, fmt.Errorf("unknown wrap scope %d", w.Scope)
 	}
 	b, err := appendLP([]byte(wrapLabel), w.OrganizationID)

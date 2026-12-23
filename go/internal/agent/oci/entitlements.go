@@ -161,7 +161,7 @@ func ApplyEntitlements(spec *Spec, cfg *appconfig.AppConfig, opts ApplyOptions) 
 				didSetDeviceCapabilities = true
 				SetDeviceCapabilities(spec)
 			}
-		case appconfig.EntitlementNotifications:
+		case appconfig.EntitlementNotifications, appconfig.EntitlementLTEModem:
 			applySystemAPI(spec, opts.SystemAPISocketDir)
 		case appconfig.EntitlementEpisodeWrite:
 			applyDataSocket(spec, opts.DataSocketDir)
@@ -193,7 +193,7 @@ func ApplyHostSockets(spec *Spec, cfg *appconfig.AppConfig, opts ApplyOptions) {
 		switch ent.Type {
 		case appconfig.EntitlementBluetooth:
 			mountDBusProxy(spec, opts.DBusProxySocketDir)
-		case appconfig.EntitlementNotifications:
+		case appconfig.EntitlementNotifications, appconfig.EntitlementLTEModem:
 			applySystemAPI(spec, opts.SystemAPISocketDir)
 		case appconfig.EntitlementEpisodeWrite:
 			applyDataSocket(spec, opts.DataSocketDir)
@@ -881,6 +881,11 @@ func applySystemAPI(spec *Spec, hostDirectory string) {
 	fi, err := os.Lstat(socketPath)
 	if err != nil || fi.Mode()&os.ModeSocket == 0 {
 		return
+	}
+	for _, m := range spec.Mounts {
+		if m.Destination == containerDirectory {
+			return // one mount for every System API entitlement
+		}
 	}
 	spec.Mounts = append(spec.Mounts, Mount{
 		Destination: containerDirectory,

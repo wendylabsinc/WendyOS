@@ -36,6 +36,9 @@ func TestRegistryResources(t *testing.T) {
 		{cloudpbv2.DeploymentService_UnassignDevice_FullMethodName, &cloudpbv2.DeviceAssignment{OrganizationId: tenant, DeploymentId: deploy, Device: uri}, ""},
 		{cloudpbv2.DeploymentService_DetachDevice_FullMethodName, &cloudpbv2.DetachDeviceRequest{OrganizationId: tenant, DeploymentId: deploy, Device: uri}, "org/" + tenant + "/deployment/" + deploy + "/device/" + device},
 		{cloudpbv2.DeploymentService_DetachDevice_FullMethodName, &cloudpbv2.DetachDeviceRequest{OrganizationId: release, DeploymentId: deploy, Device: uri}, ""},
+		{cloudpbv2.ArtifactRegistryService_SetSecret_FullMethodName, &cloudpbv2.SetSecretRequest{OrganizationId: tenant, Value: &cloudpbv2.SealedSecret{AppId: "Com.Example.App"}}, "org/" + tenant + "/app/Com.Example.App"},
+		{cloudpbv2.ArtifactRegistryService_SetSecret_FullMethodName, &cloudpbv2.SetSecretRequest{OrganizationId: release, Value: &cloudpbv2.SealedSecret{AppId: "a"}}, ""},
+		{cloudpbv2.ArtifactRegistryService_SetSecret_FullMethodName, &cloudpbv2.SetSecretRequest{OrganizationId: tenant}, ""},
 		{cloudpbv2.AppService_DeleteApp_FullMethodName, &cloudpbv2.DeleteAppRequest{OrganizationId: tenant, Id: "sh.wendy.example"}, "org/" + tenant + "/app/sh.wendy.example"},
 		{cloudpbv2.AppService_DeleteApp_FullMethodName, &cloudpbv2.DeleteAppRequest{OrganizationId: release, Id: "sh.wendy.example"}, ""},
 		{cloudpbv2.AccessService_CreateBinding_FullMethodName, &cloudpbv2.CreateBindingRequest{OrganizationId: tenant}, "org/" + tenant + "/access-binding"},
@@ -46,6 +49,9 @@ func TestRegistryResources(t *testing.T) {
 		if ok != (c.want != "") || ok && got != c.want {
 			t.Errorf("%s %v: got %q %t, want %q", c.method, c.req, got, ok, c.want)
 		}
+	}
+	if !x5cOnly[cloudpbv2.ArtifactRegistryService_SetSecret_FullMethodName] {
+		t.Error("SetSecret must be x5c-only: other clients read the signature back")
 	}
 	for _, m := range []string{cloudpbv2.DeploymentService_AssignDevice_FullMethodName, cloudpbv2.DeploymentService_UnassignDevice_FullMethodName, cloudpbv2.DeploymentService_DetachDevice_FullMethodName} {
 		if !x5cOnly[m] || !relayedSignatures[m] {

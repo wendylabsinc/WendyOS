@@ -23,11 +23,13 @@ import (
 	"sync"
 	"syscall/js"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 	"github.com/wendylabsinc/wendy/go/internal/cli/browserauth"
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -90,6 +92,8 @@ func main() {
 				buf := js.Global().Get("Uint8Array").New(len(sig))
 				js.CopyBytesToJS(buf, sig)
 				js.Global().Call("postMessage", js.ValueOf(map[string]any{"id": r.ID, "result": map[string]any{"signature": buf}}))
+			} else if refusal := (*registrycrypto.Refusal)(nil); errors.As(err, &refusal) {
+				send(map[string]any{"id": r.ID, "error": err.Error(), "code": refusal.Code})
 			} else if err != nil {
 				send(map[string]any{"id": r.ID, "error": err.Error()})
 			} else {
@@ -169,7 +173,7 @@ func (b *bridge) handle(r request) (any, error) {
 		}
 		return b.credential(ctx, p)
 	}
-	if strings.HasPrefix(r.Method, "registry-") {
+	if strings.HasPrefix(r.Method, "registry-") || strings.HasPrefix(r.Method, "lte-") || strings.HasPrefix(r.Method, "secret-") {
 		return b.registry(r)
 	}
 	// The console's signed-ack staleness alarm (WDY-3999): the page pins the
@@ -895,6 +899,8 @@ func (b *bridge) credential(ctx context.Context, o org) (any, error) {
 // leaves the worker; the content and deployment keys are the page's.
 // registry-key returns the RegisterEncryptionKeyRequest payload for the page
 // to sign (x5c) and send, as the CLI does; rotate replaces the key.
+// Served keys and reports are verified against the CA certificates of the
+// signed-in operator's own chain, never against anything the page passes.
 func (b *bridge) registry(r request) (any, error) {
 	var p struct {
 		org
@@ -907,6 +913,26 @@ func (b *bridge) registry(r request) (any, error) {
 		Enc                []byte                   `json:"enc"`
 		Nonce              []byte                   `json:"nonce"`
 		Ciphertext         []byte                   `json:"ciphertext"`
+		// Sessions and LTE (WDY-4375 subset, WDY-4690).
+		MachineName   string               `json:"machineName"`
+		KeyID         string               `json:"keyId"`
+		Response      []byte               `json:"response"`
+		KeptRoots     map[string]string    `json:"keptRoots"`
+		Device        string               `json:"device"`
+		IntentID      string               `json:"intentId"`
+		Revision      int32                `json:"revision"`
+		ReaderKeyIDs  []string             `json:"readerKeyIds"`
+		Recipients    []byte               `json:"recipients"`
+		FactorySecret *cloudpbv2.SecretRef `json:"factorySecret"`
+		SecretWrite   struct {
+			AppID string `json:"appId"`
+			Name  string `json:"name"`
+		} `json:"secretWrite"`
+		WrapsResponse []byte `json:"wrapsResponse"`
+		ReplaceModem  bool   `json:"replaceModem"`
+		ValidUntil    int64  `json:"validUntil"`
+		// App secrets (WDY-4691).
+		secretParams
 	}
 	if len(r.Params) > 0 {
 		if err := json.Unmarshal(r.Params, &p); err != nil {
@@ -923,7 +949,7 @@ func (b *bridge) registry(r request) (any, error) {
 	case "registry-open":
 		key, err := p.Sealed.Open(p.DeploymentKey, p.Nonce, p.Ciphertext)
 		return map[string]any{"key": key}, err
-	case "registry-key", "registry-unwrap":
+	case "registry-key", "registry-key-prepare", "registry-unwrap", "registry-recipients", "registry-approve", "lte-intent", "lte-status", "lte-recovery-open", "secret-set", "secret-verify", "secret-grant":
 	default:
 		return nil, fmt.Errorf("Unknown operation %q", r.Method)
 	}
@@ -933,56 +959,166 @@ func (b *bridge) registry(r request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Only registry-key rotates: an unwrap needs the registered key.
-	priv, err := browserRegistryKey(saved.Profile, r.Method == "registry-key", r.Method == "registry-key" && p.Rotate)
+	if r.Method == "registry-recipients" || r.Method == "registry-approve" || r.Method == "lte-intent" {
+		return sessionOp(r.Method, saved, p.KeyID, p.Response, p.Recipients, p.KeptRoots, lteIntentParams{
+			Device: p.Device, IntentID: p.IntentID, Revision: p.Revision, ReaderKeyIDs: p.ReaderKeyIDs,
+			FactorySecret: p.FactorySecret, SecretWrite: &cloudpbv2.DeviceSecretWriteGrant{AppId: p.SecretWrite.AppID, Name: p.SecretWrite.Name}, ReplaceModem: p.ReplaceModem, ValidUntil: p.ValidUntil,
+		})
+	}
+	if r.Method == "lte-status" {
+		return browserLTEStatus(saved, p.Device, p.Response)
+	}
+	prepare := r.Method == "registry-key-prepare"
+	if prepare && (len(p.MachineName) > registrycrypto.MaxMachineName || !utf8.ValidString(p.MachineName)) {
+		return nil, errors.New("Machine name must be at most 64 bytes of text")
+	}
+	create := r.Method == "registry-key" || prepare
+	priv, err := browserRegistryKey(saved.Profile, create, create && p.Rotate)
 	if err != nil {
 		return nil, err
 	}
-	if r.Method == "registry-unwrap" {
+	switch r.Method {
+	case "registry-unwrap":
 		key, err := p.Wrap.Open(priv, p.Enc, p.Ciphertext)
 		return map[string]any{"key": key}, err
+	case "lte-recovery-open", "secret-set", "secret-verify", "secret-grant":
+		audience := registrycrypto.BrokerAudience
+		if b.auth.Settings != nil && b.auth.Settings.BrokerAudience != "" {
+			audience = b.auth.Settings.BrokerAudience
+		}
+		if r.Method == "lte-recovery-open" {
+			return browserLTERecovery(saved, priv, audience, p.Device, p.Response, p.WrapsResponse)
+		}
+		return secretOp(r.Method, saved, priv, audience, p.Response, p.Recipients, p.ReaderKeyIDs, p.secretParams)
 	}
-	payload, err := proto.Marshal(registrycrypto.Registration(saved.Profile.Tenant, priv.PublicKey()))
+	reg, err := browserRegistryRegistration(saved.Profile, priv, prepare, p.Rotate, p.MachineName)
+	if err != nil {
+		return nil, err
+	}
+	payload, err := proto.Marshal(reg)
 	return map[string]any{"keyId": registrycrypto.KeyID(priv.PublicKey().Bytes()), "payload": payload}, err
+}
+
+// Approval preparation is opt-in because it changes how recipients recognize the key.
+func browserRegistryRegistration(p browserauth.Profile, priv hpke.PrivateKey, prepare, rotate bool, machineName string) (*cloudpbv2.RegisterEncryptionKeyRequest, error) {
+	reg := registrycrypto.Registration(p.Tenant, priv.PublicKey())
+	if prepare {
+		approval, err := browserApprovalKey(p, true, rotate)
+		if err != nil {
+			return nil, err
+		}
+		reg.ApprovalPublicKey, reg.MachineName = approval.PublicKey().Bytes(), machineName
+	}
+	return reg, nil
 }
 
 // browserRegistryKey loads this browser's registry key for the signed-in
 // operator, wrapped like the operator seed. create generates one when none is
 // saved; rotate always does.
 func browserRegistryKey(p browserauth.Profile, create, rotate bool) (hpke.PrivateKey, error) {
-	aad := "operator-key:" + p.Tenant + ":" + p.Subject
-	if !rotate {
-		value, err := storageCall("loadRegistryKey", aad)
+	raw, err := browserSessionKey(p, "registry", create, rotate, func() ([]byte, error) {
+		priv, err := registrycrypto.KEM.GenerateKey()
 		if err != nil {
 			return nil, err
 		}
-		if value.InstanceOf(js.Global().Get("Uint8Array")) {
-			defer value.Call("fill", 0)
-			raw := make([]byte, value.Length())
-			js.CopyBytesToGo(raw, value)
-			defer clear(raw)
-			return registrycrypto.KEM.NewPrivateKey(raw)
-		}
-		if !create {
-			return nil, errors.New("This browser has no registry key yet")
-		}
-	}
-	priv, err := registrycrypto.KEM.GenerateKey()
-	if err != nil {
-		return nil, err
-	}
-	raw, err := priv.Bytes()
+		return priv.Bytes()
+	})
 	if err != nil {
 		return nil, err
 	}
 	defer clear(raw)
-	buf := js.Global().Get("Uint8Array").New(len(raw))
-	js.CopyBytesToJS(buf, raw)
-	defer buf.Call("fill", 0)
-	if _, err := storageCall("saveRegistryKey", aad, buf); err != nil {
+	return registrycrypto.KEM.NewPrivateKey(raw)
+}
+
+// browserApprovalKey is the session's ML-DSA-65 approval key (WDY-4375),
+// kept beside the registry key with the same lifetime.
+func browserApprovalKey(p browserauth.Profile, create, rotate bool) (*mldsa.PrivateKey, error) {
+	seed, err := browserSessionKey(p, "approval", create, rotate, func() ([]byte, error) {
+		seed := make([]byte, mldsa.PrivateKeySize)
+		_, err := rand.Read(seed)
+		return seed, err
+	})
+	if err != nil {
 		return nil, err
 	}
-	return priv, nil
+	defer clear(seed)
+	return mldsa.NewPrivateKey(mldsa.MLDSA65(), seed)
+}
+
+// sessionKeyLabel names one account's session keys: auth issuer
+// (environment), tenant and subject. Keys survive sign-out (WDY-4375) and are
+// never served under another label.
+func sessionKeyLabel(p browserauth.Profile) (string, error) {
+	for _, f := range []string{p.Issuer, p.Tenant, p.Subject} {
+		if f == "" || strings.ContainsAny(f, "\n") {
+			return "", errors.New("Saved sign-in has no complete identity. Sign in again")
+		}
+	}
+	return "session-key\n" + p.Issuer + "\n" + p.Tenant + "\n" + p.Subject, nil
+}
+
+func browserSessionKey(p browserauth.Profile, kind string, create, rotate bool, generate func() ([]byte, error)) ([]byte, error) {
+	label, err := sessionKeyLabel(p)
+	if err != nil {
+		return nil, err
+	}
+	load := func(method string, args ...any) ([]byte, error) {
+		value, err := storageCall(method, args...)
+		if err != nil || !value.InstanceOf(js.Global().Get("Uint8Array")) {
+			return nil, err
+		}
+		defer value.Call("fill", 0)
+		raw := make([]byte, value.Length())
+		js.CopyBytesToGo(raw, value)
+		return raw, nil
+	}
+	save := func(raw []byte) error {
+		buf := js.Global().Get("Uint8Array").New(len(raw))
+		js.CopyBytesToJS(buf, raw)
+		defer buf.Call("fill", 0)
+		_, err := storageCall("saveSessionKey", label, buf, kind)
+		return err
+	}
+	if !rotate {
+		raw, err := load("loadSessionKey", label, kind)
+		if err != nil {
+			return nil, err
+		}
+		if raw == nil {
+			// A key saved in the sign-in record before the per-account store,
+			// by this same account (issuer included): moved, then removed
+			// from the record once the key store holds it.
+			aad := "operator-key:" + p.Tenant + ":" + p.Subject
+			if raw, err = load("loadRegistryKey", aad, kind, p.Issuer); err != nil {
+				return nil, err
+			}
+			if raw != nil {
+				if err := save(raw); err != nil {
+					clear(raw)
+					return nil, err
+				}
+				if _, err := storageCall("dropRegistryKey", aad, kind); err != nil {
+					clear(raw)
+					return nil, err
+				}
+			}
+		}
+		if raw != nil {
+			return raw, nil
+		}
+		if !create {
+			return nil, &registrycrypto.Refusal{Code: "no-registry-key", Text: "This browser has no registry key yet"}
+		}
+	}
+	raw, err := generate()
+	if err != nil {
+		return nil, err
+	}
+	if err := save(raw); err != nil {
+		clear(raw)
+		return nil, err
+	}
+	return raw, nil
 }
 
 // Only Wendy public HTTPS endpoints are eligible for the broker relay.
@@ -1041,4 +1177,264 @@ func (c *browserTransportConn) Write(p []byte) (int, error) {
 		p = p[n:]
 	}
 	return total, nil
+}
+
+// sessionTrust is the signed-in operator's principal and the CA certificates
+// of its own saved chain, the only anchors served keys and reports verify to.
+func sessionTrust(saved savedRecord) (string, []*x509.Certificate, error) {
+	block, _ := pem.Decode([]byte(saved.Certificate.PemCertificate))
+	if block == nil {
+		return "", nil, errors.New("Saved certificate is invalid. Sign in again")
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return "", nil, errors.New("Saved certificate is invalid. Sign in again")
+	}
+	me, ok := certs.TenantPrincipalFromCert(leaf)
+	if !ok {
+		return "", nil, errors.New("Saved certificate has no Wendy identity. Sign in again")
+	}
+	anchors, err := registrycrypto.SessionCAs(saved.Certificate.PemCertificateChain)
+	return me, anchors, err
+}
+
+type lteIntentParams struct {
+	Device        string
+	IntentID      string
+	Revision      int32
+	ReaderKeyIDs  []string
+	FactorySecret *cloudpbv2.SecretRef
+	SecretWrite   *cloudpbv2.DeviceSecretWriteGrant
+	ReplaceModem  bool
+	ValidUntil    int64
+}
+
+// sessionOp runs registry-recipients, registry-approve and lte-intent.
+func sessionOp(method string, saved savedRecord, keyID string, response, recipients []byte, keptRoots map[string]string, in lteIntentParams) (any, error) {
+	me, anchors, err := sessionTrust(saved)
+	if err != nil {
+		return nil, err
+	}
+	tenant := saved.Profile.Tenant
+	if method == "lte-intent" {
+		response = recipients
+	}
+	var resp cloudpbv2.GetRecipientKeysResponse
+	if err := proto.Unmarshal(response, &resp); err != nil {
+		return nil, errors.New("Invalid recipient keys response")
+	}
+	switch method {
+	case "registry-approve":
+		priv, err := browserRegistryKey(saved.Profile, false, false)
+		if err != nil {
+			return nil, err
+		}
+		approval, err := browserApprovalKey(saved.Profile, false, false)
+		if err != nil {
+			return nil, err
+		}
+		payload, err := registrycrypto.ApproveSession(&resp, anchors, tenant, me, registrycrypto.KeyID(priv.PublicKey().Bytes()), keyID, approval)
+		return map[string]any{"payload": payload}, err
+	case "lte-intent":
+		payload, readers, err := registrycrypto.BuildLTEIntent(&resp, anchors, tenant, registrycrypto.LTEIntent{
+			Device: in.Device, IntentID: in.IntentID, Revision: in.Revision, ReaderKeyIDs: in.ReaderKeyIDs,
+			FactorySecret: in.FactorySecret, SecretWrite: in.SecretWrite, ReplaceModem: in.ReplaceModem, ValidUntil: time.Unix(in.ValidUntil, 0),
+		})
+		if err != nil {
+			return nil, err
+		}
+		list := []map[string]any{}
+		for _, r := range readers {
+			list = append(list, map[string]any{"principal": r.Principal, "keyId": r.KeyID, "machineName": r.MachineName})
+		}
+		id, _ := certs.ParseDevicePrincipal(in.Device) // BuildLTEIntent checked it
+		return map[string]any{"payload": payload, "readers": list, "resource": registrycrypto.LTEResource(tenant, id.EntityID, in.IntentID)}, nil
+	}
+	// registry-recipients
+	keys, conflicted := registrycrypto.VerifyRecipients(&resp, anchors, tenant)
+	var self any
+	mine := ""
+	if priv, err := browserRegistryKey(saved.Profile, false, false); err == nil {
+		mine = registrycrypto.KeyID(priv.PublicKey().Bytes())
+		self = map[string]any{"keyId": mine, "status": "unregistered"}
+	}
+	list := []map[string]any{}
+	for _, k := range keys {
+		kind := "user"
+		if k.Device {
+			kind = "device"
+		}
+		status := k.Status(conflicted)
+		if k.KeyID == mine && k.Principal == me {
+			self = map[string]any{"keyId": mine, "status": status}
+		}
+		kept := keptRoots[k.Principal]
+		list = append(list, map[string]any{
+			"principal": k.Principal, "keyId": k.KeyID, "kind": kind, "status": status, "machineName": k.MachineName,
+			"registeredAt": k.RegisteredAt.Format(time.RFC3339), "rootKeyId": k.RootKeyID,
+			"rootChanged": kept != "" && k.RootKeyID != "" && kept != k.RootKeyID,
+		})
+	}
+	return map[string]any{"self": self, "keys": list}, nil
+}
+
+func browserLTEStatus(saved savedRecord, device string, response []byte) (any, error) {
+	_, anchors, err := sessionTrust(saved)
+	if err != nil {
+		return nil, err
+	}
+	var resp cloudpbv2.GetLteModemResponse
+	if err := proto.Unmarshal(response, &resp); err != nil {
+		return nil, errors.New("Invalid LTE modem response")
+	}
+	var out *registrycrypto.LTEStatus
+	err = withBrowserLTEKept(saved, device, func(kept map[string]registrycrypto.LTEKept) error {
+		out, err = registrycrypto.ReadLTEStatus(&resp, anchors, device, saved.Profile.Tenant, kept)
+		return err
+	})
+	return out, err
+}
+
+func withBrowserLTEKept(saved savedRecord, device string, read func(map[string]registrycrypto.LTEKept) error) error {
+	aad := "operator-key:" + saved.Profile.Tenant + ":" + saved.Profile.Subject
+	kept := map[string]registrycrypto.LTEKept{}
+	old, err := storageCall("loadLteKept", aad, device)
+	if err != nil {
+		return err
+	}
+	if old.Type() == js.TypeString && old.String() != "" {
+		if err := json.Unmarshal([]byte(old.String()), &kept); err != nil || kept == nil {
+			return errors.New("Saved LTE report state is invalid")
+		}
+	}
+	if err := read(kept); err != nil {
+		return err
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(kept)
+	if err != nil {
+		return err
+	}
+	if old.Type() == js.TypeString && old.String() == string(raw) {
+		return nil
+	}
+	_, err = storageCall("saveLteKept", aad, device, string(raw))
+	return err
+}
+
+func browserLTERecovery(saved savedRecord, key hpke.PrivateKey, audience, device string, response, wrapsResponse []byte) (any, error) {
+	me, anchors, err := sessionTrust(saved)
+	if err != nil {
+		return nil, err
+	}
+	var resp cloudpbv2.GetLteModemResponse
+	if err := proto.Unmarshal(response, &resp); err != nil {
+		return nil, errors.New("Invalid LTE modem response")
+	}
+	s := registrycrypto.SecretSession{OrganizationID: saved.Profile.Tenant, Principal: me, Audience: audience, Anchors: anchors, Key: key}
+	lookup, err := s.LTERecoveryLookup(&resp, device)
+	if err != nil {
+		return nil, err
+	}
+	if wrapsResponse == nil {
+		payload, err := proto.Marshal(lookup)
+		return map[string]any{"wrapsRequest": payload}, err
+	}
+	var wraps cloudpbv2.GetMyWrapsResponse
+	if err := proto.Unmarshal(wrapsResponse, &wraps); err != nil {
+		return nil, errors.New("Invalid wraps response")
+	}
+	var recovered *registrycrypto.LTERecovery
+	if err := withBrowserLTEKept(saved, device, func(kept map[string]registrycrypto.LTEKept) error {
+		recovered, err = s.RecoverLTE(&resp, &wraps, device, kept)
+		return err
+	}); err != nil {
+		if recovered != nil {
+			clear(recovered.Password)
+		}
+		return nil, err
+	}
+	defer clear(recovered.Password)
+	out := map[string]any{"password": string(recovered.Password), "previousModem": recovered.PreviousModem, "earlierBinding": recovered.EarlierBinding}
+	if recovered.ObservedAt != "" {
+		out["observedAt"] = recovered.ObservedAt
+	}
+	return out, nil
+}
+
+type secretParams struct {
+	AppID   string `json:"appId"`
+	Name    string `json:"name"`
+	Version int32  `json:"version"`
+	Value   []byte `json:"value"`
+}
+
+// secretOp runs secret-set, secret-verify and secret-grant. The secret key stays in the
+// worker, and no value is ever returned.
+func secretOp(method string, saved savedRecord, priv hpke.PrivateKey, audience string, response, recipients []byte, readerKeyIDs []string, in secretParams) (any, error) {
+	defer clear(in.Value)
+	me, anchors, err := sessionTrust(saved)
+	if err != nil {
+		return nil, err
+	}
+	session := registrycrypto.SecretSession{OrganizationID: saved.Profile.Tenant, Principal: me, Audience: audience, Anchors: anchors, Key: priv}
+	ref := registrycrypto.SecretRef{AppID: in.AppID, Name: in.Name, Version: in.Version}
+	readerList := func(readers []registrycrypto.Recipient) []map[string]any {
+		list := []map[string]any{}
+		for _, r := range readers {
+			list = append(list, map[string]any{"principal": r.Principal, "keyId": r.KeyID, "machineName": r.MachineName})
+		}
+		return list
+	}
+	var held cloudpbv2.GetMyWrapsResponse
+	if err := proto.Unmarshal(response, &held); err != nil {
+		return nil, errors.New("Invalid wraps response")
+	}
+	verified := func(v *registrycrypto.VerifiedSecret) map[string]any {
+		return map[string]any{"secretKeyId": v.KeyID, "setBy": v.SetBy, "signedAt": v.SignedAt.UTC().Format(time.RFC3339)}
+	}
+	if method == "secret-verify" {
+		v, err := session.Verify(&held, ref)
+		if err != nil {
+			return nil, err
+		}
+		return verified(v), nil
+	}
+	var keys cloudpbv2.GetRecipientKeysResponse
+	if err := proto.Unmarshal(recipients, &keys); err != nil {
+		return nil, errors.New("Invalid recipient keys response")
+	}
+	wrapsResource := "org/" + session.OrganizationID + "/wraps"
+	if method == "secret-grant" {
+		grant, err := session.Grant(&held, &keys, ref, readerKeyIDs)
+		if err != nil {
+			return nil, err
+		}
+		wraps, err := proto.MarshalOptions{Deterministic: true}.Marshal(grant.Wraps)
+		if err != nil {
+			return nil, err
+		}
+		out := verified(grant.Secret)
+		out["wrapsPayload"], out["wrapsResource"], out["readers"] = wraps, wrapsResource, readerList(grant.Readers)
+		return out, nil
+	}
+	created, err := session.Create(&keys, ref, in.Value, readerKeyIDs)
+	if err != nil {
+		return nil, err
+	}
+	set, err := proto.MarshalOptions{Deterministic: true}.Marshal(created.Set)
+	if err != nil {
+		return nil, err
+	}
+	wraps, err := proto.MarshalOptions{Deterministic: true}.Marshal(created.Wraps)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"payload": set, "resource": registrycrypto.SecretResource(session.OrganizationID, in.AppID),
+		"wrapsPayload": wraps, "wrapsResource": wrapsResource,
+		"secretKeyId": created.KeyID, "readers": readerList(created.Readers),
+	}, nil
 }
