@@ -4,34 +4,18 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sync"
 
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/containerops"
 	"golang.org/x/term"
 )
 
-// buildExecStart builds the first ExecContainer frame. An empty command defaults
-// to `claude` (the claude-on-device app's purpose); callers pass an explicit
-// command after `--` to run something else.
-func buildExecStart(app string, cmd []string, rows, cols uint32) *agentpb.ExecContainerRequest {
+// Only the command-line interface selects a default program.
+func attachCommand(cmd []string) []string {
 	if len(cmd) == 0 {
-		cmd = []string{"claude"}
+		return []string{"claude"}
 	}
-	return &agentpb.ExecContainerRequest{RequestType: &agentpb.ExecContainerRequest_Start{
-		Start: &agentpb.ExecContainerRequest_ExecStart{
-			AppName:  app,
-			Command:  cmd,
-			Tty:      true,
-			TermSize: &agentpb.WindowSize{Rows: rows, Cols: cols},
-		},
-	}}
-}
-
-func winSizeFrame(rows, cols uint32) *agentpb.ExecContainerRequest {
-	return &agentpb.ExecContainerRequest{RequestType: &agentpb.ExecContainerRequest_Resize{
-		Resize: &agentpb.WindowSize{Rows: rows, Cols: cols},
-	}}
+	return cmd
 }
 
 // termSize returns the current terminal size as (rows, cols), defaulting to a
@@ -72,25 +56,13 @@ func runDeviceAttach(cmd *cobra.Command, app string, execCmd []string) error {
 	}
 	defer conn.Close()
 
-	stream, err := conn.ContainerService.ExecContainer(ctx)
-	if err != nil {
-		return fmt.Errorf("opening exec stream: %w", err)
-	}
-
-	// gRPC forbids concurrent SendMsg on one stream, so the initial start frame,
-	// the resize watcher, and the stdin pump all send through this lock.
-	var sendMu sync.Mutex
-	send := func(req *agentpb.ExecContainerRequest) error {
-		sendMu.Lock()
-		defer sendMu.Unlock()
-		return stream.Send(req)
-	}
-
 	fd := int(os.Stdin.Fd())
 	rows, cols := termSize(fd)
-	if err := send(buildExecStart(app, execCmd, rows, cols)); err != nil {
-		return fmt.Errorf("sending exec start: %w", err)
+	session, err := containerops.OpenTerminal(ctx, conn.ContainerService, app, attachCommand(execCmd), rows, cols)
+	if err != nil {
+		return err
 	}
+	defer session.Close()
 
 	if term.IsTerminal(fd) {
 		oldState, rawErr := term.MakeRaw(fd)
@@ -99,58 +71,53 @@ func runDeviceAttach(cmd *cobra.Command, app string, execCmd []string) error {
 		}
 	}
 
-	// Terminal resize -> resize frames. Only wired up on Unix (SIGWINCH);
-	// a no-op on Windows, which has no equivalent signal.
+	return runAttachTerminal(session, os.Stdin, os.Stdout, os.Stderr)
+}
+
+func runAttachTerminal(session *containerops.Terminal, in *os.File, stdout, stderr io.Writer) error {
+	reader, err := attachReader(in)
+	if err != nil {
+		return fmt.Errorf("opening terminal input: %w", err)
+	}
+	defer reader.Close()
+
+	// Stop the watcher explicitly. signal.Stop does not close its channel,
+	// and platforms without a resize signal never write to it.
 	winch := make(chan os.Signal, 1)
 	stopResize := notifyTerminalResize(winch)
 	defer stopResize()
+	stop := make(chan struct{})
+	resized := make(chan struct{})
 	go func() {
-		for range winch {
-			r, c := termSize(fd)
-			_ = send(winSizeFrame(r, c))
-		}
-	}()
-
-	// stdin -> stream.
-	go func() {
-		buf := make([]byte, 4096)
+		defer close(resized)
 		for {
-			n, rerr := os.Stdin.Read(buf)
-			if n > 0 {
-				_ = send(&agentpb.ExecContainerRequest{
-					RequestType: &agentpb.ExecContainerRequest_StdinData{StdinData: append([]byte(nil), buf[:n]...)},
-				})
-			}
-			if rerr != nil {
-				sendMu.Lock()
-				_ = stream.CloseSend()
-				sendMu.Unlock()
+			select {
+			case <-stop:
 				return
+			case <-winch:
+				if err := session.Resize(termSize(int(in.Fd()))); err != nil {
+					return
+				}
 			}
 		}
 	}()
-
-	// stream -> stdout/stderr; exit on the final exit_code frame.
-	for {
-		resp, rerr := stream.Recv()
-		if rerr == io.EOF {
-			return nil
-		}
-		if rerr != nil {
-			return rerr
-		}
-		switch {
-		case len(resp.GetStdoutData()) > 0:
-			_, _ = os.Stdout.Write(resp.GetStdoutData())
-		case len(resp.GetStderrData()) > 0:
-			_, _ = os.Stderr.Write(resp.GetStderrData())
-		default:
-			if _, ok := resp.GetResponseType().(*agentpb.ExecContainerResponse_ExitCode); ok {
-				if code := resp.GetExitCode(); code != 0 {
-					return fmt.Errorf("remote process exited with code %d", code)
-				}
-				return nil
-			}
-		}
+	copied := make(chan struct{})
+	go func() {
+		defer close(copied)
+		// Wait reports input errors through the shared session.
+		_ = session.CopyInput(reader)
+	}()
+	code, err := session.Wait(stdout, stderr)
+	close(stop)
+	if reader.Cancel() {
+		<-copied
 	}
+	<-resized
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("remote process exited with code %d", code)
+	}
+	return nil
 }
