@@ -118,6 +118,23 @@ exit 1
 	}
 }
 
+func TestConnectSavedHiddenProfileWithoutPassword(t *testing.T) {
+	const modify = "connection modify uuid-a 802-11-wireless.hidden yes"
+	const activate = "connection up uuid-a"
+	path, log := writeFakeNMCLI(t, append(severalProfiles(), reply{args: scanArgs}, reply{args: modify}, reply{args: activate})...)
+	security := agentpb.WiFiSecurityType_WIFI_SECURITY_TYPE_WPA2_PSK
+	if err := connect(t, path, &agentpb.ConnectToWiFiRequest{Ssid: "Home", Security: &security, Hidden: proto.Bool(true)}); err != nil {
+		t.Fatal(err)
+	}
+	calls := readCalls(t, log)
+	if got := callsWithPrefix(calls, "connection modify "); len(got) != 1 || got[0] != modify {
+		t.Fatalf("expected only the hidden flag to change, got %q", got)
+	}
+	if got := callsWithPrefix(calls, "connection up "); len(got) != 1 || got[0] != activate || len(callsWithPrefix(calls, "device wifi connect ")) != 0 {
+		t.Fatalf("expected one activation by UUID, got %q", calls)
+	}
+}
+
 func TestConnectFailedExistingProfileIsKept(t *testing.T) {
 	path, log := writeFakeNMCLI(t, append(severalProfiles(),
 		reply{args: "connection modify uuid-c ", prefix: true},

@@ -20,7 +20,7 @@ func JoinWiFiV1(ctx context.Context, client v1.WendyAgentServiceClient, request 
 			req.Security = &security
 		}
 	}
-	return joinWiFi(ctx, wifiV1{client}, req)
+	return joinWiFi(ctx, wifiV1{client}, req, true)
 }
 
 // SetWiFiPriorityV1 verifies a single priority change using the same agent
@@ -52,7 +52,7 @@ func (v wifiV1) ListKnownWiFiNetworks(ctx context.Context, _ *pb.ListKnownWiFiNe
 	}
 	out := &pb.ListKnownWiFiNetworksResponse{}
 	for _, n := range result.GetNetworks() {
-		out.Networks = append(out.Networks, &pb.ListKnownWiFiNetworksResponse_KnownWiFiNetwork{Ssid: n.GetSsid(), Priority: n.GetPriority()})
+		out.Networks = append(out.Networks, &pb.ListKnownWiFiNetworksResponse_KnownWiFiNetwork{Ssid: n.GetSsid(), Priority: n.GetPriority(), Security: pb.WiFiSecurityType(n.GetSecurity())})
 	}
 	return out, nil
 }

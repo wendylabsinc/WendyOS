@@ -1,12 +1,15 @@
 package commands
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
 
+	"github.com/muesli/cancelreader"
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/containerops"
+	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"golang.org/x/term"
 )
 
@@ -56,14 +59,13 @@ func runDeviceAttach(cmd *cobra.Command, app string, execCmd []string) error {
 	}
 	defer conn.Close()
 
-	fd := int(os.Stdin.Fd())
-	rows, cols := termSize(fd)
-	session, err := containerops.OpenTerminal(ctx, conn.ContainerService, app, attachCommand(execCmd), rows, cols)
-	if err != nil {
-		return err
-	}
-	defer session.Close()
+	return runAttachTerminal(ctx, conn.ContainerService, app, attachCommand(execCmd), os.Stdin, os.Stdout, os.Stderr, attachReader)
+}
 
+func runAttachTerminal(ctx context.Context, client pb.WendyContainerServiceClient, app string, command []string,
+	in *os.File, stdout, stderr io.Writer, openInput func(*os.File) (cancelreader.CancelReader, error)) error {
+	fd := int(in.Fd())
+	rows, cols := termSize(fd)
 	if term.IsTerminal(fd) {
 		oldState, rawErr := term.MakeRaw(fd)
 		if rawErr == nil {
@@ -71,15 +73,18 @@ func runDeviceAttach(cmd *cobra.Command, app string, execCmd []string) error {
 		}
 	}
 
-	return runAttachTerminal(session, os.Stdin, os.Stdout, os.Stderr)
-}
-
-func runAttachTerminal(session *containerops.Terminal, in *os.File, stdout, stderr io.Writer) error {
-	reader, err := attachReader(in)
+	// OpenTerminal sends the start frame. Finish local setup first so a
+	// reader failure cannot leave a command running on the device.
+	reader, err := openInput(in)
 	if err != nil {
 		return fmt.Errorf("opening terminal input: %w", err)
 	}
 	defer reader.Close()
+	session, err := containerops.OpenTerminal(ctx, client, app, command, rows, cols)
+	if err != nil {
+		return err
+	}
+	defer session.Close()
 
 	// Stop the watcher explicitly. signal.Stop does not close its channel,
 	// and platforms without a resize signal never write to it.
