@@ -10,8 +10,8 @@ import (
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
-	"github.com/wendylabsinc/wendy/go/internal/shared/pluginmode"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cliupdate"
+	"github.com/wendylabsinc/wendy/go/internal/shared/pluginmode"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 )
 
@@ -38,8 +38,8 @@ func (s *mcpServer) cliUpdateStatus() cliUpdateInfo {
 	if cliupdate.BackgroundChecksDisabled() {
 		return info
 	}
-	current := s.currentConfig()
-	if current == nil {
+	current, err := s.currentConfig()
+	if err != nil || current == nil {
 		return info
 	}
 	cfg, err := current.LoadCLIUpdates(cliupdate.RunningChannel())

@@ -2,8 +2,10 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/onboarding"
+	"strings"
 	"testing"
 )
 
@@ -89,5 +91,33 @@ func TestInstallationJobAnnotationsReflectWrites(t *testing.T) {
 		if a.ReadOnlyHint == nil || *a.ReadOnlyHint != tc.read || a.DestructiveHint == nil || *a.DestructiveHint != tc.destructive {
 			t.Fatalf("%s annotations: %+v", tc.name, a)
 		}
+	}
+}
+
+func TestEmbeddedInstallerCannotLaunchWorker(t *testing.T) {
+	t.Setenv("WENDY_AGENT_SOCKET", "")
+	for _, privileged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cached=%t", privileged), func(t *testing.T) {
+			s := New(&config.Config{}, nil)
+			queued, spawned := false, false
+			s.SetInstallationBackend(onboarding.Backend{Resume: func(_ context.Context, o onboarding.ResumeOptions) (*onboarding.Job, error) {
+				queued = true
+				if !privileged {
+					return nil, fmt.Errorf("run sudo to continue")
+				}
+				spawned = true
+				return &onboarding.Job{}, nil
+			}})
+			srv, closeServer, err := s.Embedded(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeServer()
+			req := callToolReq("os_install_resume", map[string]any{"job_id": "saved-job", "target_id": "fingerprint", "confirm_erase": true, "confirm_internal": true})
+			result, err := srv.GetTool("os_install_resume").Handler(t.Context(), req)
+			if err != nil || !result.IsError || structuredMap(t, result)["error_code"] != string(errCodeUnsupported) || queued || spawned || strings.Contains(fmt.Sprint(result), "sudo") {
+				t.Fatalf("embedded resume: %+v %v", result, err)
+			}
+		})
 	}
 }

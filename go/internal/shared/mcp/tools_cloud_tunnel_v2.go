@@ -28,6 +28,7 @@ var (
 // Mirrors commands.cloudDiscoveryDevice, reimplemented because mcp cannot
 // import cli/commands.
 type mcpCloudDevice struct {
+	profile       *cloudProfile
 	name          string
 	legacyID      int32  // valid only when isV2 is false
 	key           string // int32-as-string (v1) or asset UUID (v2)
@@ -50,13 +51,13 @@ func (s *mcpServer) resolveCloudDevice(ctx context.Context, auth *config.AuthCon
 		if err != nil {
 			return mcpCloudDevice{}, err
 		}
-		return mcpCloudDevice{name: a.GetName(), key: a.GetId(), isV2: true, pkiDeviceName: a.GetPkiDeviceName()}, nil
+		return mcpCloudDevice{profile: &s.profile, name: a.GetName(), key: a.GetId(), isV2: true, pkiDeviceName: a.GetPkiDeviceName()}, nil
 	}
 	a, err := s.pickCloudAsset(ctx, auth, deviceName)
 	if err != nil {
 		return mcpCloudDevice{}, err
 	}
-	return mcpCloudDevice{name: a.GetName(), legacyID: a.GetId(), key: fmt.Sprint(a.GetId())}, nil
+	return mcpCloudDevice{profile: &s.profile, name: a.GetName(), legacyID: a.GetId(), key: fmt.Sprint(a.GetId())}, nil
 }
 
 // expectedIdentity derives the peer binding from authenticated inventory, never
@@ -95,7 +96,7 @@ func (d mcpCloudDevice) openTunnelFlow(ctx context.Context, brokerConn *grpc.Cli
 	if err != nil {
 		return nil, err
 	}
-	auth, err = mcpCurrentAuth(auth)
+	auth, err = d.profile.currentAuth(auth)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +108,7 @@ func (d mcpCloudDevice) openTunnelFlow(ctx context.Context, brokerConn *grpc.Cli
 	if err != nil {
 		return nil, err
 	}
-	conn, err := mcpDialCloudGRPC(auth)
+	conn, err := d.profile.dialCloudGRPC(auth)
 	if err != nil {
 		return nil, err
 	}
@@ -123,15 +124,15 @@ func (d mcpCloudDevice) openTunnelFlow(ctx context.Context, brokerConn *grpc.Cli
 	return open(ctx, cloudCtx, conn, &cloudrelay.Verifier{Issuer: issuer}, d.key, service, signer)
 }
 
-// mcpCurrentAuth returns the held session as it is on disk now: connections
+// currentAuth returns the held session as it is on disk now: connections
 // and forwards redial with the login they captured (WDY-4396). Same session
 // identity as config.AddAuth. An expired leaf fails here, before Cloud.
-func mcpCurrentAuth(held *config.AuthConfig) (*config.AuthConfig, error) {
+func (p *cloudProfile) currentAuth(held *config.AuthConfig) (*config.AuthConfig, error) {
 	auth := held
-	if reloadConfigFn != nil {
-		cfg, err := reloadConfigFn()
-		if err != nil {
-			return nil, err
+	if p != nil && p.load != nil {
+		cfg, err := p.load()
+		if err != nil || cfg == nil {
+			return nil, errProfileUnavailable
 		}
 		auth = nil
 		for i := range cfg.Auth {
@@ -178,7 +179,7 @@ func mcpTunnelPrincipalSigner(auth *config.AuthConfig) (func([]byte) ([]byte, er
 // fallback, then an offline-inclusive re-query to tell "enrolled but offline"
 // from "never enrolled".
 func (s *mcpServer) pickCloudAssetV2(ctx context.Context, auth *config.AuthConfig, deviceName string) (*cloudpbv2.Asset, error) {
-	assets, err := mcpListCloudAssetsV2(ctx, auth, "", true)
+	assets, err := s.listCloudAssetsV2(ctx, auth, "", true)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +221,7 @@ func (s *mcpServer) pickCloudAssetV2(ctx context.Context, auth *config.AuthConfi
 	// No online match: re-check offline-inclusive before concluding it doesn't
 	// exist. A re-query failure preserves the NOT_FOUND below rather than
 	// mislabelling an API outage as DEVICE_UNREACHABLE (see offlineDeviceErr).
-	if all, err := mcpListCloudAssetsV2(ctx, auth, "", false); err == nil {
+	if all, err := s.listCloudAssetsV2(ctx, auth, "", false); err == nil {
 		for _, a := range all {
 			if strings.ToLower(a.GetName()) == lower || a.GetId() == deviceName {
 				return nil, &cloudResolveErr{code: errCodeDeviceUnreachable, msg: fmt.Sprintf("device %q is enrolled but currently reported offline; check the device's power and network connection, or call cloud_discover with online_only=false to list enrolled devices", deviceName)}

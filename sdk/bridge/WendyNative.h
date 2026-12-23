@@ -10,6 +10,8 @@ char *WendyCameraCall(char *request);
 
 // Reserve a one-shot control request before scheduling work. Cancel may be
 // called concurrently, including before Run. Both Run and Cancel retire the ID.
+// "begin" returns "url" and an opaque "attempt" string. Send that string
+// with "complete" or "cancelLogin", including when discarding a late URL.
 // Always close handles from replies discarded by the native caller.
 int64_t WendyCameraStart(void);
 char *WendyCameraRun(int64_t id, char *request);

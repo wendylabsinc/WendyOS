@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc"
@@ -77,13 +77,6 @@ func expiredOAuthSession(t *testing.T, cloudGRPC string) (*config.AuthConfig, cr
 	return auth, key
 }
 
-func useDPoPTokenProvider(t *testing.T, fn func(*config.AuthConfig) cloudrequest.DPoPTokenProvider) {
-	t.Helper()
-	prev := dpopTokenProviderFn
-	SetDPoPTokenProvider(fn)
-	t.Cleanup(func() { dpopTokenProviderFn = prev })
-}
-
 // The CLI installs a provider that renews an expired access token. Cloud tools
 // must send what it returns, not the token stored when the session was read.
 func TestCloudDiscoverSendsTokenFromInstalledProvider(t *testing.T) {
@@ -93,7 +86,8 @@ func TestCloudDiscoverSendsTokenFromInstalledProvider(t *testing.T) {
 	}
 	auth, key := expiredOAuthSession(t, startTokenCheckingAssetServer(t, cloud))
 	var calls int
-	useDPoPTokenProvider(t, func(got *config.AuthConfig) cloudrequest.DPoPTokenProvider {
+	s := New(&config.Config{Auth: []config.AuthConfig{*auth}}, nil)
+	s.profile.token = func(got *config.AuthConfig) cloudrequest.DPoPTokenProvider {
 		return func(context.Context) (string, crypto.Signer, error) {
 			calls++
 			if got.APIKey != "expired-token" {
@@ -101,8 +95,7 @@ func TestCloudDiscoverSendsTokenFromInstalledProvider(t *testing.T) {
 			}
 			return "renewed-token", key, nil
 		}
-	})
-	s := New(&config.Config{Auth: []config.AuthConfig{*auth}}, nil)
+	}
 
 	result, err := s.callTool(context.Background(), "cloud_discover", nil)
 	if err != nil || result.IsError {
@@ -148,12 +141,12 @@ func TestCloudDiscoverRejectedTokenIsAuthRequired(t *testing.T) {
 func TestCloudDiscoverFailedRenewalIsAuthRequired(t *testing.T) {
 	cloud := &tokenCheckingAssetServer{accept: "renewed-token"}
 	auth, _ := expiredOAuthSession(t, startTokenCheckingAssetServer(t, cloud))
-	useDPoPTokenProvider(t, func(*config.AuthConfig) cloudrequest.DPoPTokenProvider {
+	s := New(&config.Config{Auth: []config.AuthConfig{*auth}}, nil)
+	s.profile.token = func(*config.AuthConfig) cloudrequest.DPoPTokenProvider {
 		return func(context.Context) (string, crypto.Signer, error) {
 			return "", nil, errors.New("refreshing OAuth session: token endpoint returned 400: invalid_grant")
 		}
-	})
-	s := New(&config.Config{Auth: []config.AuthConfig{*auth}}, nil)
+	}
 
 	result, err := s.callTool(context.Background(), "cloud_discover", nil)
 	if err != nil {

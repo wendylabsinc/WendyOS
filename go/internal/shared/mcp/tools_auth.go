@@ -75,10 +75,15 @@ func (s *mcpServer) handleAuthLogin(ctx context.Context, _ mcpgo.CallToolRequest
 	s.loginMu.Lock()
 	defer s.loginMu.Unlock()
 	if s.login != nil && !loginFinished(s.login) {
-		return okResult(authLoginResult(s.login, false)), nil
+		return okResult(s.authLoginResult(s.login, false)), nil
 	}
 	if s.loginStarter == nil {
 		return errResult(errCodeUnsupported, "sign-in is not available from this server; run `wendy auth login` in a terminal"), nil
+	}
+	// An inaccessible profile is not a signed-out account. Do not launch a
+	// replacement login while the host cannot read its saved credentials.
+	if _, err := s.currentConfig(); err != nil {
+		return errResult(errCodeInternal, err.Error()), nil
 	}
 	// The browser round trip finishes long after this call returns, so the
 	// session must not end with the request's context.
@@ -91,13 +96,16 @@ func (s *mcpServer) handleAuthLogin(ctx context.Context, _ mcpgo.CallToolRequest
 	if desktopSession() {
 		opened = openLoginURL(session.URL()) == nil
 	}
-	return okResult(authLoginResult(session, opened)), nil
+	return okResult(s.authLoginResult(session, opened)), nil
 }
 
-func authLoginResult(session LoginSession, browserOpened bool) map[string]any {
+func (s *mcpServer) authLoginResult(session LoginSession, browserOpened bool) map[string]any {
 	next := "Show the user this link and ask them to sign in before expires_at. It must be opened in a browser on the machine running Wendy; from another machine they must first forward the port in the link's redirect_uri (e.g. ssh -L PORT:127.0.0.1:PORT). Then call wendy_status: auth becomes logged_in."
 	if browserOpened {
 		next = "A browser window opened for sign-in; share the link too in case it went unseen (it works only in a browser on this machine). Then call wendy_status: auth becomes logged_in."
+	}
+	if s.profile.pinned {
+		next = "Show the user this link to sign in on this machine before expires_at. Open a new chat after sign-in to use the selected account."
 	}
 	return map[string]any{
 		"status":         "pending",
@@ -134,7 +142,10 @@ func (s *mcpServer) authState(now time.Time) (state string, loginErr error) {
 		}
 		loginErr = session.Err()
 	}
-	cfg := s.currentConfig()
+	cfg, err := s.currentConfig()
+	if err != nil {
+		return "unavailable", err
+	}
 	if cfg == nil || len(cfg.Auth) == 0 {
 		return "logged_out", loginErr
 	}

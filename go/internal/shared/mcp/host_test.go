@@ -12,7 +12,11 @@ import (
 
 // New supplies the existing client bundle to legacy protocol fixtures.
 func New(cfg *config.Config, connect ConnectFunc) *mcpServer {
-	return NewServer(cfg, connect, assets.FS)
+	srv := NewServer(cfg, connect, assets.FS)
+	// Device-list fixtures must never read a developer's running mesh router.
+	// Tests of routed discovery install their own directory explicitly.
+	srv.meshDirectoryFn = nil
+	return srv
 }
 func embeddedSkillCatalog() (*skillCatalog, error) { return New(nil, nil).skillCatalog() }
 

@@ -207,7 +207,7 @@ func (s *mcpServer) handleCloudDiscover(ctx context.Context, req mcpgo.CallToolR
 	}
 	filter := stringParam(req, "filter")
 	onlineOnly := req.GetBool("online_only", true)
-	out, err := discoverCloudDevices(ctx, auth, filter, onlineOnly)
+	out, err := s.discoverCloudDevices(ctx, auth, filter, onlineOnly)
 	if err != nil {
 		return cloudErrResult(err), nil
 	}
@@ -215,13 +215,13 @@ func (s *mcpServer) handleCloudDiscover(ctx context.Context, req mcpgo.CallToolR
 	return okListBounded("devices", out, intParam(req, "max_bytes", 100000)), nil
 }
 
-func discoverCloudDevices(ctx context.Context, auth *config.AuthConfig, filter string, onlineOnly bool) ([]map[string]any, error) {
+func (s *mcpServer) discoverCloudDevices(ctx context.Context, auth *config.AuthConfig, filter string, onlineOnly bool) ([]map[string]any, error) {
 	// A v2 (UUID-identity) session must use the v2 AssetService — the v1 arm
 	// sends cert.OrganizationID (0 for these sessions) and silently returns an
 	// empty roster (WDY-3146). Legacy sessions keep the v1 arm.
 	var out []map[string]any
 	if len(auth.Certificates) > 0 && auth.Certificates[0].TenantUUID() != "" {
-		assets, err := mcpListCloudAssetsV2(ctx, auth, filter, onlineOnly)
+		assets, err := s.listCloudAssetsV2(ctx, auth, filter, onlineOnly)
 		if err != nil {
 			return nil, err
 		}
@@ -232,7 +232,7 @@ func discoverCloudDevices(ctx context.Context, auth *config.AuthConfig, filter s
 			out = append(out, entry)
 		}
 	} else {
-		assets, err := mcpListCloudAssets(ctx, auth, filter, onlineOnly)
+		assets, err := s.listCloudAssets(ctx, auth, filter, onlineOnly)
 		if err != nil {
 			return nil, err
 		}
@@ -299,7 +299,7 @@ func (s *mcpServer) handleCloudEnrollDevice(ctx context.Context, req mcpgo.CallT
 	if err := checkDeviceInternet(ctx, conn.Conn, cfg.DirectoryURL); err != nil {
 		return cloudErrResult(err), nil
 	}
-	cloudConn, err := mcpDialCloudGRPC(auth)
+	cloudConn, err := s.profile.dialCloudGRPC(auth)
 	if err != nil {
 		return cloudErrResult(err), nil
 	}
@@ -575,7 +575,7 @@ func enrollMintErrResult(name string, err error) *mcpgo.CallToolResult {
 }
 
 // cloudErrResult maps an error from the cloud auth/asset-resolution helpers
-// (cloudAuthEntry, pickCloudAsset, connectToCloudAgent, mcpListCloudAssets) to
+// (cloudAuthEntry, pickCloudAsset, connectToCloudAgent, listCloudAssets) to
 // an MCP error result with the correct error_code.
 func cloudErrResult(err error) *mcpgo.CallToolResult {
 	return errResult(cloudErrDetail(err))
@@ -601,6 +601,14 @@ func cloudErrDetail(err error) (errorCode, string) {
 }
 
 func (s *mcpServer) cloudAuthEntry(cloudGRPC string) (*config.AuthConfig, error) {
+	cfg, err := s.currentConfig()
+	if err != nil {
+		return nil, err
+	}
+	return s.resolveCloudAuth(cfg, cloudGRPC)
+}
+
+func (s *mcpServer) resolveCloudAuth(cfg *config.Config, cloudGRPC string) (*config.AuthConfig, error) {
 	// MCP is non-interactive: pass a nil picker so resolution stops at the
 	// persisted default (or errors when several sessions remain ambiguous).
 	var auth *config.AuthConfig
@@ -608,9 +616,9 @@ func (s *mcpServer) cloudAuthEntry(cloudGRPC string) (*config.AuthConfig, error)
 	if p := s.bindingPolicy(); p != nil {
 		// A relay-fed run uses the session it started with; the binding
 		// middleware has refused any cloud_grpc naming another.
-		auth, err = p.session(s.currentConfig())
+		auth, err = p.session(cfg)
 	} else {
-		auth, err = config.ResolveAuth(s.currentConfig(), cloudGRPC, nil)
+		auth, err = config.ResolveAuth(cfg, cloudGRPC, nil)
 	}
 	if errors.Is(err, config.ErrNotLoggedIn) {
 		return nil, &cloudResolveErr{code: errCodeAuthRequired, msg: "not signed in to Wendy Cloud; call auth_login and show the user the link (or run 'wendy auth login' in a terminal)"}
@@ -728,7 +736,7 @@ func connectPinnedMCPCloudAgent(ctx context.Context, auth *config.AuthConfig, de
 	}
 	agentConn.Reconnect = func(ctx context.Context) (*grpcclient.AgentConnection, error) {
 		// Rebuild mTLS with the login on disk, not the captured one.
-		current, err := mcpCurrentAuth(auth)
+		current, err := device.profile.currentAuth(auth)
 		if err != nil {
 			return nil, err
 		}
@@ -743,7 +751,7 @@ func connectPinnedMCPCloudAgent(ctx context.Context, auth *config.AuthConfig, de
 }
 
 func (s *mcpServer) pickCloudAsset(ctx context.Context, auth *config.AuthConfig, deviceName string) (*cloudpb.Asset, error) {
-	assets, err := mcpListCloudAssets(ctx, auth, "", true)
+	assets, err := s.listCloudAssets(ctx, auth, "", true)
 	if err != nil {
 		return nil, err
 	}
@@ -813,7 +821,7 @@ func (s *mcpServer) pickCloudAsset(ctx context.Context, auth *config.AuthConfig,
 // specific device is known-and-offline, when the lookup itself simply
 // couldn't be completed.
 func (s *mcpServer) offlineDeviceErr(ctx context.Context, auth *config.AuthConfig, deviceName string) error {
-	all, err := mcpListCloudAssets(ctx, auth, "", false)
+	all, err := s.listCloudAssets(ctx, auth, "", false)
 	if err != nil {
 		return nil
 	}
@@ -823,8 +831,8 @@ func (s *mcpServer) offlineDeviceErr(ctx context.Context, auth *config.AuthConfi
 	return &cloudResolveErr{code: errCodeDeviceUnreachable, msg: fmt.Sprintf("device %q is enrolled but currently reported offline; check the device's power and network connection, or call cloud_discover with online_only=false to list enrolled devices", deviceName)}
 }
 
-func mcpListCloudAssets(ctx context.Context, auth *config.AuthConfig, filter string, onlineOnly bool) ([]*cloudpb.Asset, error) {
-	conn, err := mcpDialCloudGRPC(auth)
+func (s *mcpServer) listCloudAssets(ctx context.Context, auth *config.AuthConfig, filter string, onlineOnly bool) ([]*cloudpb.Asset, error) {
+	conn, err := s.profile.dialCloudGRPC(auth)
 	if err != nil {
 		return nil, err
 	}
@@ -887,7 +895,7 @@ func mcpCloudContext(ctx context.Context, auth *config.AuthConfig) (context.Cont
 	certInfo := auth.Certificates[0]
 	md := metadata.MD{}
 	// A DPoP-bound token goes out as DPoP via the shared interceptor
-	// (mcpDialCloudGRPC installs it); only unbound API-key/legacy sessions carry
+	// (dialCloudGRPC installs it); only unbound API-key/legacy sessions carry
 	// Bearer here (WDY-3107).
 	if auth.HasAPIKey() && !cloudrequest.IsDPoPBound(auth) {
 		bearerToken, err := auth.BearerToken()
@@ -908,7 +916,7 @@ func mcpCloudContext(ctx context.Context, auth *config.AuthConfig) (context.Cont
 	return metadata.NewOutgoingContext(ctx, md), nil
 }
 
-func mcpDialCloudGRPC(auth *config.AuthConfig) (*grpc.ClientConn, error) {
+func (p *cloudProfile) dialCloudGRPC(auth *config.AuthConfig) (*grpc.ClientConn, error) {
 	if len(auth.Certificates) == 0 {
 		return nil, fmt.Errorf("auth entry has no certificates; re-run 'wendy auth login'")
 	}
@@ -918,7 +926,7 @@ func mcpDialCloudGRPC(auth *config.AuthConfig) (*grpc.ClientConn, error) {
 	}
 	dialOptions := []grpc.DialOption{grpc.WithTransportCredentials(creds)}
 	// Per-RPC DPoP proof for a cnf-bound token; nil for unbound sessions.
-	dialOptions = append(dialOptions, cloudrequest.DPoPDialOptions(auth, cloudTokenProvider(auth))...)
+	dialOptions = append(dialOptions, cloudrequest.DPoPDialOptions(auth, p.cloudTokenProvider(auth))...)
 	dialOptions = append(dialOptions, cloudrequest.CorrelationIDDialOptions()...)
 	conn, err := grpc.NewClient(auth.CloudGRPC, dialOptions...)
 	if err != nil {
@@ -927,27 +935,13 @@ func mcpDialCloudGRPC(auth *config.AuthConfig) (*grpc.ClientConn, error) {
 	return conn, nil
 }
 
-// dpopTokenProviderFn supplies each cloud RPC's access token. Nil — the
-// default, and what tests that build a server from an in-memory Config get —
-// means mcpDPoPTokenProvider. A package variable like reloadConfigFn: one
-// server runs per process.
-var dpopTokenProviderFn func(*config.AuthConfig) cloudrequest.DPoPTokenProvider
-
-// SetDPoPTokenProvider makes cloud tools take each RPC's access token from fn,
-// which may refresh it. wendy-auth access tokens last an hour and the server
-// runs for days, so the CLI installs its refreshing provider. Call it once,
-// before Start.
-func SetDPoPTokenProvider(fn func(*config.AuthConfig) cloudrequest.DPoPTokenProvider) {
-	dpopTokenProviderFn = fn
-}
-
 // cloudTokenProvider is the DPoP token source for auth. When it cannot produce
 // a token the session needs a new sign-in, so the error becomes AUTH_REQUIRED;
 // a cancelled call or an unreachable wendy-auth keeps its own error.
-func cloudTokenProvider(auth *config.AuthConfig) cloudrequest.DPoPTokenProvider {
+func (p *cloudProfile) cloudTokenProvider(auth *config.AuthConfig) cloudrequest.DPoPTokenProvider {
 	newProvider := mcpDPoPTokenProvider
-	if dpopTokenProviderFn != nil {
-		newProvider = dpopTokenProviderFn
+	if p != nil && p.token != nil {
+		newProvider = p.token
 	}
 	provider := newProvider(auth)
 	return func(ctx context.Context) (string, crypto.Signer, error) {
@@ -964,8 +958,8 @@ func cloudTokenProvider(auth *config.AuthConfig) cloudrequest.DPoPTokenProvider 
 }
 
 // mcpDPoPTokenProvider returns the stored access token and its bound ML-DSA key
-// for a DPoP proof, without refreshing it. It serves until the CLI installs its
-// refreshing provider (SetDPoPTokenProvider); an expired token fails at Cloud.
+// for a DPoP proof, without refreshing it. In-memory servers use this provider
+// without reading any credentials from the host.
 func mcpDPoPTokenProvider(auth *config.AuthConfig) cloudrequest.DPoPTokenProvider {
 	return func(context.Context) (string, crypto.Signer, error) {
 		keyPEM, err := auth.OAuthDPoPKey()

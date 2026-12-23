@@ -45,6 +45,7 @@ type mcpServer struct {
 	launch                    CommandLauncher
 
 	cfg                  *config.Config
+	profile              cloudProfile
 	connectFn            ConnectFunc
 	startupConnectFn     func(context.Context)
 	cliUpdateCheckFn     func(context.Context)

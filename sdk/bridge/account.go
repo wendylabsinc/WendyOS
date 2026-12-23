@@ -73,17 +73,23 @@ func (a *accountHandle) call(parent context.Context, r request) (response reply)
 	x := a.account
 	switch r.Op {
 	case "begin":
-		u, abort, e := x.BeginAttempt(ctx, r.Email, r.Redirect)
-		return reply{URL: u, Error: viewer.Failure(e), cancelLogin: abort}
+		u, id, e := x.BeginLogin(ctx, r.Email, r.Redirect)
+		if e != nil {
+			return reply{Error: viewer.Failure(e)}
+		}
+		return reply{URL: u, Attempt: id, cancelLogin: func() { x.CancelLogin(id) }}
 	case "complete":
-		return profileReply(x.Complete(ctx, r.Callback))
+		return profileReply(x.CompleteLogin(ctx, r.Attempt, r.Callback))
 	case "restore":
 		return profileReply(x.Restore(ctx))
 	case "assets":
 		rows, e := x.Assets(ctx, r.OnlineOnly)
 		return reply{Assets: rows, Error: viewer.Failure(e)}
 	case "cancelLogin":
-		x.Cancel()
+		if r.Attempt == "" {
+			return reply{Error: "invalid"}
+		}
+		x.CancelLogin(r.Attempt)
 		return reply{}
 	case "signOut":
 		return reply{Error: viewer.Failure(x.SignOut(ctx))}

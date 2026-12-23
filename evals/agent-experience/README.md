@@ -571,7 +571,7 @@ measured": recapture it against the candidate.
 Four Go tests keep agent-facing text honest, two for tools and two for CLI commands:
 
 ```sh
-go -C go test ./internal/cli/mcp -run 'TestAgentFacingTextNamesOnlyRealTools|TestToolReferenceAllowlistIsStillNeeded'
+go -C go test ./internal/shared/mcp -run 'TestAgentFacingTextNamesOnlyRealTools|TestToolReferenceAllowlistIsStillNeeded'
 go -C go test ./internal/cli/commands -run 'TestAgentFacingTextNamesOnlyRealCLIFlags|TestCLIReferenceAllowlistIsStillNeeded'
 ```
 

@@ -262,10 +262,8 @@ func TestHeldMCPTunnelSignsWithLoginOnDisk(t *testing.T) {
 	t.Cleanup(srv.Stop)
 	held := v2TestAuthUntil(t, lis.Addr().String(), time.Now().Add(-time.Minute))
 	onDisk := *held
-	old := reloadConfigFn
-	t.Cleanup(func() { reloadConfigFn = old })
-	reloadConfigFn = func() (*config.Config, error) { return &config.Config{Auth: []config.AuthConfig{onDisk}}, nil }
 	device := mcpCloudDevice{name: "edge-one", key: "11111111-1111-4111-8111-111111111111", isV2: true}
+	device.profile = &cloudProfile{load: func() (*config.Config, error) { return &config.Config{Auth: []config.AuthConfig{onDisk}}, nil }}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -311,10 +309,8 @@ func TestHeldMCPCloudConnectionReconnectsWithLoginOnDisk(t *testing.T) {
 	// Any CA; no handshake runs.
 	held.Certificates[0].PemCertificateChain = held.Certificates[0].PemCertificate
 	onDisk.Certificates[0].PemCertificateChain = held.Certificates[0].PemCertificate
-	old := reloadConfigFn
-	t.Cleanup(func() { reloadConfigFn = old })
-	reloadConfigFn = func() (*config.Config, error) { return &config.Config{Auth: []config.AuthConfig{onDisk}}, nil }
 	device := mcpCloudDevice{name: "edge-one", key: "11111111-1111-4111-8111-111111111111", isV2: true}
+	device.profile = &cloudProfile{load: func() (*config.Config, error) { return &config.Config{Auth: []config.AuthConfig{onDisk}}, nil }}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	conn, _, _, err := connectPinnedMCPCloudAgent(ctx, held, device, "")
