@@ -39,9 +39,9 @@ journalctl -u wendy-agent -b
 journalctl -u wendy-agent -n 200
 ```
 
-### Agent logs and traces
+### Internal telemetry log stream
 
-Run `wendy device telemetry-stream --service wendy-agent --logs --traces` to see agent logs and traces. Match `audit=agent_access` records by trace ID to see how long a gRPC connection stayed open and how long each call took, including streaming calls.
+The agent tees its own `zap` logger into the telemetry broadcaster, which means internal agent logs are forwarded through the OTEL telemetry stream alongside container logs. You can observe them via `wendy device telemetry-stream` from the CLI (requires the device to be provisioned).
 
 ## Environment Variables
 

@@ -281,7 +281,7 @@ See `security/VERIFICATION.md` for verification steps.
 - **Status:** 📋 Planned (WDY-1096, Phase 3)
 - **Component:** Agent RPC handlers
 - **Description:** A privileged user can modify or remove local audit records, making it difficult to establish who performed an operation.
-- **Existing mitigations:** The Go agent records the RPC method, caller identity when available, status and duration in [access logs and traces](../go/internal/cli/assets/docs/development/debugging.md#agent-logs-and-traces).
+- **Existing mitigations:** The Go agent records the RPC method, caller identity when available, status and duration in [access logs and traces](../go/internal/cli/assets/docs/clients/wendy-cli/commands/device/telemetry-stream.md#agent-access).
 - **Recommended controls:**
   - Emit a structured, tamper-evident audit event for every state-changing RPC, including: timestamp, RPC name, caller certificate CN, parameters (sanitised), and outcome (WDY-1096).
   - Forward audit events to a remote log sink that the device cannot modify.
