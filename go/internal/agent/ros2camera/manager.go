@@ -157,11 +157,12 @@ func NewManager(ctx context.Context, logger *zap.Logger, loopback Loopback, regi
 	}
 	return &Manager{
 		ctx: ctx, cancel: cancel, logger: logger, loopback: loopback, graphs: graphs,
-		registry: r, newWriter: newFrameWriter, h264Decoder: systemH264Decoder, pool: pool, ownPool: ownPool,
+		registry: r, newWriter: newFrameWriter, pool: pool, ownPool: ownPool,
 		hostInterfaces: rtps.HostInterfaces, graphInterfaces: rtps.DiscoveryInterfaces,
 		acquire:      func(ctx context.Context, cfg rtps.Config) (discoveryLease, error) { return pool.Acquire(ctx, cfg) },
 		participants: map[string]*participantState{}, cameras: map[uint32]*cameraState{},
 		byKey: map[string]*cameraState{}, byWriter: map[writerKey]*cameraState{},
+		h264Decoder: systemH264Decoder,
 	}
 }
 
