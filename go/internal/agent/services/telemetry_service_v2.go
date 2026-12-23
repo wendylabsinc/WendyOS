@@ -32,6 +32,7 @@ func NewTelemetryServiceV2(logger *zap.Logger, broadcaster *TelemetryBroadcaster
 }
 
 func (s *TelemetryServiceV2) StreamLogs(req *agentpbv2.StreamLogsRequest, stream grpc.ServerStreamingServer[agentpbv2.StreamLogsResponse]) error {
+	reader, _ := stream.Context().Value(accessConnKey{}).(*accessConn)
 	// Subscribe first (without cache prefill when replaying history) so live
 	// telemetry is buffered during replay and not lost, and to avoid duplicate
 	// deliveries from both the disk history and the in-memory ring buffer.
@@ -51,7 +52,7 @@ func (s *TelemetryServiceV2) StreamLogs(req *agentpbv2.StreamLogsRequest, stream
 	if req.LastN != nil && *req.LastN > 0 && s.buffer != nil && s.buffer.DiskEnabled() {
 		entries := s.buffer.ReadLastNMatching(SignalLogs, int(*req.LastN), func(m proto.Message) proto.Message {
 			logs, ok := m.(*collogspb.ExportLogsServiceRequest)
-			if !ok {
+			if !ok || reader.isReaderSetup(logs) {
 				return nil
 			}
 			if req.AppName != nil || req.ServiceName != nil || req.MinSeverity != nil {
@@ -74,6 +75,9 @@ func (s *TelemetryServiceV2) StreamLogs(req *agentpbv2.StreamLogsRequest, stream
 
 	filteredRecent := make([]*collogspb.ExportLogsServiceRequest, 0, len(recent))
 	for _, logs := range recent {
+		if req.GetLastN() > 0 && reader.isReaderSetup(logs) {
+			continue
+		}
 		if req.ServiceName != nil || req.MinSeverity != nil || req.AppName != nil {
 			logs = filterLogsV2(logs, req)
 			if logs == nil {

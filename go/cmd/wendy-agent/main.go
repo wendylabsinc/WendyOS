@@ -1148,6 +1148,7 @@ func main() {
 			return errors.New("cannot determine mesh native agent identity scope")
 		}
 		srv, err := mtls.NewMeshServer(certPEM, chainPEM, keyPEM, logger, policy, expectedScope, orgMode, credentials.ConfigureTLSServer,
+			telemetryCore.AgentAccess(logger, services.AgentMeshMTLS),
 			grpc.ChainUnaryInterceptor(interceptor.UnaryErrorInterceptor(logger)),
 			grpc.ChainStreamInterceptor(interceptor.StreamErrorInterceptor(logger)))
 		if err != nil {
@@ -1208,6 +1209,7 @@ func main() {
 			// mTLS authentication and the exact-method device RPC allowlist are
 			// embedded inside mtls.NewServer before these error interceptors.
 			append([]grpc.ServerOption{
+				telemetryCore.AgentAccess(logger, services.AgentMTLS),
 				grpc.ChainUnaryInterceptor(interceptor.UnaryErrorInterceptor(logger)),
 				grpc.ChainStreamInterceptor(interceptor.StreamErrorInterceptor(logger)),
 			}, remoteSeenOptions()...)...,
@@ -1701,6 +1703,7 @@ func main() {
 		// The authorizer first: a refused call must not approve an agent on trial.
 		srv := grpc.NewServer(append([]grpc.ServerOption{
 			grpc.Creds(credentials.NewTLS(tlsConfig)),
+			telemetryCore.AgentAccess(logger, services.AgentTrustedKey),
 			grpc.UnaryInterceptor(interceptor.UnaryErrorInterceptor(logger)),
 			grpc.StreamInterceptor(interceptor.StreamErrorInterceptor(logger)),
 			grpc.ChainUnaryInterceptor(authz.Unary()),
@@ -1783,6 +1786,7 @@ func main() {
 		}
 		plainOpts = append(plainOpts, remoteSeenOptions()...)
 		agentServer = grpc.NewServer(append(plainOpts,
+			telemetryCore.AgentAccess(logger, services.AgentPlaintext),
 			grpc.UnaryInterceptor(interceptor.UnaryErrorInterceptor(logger)),
 			grpc.StreamInterceptor(interceptor.StreamErrorInterceptor(logger)),
 			grpc.InitialWindowSize(8*1024*1024),
@@ -1838,7 +1842,7 @@ func main() {
 	if os.Getenv("WENDY_LOCAL_SOCKET") != "off" {
 		// A sensor reader must not inherit the full administrative API. This
 		// listener registers only the two read-only generic sensor RPCs.
-		sensorReadServer = services.NewSensorReadServer(genericSensorFeed)
+		sensorReadServer = services.NewSensorReadServer(genericSensorFeed, telemetryCore.AgentAccess(logger, services.AgentSensorRead))
 		sensorLis, sensorErr := localsocket.Listen(oci.SensorReadSocketHostPath)
 		if sensorErr == nil {
 			sensorErr = os.Chown(oci.SensorReadSocketHostPath, -1, int(oci.SensorReadSocketGID))
@@ -1865,6 +1869,7 @@ func main() {
 			socketOpts = append(socketOpts, grpc.ChainUnaryInterceptor(authz.Unary()), grpc.ChainStreamInterceptor(authz.Stream()))
 		}
 		localSocketServer = grpc.NewServer(append(socketOpts,
+			telemetryCore.AgentAccess(logger, services.AgentAdmin),
 			grpc.UnaryInterceptor(interceptor.UnaryErrorInterceptor(logger)),
 			grpc.StreamInterceptor(interceptor.StreamErrorInterceptor(logger)),
 		)...)
