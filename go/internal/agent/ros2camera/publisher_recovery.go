@@ -476,7 +476,20 @@ func (r *writerRecovery) nextProbe(cam *cameraState, late rtps.GUID) (rtps.GUID,
 // Traffic only guides scheduling. A valid picture is still required.
 func activeBackup(cam *cameraState, since time.Time) (rtps.GUID, bool) {
 	var active rtps.GUID
+	// Only bring a turn forward if a slot is quiet. When both trials
+	// have traffic, shortening either turn can lose its next keyframe.
+	busy := 0
+	recent := time.Now().Add(-writerSilence)
 	for _, ep := range cam.participant.Endpoints() {
+		if cam.recovery.trial(ep.GUID) != nil {
+			if ep.LastData.After(recent) && ep.LastData.After(cam.lastSuccess) {
+				busy++
+				if busy == 2 {
+					return rtps.GUID{}, false
+				}
+			}
+			continue
+		}
 		if !ep.LastData.After(since) || ep.GUID == cam.endpoint.GUID {
 			continue
 		}
@@ -484,9 +497,6 @@ func activeBackup(cam *cameraState, since time.Time) (rtps.GUID, bool) {
 			continue
 		}
 		if _, ok := slices.BinarySearchFunc(cam.recovery.writers, ep.GUID, compareWriters); !ok {
-			continue
-		}
-		if cam.recovery.trial(ep.GUID) != nil {
 			continue
 		}
 		if cam.recovery.deferred[ep.GUID] {

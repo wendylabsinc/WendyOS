@@ -754,23 +754,30 @@ func TestManagerNewPublisherGetsFirstPictureWindow(t *testing.T) {
 	sps, pps, idr, inter := probeH264Stream(t)
 	full := bytes.Join([][]byte{sps, pps, idr}, nil)
 	for _, tc := range []struct {
-		name      string
-		joinMS    int
-		single    bool
-		removeOne bool
+		name        string
+		joinMS      int
+		single      bool
+		removeOne   bool
+		extraActive bool
 	}{
-		{"early", 9500, false, false},
-		{"two active", 10100, false, false},
-		{"short window", 11500, false, false},
-		{"late", 13600, false, false},
-		{"one active", 12400, true, false},
-		{"one disappears", 12400, false, true},
+		{name: "early", joinMS: 9500},
+		{name: "two active", joinMS: 10100},
+		{name: "short window", joinMS: 11500},
+		{name: "late", joinMS: 13600},
+		{name: "one active", joinMS: 12400, single: true},
+		{name: "one disappears", joinMS: 12400, removeOne: true},
+		{name: "three dependent senders", joinMS: 12400, extraActive: true},
 	} {
 		arrival := time.Duration(tc.joinMS) * time.Millisecond
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				old, a, b, live := imagePublisher(1), imagePublisher(2), imagePublisher(3), imagePublisher(4)
 				old.Type, a.Type, b.Type, live.Type = TypeGo2FrontVideo, TypeGo2FrontVideo, TypeGo2FrontVideo, TypeGo2FrontVideo
+				extra := imagePublisher(5)
+				if tc.extraActive {
+					extra, live = live, extra
+					live.Type = TypeGo2FrontVideo
+				}
 				f := newPublisherFixture(t, old)
 				if tc.single {
 					f.announce(old, a)
@@ -795,12 +802,18 @@ func TestManagerNewPublisherGetsFirstPictureWindow(t *testing.T) {
 						if tc.removeOne {
 							eps = eps[:2] // old and a
 						}
+						if tc.extraActive {
+							eps = append(eps, extra)
+						}
 						f.announce(append(eps, live)...)
 					}
 					n := uint64(elapsed / time.Millisecond)
 					f.publish(a, go2video.Payload(inter, n))
 					if !tc.single && (!tc.removeOne || elapsed < arrival) {
 						f.publish(b, go2video.Payload(inter, n))
+					}
+					if tc.extraActive && elapsed >= arrival {
+						f.publish(extra, go2video.Payload(inter, n))
 					}
 					if elapsed >= arrival && (elapsed-arrival)%time.Second == 0 {
 						f.publish(live, go2video.Payload(full, n))
