@@ -282,18 +282,14 @@ func newCameraLoginCmd() *cobra.Command {
 				return err
 			}
 
-			if _, err := conn.VideoService.SetCameraCredentials(ctx, &agentpb.SetCameraCredentialsRequest{
-				DeviceId: id,
-				Username: username,
-				Password: password,
-			}); err != nil {
-				return fmt.Errorf("storing camera credentials: %w", err)
+			if err := camera.Pair(ctx, conn.VideoService, id, username, password); err != nil {
+				return err
 			}
 			cliLogln("Stored credentials for camera %d.", id)
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&username, "user", "admin", "Camera username")
+	cmd.Flags().StringVar(&username, "user", defaultCameraUser, "Camera username")
 	return cmd
 }
 
@@ -310,6 +306,7 @@ func readCameraPassword(cmd *cobra.Command, id uint32) (string, error) {
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Password for camera %d: ", id)
 	secret, err := term.ReadPassword(fd)
+	defer clear(secret)
 	fmt.Fprintln(cmd.OutOrStdout())
 	if err != nil {
 		return "", fmt.Errorf("reading password: %w", err)
@@ -339,9 +336,7 @@ func newCameraForgetCmd() *cobra.Command {
 				return err
 			}
 
-			if _, err := conn.VideoService.ForgetCamera(ctx, &agentpb.ForgetCameraRequest{
-				DeviceId: id,
-			}); err != nil {
+			if err := camera.Forget(ctx, conn.VideoService, id); err != nil {
 				return fmt.Errorf("forgetting camera: %w", err)
 			}
 			cliLogln("Forgot camera %d.", id)
@@ -541,11 +536,7 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 				if cwdErr != nil {
 					cwd = "."
 				}
-				return resolveCameraCredentials(ctx, cmd,
-					func(c context.Context, r *agentpb.SetCameraCredentialsRequest) error {
-						_, setErr := conn.VideoService.SetCameraCredentials(c, r)
-						return setErr
-					}, needsLogin, cwd, cameraPromptAllowed(nonInteractive))
+				return resolveCameraCredentials(ctx, cmd, conn.VideoService, needsLogin, cwd, cameraPromptAllowed(nonInteractive))
 			}
 
 			// Closing the player can end playback before the RPC finishes.

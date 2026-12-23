@@ -417,6 +417,75 @@ func TestCameraTestOnSwiftMacExplainsUnsupportedOperation(t *testing.T) {
 	}
 }
 
+type cameraCredentialService struct {
+	agentpb.UnimplementedWendyVideoServiceServer
+}
+
+func (cameraCredentialService) SetCameraCredentials(_ context.Context, req *agentpb.SetCameraCredentialsRequest) (*agentpb.SetCameraCredentialsResponse, error) {
+	if req.GetDeviceId() != 42 || req.GetPassword() != "test-password" {
+		return nil, status.Error(codes.InvalidArgument, "wrong credentials or camera")
+	}
+	switch req.GetUsername() {
+	case defaultCameraUser:
+		return &agentpb.SetCameraCredentialsResponse{}, nil
+	case "operator":
+		return nil, status.Error(codes.PermissionDenied, "operator:test-password (test%2Dpassword)")
+	default:
+		return nil, status.Error(codes.InvalidArgument, "unexpected user")
+	}
+}
+
+func (cameraCredentialService) ForgetCamera(_ context.Context, req *agentpb.ForgetCameraRequest) (*agentpb.ForgetCameraResponse, error) {
+	if req.GetDeviceId() != 42 {
+		return nil, status.Error(codes.NotFound, "unknown camera")
+	}
+	return &agentpb.ForgetCameraResponse{}, nil
+}
+
+// Exercise both command trees against a local agent socket. The Cloud mirror
+// installs its normal command context without opening a live tunnel.
+func TestCameraLoginAndForgetCompatibility(t *testing.T) {
+	startUDSAgentWithOS(t, "linux", func(s *grpc.Server) {
+		agentpb.RegisterWendyVideoServiceServer(s, cameraCredentialService{})
+	})
+	t.Setenv("WENDY_CAMERA_PASSWORD", "test-password")
+	for _, mirror := range []bool{false, true} {
+		for _, tc := range []struct{ command, user string }{
+			{"login", ""}, {"login", "operator"}, {"forget", ""},
+		} {
+			t.Run(fmt.Sprintf("cloud=%t/%s/%s", mirror, tc.command, tc.user), func(t *testing.T) {
+				factory := newDeviceCmd
+				if mirror {
+					factory = newCloudDeviceCmd
+				}
+				cmd, _, err := factory().Find([]string{"camera", tc.command})
+				if err != nil || cmd == nil || cmd.Name() != tc.command || !cmd.Hidden {
+					t.Fatal("missing hidden camera command")
+				}
+				if tc.user != "" {
+					if err := cmd.Flags().Set("user", tc.user); err != nil {
+						t.Fatal(err)
+					}
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				cmd.SetContext(ctx)
+				err = cmd.RunE(cmd, []string{"42"})
+				if _, ok := cloudDeviceConfigFromContext(cmd.Context()); ok != mirror {
+					t.Fatal("wrong command context")
+				}
+				if tc.user != "" {
+					if err == nil || err.Error() != "saving camera login failed" || errors.Unwrap(err) != nil {
+						t.Fatal("camera login must surface only the safe pairing failure")
+					}
+				} else if err != nil {
+					t.Fatal("camera operation failed against local test agent")
+				}
+			})
+		}
+	}
+}
+
 func TestCameraLoginOnSwiftMacDoesNotPromptForUnsupportedOperation(t *testing.T) {
 	startUDSAgentWithFeatures(t, "darwin", []string{"native-process"})
 	t.Setenv("WENDY_CAMERA_PASSWORD", "")
