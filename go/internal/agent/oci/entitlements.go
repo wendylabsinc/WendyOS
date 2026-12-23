@@ -829,7 +829,7 @@ func applyDisplay(spec *Spec) {
 			Destination: "/dev/dri",
 			Source:      "/dev/dri",
 			Type:        "bind",
-			Options:     []string{"rbind", "rw", "nosuid", "noexec"},
+			Options:     []string{"rbind", "ro", "nosuid", "noexec"},
 		})
 	}
 
@@ -1104,7 +1104,7 @@ func applyAudio(spec *Spec) {
 		Destination: "/dev/snd",
 		Source:      "/dev/snd",
 		Type:        "bind",
-		Options:     []string{"rbind", "nosuid", "noexec"},
+		Options:     []string{"rbind", "ro", "nosuid", "noexec"},
 	})
 
 	// Allow all sound devices (major 116). Whole-major is kept: /dev/snd is a
@@ -1593,7 +1593,7 @@ func applyUSB(spec *Spec) {
 			Destination: "/dev/bus/usb",
 			Source:      usbDeviceDir,
 			Type:        "bind",
-			Options:     []string{"rbind", "rw"},
+			Options:     []string{"rbind", "ro"},
 		})
 	}
 
@@ -1881,7 +1881,7 @@ func applyInput(spec *Spec) {
 		Destination: "/dev/input",
 		Source:      "/dev/input",
 		Type:        "bind",
-		Options:     []string{"rbind", "nosuid", "noexec"},
+		Options:     []string{"rbind", "ro", "nosuid", "noexec"},
 	})
 
 	// Allow input devices (major 13). Whole-major is kept: /dev/input is a
