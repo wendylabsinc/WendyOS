@@ -1,14 +1,17 @@
 #!/bin/bash
-# Rebuild from committed sources without the CLI, agent, or Wendy apps.
+# Rebuild without product entry points or CLI packages. Native hosts also
+# embed mesh and enrollment services used by the agent.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 repo=$PWD
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/source"
+# Keep the public Go viewer independent of the embedded services too.
+exclude=(':!go/internal/cli' ':!go/cmd' ':!go/macos' ':!go/android' ':!go/apps')
+if [[ ${1:-} == go ]]; then exclude+=(':!go/internal/agent'); fi
 git archive HEAD go.mod go.sum go sdk docs plugins/wendy-agentic-coding/skills \
-    ':!go/internal/cli' ':!go/internal/agent' \
-    ':!go/cmd' ':!go/macos' ':!go/android' ':!go/apps' |
+    "${exclude[@]}" |
     tar -x -C "$stage/source"
 cd "$stage/source"
 export GOWORK=off
@@ -41,7 +44,7 @@ case "${1:-}" in
         SDK_OUTPUT="$stage/ContractDocs" bash sdk/swift/build-contract.sh
         # Check the documentation shipped with the package, including symbol links.
         (cd "$stage/ContractDocs" && xcodebuild docbuild -scheme WendyCamera \
-            -destination 'platform=macOS,arch=arm64' -derivedDataPath "$stage/Docs" \
+            -destination 'platform=macOS' -derivedDataPath "$stage/Docs" \
             -jobs "${GOMAXPROCS:-3}" OTHER_DOCC_FLAGS=--warnings-as-errors)
         bash "$repo/sdk/swift/build.sh" "$stage/WendyCamera"
         cp -R sdk/swift/Examples/Viewer "$stage/"
