@@ -62,11 +62,10 @@ func JPEGFrameInBuffer(buffer []byte) (frame []byte, ok bool) {
 	return jpegFrameInBuffer(buffer, nil)
 }
 
-// JPEGFrameForDecode also bounds the image buffers used by image/jpeg for
-// this frame. cfg must come from jpeg.DecodeConfig on the same buffer.
-// Separate component scans with restart intervals need a block-based
-// check because image/jpeg counts restarts in interleaved MCU units.
-func JPEGFrameForDecode(buffer []byte, cfg image.Config) (frame []byte, decodeBytes int64, separateRestarts bool) {
+// JPEGFrameForDecode also bounds image/jpeg buffers. cfg must describe
+// this buffer. Use the scan checker for separate component restarts (Go
+// counts interleaved MCUs) and optional segments Go cannot decode.
+func JPEGFrameForDecode(buffer []byte, cfg image.Config) (frame []byte, decodeBytes int64, requiresScanCheck bool) {
 	var frameHeaders, scanBytes int
 	var sof []byte
 	var tables jpegQuantizers
@@ -82,6 +81,8 @@ func JPEGFrameForDecode(buffer []byte, cfg image.Config) (frame []byte, decodeBy
 			if !tables.parse(data) {
 				badScan = true
 			}
+		case jpegNumberOfLines, jpegArithmeticConditioning:
+			requiresScanCheck = true
 		case jpegRestartInterval:
 			if len(data) != 2 {
 				badScan = true
@@ -105,7 +106,7 @@ func JPEGFrameForDecode(buffer []byte, cfg image.Config) (frame []byte, decodeBy
 				initial |= mask
 			}
 			if restarts && data[0] == 1 && sof[5] > 1 {
-				separateRestarts = true
+				requiresScanCheck = true
 			}
 			scanBytes += len(coded)
 		case jpegFirstApplication, jpegApplication14:
@@ -141,7 +142,7 @@ func JPEGFrameForDecode(buffer []byte, cfg image.Config) (frame []byte, decodeBy
 	if cfg.ColorModel == color.RGBAModel || cfg.ColorModel == color.CMYKModel || lateColor {
 		decodeBytes += 4 * pixels
 	}
-	return frame, decodeBytes, separateRestarts
+	return frame, decodeBytes, requiresScanCheck
 }
 
 // image/jpeg stores nonstandard layouts in full-resolution planes. Only
@@ -168,11 +169,10 @@ func jpegChromaLayout(sof []byte) (mcuWidth, mcuHeight int, divisor int64) {
 // like a valid sampling layout. Never skip it as camera metadata.
 func jpegDecodeSegment(marker byte) bool {
 	switch marker {
-	case jpegBaseline, jpegExtended, jpegProgressive, jpegHuffmanTables,
-		jpegQuantizationTables, jpegRestartInterval, jpegStartOfScan, jpegComment:
+	case jpegBaseline, jpegExtended, jpegProgressive:
 		return true
 	}
-	return marker >= jpegFirstApplication && marker <= jpegLastApplication
+	return marker != jpegEndOfImage && jpegMarkerEndsScan(marker)
 }
 
 func jpegFrameInBuffer(buffer []byte, segment func(byte, []byte, []byte)) (frame []byte, ok bool) {

@@ -74,3 +74,39 @@ func TestClosedQueueDrainsAvailableJPEG(t *testing.T) {
 		t.Error("discarded complete picture with available decode capacity")
 	}
 }
+
+func TestFirstJPEGOptionalSegments(t *testing.T) {
+	// These segments do not change the Huffman-coded samples. A native
+	// subscriber reads the dimensions and passes the original bytes on.
+	picture, _ := separateScanRetryJPEG(t)
+	scan := []byte{0xff, 0xda}
+	first := bytes.Index(picture, scan)
+	second := bytes.Index(picture[first+2:], scan) + first + 2
+	if first < 0 || second <= first+1 {
+		t.Fatal("missing component scans")
+	}
+	lines := []byte{0xff, 0xdc, 0, 4, 0x0b, 0x40} // 2880 lines
+	for _, tc := range []struct {
+		name    string
+		at      int
+		segment []byte
+		want    bool
+	}{
+		{"matching line count", second, lines, true},
+		{"unused conditioning tables", second, []byte{0xff, 0xcc, 0, 6, 0, 0x10, 0x10, 5}, true},
+		{"different line count", second, []byte{0xff, 0xdc, 0, 4, 0, 1}, false},
+		{"premature line count", first, lines, false},
+		{"duplicate line count", second, bytes.Repeat(lines, 2), false},
+		{"missing table value", second, []byte{0xff, 0xcc, 0, 3, 0}, false},
+		{"invalid table", second, []byte{0xff, 0xcc, 0, 4, 0x4a, 0x46}, false},
+		{"invalid DC bounds", second, []byte{0xff, 0xcc, 0, 4, 0, 0x12}, false},
+		{"invalid AC value", second, []byte{0xff, 0xcc, 0, 4, 0x10, 64}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := bytes.Join([][]byte{picture[:tc.at], tc.segment, picture[tc.at:]}, nil)
+			if ok, _ := usableFirstJPEG(t.Context(), data, true); ok != tc.want {
+				t.Fatalf("usable = %v, want %v", ok, tc.want)
+			}
+		})
+	}
+}

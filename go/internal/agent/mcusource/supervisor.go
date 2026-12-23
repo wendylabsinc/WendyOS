@@ -1013,7 +1013,7 @@ func needsIsolatedJPEGCheck(data []byte) bool {
 
 // A camera can close a truncated scan with an end marker. Check the
 // coded blocks when a full decode exceeds the buffer allowance or the
-// decoder cannot count the scan's restart intervals correctly.
+// decoder cannot handle the scan layout or optional segments.
 func usableFirstJPEG(ctx context.Context, data []byte, late bool) (usable, unverified bool) {
 	return verifyFirstJPEG(ctx, ctx, data, late)
 }
@@ -1041,12 +1041,12 @@ func verifyFirstJPEG(ctx, wait context.Context, data []byte, late bool) (usable,
 	if oversized && (!late || cfg.Width > 8192 || cfg.Height > 8192) {
 		return false, false
 	}
-	picture, size, separateRestarts := camera.JPEGFrameForDecode(data, cfg)
+	picture, size, requiresScanCheck := camera.JPEGFrameForDecode(data, cfg)
 	if picture == nil {
 		return false, false
 	}
 	overBudget := oversized && size > largeJPEGBufferBytes
-	scanOnly := overBudget || separateRestarts || unsupported
+	scanOnly := overBudget || requiresScanCheck || unsupported
 	if scanOnly {
 		size = camera.JPEGScanBufferBytes(cfg.Width, cfg.Height)
 	}

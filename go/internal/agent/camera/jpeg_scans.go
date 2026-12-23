@@ -50,6 +50,8 @@ func JPEGScansComplete(ctx context.Context, frame, defaultHuffman []byte) bool {
 		defaultHuffman = defaultHuffman[end:]
 	}
 	valid := true
+	var scans int
+	var haveLines bool
 	_, framed := jpegFrameInBuffer(frame, func(marker byte, header, coded []byte) {
 		if !valid || ctx.Err() != nil {
 			return
@@ -66,7 +68,14 @@ func JPEGScansComplete(ctx context.Context, frame, defaultHuffman []byte) bool {
 			if valid {
 				v.interval = int(binary.BigEndian.Uint16(header))
 			}
+		case jpegNumberOfLines:
+			// A repeated height after the first scan must agree with SOF.
+			valid = scans == 1 && !haveLines && len(header) == 2 && int(binary.BigEndian.Uint16(header)) == v.height
+			haveLines = true
+		case jpegArithmeticConditioning:
+			valid = validConditioning(header)
 		case jpegStartOfScan:
+			scans++
 			valid = v.scan(ctx, header, coded)
 		}
 	})
@@ -77,6 +86,31 @@ func JPEGScansComplete(ctx context.Context, frame, defaultHuffman []byte) bool {
 		if v.planes[i].precision[0] == 0 {
 			return false
 		}
+	}
+	return true
+}
+
+// Huffman scans ignore arithmetic conditioning tables. Still validate
+// their selectors and values so a damaged segment cannot pose as one.
+func validConditioning(data []byte) bool {
+	if len(data) == 0 || len(data)%2 != 0 {
+		return false
+	}
+	for len(data) > 0 {
+		id, value := data[0], data[1]
+		switch {
+		case id <= 3: // DC table, lower and upper bounds
+			if value&15 > value>>4 {
+				return false
+			}
+		case id >= 0x10 && id <= 0x13: // AC table, spectral split
+			if value == 0 || value > 63 {
+				return false
+			}
+		default:
+			return false
+		}
+		data = data[2:]
 	}
 	return true
 }
