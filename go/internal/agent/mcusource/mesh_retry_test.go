@@ -209,13 +209,14 @@ func TestMeshRetryRecoversAfterRefusal(t *testing.T) {
 
 type retryCamera struct {
 	selectionCamera
-	first     time.Time
-	firstData []byte
+	first, last time.Time
+	firstData   []byte
 }
 
 func (c *retryCamera) WriteFrame(frame ros2camera.Frame) error {
+	c.last = time.Now()
 	if c.first.IsZero() {
-		c.first = time.Now()
+		c.first = c.last
 		c.firstData = frame.Data
 	}
 	return c.selectionCamera.WriteFrame(frame)
@@ -812,6 +813,7 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 		overBudgetFrames int // first subscription, one picture per second
 		shortScan        bool
 		drop             bool
+		reconnectAt      time.Duration
 		busyUntil, setup time.Duration
 		lanAt            time.Duration
 		want             []time.Duration
@@ -826,6 +828,10 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 		// First frame at 77s. Keep sending through 159s, or go quiet at
 		// 79s. A missing sibling still has its original 92s deadline.
 		{name: "over budget camera keeps streaming", setup: 33 * time.Second, overBudgetFrames: 83, want: early, frames: 83},
+		// Frames at 77–109s, then the board drops at 110s. A healthy
+		// stream resets backoff before the next LAN-first lookup.
+		{name: "over budget stream resets backoff after disconnect", setup: 33 * time.Second, overBudgetFrames: 33,
+			reconnectAt: 111500 * time.Millisecond, want: []time.Duration{44 * time.Second, 112 * time.Second}, frames: 34, samples: 1},
 		{name: "over budget short scans cannot keep the connection alive", setup: 33 * time.Second, overBudgetFrames: 14, shortScan: true,
 			want: []time.Duration{44 * time.Second, 93 * time.Second}, frames: 1, samples: 1},
 		{name: "over budget burst then silence", setup: 33 * time.Second, overBudgetFrames: 3,
@@ -899,11 +905,10 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 					}
 					dials = append(dials, time.Since(start))
 					client := nativeVideoClient()
-					sessions = append(sessions, client)
 					ch := genericDescriptors(3)[0]
 					ch.InputId, ch.GetSensor().RateHz = 3, tc.rate
 					client.manifest.Sensors = append(client.manifest.Sensors, ch)
-					if tc.overBudgetFrames > 0 && len(sessions) == 1 {
+					if tc.overBudgetFrames > 0 && len(sessions) == 0 {
 						v := client.manifest.Sensors[0].GetVideo()
 						v.Width, v.Height, v.Fps = 5120, 2880, 1
 					}
@@ -918,6 +923,9 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 							}
 							if tc.drop {
 								time.AfterFunc(12500*time.Millisecond, client.dropOff)
+							}
+							if tc.reconnectAt > 0 {
+								time.AfterFunc(time.Duration(tc.overBudgetFrames)*time.Second, client.dropOff)
 							}
 						}
 						for i, id := range ids {
@@ -939,6 +947,10 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 					}
 					return &wendycomTransport{logger: zap.NewNop(), sourcePrincipalURI: pair.SourcePrincipalURI,
 						connect: func(ctx context.Context) (wendycomClient, error) {
+							if len(sessions) > 0 && time.Since(start) < tc.reconnectAt {
+								return nil, syscall.ECONNREFUSED
+							}
+							sessions = append(sessions, client)
 							if tc.setup > 0 {
 								select {
 								case <-ctx.Done():
@@ -974,6 +986,9 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 				}
 				if tc.overBudgetFrames > 0 && !tc.shortScan && (camera.first.Sub(start) != 77*time.Second || !bytes.Equal(camera.firstData, progressive)) {
 					t.Fatalf("expected the original progressive JPEG at 77s, got %d bytes at %v", len(camera.firstData), camera.first.Sub(start))
+				}
+				if tc.reconnectAt > 0 && camera.last.Sub(start) != 145*time.Second {
+					t.Fatalf("camera resumed at %v, want 145s", camera.last.Sub(start))
 				}
 				wantReleases := len(sessions)
 				if tc.busyUntil == time.Hour {

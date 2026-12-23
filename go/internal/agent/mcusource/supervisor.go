@@ -463,7 +463,7 @@ var errWaitForScheduledRetry = errors.New("camera requires the scheduled subscri
 type earlyStream struct {
 	lookupDone  atomic.Bool          // scheduled discovery finished
 	firstSample *time.Timer          // armed only while a continuous subscription is open
-	waiting     map[uint32]time.Time // deadlines of pending continuous channels
+	waiting     map[uint32]time.Time // zero until first write, then the unverified camera's deadline
 	connected   bool                 // transport connected, channel setup may still fail
 	keep        func()               // disarm the scheduled retry
 }
@@ -472,13 +472,10 @@ type earlyStream struct {
 // channel. A picture too large to decode locally can still be forwarded,
 // but a successful write only extends that camera's silence deadline.
 func (e *earlyStream) wrote(id uint32, unverified bool) {
-	previous, pending := e.waiting[id]
-	if !pending {
-		return
-	}
+	previous := e.waiting[id]
 	if unverified {
 		now := time.Now()
-		if !now.Before(previous) {
+		if !previous.IsZero() && !now.Before(previous) {
 			return // Don't extend an expired silence deadline.
 		}
 		e.waiting[id] = now.Add(earlyFirstSampleTimeout)
@@ -490,7 +487,8 @@ func (e *earlyStream) wrote(id uint32, unverified bool) {
 		return
 	}
 
-	// Move the single timer only if this was the earliest deadline.
+	// A zero entry still needs the original timer. Once all channels
+	// have written, watch the earliest outstanding silence deadline.
 	var next time.Time
 	for _, deadline := range e.waiting {
 		if !deadline.After(previous) {
@@ -569,9 +567,15 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 	// Preserve one full subscription attempt before streamOnce can fall
 	// back to media only.
 	delivered, err := s.streamPairing(attempt, attempt, p, addr, s.generic, early)
-	// Any sample reports a connected pairing, but a partial stream closing
-	// during discovery must not cancel the retry or reset the backoff.
-	delivered = delivered && len(early.waiting) == 0
+	// A channel that wrote compressed pictures earns normal reconnect
+	// backoff even while its silence guard is armed. A partial stream
+	// must still leave the scheduled retry available.
+	for _, deadline := range early.waiting {
+		if deadline.IsZero() {
+			delivered = false
+			break
+		}
+	}
 	// If setup failed during the browse, use its result even if the same
 	// address is still preferred. Close the old transport before redialing.
 	if delivered || errors.Is(err, errNothingToMount) || time.Now().Before(due) {
@@ -851,11 +855,7 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 		if len(early.waiting) > 0 {
 			// A mixed stream can close before its first sample. Its
 			// timeout belongs only to this subscription.
-			deadline := time.Now().Add(earlyFirstSampleTimeout)
-			for id := range early.waiting {
-				early.waiting[id] = deadline
-			}
-			early.firstSample.Reset(time.Until(deadline))
+			early.firstSample.Reset(earlyFirstSampleTimeout)
 			defer early.firstSample.Stop()
 		} else {
 			// A zero-rate event source can legitimately stay quiet.
@@ -878,7 +878,10 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 		if !ok {
 			break
 		}
-		unverified := false
+		var pending, unverified bool
+		if early != nil {
+			_, pending = early.waiting[f.ChannelID]
+		}
 		if w := writers[f.ChannelID]; w != nil {
 			// Read the clock first: the frame is placed by when it arrived.
 			arrival := time.Now()
@@ -886,7 +889,7 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 			if !ok {
 				continue
 			}
-			if early != nil && !early.waiting[f.ChannelID].IsZero() && frame.Codec == ros2camera.CodecMJPEG {
+			if pending && frame.Codec == ros2camera.CodecMJPEG {
 				var usable bool
 				usable, unverified = usableFirstJPEG(ctx, frame.Data, early.lookupDone.Load())
 				if ctx.Err() != nil {
@@ -919,7 +922,7 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 		} else if publishGeneric == nil || !publishGeneric(f) {
 			continue
 		}
-		if early != nil && len(early.waiting) > 0 {
+		if pending {
 			early.wrote(f.ChannelID, unverified)
 		}
 		if !delivered {

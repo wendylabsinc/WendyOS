@@ -27,14 +27,62 @@ func TestJPEGFrameForDecode(t *testing.T) {
 		{"multiple frame headers", color.YCbCrModel, jpegProgressive, []byte{0xff, jpegBaseline, 0, 2}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			buf := []byte{0xff, 0xd8, 0xff, 0xe1, 0, 4, 0xff, jpegProgressive, 0xff, tc.marker, 0, 2}
+			components := byte(3)
+			switch tc.model {
+			case color.GrayModel:
+				components = 1
+			case color.CMYKModel:
+				components = 4
+			}
+			buf := []byte{0xff, 0xd8, 0xff, 0xe1, 0, 4, 0xff, jpegProgressive,
+				0xff, tc.marker, 0, 8 + 3*components, 8, 0, 32, 0, 64, components}
+			for i := byte(1); i <= components; i++ {
+				buf = append(buf, i, 0x11, 0)
+			}
 			buf = append(buf, tc.extra...)
-			buf = append(buf, 0xff, 0xda, 0, 2, 1, 2, 3, 0xff, 0xd9)
-			cfg := image.Config{ColorModel: tc.model, Width: 33, Height: 9}
+			buf = append(buf, 0xff, jpegStartOfScan, 0, 8, 1, 1, 0, 0, 0, 0, 1, 2, 3, 4, 0xff, 0xd9)
+			cfg := image.Config{ColorModel: tc.model, Width: 64, Height: 32}
 			frame, size := JPEGFrameForDecode(append(bytes.Clone(buf), 0, 0), cfg)
 			want := 64 * 32 * tc.bytesPerPixel
 			if size != want || (want == 0 && frame != nil) || (want > 0 && !bytes.Equal(frame, buf)) {
 				t.Fatalf("got %d frame bytes, %d buffer bytes, want buffer estimate %d", len(frame), size, want)
+			}
+		})
+	}
+}
+
+func TestJPEGScanHeaderForDecode(t *testing.T) {
+	// Keep the coded data intact. A broken header alone must not count
+	// as camera activity, even when it follows a valid scan.
+	frame := []byte{0xff, jpegStartOfImage, 0xff, jpegProgressive, 0, 17, 8,
+		0, 8, 0, 8, 3, 1, 0x11, 0, 2, 0x11, 1, 3, 0x11, 1}
+	for _, tc := range []struct {
+		name           string
+		length, dc, ac byte
+		want           bool
+	}{
+		{"valid scans", 12, 3, 1, true},
+		{"missing header", 2, 3, 1, false},
+		{"zero components", 6, 0, 1, false},
+		{"count disagrees with length", 12, 2, 1, false},
+		{"more components than frame", 14, 4, 1, false},
+		{"invalid second scan", 12, 3, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := append(bytes.Clone(frame), 0xff, jpegStartOfScan, 0, tc.length,
+				tc.dc, 1, 0, 2, 0x10, 3, 0x10, 0, 0, 0, 1, 2, 3,
+				0xff, jpegStartOfScan, 0, 8, tc.ac, 1, 0, 1, 63, 0, 2,
+				0xff, jpegEndOfImage)
+			cfg, err := jpeg.DecodeConfig(bytes.NewReader(buf))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if raw, ok := JPEGFrameInBuffer(buf); !ok || !bytes.Equal(raw, buf) {
+				t.Fatal("ordinary framing changed")
+			}
+			got, _ := JPEGFrameForDecode(buf, cfg)
+			if (got != nil) != tc.want {
+				t.Fatalf("unexpected scan acceptance: %t", got != nil)
 			}
 		})
 	}
@@ -64,7 +112,7 @@ func TestJPEGProgressiveChromaBuffers(t *testing.T) {
 			data := []byte{0xff, jpegStartOfImage, 0xff, jpegProgressive, 0, 17, 8,
 				byte(tc.height >> 8), byte(tc.height), byte(tc.width >> 8), byte(tc.width),
 				3, 1, tc.y, 0, 2, tc.cb, 1, 3, tc.cr, 1,
-				0xff, jpegStartOfScan, 0, 2}
+				0xff, jpegStartOfScan, 0, 12, 3, 1, 0, 2, 0x10, 3, 0x10, 0, 0, 0}
 			blocks := ((tc.width + 7) / 8) * ((tc.height + 7) / 8)
 			data = append(data, make([]byte, (blocks+7)/8)...)
 			data = append(data, 0xff, jpegEndOfImage)

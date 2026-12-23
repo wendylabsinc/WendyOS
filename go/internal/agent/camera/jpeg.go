@@ -67,15 +67,20 @@ func JPEGFrameInBuffer(buffer []byte) (frame []byte, ok bool) {
 func JPEGFrameForDecode(buffer []byte, cfg image.Config) (frame []byte, decodeBytes int64) {
 	var frameHeaders, scanBytes int
 	var sof []byte
-	var progressive, lateColor bool
-	frame, ok := jpegFrameInBuffer(buffer, func(marker byte, data []byte) {
+	var progressive, lateColor, badScan bool
+	frame, ok := jpegFrameInBuffer(buffer, func(marker byte, data []byte, coded int) {
 		switch marker {
 		case jpegBaseline, jpegExtended, jpegProgressive:
 			frameHeaders++
 			sof = data
 			progressive = marker == jpegProgressive
 		case jpegStartOfScan:
-			scanBytes += len(data)
+			// A scan selects at least one of the frame's components.
+			// Its header has four fixed bytes and two per component.
+			if len(sof) < 6 || len(data) < 6 || data[0] > sof[5] || len(data) != 4+2*int(data[0]) {
+				badScan = true
+			}
+			scanBytes += coded
 		case jpegFirstApplication, jpegApplication14:
 			// DecodeConfig can return at SOF. A later APP0 or APP14
 			// segment can still trigger conversion to RGB.
@@ -86,7 +91,7 @@ func JPEGFrameForDecode(buffer []byte, cfg image.Config) (frame []byte, decodeBy
 	// per full-resolution 8x8 block. Headers and thumbnails do not count.
 	// This rejects impossibly short scans without claiming a full decode.
 	blocks := ((cfg.Width + 7) / 8) * ((cfg.Height + 7) / 8)
-	if !ok || frameHeaders != 1 || scanBytes < (blocks+7)/8 {
+	if !ok || frameHeaders != 1 || badScan || scanBytes < (blocks+7)/8 {
 		return nil, 0
 	}
 	// Pad to complete MCUs, at most four 8x8 blocks per axis. The two
@@ -131,7 +136,7 @@ func jpegChromaLayout(sof []byte) (mcuWidth, mcuHeight int, divisor int64) {
 	return 32, 32, 1
 }
 
-func jpegFrameInBuffer(buffer []byte, segment func(byte, []byte)) (frame []byte, ok bool) {
+func jpegFrameInBuffer(buffer []byte, segment func(byte, []byte, int)) (frame []byte, ok bool) {
 	if len(buffer) < 2 || buffer[0] != jpegMarkerPrefix || buffer[1] != jpegStartOfImage {
 		return nil, false
 	}
@@ -160,13 +165,16 @@ func jpegFrameInBuffer(buffer []byte, segment func(byte, []byte)) (frame []byte,
 			}
 			start := at + 2 + jpegSegmentLengthBytes
 			at += 2 + length
+			header := buffer[start:at]
+			coded := 0
 			if marker == jpegStartOfScan {
 				scans++
-				start = at // report the coded data, excluding the scan header
-				at = jpegScanEnd(buffer, at)
+				end := jpegScanEnd(buffer, at)
+				coded = end - at
+				at = end
 			}
 			if segment != nil {
-				segment(marker, buffer[start:at])
+				segment(marker, header, coded)
 			}
 		}
 	}
