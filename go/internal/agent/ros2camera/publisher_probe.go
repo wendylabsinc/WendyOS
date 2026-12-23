@@ -34,8 +34,8 @@ var defaultHuffmanTables = sync.OnceValue(func() []byte {
 const maxProbeBytes = 64 << 20 // Match the RTPS fragment budget.
 
 // A complete header is no guarantee of a picture. Check one compressed
-// replacement at a time off the DDS reader. Each camera can hold one
-// candidate and at most one dependent H.264 picture while waiting.
+// replacement at a time off the DDS reader. Even when two H.264 trials
+// overlap, only one picture and its next reference can be pending.
 func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publisherTrial, path string, frame Frame, now time.Time, sampleBytes int) {
 	m.mu.Lock()
 	if cam.checkingFrame || sampleBytes > maxProbeBytes-m.probeBytes || m.ctx.Err() != nil {
@@ -67,7 +67,7 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 			pending, stream.pending = stream.pending, nil
 			m.probeBytes -= pending.bytes
 		}
-		current := cam.recovery != nil && cam.recovery.candidate == probe
+		current := cam.recovery.trial(key.guid) == probe
 		if probe == nil {
 			// Reopening a recovered stream uses the same first-picture check.
 			current = stream != nil && cam.recoveredH264 == stream

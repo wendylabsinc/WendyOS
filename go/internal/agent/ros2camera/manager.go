@@ -408,8 +408,15 @@ func (m *Manager) syncEndpoints(p *participantState) {
 		topic := wireTopic{cam.endpoint.Topic, cam.endpoint.Type}
 		// A coalesced disposal and announcement can reuse a GUID for a
 		// different topic. Release the old subscription before registering it.
-		if r := cam.recovery; r != nil && r.candidate != nil && present[r.candidate.GUID] != topic {
-			m.stopProbeLocked(cam)
+		if r := cam.recovery; r != nil {
+			for _, trial := range []*publisherTrial{r.candidate, r.overlap} {
+				if trial != nil && present[trial.GUID] != topic {
+					m.unsubscribeTrialLocked(cam, trial)
+					if r.candidate == nil {
+						m.stopProbeLocked(cam)
+					}
+				}
+			}
 		}
 		if present[cam.endpoint.GUID] != topic {
 			m.retireCameraLocked(cam)
@@ -618,7 +625,11 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 	var probe *publisherTrial
 	lastFrame, h264 := &cam.lastFrame, cam.recoveredH264
 	if cam.endpoint.GUID != sample.Writer {
-		probe = cam.recovery.candidate
+		probe = cam.recovery.trial(sample.Writer)
+		if probe == nil {
+			m.mu.Unlock()
+			return
+		}
 		lastFrame = &probe.lastFrame
 		if isGo2Video(typeName) {
 			h264 = &probe.h264
@@ -656,8 +667,8 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 		// separate SPS/PPS can precede its picture by less than a millisecond.
 		frame.Data, err = h264.accessUnit(frame)
 		if err == nil && len(frame.Data) == 0 {
-			if probe != nil && probe.waitingSince.IsZero() {
-				probe.waitingSince = now
+			if probe != nil {
+				probe.waitingForKeyframe = true
 			}
 			return
 		}
@@ -710,7 +721,7 @@ func (m *Manager) writeFrame(cam *cameraState, key writerKey, probe *publisherTr
 	m.mu.Lock()
 	candidate := probe != nil
 	if m.ctx.Err() != nil || !cam.active || m.byWriter[key] != cam || (cam.viewRefs == 0 && !m.containerUse) ||
-		(candidate && (cam.recovery == nil || cam.recovery.candidate != probe)) {
+		(candidate && cam.recovery.trial(key.guid) != probe) {
 		m.mu.Unlock()
 		return
 	}
@@ -753,7 +764,7 @@ func (m *Manager) writeFrame(cam *cameraState, key writerKey, probe *publisherTr
 		if frame.Codec == CodecH264 {
 			cam.recoveredH264 = &probe.h264
 		}
-		cam.recovery.candidate = nil
+		cam.recovery.detach(probe)
 		cam.lastFrame = now
 	}
 	if cam.recoveredH264 != nil && frame.Codec == CodecH264 {

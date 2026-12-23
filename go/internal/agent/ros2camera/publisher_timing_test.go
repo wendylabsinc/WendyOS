@@ -305,3 +305,23 @@ func TestManagerRejectedTrafficCannotCutShortAnotherProbe(t *testing.T) {
 		f.checkSubscriptions(t, live)
 	})
 }
+
+func TestManagerResumesDisplacedWriterAfterShortBurst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old, live, burst := imagePublisher(1), imagePublisher(2), imagePublisher(3)
+		f := newPublisherFixture(t, old)
+		f.announce(old, live, burst)
+		view := f.open(t.Context())
+		for i := 1; i < 150 && len(view) == 0; i++ {
+			time.Sleep(100 * time.Millisecond)
+			if i >= 31 && i <= 46 {
+				f.publish(burst, f.frame)
+			}
+			if i >= 70 {
+				f.publish(live, f.frame)
+			}
+		}
+		defer f.requireView(t, view)()
+		f.checkSubscriptions(t, live)
+	})
+}

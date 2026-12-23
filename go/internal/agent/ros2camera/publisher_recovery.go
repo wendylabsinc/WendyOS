@@ -11,8 +11,8 @@ import (
 )
 
 const (
-	// Allow time for the selected camera to start or resume, then try one
-	// other writer at a time within the original first-frame deadline.
+	// Allow time for the selected camera to start or resume. Probe other
+	// writers within the original first-frame deadline.
 	writerSilence    = 3 * time.Second
 	writerProbe      = 1500 * time.Millisecond
 	minProbeWindow   = 200 * time.Millisecond
@@ -25,6 +25,7 @@ const (
 // timer waits for silence or rotates among multiple potential replacements.
 type writerRecovery struct {
 	candidate     *publisherTrial
+	overlap       *publisherTrial
 	writers       []rtps.GUID
 	cursor        rtps.GUID
 	firstProbe    rtps.GUID
@@ -32,7 +33,6 @@ type writerRecovery struct {
 	hint          rtps.GUID
 	checkedAt     time.Time
 	attempts      int
-	failures      int
 	timer         *time.Timer
 	probeDeadline time.Time
 }
@@ -41,9 +41,10 @@ type writerRecovery struct {
 // subscription is removed and recreated with the same writer GUID.
 type publisherTrial struct {
 	rtps.Endpoint
-	lastFrame    time.Time
-	waitingSince time.Time
-	h264         h264Probe
+	lastFrame          time.Time
+	waitingForKeyframe bool
+	failures           int
+	h264               h264Probe
 }
 
 func (cam *cameraState) nextGrace(success time.Time, candidate bool) time.Duration {
@@ -105,16 +106,36 @@ func (m *Manager) stopProbeLocked(cam *cameraState) {
 		r.timer.Stop()
 		r.timer = nil
 	}
-	m.unsubscribeCandidateLocked(cam)
+	for r.candidate != nil {
+		m.unsubscribeTrialLocked(cam, r.candidate)
+	}
 }
 
-func (m *Manager) unsubscribeCandidateLocked(cam *cameraState) {
-	r := cam.recovery
-	if ep := r.candidate; ep != nil {
-		delete(m.byWriter, writerKey{cam.participant, ep.GUID})
-		cam.participant.Unsubscribe(ep.GUID)
-		r.candidate = nil
+func (r *writerRecovery) trial(guid rtps.GUID) *publisherTrial {
+	if r != nil {
+		if r.candidate != nil && r.candidate.GUID == guid {
+			return r.candidate
+		}
+		if r.overlap != nil && r.overlap.GUID == guid {
+			return r.overlap
+		}
 	}
+	return nil
+}
+
+// Remove a trial from recovery without disturbing the other one. Promotion
+// keeps its subscription and only detaches it from the trial set.
+func (r *writerRecovery) detach(probe *publisherTrial) {
+	if probe == r.candidate {
+		r.candidate = r.overlap
+	}
+	r.overlap = nil
+}
+
+func (m *Manager) unsubscribeTrialLocked(cam *cameraState, probe *publisherTrial) {
+	delete(m.byWriter, writerKey{cam.participant, probe.GUID})
+	cam.participant.Unsubscribe(probe.GUID)
+	cam.recovery.detach(probe)
 }
 
 // A silent backup might just be slow. A repeatedly malformed one consumes
@@ -123,11 +144,12 @@ func (m *Manager) rejectProbeFrame(cam *cameraState, key writerKey, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r := cam.recovery
-	if m.byWriter[key] != cam || r == nil || r.candidate == nil || r.candidate.GUID != key.guid {
+	probe := r.trial(key.guid)
+	if m.byWriter[key] != cam || probe == nil {
 		return
 	}
-	r.failures++
-	if r.failures < maxProbeFailures {
+	probe.failures++
+	if probe.failures < maxProbeFailures {
 		return
 	}
 	m.logger.Debug("pausing malformed ROS 2 camera publisher", zap.String("topic", cam.Topic),
@@ -137,7 +159,10 @@ func (m *Manager) rejectProbeFrame(cam *cameraState, key writerKey, err error) {
 	if len(r.writers) > 2 && r.attempts < len(r.writers)-1 {
 		r.deferHint(key.guid)
 	}
-	m.unsubscribeCandidateLocked(cam)
+	m.unsubscribeTrialLocked(cam, probe)
+	if r.candidate != nil {
+		return // Preserve the other H.264 trial and its original deadline.
+	}
 	// A rejected candidate no longer needs its full listening window.
 	// Advance promptly on the first pass, then keep the normal backoff.
 	if r.timer == nil {
@@ -190,7 +215,7 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 	// across turns so even short probes can observe slow senders.
 	now := time.Now()
 	r.probeDeadline = now.Add(delay)
-	checkLate := r.candidate != nil && len(r.writers) > 2 && r.attempts < len(r.writers)
+	checkLate := r.candidate != nil && r.overlap == nil && len(r.writers) > 2 && r.attempts < len(r.writers)
 	if checkLate {
 		if r.checkedAt.IsZero() {
 			r.checkedAt = now
@@ -212,18 +237,16 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 			active, ok := activeBackup(cam, r.checkedAt)
 			r.checkedAt = time.Now()
 			if ok && active == r.hint && !cam.checkingFrame {
-				// A running H.264 trial can be between keyframes. Give
-				// it startup grace, reserving at least a third of its
-				// remaining turn for the other active writer. Subsequent
-				// setup packets never extend this deadline.
-				if start := r.candidate.waitingSince; !start.IsZero() {
-					grace := min(writerSilence, r.probeDeadline.Sub(start)*2/3)
-					if wait := time.Until(start.Add(grace)); wait > 0 {
-						timer.Reset(wait)
-						return
-					}
+				// Two H.264 sources can send identical dependent pictures
+				// until the only keyframe before the deadline. Keep the
+				// current reader for the rest of its turn and listen to at
+				// most one other active writer. Share the validation budget.
+				if left := time.Until(r.probeDeadline); r.candidate.waitingForKeyframe && left > 0 {
+					r.deferHint(active)
+					r.overlap = m.subscribeTrialLocked(cam, active)
+					m.scheduleProbeLocked(cam, left)
+					return
 				}
-				r.deferHint(r.candidate.GUID)
 				late = active
 			} else {
 				// Only a new packet may confirm an earlier observation.
@@ -252,19 +275,22 @@ func (m *Manager) startNextProbeLocked(cam *cameraState, late rtps.GUID) {
 	r := cam.recovery
 	m.stopProbeLocked(cam)
 	guid, window := r.nextProbe(cam, late)
-	// The reader announcement matches the original DDS topic and type.
-	ep := rtps.Endpoint{GUID: guid, Topic: cam.endpoint.Topic, Type: cam.endpoint.Type}
-	if err := cam.participant.Subscribe(ep); err == nil {
-		r.candidate = &publisherTrial{Endpoint: ep}
-		r.failures = 0
-		m.byWriter[writerKey{cam.participant, ep.GUID}] = cam
-	}
+	r.candidate = m.subscribeTrialLocked(cam, guid)
 	if r.candidate == nil || len(r.writers) > 2 {
 		if late == (rtps.GUID{}) {
 			r.attempts++
 		}
 		m.scheduleProbeLocked(cam, window)
 	}
+}
+
+func (m *Manager) subscribeTrialLocked(cam *cameraState, guid rtps.GUID) *publisherTrial {
+	ep := rtps.Endpoint{GUID: guid, Topic: cam.endpoint.Topic, Type: cam.endpoint.Type}
+	if err := cam.participant.Subscribe(ep); err != nil {
+		return nil
+	}
+	m.byWriter[writerKey{cam.participant, guid}] = cam
+	return &publisherTrial{Endpoint: ep}
 }
 
 func (r *writerRecovery) nextProbe(cam *cameraState, late rtps.GUID) (rtps.GUID, time.Duration) {

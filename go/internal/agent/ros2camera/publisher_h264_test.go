@@ -616,6 +616,8 @@ func TestManagerTriesLateH264WriterWhileTrialWaitsForKeyframe(t *testing.T) {
 		{"settings during playback", sps, true, false, 1, 1},
 		{"dependent pictures during playback", inter, true, false, 1, 1},
 		{"opening across two second keyframes", sps, false, false, 16, 20},
+		{"late trial with sparse keyframes", sps, false, false, 20, 40},
+		{"late trial during playback", inter, true, false, 20, 20},
 		{"current trial with sparse keyframes", sps, false, true, 20, 40},
 		{"current trial during playback", inter, true, true, 20, 20},
 	} {
@@ -660,6 +662,71 @@ func TestManagerTriesLateH264WriterWhileTrialWaitsForKeyframe(t *testing.T) {
 					time.Sleep(100 * time.Millisecond)
 				}
 				t.Fatalf("no independent picture by %s", deadline)
+			})
+		})
+	}
+}
+
+func TestManagerOverlappingH264TrialsReleaseReaders(t *testing.T) {
+	requireH264Decoder(t)
+	sps, pps, idr, _ := probeH264Stream(t)
+	good := go2video.Payload(bytes.Join([][]byte{sps, pps, idr}, nil), 100)
+	for _, action := range []string{"original resumes", "first writer resumes", "other writer disappears", "first writer rejected", "cancel", "timeout"} {
+		t.Run(action, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, a, b := imagePublisher(1), imagePublisher(2), imagePublisher(3)
+				old.Type, a.Type, b.Type = TypeGo2FrontVideo, TypeGo2FrontVideo, TypeGo2FrontVideo
+				f := newPublisherFixture(t, old)
+				f.announce(old, a, b)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				view := f.open(ctx)
+				time.Sleep(3 * time.Second)
+				f.checkSubscriptions(t, old, a)
+				// Neither sender has a keyframe yet. The initial trial
+				// must stay eligible if the other one stops.
+				for i := 1; i <= 30; i++ {
+					time.Sleep(100 * time.Millisecond)
+					for _, ep := range []rtps.Endpoint{a, b} {
+						f.publish(ep, go2video.Payload(sps, uint64(i)))
+					}
+				}
+				f.checkSubscriptions(t, old, a, b)
+				if f.writer.frames != 0 || len(view) != 0 {
+					t.Fatal("setup opened the camera")
+				}
+				winner := a
+				switch action {
+				case "original resumes":
+					winner = old
+				case "other writer disappears":
+					f.announce(old, a)
+					f.checkSubscriptions(t, old, a)
+				case "first writer rejected":
+					for range maxProbeFailures {
+						time.Sleep(100 * time.Millisecond)
+						f.publish(a, []byte("bad CDR"))
+					}
+					f.checkSubscriptions(t, old, b)
+					winner = b
+				case "cancel", "timeout":
+					if action == "cancel" {
+						cancel()
+					}
+					if got := <-view; got.err == nil {
+						t.Fatal("empty camera acquired")
+					}
+					f.checkSubscriptions(t)
+					time.Sleep(firstFrameTimeout)
+					f.checkSubscriptions(t)
+					return
+				}
+				time.Sleep(time.Second)
+				f.publish(winner, good)
+				release := f.requireView(t, view)
+				f.checkSubscriptions(t, winner)
+				release()
+				f.checkSubscriptions(t)
 			})
 		})
 	}
