@@ -290,23 +290,29 @@ func (m *Manager) startNextProbeLocked(cam *cameraState, late rtps.GUID) {
 		}
 		pending = r.overlap
 	}
-	if pending != nil {
+	// An overlapping writer may now get its regular turn. Keep the
+	// same subscription so settings received just before the timer
+	// can still decode a keyframe received just after it.
+	guid, window := r.nextProbe(cam, late)
+	next := r.trial(guid)
+	if next != nil {
+		r.detach(next)
+		next.finishing = false
+	}
+	if pending != nil && pending != next {
 		r.detach(pending)
 	}
 	m.stopProbeLocked(cam)
-	guid, window := r.nextProbe(cam, late)
-	if pending != nil && pending.GUID == guid {
-		r.candidate = pending
-		pending.finishing = false
-	} else {
-		r.candidate = m.subscribeTrialLocked(cam, guid)
-		if pending != nil {
-			pending.finishing = true
-			if r.candidate == nil {
-				r.candidate = pending
-			} else {
-				r.overlap = pending
-			}
+	if next == nil {
+		next = m.subscribeTrialLocked(cam, guid)
+	}
+	r.candidate = next
+	if pending != nil && pending != next {
+		pending.finishing = true
+		if next == nil {
+			r.candidate = pending
+		} else {
+			r.overlap = pending
 		}
 	}
 	if r.candidate == nil || len(r.writers) > 2 {

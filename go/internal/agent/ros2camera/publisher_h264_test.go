@@ -856,17 +856,19 @@ func TestManagerCancelledH264CheckDoesNotBlockImmediateRejoin(t *testing.T) {
 
 func TestManagerKeyframeAcrossTrialRotation(t *testing.T) {
 	requireH264Decoder(t)
-	sps, pps, idr, _ := probeH264Stream(t)
+	sps, pps, idr, inter := probeH264Stream(t)
 	full := bytes.Join([][]byte{sps, pps, idr}, nil)
 	bad := bytes.Join([][]byte{sps, pps, idr[:30]}, nil)
 	for _, tc := range []struct {
-		name              string
-		running, outgoing bool
+		name                     string
+		running, outgoing, split bool
 	}{
-		{"first wins", false, true},
-		{"next wins", false, false},
-		{"first wins during playback", true, true},
-		{"next wins during playback", true, false},
+		{"first wins", false, true, false},
+		{"next wins", false, false, false},
+		{"first wins during playback", true, true, false},
+		{"next wins during playback", true, false, false},
+		{"next keeps settings", false, false, true},
+		{"next keeps settings during playback", true, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -892,11 +894,33 @@ func TestManagerKeyframeAcrossTrialRotation(t *testing.T) {
 				if tc.outgoing {
 					a, b, winner = full, bad, first
 				}
-				time.Sleep(rotate - time.Millisecond)
-				f.checkSubscriptions(t, old, first)
-				f.publish(first, go2video.Payload(a, 1))
+				start := time.Now()
+				if tc.split {
+					// Both trials are receiving dependent pictures. The
+					// second sends settings before its ordinary turn.
+					time.Sleep(writerSilence)
+					for n := uint64(1); n <= 30; n++ {
+						time.Sleep(100 * time.Millisecond)
+						f.publish(first, go2video.Payload(inter, n))
+						f.publish(next, go2video.Payload(inter, n))
+					}
+					f.checkSubscriptions(t, old, first, next)
+				}
+				time.Sleep(rotate - time.Since(start) - time.Millisecond)
+				if tc.split {
+					f.publish(next, go2video.Payload(sps, 31))
+					f.publish(next, go2video.Payload(pps, 32))
+					b = idr
+				} else {
+					f.checkSubscriptions(t, old, first)
+				}
+				// Cover split settings both alone and while a different
+				// writer has an outstanding check.
+				if !tc.split || tc.running {
+					f.publish(first, go2video.Payload(a, 31))
+				}
 				time.Sleep(2 * time.Millisecond)
-				f.publish(next, go2video.Payload(b, 1))
+				f.publish(next, go2video.Payload(b, 33))
 				time.Sleep(20 * time.Millisecond)
 				f.checkSubscriptions(t, winner)
 				if !tc.running {
