@@ -1809,39 +1809,91 @@ func updateAgentTo(ctx context.Context, conn *grpcclient.AgentConnection, versio
 	return confirmAgentAfterRestart(ctx, versionResp.GetSupervision() != nil, reconnect, sha, os.Stdout)
 }
 
+// How many times, and how far apart, the agent take-back is tried; seams for tests.
+var (
+	takeBackAttempts   = 3
+	takeBackRetryDelay = 15 * time.Second
+)
+
 // takeAgentBackToRelease replaces a nightly agent with the release once a stable
 // update has replaced a nightly or PR image: the device keeps an agent newer than
-// the image's own. The OS update already succeeded, so a failure only warns.
+// the image's own. The upload can drop, so each try first asks the device which
+// agent runs, and a failed try is tried again. The OS update already succeeded,
+// so a failure only warns.
 func takeAgentBackToRelease(ctx context.Context, prior *grpcclient.AgentConnection) {
 	manifest, err := fetchAgentManifest()
 	if err != nil {
 		fmt.Printf("Could not check the agent after the OS update: %v\n", err)
 		return
 	}
+	release := manifest.Latest
+	var last error
+	for try := 0; try <= takeBackAttempts; try++ {
+		if try > 0 {
+			if ctx.Err() != nil {
+				return
+			}
+			fmt.Printf("Agent not switched yet; checking the device again in %s...\n", takeBackRetryDelay)
+			if sleepContext(ctx, takeBackRetryDelay) != nil {
+				return
+			}
+		}
+		conn, ver, err := runningAgent(ctx, prior)
+		if err != nil {
+			last = err
+			continue
+		}
+		// Only downgrade a known nightly. A missing entry or flag is inconclusive.
+		// The device takes an upload while it re-checks the nightly after the OS update.
+		if release == "" || !manifest.Versions[ver.GetVersion()].IsNightly || !agentAheadOfRelease(ver.GetVersion(), release) {
+			conn.Close()
+			if try == 0 || ver.GetVersion() != release {
+				return
+			}
+			// The release on trial can still roll back: it has not switched yet.
+			if ver.GetSupervision().GetRole() == agentpb.AgentRole_AGENT_ROLE_TRIAL {
+				last = fmt.Errorf("the device is still testing agent %s", release)
+				continue
+			}
+			fmt.Printf("Agent is back on the release (%s).\n", release)
+			return
+		}
+		if try == takeBackAttempts {
+			conn.Close()
+			fmt.Printf("The OS is back on the release, but the device still runs agent %s (%v).\n", ver.GetVersion(), last)
+			return
+		}
+		next, err := updateAgentTo(ctx, conn, ver, release, false)
+		conn.Close()
+		next.Close()
+		var rejected *agentRejectedError
+		if errors.As(err, &rejected) {
+			fmt.Printf("The OS is back on the release, but the device kept agent %s: %v\n", ver.GetVersion(), err)
+			return
+		}
+		if err == nil {
+			// updateAgentTo has told the user the outcome.
+			return
+		}
+		last = err
+	}
+	fmt.Printf("The OS is back on the release, but the agent switch is not confirmed (%v). Check it later with 'wendy device info'.\n", last)
+}
+
+// runningAgent connects to the device and asks which agent it runs.
+func runningAgent(ctx context.Context, prior *grpcclient.AgentConnection) (*grpcclient.AgentConnection, *agentpb.GetAgentVersionResponse, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	conn, err := dialOSUpdateAgent(probeCtx, prior)
-	var ver *agentpb.GetAgentVersionResponse
-	if err == nil {
-		defer conn.Close()
-		ver, err = conn.AgentService.GetAgentVersion(probeCtx, &agentpb.GetAgentVersionRequest{})
-	}
 	if err != nil {
-		fmt.Printf("Could not check the agent after the OS update: %v\n", err)
-		return
+		return nil, nil, err
 	}
-	release := manifest.Latest
-	// Only downgrade a known nightly. A missing entry or flag is inconclusive.
-	if release == "" || !manifest.Versions[ver.GetVersion()].IsNightly || !agentAheadOfRelease(ver.GetVersion(), release) {
-		return
-	}
-	next, err := updateAgentTo(ctx, conn, ver, release, false)
-	if next != nil {
-		next.Close()
-	}
+	ver, err := conn.AgentService.GetAgentVersion(probeCtx, &agentpb.GetAgentVersionRequest{})
 	if err != nil {
-		fmt.Printf("The OS is back on the release, but the agent update outcome is unknown: %v\n", err)
+		conn.Close()
+		return nil, nil, err
 	}
+	return conn, ver, nil
 }
 
 // Seams over the release lookup and download, the upload and the OS step for tests.
