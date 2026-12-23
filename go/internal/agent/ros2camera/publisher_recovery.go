@@ -27,6 +27,7 @@ type writerRecovery struct {
 	candidate     *publisherTrial
 	writers       []rtps.GUID
 	cursor        rtps.GUID
+	firstProbe    rtps.GUID
 	attempts      int
 	failures      int
 	timer         *time.Timer
@@ -176,8 +177,13 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 			i++
 		}
 		guid := r.writers[i%len(r.writers)]
-		if guid == cam.endpoint.GUID {
-			guid = r.writers[(i+1)%len(r.writers)]
+		// Only the first two turns can follow a traffic hint. If the
+		// second jumps ahead, the rotation may wrap past the first
+		// writer before we have tried all the others. Skip it once.
+		firstPass := r.attempts > 0 && r.attempts < len(r.writers)-1
+		for guid == cam.endpoint.GUID || (firstPass && guid == r.firstProbe) {
+			i++
+			guid = r.writers[i%len(r.writers)]
 		}
 		window := r.probeWindow(cam)
 		// The topic reader may already see another writer's packets.
@@ -192,6 +198,9 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 					window += min(writerProbe, max(0, window-writerProbe/2))
 				}
 			}
+		}
+		if r.attempts == 0 {
+			r.firstProbe = guid
 		}
 		r.cursor = guid
 		// The reader announcement matches the original DDS topic and type.

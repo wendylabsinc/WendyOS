@@ -157,3 +157,59 @@ func TestManagerShortensProbeWhenNewWriterAppears(t *testing.T) {
 		})
 	}
 }
+
+func TestManagerTriesEveryBackupDespiteStaleTraffic(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		running, late   bool
+		staleAt, liveAt time.Duration
+	}{
+		{"opening", false, false, 4 * time.Second, 7100 * time.Millisecond},
+		{"writer added during opening", false, true, 7 * time.Second, 8900 * time.Millisecond},
+		{"watching", true, false, 4 * time.Second, 5400 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, a, b, live, stale := imagePublisher(1), imagePublisher(2), imagePublisher(3), imagePublisher(4), imagePublisher(5)
+				f := newPublisherFixture(t, old)
+				view := f.open(t.Context())
+				deadline := firstFrameTimeout
+				if tc.running {
+					f.publish(old, f.frame)
+					defer f.requireView(t, view)()
+					for range 40 {
+						time.Sleep(100 * time.Millisecond)
+						f.publish(old, f.frame)
+					}
+					deadline = writerIdleLimit
+				}
+				if tc.late {
+					f.announce(old, a, b, stale)
+				} else {
+					f.announce(old, a, live, stale)
+				}
+				start, before := time.Now(), f.writer.frames
+				if tc.late {
+					time.Sleep(4 * time.Second)
+					f.announce(old, a, b, live, stale)
+				}
+				// A single packet gives the last writer an early turn. The
+				// first silent writer must not get a second turn ahead of live.
+				time.Sleep(tc.staleAt - time.Since(start))
+				f.publish(stale, f.frame)
+				for at := tc.liveAt; at < deadline; at += 100 * time.Millisecond {
+					time.Sleep(at - time.Since(start))
+					f.publish(live, f.frame)
+					if f.writer.frames > before {
+						if !tc.running {
+							defer f.requireView(t, view)()
+						}
+						f.checkSubscriptions(t, live)
+						return
+					}
+				}
+				t.Fatalf("no replacement frame before %s", deadline)
+			})
+		})
+	}
+}
