@@ -304,6 +304,9 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 			setup: 12500 * time.Millisecond, validPicture: large, sendOn: 2, want: retried},
 		{name: "large camera slow setup keeps original connection", largeMode: true,
 			setup: 33 * time.Second, validPicture: large, sendOn: 1, want: early},
+		{name: "slow setup keeps unexpected large picture", setup: 33 * time.Second, validPicture: large, sendOn: 1, want: early},
+		{name: "slow setup still rejects small half scan", setup: 33 * time.Second,
+			firstPicture: halfScan(picture), sampleDelay: 2 * time.Second, sendOn: 1, want: early},
 		{name: "large camera ordinary launch", largeMode: true, pinned: true,
 			validPicture: large, sendOn: 1, want: []time.Duration{0}},
 		{name: "large camera ordinary launch passes through bytes", largeMode: true, pinned: true,
@@ -499,7 +502,7 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 				if tc.manifestOnly && opened != len(sessions)-1 {
 					t.Errorf("opened %d camera writers for %d sessions including the early manifest", opened, len(sessions))
 				}
-				if (tc.largeMode || tc.crossing) && tc.sendOn > 0 {
+				if (tc.largeMode || tc.validPicture != nil) && tc.sendOn > 0 {
 					wantFirst := tc.want[tc.sendOn-1]
 					if tc.sendOn == 1 {
 						wantFirst += tc.setup

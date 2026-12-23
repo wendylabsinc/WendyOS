@@ -790,6 +790,9 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 			latest = append(latest, ch.ChannelId)
 		}
 	}
+	// A subscription already open during discovery remains speculative
+	// even if its first picture arrives after discovery finishes.
+	startedAfterLookup := early != nil && early.lookupDone.Load()
 	nextFrame, closeStream, err := streamLiveFrames(ctx, tr, subs, latest, genericSamples)
 	if err != nil {
 		if mixed {
@@ -836,7 +839,7 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 			if early != nil && early.waiting[f.ChannelID] && frame.Codec == ros2camera.CodecMJPEG {
 				// Only a subscription started after the lookup can have a
 				// declared large mode. Preserve ordinary delivery for it.
-				if uint64(frame.Width)*uint64(frame.Height) <= earlyJPEGPixelBudget && !usableFirstJPEG(frame.Data) {
+				if uint64(frame.Width)*uint64(frame.Height) <= earlyJPEGPixelBudget && !usableFirstJPEG(frame.Data, startedAfterLookup) {
 					continue
 				}
 			}
@@ -928,7 +931,7 @@ func cameraCodec(v *sensorlinkpb.VideoFormat) (ros2camera.Codec, bool) {
 
 // A camera can close a truncated scan with an end marker. Decode only
 // while the early subscription still needs its first usable picture.
-func usableFirstJPEG(data []byte) bool {
+func usableFirstJPEG(data []byte, startedAfterLookup bool) bool {
 	picture, complete := camera.JPEGFrameInBuffer(data)
 	if !complete {
 		return false
@@ -937,9 +940,10 @@ func usableFirstJPEG(data []byte) bool {
 	if err != nil || cfg.Width == 0 || cfg.Height == 0 {
 		return false
 	}
-	// A camera can send a larger picture than its manifest advertised.
+	// A larger picture than advertised gets ordinary pass-through only
+	// when setup outlasted the scheduled lookup.
 	if uint64(cfg.Width)*uint64(cfg.Height) > earlyJPEGPixelBudget {
-		return false
+		return startedAfterLookup
 	}
 	// Abbreviated MJPEG can omit the standard Huffman tables. Supply them
 	// just after SOI for this check only. The frame's own tables override them.
