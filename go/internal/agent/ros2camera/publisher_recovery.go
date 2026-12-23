@@ -164,6 +164,9 @@ func (m *Manager) rejectProbeFrame(cam *cameraState, key writerKey, err error) {
 	}
 	m.unsubscribeTrialLocked(cam, probe)
 	if r.candidate != nil {
+		if r.timer == nil && len(r.writers) > 2 {
+			m.scheduleProbeLocked(cam, r.probeWindow(cam))
+		}
 		return // Preserve the other H.264 trial and its original deadline.
 	}
 	// A rejected candidate no longer needs its full listening window.
@@ -266,8 +269,12 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 			}
 		}
 		r.timer = nil
-		if r.candidate != nil && len(r.writers) == 2 {
-			return // Keep the sole backup listening, even for sparse frames.
+		// When every backup is already listening, rotation can only
+		// lose a keyframe. Discovery or rejection restarts the timer if
+		// another writer needs a slot. A finishing trial must still exit.
+		if r.candidate != nil && (len(r.writers) == 2 ||
+			(len(r.writers) == 3 && r.overlap != nil && !r.overlap.finishing)) {
+			return
 		}
 		m.startNextProbeLocked(cam, late)
 	})

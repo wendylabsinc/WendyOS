@@ -671,7 +671,7 @@ func TestManagerOverlappingH264TrialsReleaseReaders(t *testing.T) {
 	requireH264Decoder(t)
 	sps, pps, idr, _ := probeH264Stream(t)
 	good := go2video.Payload(bytes.Join([][]byte{sps, pps, idr}, nil), 100)
-	for _, action := range []string{"original resumes", "first writer resumes", "other writer disappears", "first writer rejected", "damaged then intact", "intact then damaged", "cancel", "timeout"} {
+	for _, action := range []string{"original resumes", "first writer resumes", "first writer resumes after rotation", "another writer joins", "other writer disappears", "first writer rejected", "damaged then intact", "intact then damaged", "cancel", "timeout"} {
 		t.Run(action, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				old, a, b := imagePublisher(1), imagePublisher(2), imagePublisher(3)
@@ -699,6 +699,24 @@ func TestManagerOverlappingH264TrialsReleaseReaders(t *testing.T) {
 				switch action {
 				case "original resumes":
 					winner = old
+				case "first writer resumes after rotation":
+					time.Sleep(2500 * time.Millisecond)
+				case "another writer joins":
+					time.Sleep(3500 * time.Millisecond)
+					f.checkSubscriptions(t, old, a, b)
+					c := imagePublisher(4)
+					c.Type = TypeGo2FrontVideo
+					f.announce(old, a, b, c)
+					for n := uint64(1); n <= 50; n++ {
+						time.Sleep(100 * time.Millisecond)
+						f.publish(c, good)
+						if f.writer.frames != 0 {
+							defer f.requireView(t, view)()
+							f.checkSubscriptions(t, c)
+							return
+						}
+					}
+					t.Fatal("late backup missed the first-frame deadline")
 				case "other writer disappears":
 					f.announce(old, a)
 					f.checkSubscriptions(t, old, a)
@@ -869,6 +887,8 @@ func TestManagerKeyframeAcrossTrialRotation(t *testing.T) {
 		{"next wins during playback", true, false, false},
 		{"next keeps settings", false, false, true},
 		{"next keeps settings during playback", true, false, true},
+		{"first keeps settings", false, true, true},
+		{"first keeps settings during playback", true, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -908,19 +928,24 @@ func TestManagerKeyframeAcrossTrialRotation(t *testing.T) {
 				}
 				time.Sleep(rotate - time.Since(start) - time.Millisecond)
 				if tc.split {
-					f.publish(next, go2video.Payload(sps, 31))
-					f.publish(next, go2video.Payload(pps, 32))
-					b = idr
+					f.publish(winner, go2video.Payload(sps, 31))
+					f.publish(winner, go2video.Payload(pps, 32))
+					if tc.running {
+						// Another validation can also span this turn.
+						loser := first
+						if tc.outgoing {
+							loser = next
+						}
+						f.publish(loser, go2video.Payload(bad, 31))
+					}
+					time.Sleep(2 * time.Millisecond)
+					f.publish(winner, go2video.Payload(idr, 33))
 				} else {
 					f.checkSubscriptions(t, old, first)
-				}
-				// Cover split settings both alone and while a different
-				// writer has an outstanding check.
-				if !tc.split || tc.running {
 					f.publish(first, go2video.Payload(a, 31))
+					time.Sleep(2 * time.Millisecond)
+					f.publish(next, go2video.Payload(b, 33))
 				}
-				time.Sleep(2 * time.Millisecond)
-				f.publish(next, go2video.Payload(b, 33))
 				time.Sleep(20 * time.Millisecond)
 				f.checkSubscriptions(t, winner)
 				if !tc.running {
