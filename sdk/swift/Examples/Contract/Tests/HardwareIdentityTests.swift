@@ -23,17 +23,20 @@ final class HardwareIdentityTests: XCTestCase {
         }
     }
 
-    @MainActor func testRequiredIdentityHasNoFallback() async throws {
-        let settings = Account.Settings(
+    private var settings: Account.Settings {
+        Account.Settings(
             authBase: "https://auth.example.invalid", clientID: "demo",
             identityResource: "https://pki.example.invalid/identity",
             identityEndpoint: "https://identity.example.invalid/v1/identity/certificate",
             cloudResource: "https://cloud.example.invalid/api", cloudGRPC: "api.example.invalid:443",
             relayIssuer: "https://api.example.invalid")
+    }
+
+    @MainActor func testRequiredIdentityHasNoFallback() async throws {
         let store = Store()
         defer { XCTAssertEqual(store.mutations.withLock { $0 }, 0) }
         let supported: Bool
-        #if targetEnvironment(simulator)
+        #if targetEnvironment(simulator) || compiler(<6.2)
         supported = false
         #else
         if #available(macOS 26, iOS 26, *) { supported = SecureEnclave.isAvailable }
@@ -57,6 +60,34 @@ final class HardwareIdentityTests: XCTestCase {
     }
 
     #if DEBUG
+    @MainActor func testHardwareRequirementPrecedesForegroundAuthorization() async throws {
+        let session = CameraSession()
+        let store = Store()
+        var authorizations = 0
+        let access = ForegroundUnlock(active: { true }, authorize: {
+            authorizations += 1
+            throw CancellationError()
+        }, invalidate: {})
+        do {
+            try await session.unlock(settings: settings, store: store, access: access,
+                                     identity: .secureEnclave) { _ in
+                XCTFail("A cancelled unlock must not start a login")
+                throw CameraError.failed
+            }
+            XCTFail("Expected a failed or cancelled unlock")
+        } catch CameraError.hardwareUnavailable {
+            XCTAssertFalse(EnclaveSigner.isAvailable)
+            XCTAssertEqual(authorizations, 0)
+        } catch is CancellationError {
+            XCTAssertTrue(EnclaveSigner.isAvailable)
+            XCTAssertEqual(authorizations, 1)
+        }
+        XCTAssertNil(session.snapshot.profile)
+        XCTAssertEqual(store.mutations.withLock { $0 }, 0)
+    }
+    #endif
+
+    #if DEBUG && compiler(>=6.2) && !targetEnvironment(simulator)
     func testDisposableSignerRoundTrip() throws {
         guard #available(macOS 26, iOS 26, *), EnclaveSigner.isAvailable else {
             throw XCTSkip("Requires Secure Enclave ML-DSA-65 support")

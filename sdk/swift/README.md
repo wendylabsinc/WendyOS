@@ -69,6 +69,13 @@ and leaves earlier logins untouched. On iOS include `NSFaceIDUsageDescription`.
 The session locks on iOS background entry or macOS deactivation. See
 `CameraSession.unlock` in Xcode for recovery options.
 
+For a new hardware-backed login, pass `identity: .secureEnclave` to
+`Account`, `session.authenticate` or `session.unlock`. Use a fresh slot and
+the same identity policy on restore. This requires Xcode 26 or later and
+a compatible device running iOS 26+ or macOS 26+. Unsupported builds and
+devices throw `CameraError.hardwareUnavailable` without a software fallback.
+Protect the saved login even when the device holds the signing key.
+
 Present `session.snapshot.assets` in a picker. When switching devices, call `session.disconnect()` first. After selection call
 `try await session.connect(to: asset)` and render the cameras by stable ID.
 

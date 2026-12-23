@@ -20,10 +20,13 @@ extension CameraSession {
     ///   - policy: Local authentication required for this login. Supply
     ///     `NSFaceIDUsageDescription` on iOS devices supporting Face ID.
     ///   - reason: Nonempty, localized explanation shown in the system prompt.
+    ///   - identity: Use the same signing policy at enrollment and on every unlock.
+    ///     Choose a fresh slot when switching to a Secure Enclave identity.
     ///   - login: Defaults to restoring the protected login. To enroll, sign
     ///     in through the supplied account. Use it only within this closure
     ///     and open devices through the session after unlock succeeds.
     /// - Throws: ``CameraError/locked`` for denial or an inactive app,
+    ///   ``CameraError/hardwareUnavailable`` for missing hardware signing support,
     ///   ``CameraError/unlockUnavailable`` for unsupported authentication,
     ///   ``CameraError/invalidated`` for lost enrollment, `CancellationError`
     ///   on dismissal, or an account error.
@@ -31,8 +34,11 @@ extension CameraSession {
     @available(macOSApplicationExtension, unavailable)
     public func unlock(
         settings: Account.Settings, slot: String, policy: UnlockPolicy, reason: String,
+        identity: Account.Identity = .software,
         using login: @escaping @MainActor (Account) async throws -> Account.Profile = { try await $0.restore() }
     ) async throws {
+        try Task.checkCancellation()
+        try identity.checkSupport()
         guard ForegroundUnlock.active else { throw CameraError.locked }
         let store = try ProtectedKeychain(settings: settings, slot: slot, policy: policy)
         let access = ForegroundUnlock(
@@ -40,7 +46,7 @@ extension CameraSession {
             authorize: { try await store.authorize(reason: reason) },
             invalidate: { store.invalidate() }
         )
-        try await unlock(settings: settings, store: store, access: access, using: login)
+        try await unlock(settings: settings, store: store, access: access, identity: identity, using: login)
     }
 }
 
