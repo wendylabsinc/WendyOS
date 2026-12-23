@@ -99,3 +99,12 @@ func TestNearbyBackgroundCancelsAndBlocksScans(t *testing.T) {
 		t.Fatalf("foreground scan: %v %v", devices, err)
 	}
 }
+
+func TestNearbyEmptyScanReturnsAnArray(t *testing.T) {
+	b := newTestBackend()
+	b.discoverNearby = func(context.Context) ([]discovery.Target, error) { return nil, nil }
+	devices, err := b.Nearby()
+	if err != nil || devices == nil || len(devices) != 0 {
+		t.Fatalf("empty scan returned %#v, %v; want a non-nil empty slice", devices, err)
+	}
+}
