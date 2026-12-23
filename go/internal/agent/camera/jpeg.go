@@ -163,6 +163,18 @@ func jpegChromaLayout(sof []byte) (mcuWidth, mcuHeight int, divisor int64) {
 	return 32, 32, 1
 }
 
+// Only the decode checks require a Huffman-coded image. An unsupported
+// marker can also cause DecodeConfig to fail with UnsupportedError, just
+// like a valid sampling layout. Never skip it as camera metadata.
+func jpegDecodeSegment(marker byte) bool {
+	switch marker {
+	case jpegBaseline, jpegExtended, jpegProgressive, jpegHuffmanTables,
+		jpegQuantizationTables, jpegRestartInterval, jpegStartOfScan, jpegComment:
+		return true
+	}
+	return marker >= jpegFirstApplication && marker <= jpegLastApplication
+}
+
 func jpegFrameInBuffer(buffer []byte, segment func(byte, []byte, []byte)) (frame []byte, ok bool) {
 	if len(buffer) < 2 || buffer[0] != jpegMarkerPrefix || buffer[1] != jpegStartOfImage {
 		return nil, false
@@ -179,8 +191,11 @@ func jpegFrameInBuffer(buffer []byte, segment func(byte, []byte, []byte)) (frame
 			at++
 		case marker == jpegEndOfImage && scans > 0:
 			return buffer[:at+2], true
-		case marker == jpegEndOfImage || marker == jpegStartOfImage || marker == jpegTemporary ||
-			(marker >= jpegFirstRestart && marker <= jpegLastRestart):
+		case marker >= jpegFirstRestart && marker <= jpegLastRestart:
+			at += 2
+		case segment != nil && !jpegDecodeSegment(marker):
+			return nil, false
+		case marker == jpegEndOfImage || marker == jpegStartOfImage || marker == jpegTemporary:
 			at += 2
 		default:
 			if at+2+jpegSegmentLengthBytes > len(buffer) {

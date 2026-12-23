@@ -154,3 +154,29 @@ func TestJPEGQuantizersPerScan(t *testing.T) {
 		t.Fatal("rejected chroma after its table arrived")
 	}
 }
+
+func TestJPEGScanMarkers(t *testing.T) {
+	var encoded bytes.Buffer
+	if err := jpeg.Encode(&encoded, image.NewGray(image.Rect(0, 0, 16, 16)), nil); err != nil {
+		t.Fatal(err)
+	}
+	data := encoded.Bytes()
+	sos := bytes.Index(data, []byte{0xff, jpegStartOfScan})
+	if sos < 2 {
+		t.Fatal("missing scan")
+	}
+	for _, at := range []int{2, sos} {
+		// Metadata may precede or follow the frame header. Decoders can
+		// return dimensions before noticing an unreadable later segment.
+		for _, marker := range []byte{jpegFirstApplication, jpegFirstApplication + 1, jpegApplication14, jpegLastApplication, jpegComment, 0xc3, 0xf0, jpegStartOfImage, jpegEndOfImage, jpegTemporary} {
+			frame := slices.Concat(data[:at], []byte{0xff, marker, 0, 4, 1, 2}, data[at:])
+			want := marker == jpegComment || (marker >= jpegFirstApplication && marker <= jpegLastApplication)
+			if got := JPEGScansComplete(t.Context(), frame, nil); got != want {
+				t.Errorf("marker %#x at %d: complete = %t, want %t", marker, at, got, want)
+			}
+			if _, ok := JPEGFrameInBuffer(frame); !ok {
+				t.Errorf("capture gate rejected a complete buffer with marker %#x at %d", marker, at)
+			}
+		}
+	}
+}
