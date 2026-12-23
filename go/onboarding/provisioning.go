@@ -103,9 +103,9 @@ func (e *ProvisioningError) Unwrap() error { return e.Err }
 // maxSSIDBytes is the 802.11 limit; a longer SSID can never match a network.
 const maxSSIDBytes = 32
 
-// normalizeProvisioning validates p and returns a cleaned copy. A nil p is
+// NormalizeProvisioning validates p and returns a cleaned copy. A nil p is
 // an explicit choice of an auto-generated name and no Wi-Fi.
-func normalizeProvisioning(p *Provisioning) (*Provisioning, error) {
+func NormalizeProvisioning(p *Provisioning) (*Provisioning, error) {
 	out := &Provisioning{}
 	if p == nil {
 		out.NoWiFi = true

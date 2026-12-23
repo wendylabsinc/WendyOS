@@ -2,6 +2,7 @@ package commands
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -9,8 +10,17 @@ import (
 	diskfs "github.com/diskfs/go-diskfs"
 	"github.com/diskfs/go-diskfs/disk"
 	"github.com/diskfs/go-diskfs/filesystem"
+	"github.com/wendylabsinc/wendy/go/internal/shared/fatconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
 )
+
+// fatWriter writes config-partition files into a mounted FAT32 filesystem image
+// (Thor's config-partition.fat32.img) — the analog of dirTarget for a drive.
+type fatWriter struct{ fs filesystem.FileSystem }
+
+func (w fatWriter) WriteFile(name string, data []byte, perm os.FileMode) error {
+	return (fatconfig.Target{FS: w.fs}).WriteFile(name, data, perm)
+}
 
 // newFATImage returns a path to a freshly-formatted bare FAT32 image labelled
 // "config" — the shape make-thor-flashpack.sh ships as config-partition.fat32.img.

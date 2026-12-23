@@ -15,7 +15,6 @@ import (
 	"strings"
 	"time"
 
-	diskfs "github.com/diskfs/go-diskfs"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/installjobs"
@@ -368,47 +367,12 @@ func prepareT234Workspace(fp *flashpack.Flashpack) (workspace, layoutPath string
 	return workspace, filepath.Join(workspace, layoutRel), nil
 }
 
-func injectRecoveryConfig(imagePath string, creds []wendyconf.WifiCredential, deviceName string, provJSON []byte, out io.Writer, detail func(string), seed agentSeed) (err error) {
-	if err := seed.local.checkArchitecture("arm64"); err != nil {
-		return err
-	}
-	agentBinary, _ := resolveSeedAgent(out, detail, seed)
-
-	d, err := diskfs.Open(imagePath)
-	if err != nil {
-		return fmt.Errorf("opening per-run config image: %w", err)
-	}
-	defer func() {
-		if closeErr := d.Close(); closeErr != nil && err == nil {
-			err = fmt.Errorf("finishing per-run config image: %w", closeErr)
-		}
-	}()
-	fsys, err := d.GetFilesystem(0)
-	if err != nil {
-		return fmt.Errorf("reading config filesystem: %w", err)
-	}
-	return writeConfigFilesTo(fatWriter{fsys}, agentBinary, creds, deviceName, provJSON)
+func injectRecoveryConfig(imagePath string, creds []wendyconf.WifiCredential, deviceName string, provJSON []byte, out io.Writer, detail func(string), seed agentSeed) error {
+	return injectConfigPartition(imagePath, creds, deviceName, provJSON, out, detail, seed)
 }
 
 func t234RCMFiles(fp *flashpack.Flashpack) (order []string, memBCT, blob string, err error) {
-	if len(fp.Manifest.RCMPhases) != 2 {
-		return nil, "", "", fmt.Errorf("T234 flashpack must contain exactly two RCM phases")
-	}
-	for _, d := range fp.Manifest.RCMPhases[0] {
-		order = append(order, filepath.FromSlash(d.File))
-	}
-	for _, d := range fp.Manifest.RCMPhases[1] {
-		switch d.Type {
-		case "bct_mem":
-			memBCT = filepath.FromSlash(d.File)
-		case "blob":
-			blob = filepath.FromSlash(d.File)
-		}
-	}
-	if len(order) == 0 || memBCT == "" || blob == "" {
-		return nil, "", "", fmt.Errorf("T234 flashpack RCM phases omit bootROM files, bct_mem, or blob")
-	}
-	return order, memBCT, blob, nil
+	return flashpack.T234RCMFiles(fp)
 }
 
 // saveOrinDeviceLogs writes the logs the Jetson handed back next to the flash

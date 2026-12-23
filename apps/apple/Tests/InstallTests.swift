@@ -1,7 +1,7 @@
 import AVKit
-import SwiftTerm
 import SwiftUI
 import WebKit
+import WendyHost
 import XCTest
 
 @testable import WendyDesktop
@@ -9,36 +9,107 @@ import XCTest
 final class InstallTests: XCTestCase {
     func testRecoveryAndMediaRoutesStaySeparate() {
         let recovery = InstallGuide(board: .orinNano, method: .recoveryNVMe)
-        XCTAssertEqual(
-            recovery.arguments,
-            [
-                "install", "--device-type", "jetson-orin-nano", "--storage", "nvme",
-                "--rootfs-only=false",
-            ]
-        )
+        XCTAssertFalse(recovery.method.isMedia)
         XCTAssertNil(
             recovery.preparationVideo,
             "Recovery must not show an external NVMe enclosure video"
         )
         let rootfs = InstallGuide(board: .orinNano, method: .rootfsNVMe)
-        XCTAssertTrue(rootfs.arguments.contains("--rootfs-only"))
+        XCTAssertTrue(rootfs.method.rootfsOnly)
         XCTAssertEqual(rootfs.preparationVideo, "jetson-nvme-mac-adapter")
         XCTAssertTrue(rootfs.eraseScope.contains("unchanged"))
         XCTAssertFalse(InstallBoard.agxOrin.methods.contains(.rootfsSD))
         XCTAssertFalse(InstallBoard.orinNano.methods.contains(.recoveryEMMC))
-        XCTAssertEqual(
-            InstallGuide(board: .iq9075, method: .edl).arguments,
-            ["install", "--device-type", "dragonwing-iq-9075"]
-        )
-        for board in InstallBoard.allCases {
-            for method in board.methods {
-                let args = InstallGuide(board: board, method: method).arguments
-                XCTAssertFalse(args.contains("--force"))
-                XCTAssertFalse(args.contains("--yes-overwrite-internal"))
-                XCTAssertFalse(args.contains("--drive"))
-            }
-        }
+        XCTAssertEqual(InstallBoard.lite.methods, [.serial])
     }
+
+    @MainActor func testInstallerRequiresReviewedTarget() async throws {
+        let session = InstallSession()
+        session.select(.lite)
+        XCTAssertTrue(session.needsTarget)
+        XCTAssertTrue(session.target.isEmpty)
+        session.confirmation = "ERASE"
+        session.start()
+        XCTAssertFalse(session.running)
+        session.password = "test"
+        session.answers["board"] = "example"
+        session.select(.pi5)
+        XCTAssertEqual(session.method, .sd)
+        XCTAssertTrue(session.password.isEmpty)
+        XCTAssertTrue(session.answers.isEmpty)
+        XCTAssertTrue(session.confirmation.isEmpty)
+        session.step = .configure
+        session.acceptOpenAccess = true
+        do {
+            try await session.next()
+            XCTFail("Missing target must block review")
+        } catch {
+            XCTAssertNil(session.plan)
+            XCTAssertFalse(session.running)
+        }
+        XCTAssertTrue(
+            HardwareInstaller.agentCommand(linux: true).contains("--network-access network")
+        )
+        XCTAssertFalse(HardwareInstaller.agentCommand(linux: false).contains("--network-access"))
+    }
+    @MainActor func testRecoveryRequiresExplicitOpenAccess() async throws {
+        let session = InstallSession()
+        session.select(.orinNano)
+        session.method = .recoveryNVMe
+        session.step = .configure
+        session.ssid = "Example"
+        session.password = "test-value"
+        XCTAssertFalse(session.accessReady)
+        do {
+            _ = try await HardwareInstaller.review(session.request)
+            XCTFail("Expected a missing device access error")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Unsecured / Open"))
+        }
+        session.acceptOpenAccess = true
+        XCTAssertTrue(session.request.acceptOpenAccess)
+        XCTAssertTrue(session.accessReady)
+        session.backFromSettings()
+        XCTAssertFalse(session.request.acceptOpenAccess)
+        session.select(.lite)
+        XCTAssertTrue(session.accessReady)
+    }
+
+    @MainActor func testInstallerRequiresExplicitOpenNetwork() async throws {
+        let session = InstallSession()
+        session.select(.lite)
+        session.step = .configure
+        XCTAssertTrue(session.wifiReady)
+        session.ssid = "Example"
+        XCTAssertFalse(session.wifiReady)
+        XCTAssertFalse(session.request.openNetwork)
+        do {
+            _ = try await HardwareInstaller.review(session.request)
+            XCTFail("Expected a missing password error")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Wi-Fi password"))
+        }
+        session.password = "test-value"
+        XCTAssertTrue(session.wifiReady)
+        XCTAssertEqual(session.request.password, "test-value")
+        XCTAssertFalse(session.wifiSummary.contains("test-value"))
+        session.openNetwork = true
+        XCTAssertTrue(session.password.isEmpty)
+        XCTAssertTrue(session.request.openNetwork)
+        XCTAssertTrue(session.wifiReady)
+        session.openNetwork = false
+        XCTAssertFalse(session.wifiReady)
+        session.openNetwork = true
+        session.ssid = "Another"
+        XCTAssertFalse(session.openNetwork)
+        XCTAssertFalse(session.wifiReady)
+        session.password = "test-value"
+        session.ssid = ""
+        XCTAssertTrue(session.password.isEmpty)
+        XCTAssertTrue(session.wifiReady)
+        XCTAssertEqual(session.wifiSummary, "Skip")
+    }
+
     func testPhysicalGuidesAndBundledMedia() {
         for board in InstallBoard.allCases {
             for method in board.methods {
@@ -71,213 +142,11 @@ final class InstallTests: XCTestCase {
     func testOrangePiInstallsADiskImageFromMicroSD() {
         XCTAssertEqual(InstallBoard.orangePi5Pro.methods, [.sd])
         let guide = InstallGuide(board: .orangePi5Pro, method: .sd)
-        XCTAssertEqual(
-            guide.arguments,
-            ["install", "--device-type", "orange-pi-5-pro", "--storage", "sd"]
-        )
         XCTAssertNil(guide.bootVideo, "the boot video shows a Raspberry Pi")
         XCTAssertEqual(
             guide.documentation.absoluteString,
             "https://docs.wendy.dev/latest/installation/wendyos-orange-pi-5-pro"
         )
-    }
-    @MainActor func testInstallerEnvironmentDoesNotInheritRemoteTargetOrAutomation() {
-        let env = InstallSession.environment(source: [
-            "HOME": "/tmp/test", "WENDY_AGENT_SOCKET": "/tmp/remote", "CI": "true",
-            "BASH_ENV": "/tmp/startup", "USER": "test",
-        ])
-        XCTAssertTrue(env.contains("HOME=/tmp/test"))
-        XCTAssertTrue(env.contains("TERM=xterm-256color"))
-        XCTAssertFalse(
-            env.contains(where: {
-                $0.hasPrefix("WENDY_AGENT_SOCKET=") || $0.hasPrefix("CI=")
-                    || $0.hasPrefix("BASH_ENV=")
-            })
-        )
-    }
-    @MainActor func testPTYReportsSuccessAndFailureAndPreventsParallelLaunch() async throws {
-        let session = InstallSession()
-        session.launch(
-            executable: "/bin/sh",
-            arguments: ["-c", "test -t 0 && test -t 1"]
-        )
-        session.launch(executable: "/usr/bin/false", arguments: [])
-        for _ in 0..<100 where session.running { try await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertFalse(session.running)
-        XCTAssertTrue(session.installed, session.result ?? session.error ?? "no result")
-        XCTAssertFalse(session.verified)
-        session.launch(executable: "/usr/bin/false", arguments: [])
-        for _ in 0..<100 where session.running { try await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertFalse(session.running)
-        XCTAssertFalse(session.verified)
-        XCTAssertFalse(session.installed)
-        XCTAssertTrue(session.result?.contains("not finish") == true)
-    }
-    @MainActor func testCompletedInstallerCannotBeChangedByDuplicateExitCallbacks() {
-        for firstExit: Int32? in [256, nil] {
-            let session = InstallSession()
-            let terminal = LocalProcessTerminalView(frame: .zero)
-            session.terminal = terminal
-            session.running = true
-            session.processTerminated(source: terminal, exitCode: firstExit)
-            let failure = session.result
-            XCTAssertFalse(session.installed)
-            XCTAssertFalse(session.running)
-
-            // A second notification after the child has already been reaped
-            // must not turn a failed or unknown exit into success.
-            session.processTerminated(source: terminal, exitCode: 0)
-            XCTAssertFalse(session.installed)
-            XCTAssertFalse(session.verified)
-            XCTAssertEqual(session.result, failure)
-        }
-    }
-    @MainActor func testFabricatedZeroCannotOverrideActualFailedCommandReceipt() async throws {
-        let receipt = try InstallerExitReceipt()
-        defer { receipt.remove() }
-        let child = Process()
-        child.executableURL = URL(fileURLWithPath: "/bin/sh")
-        child.arguments = receipt.arguments(executable: "/usr/bin/false", arguments: [])
-        try child.run()
-        for _ in 0..<100 where child.isRunning { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertFalse(child.isRunning)
-        XCTAssertEqual(receipt.exitStatus(), 1)
-        let session = InstallSession()
-        let terminal = LocalProcessTerminalView(frame: .zero)
-        session.terminal = terminal
-        session.exitReceipt = receipt
-        session.running = true
-        // A stale terminal cannot consume the active command's receipt.
-        session.processTerminated(source: LocalProcessTerminalView(frame: .zero), exitCode: 0)
-        XCTAssertTrue(session.running)
-        // SwiftTerm 1.18 can fabricate this FIRST zero when waitpid returns no
-        // status. The real shell has independently waited for /usr/bin/false.
-        session.processTerminated(source: terminal, exitCode: 0)
-        XCTAssertFalse(session.running)
-        XCTAssertFalse(session.installed)
-        let failure = session.result
-        session.processTerminated(source: terminal, exitCode: 0)
-        XCTAssertFalse(session.installed)
-        XCTAssertEqual(session.result, failure)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: receipt.directory.path))
-    }
-    @MainActor func testInstallerExitReceiptRejectsUnknownAndUnownedStatus() throws {
-        let receipt = try InstallerExitReceipt()
-        defer { receipt.remove() }
-        let status = receipt.directory.appendingPathComponent("status")
-        XCTAssertNil(receipt.exitStatus())
-        for text in [
-            "", "0\n", "foreign:0\n", "\(receipt.nonce):0", "\(receipt.nonce):00\n",
-            "\(receipt.nonce):-1\n", "\(receipt.nonce):256\n", "\(receipt.nonce):0\nextra",
-            String(repeating: "x", count: 65),
-        ] {
-            try Data(text.utf8).write(to: status)
-            try FileManager.default.setAttributes(
-                [.posixPermissions: 0o600],
-                ofItemAtPath: status.path
-            )
-            XCTAssertNil(receipt.exitStatus(), text)
-        }
-        try Data("\(receipt.nonce):0\n".utf8).write(to: status)
-        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: status.path)
-        XCTAssertNil(receipt.exitStatus())
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: status.path)
-        XCTAssertEqual(receipt.exitStatus(), 0)
-        let foreign = receipt.directory.appendingPathComponent("foreign")
-        try FileManager.default.moveItem(at: status, to: foreign)
-        try FileManager.default.createSymbolicLink(at: status, withDestinationURL: foreign)
-        XCTAssertNil(receipt.exitStatus())
-        receipt.remove()
-        XCTAssertTrue(FileManager.default.fileExists(atPath: foreign.path))
-        try FileManager.default.removeItem(at: foreign)
-        receipt.remove()
-    }
-    @MainActor func testPTYReceiptPreservesLiteralArgumentsAndFailureAcrossSessions() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-            UUID().uuidString
-        )
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let injected = directory.appendingPathComponent("must-not-exist")
-        let literal = "$(/usr/bin/touch '\(injected.path)'); `touch '\(injected.path)'`"
-        for iteration in 0..<20 {
-            let session = InstallSession()
-            session.launch(
-                executable: "/bin/sh",
-                arguments: [
-                    "-c", "test -t 0 && test -t 1 && test \"$1\" = \"$2\"", "literal", literal,
-                    literal,
-                ]
-            )
-            for _ in 0..<100 where session.running { try await Task.sleep(for: .milliseconds(10)) }
-            XCTAssertFalse(session.running, "iteration \(iteration)")
-            XCTAssertTrue(
-                session.installed,
-                session.result ?? session.error ?? "missing install result"
-            )
-            session.launch(executable: "/usr/bin/false", arguments: [literal])
-            for _ in 0..<100 where session.running { try await Task.sleep(for: .milliseconds(10)) }
-            XCTAssertFalse(session.running)
-            XCTAssertFalse(session.verified)
-            XCTAssertFalse(session.installed)
-            XCTAssertTrue(session.result?.contains("not finish") == true)
-            XCTAssertNil(session.exitReceipt)
-        }
-        XCTAssertFalse(FileManager.default.fileExists(atPath: injected.path))
-    }
-    @MainActor func testReceiptWrapperRefusesAnExistingStaleRecord() async throws {
-        let receipt = try InstallerExitReceipt()
-        defer { receipt.remove() }
-        let status = receipt.directory.appendingPathComponent("status")
-        try Data("stale-invocation:0\n".utf8).write(to: status)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: status.path)
-        let child = Process()
-        child.executableURL = URL(fileURLWithPath: "/bin/sh")
-        child.arguments = receipt.arguments(executable: "/usr/bin/true", arguments: [])
-        child.standardError = FileHandle.nullDevice
-        try child.run()
-        for _ in 0..<100 where child.isRunning { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertFalse(child.isRunning)
-        XCTAssertEqual(child.terminationStatus, 125)
-        XCTAssertEqual(try String(contentsOf: status, encoding: .utf8), "stale-invocation:0\n")
-        XCTAssertNil(receipt.exitStatus())
-    }
-    @MainActor func testPTYInterruptCannotBecomeVerified() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-            UUID().uuidString
-        )
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let childPID = directory.appendingPathComponent("child.pid")
-        let session = InstallSession()
-        session.installed = true
-        session.launch(
-            executable: "/bin/sh",
-            arguments: [
-                "-c",
-                "printf '%s\\n' \"$$\" > \"$1\"; exec /bin/sleep 30", "owned-interrupt",
-                childPID.path,
-            ]
-        )
-        for _ in 0..<100 where !FileManager.default.fileExists(atPath: childPID.path) {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let pid = try XCTUnwrap(
-            Int32(
-                try String(contentsOf: childPID, encoding: .utf8).trimmingCharacters(
-                    in: .whitespacesAndNewlines
-                )
-            )
-        )
-        XCTAssertTrue(session.running)
-        session.interrupt()
-        for _ in 0..<200 where session.running { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertFalse(session.running)
-        XCTAssertFalse(session.verified)
-        XCTAssertFalse(session.installed)
-        XCTAssertNil(session.exitReceipt)
-        XCTAssertEqual(kill(pid, 0), -1, "owned interrupted command was not reaped by its wrapper")
-        XCTAssertEqual(errno, ESRCH)
     }
     @MainActor func testBundled3DGuidesLoadOfflineInWebKit() async throws {
         for board in ["jetson-orin-nano", "dragonwing-iq-9075", "raspberry-pi-5"] {
@@ -367,8 +236,6 @@ final class InstallTests: XCTestCase {
             XCTAssertEqual(request.version, "1.0")
             XCTAssertTrue(request.requireEnrollment)
             XCTAssertTrue(session.verifying)
-            session.install()
-            XCTAssertNil(session.terminal)
         }
         XCTAssertTrue(session.verified)
         XCTAssertFalse(session.running)
@@ -378,6 +245,7 @@ final class InstallTests: XCTestCase {
         await session.verify { _ in session.requireEnrollment = false }
         XCTAssertFalse(session.verified)
         session.select(.other)
+        session.address = "different.invalid"
         session.installed = true
         await session.verify { request in
             XCTAssertNil(request.deviceType)
@@ -396,26 +264,6 @@ final class InstallTests: XCTestCase {
         await session.verify()
         XCTAssertFalse(session.verified)
         XCTAssertTrue(session.verificationError?.contains("invalid device address") == true)
-        XCTAssertNil(session.terminal)
-    }
-
-    @MainActor func testInstallerMatchesBundleMode() async throws {
-        let session = InstallSession()
-        if session.standalone {
-            XCTAssertNil(Bundle.main.url(forAuxiliaryExecutable: "wendy"))
-            XCTAssertNil(session.bundledInstaller)
-            session.install()
-            XCTAssertEqual(session.error, session.installerUnavailableMessage)
-            XCTAssertNil(session.terminal)
-            XCTAssertFalse(session.running)
-            return
-        }
-        let cli = try XCTUnwrap(Bundle.main.url(forAuxiliaryExecutable: "wendy"))
-        XCTAssertEqual(session.bundledInstaller?.path, cli.path)
-        session.launch(executable: cli.path, arguments: ["install", "--help"])
-        for _ in 0..<200 where session.running { try await Task.sleep(for: .milliseconds(50)) }
-        XCTAssertFalse(session.running)
-        XCTAssertTrue(session.installed, session.result ?? session.error ?? "no result")
     }
 
     @MainActor func testGuidanceRendersAtSidebarWidth() throws {

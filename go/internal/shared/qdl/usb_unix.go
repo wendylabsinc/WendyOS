@@ -41,7 +41,13 @@ type USBConn struct {
 }
 
 // List reports every attached device in EDL mode.
-func List() ([]DeviceInfo, error) {
+func List() ([]DeviceInfo, error) { return listDevices(false) }
+
+// ListStrict refuses partial enumeration, so an inaccessible second board
+// cannot be mistaken for a single attached target.
+func ListStrict() ([]DeviceInfo, error) { return listDevices(true) }
+
+func listDevices(strict bool) ([]DeviceInfo, error) {
 	ctx := gousb.NewContext()
 	defer ctx.Close() //nolint:errcheck
 
@@ -54,9 +60,9 @@ func List() ([]DeviceInfo, error) {
 		found = append(found, describe(d))
 		_ = d.Close()
 	}
-	// Report what was found even on a partial failure: one device we cannot
-	// open must not hide the one the caller is after.
-	if err != nil && len(found) == 0 {
+	// Interactive selection can still offer known devices after a partial
+	// failure. The single-target path needs a complete scan.
+	if err != nil && (strict || len(found) == 0) {
 		if isAccessErr(err) {
 			return nil, fmt.Errorf("%w: %v", ErrUSBAccess, err)
 		}
@@ -67,11 +73,47 @@ func List() ([]DeviceInfo, error) {
 
 // Open claims the device described by want. A zero DeviceInfo claims the only
 // attached device.
-func Open(want DeviceInfo) (*USBConn, error) {
+func Open(want DeviceInfo) (*USBConn, error) { return openDevice(want, false) }
+
+// OpenOnly requires the complete USB identity approved by the operator and
+// no other EDL devices. Check the claimed handle too, before speaking Sahara.
+func OpenOnly(want DeviceInfo) (*USBConn, error) {
+	if strings.TrimSpace(want.Serial) == "" {
+		return nil, errors.New("EDL target has no serial number")
+	}
+	return openDevice(want, true)
+}
+
+// checkOnlyTarget requires the entire identity, including the USB address.
+// The serial-first match in Open is deliberately more permissive.
+func checkOnlyTarget(want DeviceInfo, found []DeviceInfo, scanErr error) error {
+	if scanErr != nil {
+		return fmt.Errorf("checking EDL targets: %w", scanErr)
+	}
+	if len(found) != 1 || found[0] != want {
+		return errors.New("EDL devices changed since confirmation. Reconnect only the approved board and review again")
+	}
+	return nil
+}
+
+func openDevice(want DeviceInfo, strict bool) (*USBConn, error) {
 	ctx := gousb.NewContext()
 	devs, err := ctx.OpenDevices(func(desc *gousb.DeviceDesc) bool {
 		return desc.Vendor == VendorQualcomm && desc.Product == ProductEDL
 	})
+	if strict {
+		found := make([]DeviceInfo, 0, len(devs))
+		for _, d := range devs {
+			found = append(found, describe(d))
+		}
+		if err := checkOnlyTarget(want, found, err); err != nil {
+			for _, d := range devs {
+				_ = d.Close()
+			}
+			_ = ctx.Close()
+			return nil, err
+		}
+	}
 	if err != nil && len(devs) == 0 {
 		_ = ctx.Close()
 		return nil, fmt.Errorf("opening the device in EDL mode: %w", err)
@@ -79,7 +121,7 @@ func Open(want DeviceInfo) (*USBConn, error) {
 
 	var chosen *gousb.Device
 	for _, d := range devs {
-		if chosen == nil && describe(d).matches(want) {
+		if chosen == nil && (strict || describe(d).matches(want)) {
 			chosen = d
 			continue
 		}
@@ -101,6 +143,10 @@ func Open(want DeviceInfo) (*USBConn, error) {
 		_ = chosen.Close()
 		_ = ctx.Close()
 		return nil, err
+	}
+	if strict && conn.Info() != want {
+		_ = conn.Close()
+		return nil, errors.New("EDL device changed while claiming USB")
 	}
 	return conn, nil
 }

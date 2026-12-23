@@ -22,16 +22,17 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/archive"
-	"github.com/wendylabsinc/wendy/go/internal/shared/qdl"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/archive"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/edlflash"
+	"github.com/wendylabsinc/wendy/go/internal/shared/qdl"
 	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
 )
 
 // dragonwingProgrammer is the Firehose programmer inside the bundle. The bundle
 // also ships prog_firehose_lite.elf, which targets the SPI-NOR part.
-const dragonwingProgrammer = "prog_firehose_ddr.elf"
+const dragonwingProgrammer = edlflash.Programmer
 
 // dragonwingBoard is one EDL-flashed Qualcomm board. msmID is the only way to
 // tell them apart: they share the generic 05c6:9008 EDL id.
@@ -50,16 +51,16 @@ type dragonwingBoard struct {
 // board is published before wendy learns to flash it.
 const dragonwingDeviceTypePrefix = "dragonwing-"
 
+func edlBoard(b edlflash.Board, guide func() edlGuide, hints ...string) dragonwingBoard {
+	return dragonwingBoard{deviceType: b.DeviceType, msmID: b.MSMID, storage: b.Storage, extractedFactor: float64(b.ExtractedFactor), guide: guide, postFlashHints: hints}
+}
+
 // Boards kept in their own file append themselves here from an init().
 var dragonwingBoards = []dragonwingBoard{
-	{deviceType: "dragonwing-iq-8275", msmID: 0x002e70e1, storage: qdl.StorageUFS, guide: iq8275SwitchGuide,
-		postFlashHints: []string{
-			"  After WendyOS boots, connect the computer to USB2 (micro-USB) for normal USB networking.",
-			"  USB0 (USB-C) remains the EDL/recovery port.",
-		},
-		extractedFactor: dragonwingExtractedFactor},
-	{deviceType: "dragonwing-iq-9075", msmID: 0x002eb0e1, storage: qdl.StorageUFS, guide: iq9075SwitchGuide,
-		extractedFactor: dragonwingExtractedFactor},
+	edlBoard(edlflash.IQ8275, iq8275SwitchGuide,
+		"  After WendyOS boots, connect the computer to USB2 (micro-USB) for normal USB networking.",
+		"  USB0 (USB-C) remains the EDL/recovery port."),
+	edlBoard(edlflash.IQ9075, iq9075SwitchGuide),
 }
 
 func dragonwingBoardFor(deviceType string) (dragonwingBoard, bool) {
@@ -115,13 +116,6 @@ func withArticle(name string) string {
 // reached the device, so storage is untouched and warning that the board may
 // not boot would be a false alarm.
 var errDragonwingNothingWritten = errors.New("flash did not reach the device's storage")
-
-// dragonwingExtractedFactor estimates the extracted tree from the compressed
-// bundle. Partition images are stored at their full partition size and are
-// mostly zeros, so the tarball expands enormously: a 601 MB 0.19.1 bundle
-// extracts to ~12.5 GiB. Measured at ~21x; 23 keeps the estimate just above
-// the real peak (tarball plus extracted tree).
-const dragonwingExtractedFactor = 23.0
 
 // dragonwingPlan is the resolved download/cache decision for one flash.
 type dragonwingPlan struct {
@@ -596,10 +590,7 @@ func planDragonwingFlash(seedDir, bundleDir, zerosPath string, creds []wendyconf
 	if agentWarning != "" {
 		warn(agentWarning)
 	}
-	img, err := buildDragonwingConfigImage(seedDir, plan, agent, creds, deviceName, provJSON)
-	if err == nil {
-		err = plan.Seed(dragonwingConfigLabel, img)
-	}
+	err = seedDragonwingConfig(seedDir, plan, agent, creds, deviceName, provJSON)
 	// Whatever config cannot be seeded with, it is blanked with: a flash is a
 	// factory reset, and a surviving provisioning.json would re-enrol the fresh
 	// install as the previous device.
@@ -658,45 +649,19 @@ func flashDragonwing(ctx context.Context, flash *qdl.FlashPlan, dev qdl.DeviceIn
 		return err
 	}
 
-	detail("uploading programmer")
-	err = qdl.UploadProgrammer(conn, dragonwingProgrammer, prog, nil)
+	session, err := edlflash.Start(conn, prog, board.storage, func(line string) { fmt.Fprintln(out, "device: "+line) }, detail)
 	if err != nil {
-		return errors.Join(err, errDragonwingNothingWritten)
-	}
-
-	session := qdl.NewSession(conn, func(line string) { fmt.Fprintln(out, "device: "+line) })
-	detail("starting programmer")
-	if err := session.Configure(board.storage); err != nil {
 		return errors.Join(err, errDragonwingNothingWritten)
 	}
 	return programDragonwingPartitions(ctx, flash, session, out, detail)
 }
 
 func programDragonwingPartitions(ctx context.Context, flash *qdl.FlashPlan, session *qdl.Session, out io.Writer, detail func(string)) error {
-	for _, e := range flash.Programs {
-		label := e.Label
-		err := session.Program(ctx, flash.Dir, e, throttledDetail(detail,
-			func(done, total int64) string {
-				return fmt.Sprintf("%q · %d%% of partition", label, percent(done, total))
-			}))
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "wrote %q\n", label)
-	}
-
-	// The descriptor's GPT covers only the partitions it declares; these
-	// patches stretch the last one over the rest of the disk.
-	detail("updating partition table")
-	for _, p := range flash.Patches {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := session.Patch(p); err != nil {
-			return err
-		}
-	}
-	return nil
+	return edlflash.Program(ctx, flash, session, out, detail, func(label string) func(int64, int64) {
+		return throttledDetail(detail, func(done, total int64) string {
+			return fmt.Sprintf("%q · %d%% of partition", label, percent(done, total))
+		})
+	})
 }
 
 // percent caps at 99: the device only acknowledges a partition after the last

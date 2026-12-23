@@ -79,6 +79,7 @@ type Stage2 struct {
 	HandoffStarted   bool
 	USBMode          USBMode
 	supportsSingle   bool
+	authorizedDisks  bool
 	pollFailed       bool
 	recoveryPort     string       // where the bootROM enumerated, before adoptGadget
 	Out              io.Writer    // verbose log
@@ -437,6 +438,17 @@ func (s *Stage2) WriteRootfsDevice(ctx context.Context) error {
 				s.detail("%.1f/%.1f GiB · %.1f MiB/s", float64(done)/(1<<30), float64(total)/(1<<30), float64(done)/(1<<20)/time.Since(start).Seconds())
 			}
 		})
+	// The in-process writer has now closed the descriptor. A partial disk
+	// must never send the initrd a successful handoff (eject). Once the
+	// GPT has committed, finish releasing even if Stop arrived during sync.
+	if s.authorizedDisks {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
+		if err != nil {
+			return errors.Join(fmt.Errorf("writing %s: %w. Do not boot this disk. Restart recovery and flash again", s.Plan.RootfsDevice, err), s.unmount(cleanup, disk))
+		}
+		ctx = cleanup
+	}
 	if err != nil {
 		return fmt.Errorf("writing %s: %w", s.Plan.RootfsDevice, err)
 	}

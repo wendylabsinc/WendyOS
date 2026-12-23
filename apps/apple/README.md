@@ -24,7 +24,7 @@ Requirements:
 - The Go version required by the repository's `go.mod`.
 - XcodeGen, pkg-config, and libusb. On Homebrew, `brew install xcodegen pkg-config libusb`.
 
-From the repository root, build with the bundled CLI by default or pass `WENDY_BUNDLE_CLI=NO` to the build script to omit it. First-boot verification works in either build. Flashing hardware through the terminal requires the bundled executable.
+From the repository root, build with the bundled CLI by default or pass `WENDY_BUNDLE_CLI=NO` to the build script to omit it. The native installer and first-boot checks work in either build.
 
 ```sh
 apps/apple/Scripts/build.sh
@@ -342,7 +342,7 @@ action-scope cleanup, and restarting an action scope.
 
 ## Device installation
 
-Choose **Add > Install Wendy on a device**, or use the install button in the empty device view.
+Choose **Add > Install or verify Wendy**, or use the install button in the empty device view.
 The guide distinguishes SD readers, USB NVMe enclosures, and USB recovery with storage
 left in the board. It includes the docs' bundled videos, an Orin Nano J14 pin diagram,
 and board-specific Dragonwing switch instructions for both entering EDL and returning to normal boot.
@@ -352,18 +352,31 @@ IQ-8275 retains its own DIP switch 3 diagram; the IQ-9075 model is not presented
 The pin diagram follows NVIDIA's Orin Nano carrier specification SP-11324-001 v1.3,
 figure 1-4 and table 3-4. Custom carriers need their vendor's instructions.
 
-Flashing runs inside the app in a SwiftTerm terminal using the bundled CLI. Its release
-and drive pickers, networking setup, elevation, erase confirmations, and live progress
-remain interactive. The app passes explicit storage/rootfs choices and never supplies
-`--force` or chooses a drive automatically. Other devices, Wendy Lite, and existing-host
-agent installs remain available through the full installer picker.
+The SwiftUI installer uses the same Go libraries as the CLI. Select an external
+drive or USB board, check the target and release on the review page, then type
+`ERASE` and choose **Erase and install**. The review expires after ten minutes.
+Going back discards the approval. macOS may ask for permission to open a raw disk.
+Use a whole removable drive with 512-byte logical sectors.
 
-A running installer stays alive if its view is hidden. Closing its sheet or quitting
-Wendy is blocked until it exits; **Stop** sends an interrupt after confirmation.
-A failed or interrupted write never advances automatically to the boot step. After the
-installer exits successfully, follow the physical boot steps and verify an explicit
-address, board and installed version. Cloud enrollment can also be required. A successful
-write alone does not mark first boot or an application as ready.
+WendyOS requires accepting **Unsecured / Open** access. Anyone who can reach
+the device can use it. For Cloud enrollment or private ownership on supported
+devices, run `wendy os install` in Terminal.
+
+Leave the Wi-Fi network blank to skip setup. Otherwise, enter its password or
+select **Open network** for a network without a password. Changing the network
+name clears both the password and the open-network selection.
+
+For Wendy Lite, connect an ESP32 by USB and choose the matching board profile.
+Install Git and ESP-IDF Installation Manager (EIM) or launch with a matching
+ESP-IDF environment active. The first build may download tools and dependencies.
+Native USB supports version and build profile checks after the restart.
+A USB-UART bridge supports flashing only.
+
+Keep Wendy open until installation finishes. **Stop** requests cancellation after
+confirmation. An interrupted write may require another installation. For WendyOS,
+follow the boot instructions and enter the address to check the board, release and
+optional cloud enrollment. **Verify existing installation** also works without a write.
+For an existing Linux system or Mac, run the displayed agent command on that computer.
 
 ## iPhone and iPad
 

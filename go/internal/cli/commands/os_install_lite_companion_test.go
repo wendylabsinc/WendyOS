@@ -8,13 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/litecompanion"
 )
 
 const testedCompanionBuildID = "wendy-0123456789abcdef01234567"
@@ -59,7 +60,7 @@ func TestLiteCompanionSkipsMatchingAndReusesDownloadOnRetry(t *testing.T) {
 	download := liteCompanionDownload{companion: companion, url: server.URL}
 	defer download.close()
 	device := &testLiteCompanion{buildID: testedCompanionBuildID}
-	if changed, err := updateLiteCompanion(t.Context(), io.Discard, device, &download); changed || err != nil {
+	if changed, err := litecompanion.Update(t.Context(), func(string, ...any) {}, device, download.image()); changed || err != nil {
 		t.Fatalf("matching companion: changed=%v, error=%v", changed, err)
 	}
 	if requests.Load() != 0 || device.pushed != nil {
@@ -68,11 +69,11 @@ func TestLiteCompanionSkipsMatchingAndReusesDownloadOnRetry(t *testing.T) {
 
 	device.buildID = "2.13.1"
 	device.pushErr = errors.New("radio disconnected")
-	if changed, err := updateLiteCompanion(t.Context(), io.Discard, device, &download); changed || !errors.Is(err, device.pushErr) {
+	if changed, err := litecompanion.Update(t.Context(), func(string, ...any) {}, device, download.image()); changed || !errors.Is(err, device.pushErr) {
 		t.Fatalf("interrupted OTA: changed=%v, error=%v", changed, err)
 	}
 	device.pushErr = nil
-	if changed, err := updateLiteCompanion(t.Context(), io.Discard, device, &download); !changed || err != nil {
+	if changed, err := litecompanion.Update(t.Context(), func(string, ...any) {}, device, download.image()); !changed || err != nil {
 		t.Fatalf("retried OTA: changed=%v, error=%v", changed, err)
 	}
 	if requests.Load() != 1 || device.pushes != 2 || string(device.pushed) != image {
@@ -85,7 +86,7 @@ func TestLiteCompanionRetriesLostStatusReply(t *testing.T) {
 		buildID:    testedCompanionBuildID,
 		readErrors: []error{context.DeadlineExceeded},
 	}
-	id, err := readLiteCompanionBuildID(t.Context(), device)
+	id, err := litecompanion.ReadBuildID(t.Context(), device)
 	if err != nil || id != testedCompanionBuildID {
 		t.Fatalf("status after lost reply: ID=%q, error=%v", id, err)
 	}
@@ -100,7 +101,7 @@ func TestLiteCompanionRejectsUnverifiedDownload(t *testing.T) {
 	download := liteCompanionDownload{companion: companion, url: server.URL}
 	defer download.close()
 	device := &testLiteCompanion{}
-	if changed, err := updateLiteCompanion(t.Context(), io.Discard, device, &download); changed || err == nil {
+	if changed, err := litecompanion.Update(t.Context(), func(string, ...any) {}, device, download.image()); changed || err == nil {
 		t.Fatalf("corrupt artifact: changed=%v, error=%v", changed, err)
 	}
 	if device.pushed != nil {

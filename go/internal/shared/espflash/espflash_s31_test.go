@@ -1,4 +1,4 @@
-package commands
+package espflash
 
 import (
 	"encoding/binary"

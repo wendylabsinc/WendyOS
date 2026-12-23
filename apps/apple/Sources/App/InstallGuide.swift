@@ -12,6 +12,7 @@
         case iq8275 = "dragonwing-iq-8275"
         case iq9075 = "dragonwing-iq-9075"
         case unoQ = "arduino-uno-q"
+        case lite = "esp32"
         case other
         var id: String { rawValue }
         var title: String {
@@ -26,7 +27,8 @@
             case .iq8275: "Dragonwing IQ-8275 EVK"
             case .iq9075: "Dragonwing IQ-9075 EVK"
             case .unoQ: "Arduino UNO Q"
-            case .other: "Wendy Lite, existing Linux / Mac, or another device"
+            case .lite: "ESP32 · Wendy Lite"
+            case .other: "Existing Linux or Mac"
             }
         }
         var methods: [InstallMethod] {
@@ -37,13 +39,15 @@
             case .agxOrin: [.recoveryNVMe, .recoveryEMMC, .rootfsNVMe]
             case .thor: [.thorRecovery]
             case .iq8275, .iq9075, .unoQ: [.edl]
+            case .lite: [.serial]
             case .other: [.guided]
             }
         }
     }
 
     enum InstallMethod: String, Identifiable {
-        case sd, nvme, recoveryNVMe, recoveryEMMC, rootfsNVMe, rootfsSD, thorRecovery, edl, guided
+        case sd, nvme, recoveryNVMe, recoveryEMMC, rootfsNVMe, rootfsSD, thorRecovery, edl, serial,
+            guided
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -55,7 +59,8 @@
             case .rootfsSD: "Rootfs only, microSD card"
             case .thorRecovery: "USB recovery to internal NVMe"
             case .edl: "USB Emergency Download mode"
-            case .guided: "Choose in the installer"
+            case .serial: "Build and flash over USB"
+            case .guided: "Install the Wendy agent"
             }
         }
         var isSD: Bool { self == .sd || self == .rootfsSD }
@@ -66,24 +71,6 @@
     struct InstallGuide {
         let board: InstallBoard
         let method: InstallMethod
-        var arguments: [String] {
-            guard board != .other else { return ["install"] }
-            var args = ["install", "--device-type", board.rawValue]
-            switch method {
-            case .sd, .rootfsSD: args += ["--storage", "sd"]
-            case .nvme, .rootfsNVMe, .recoveryNVMe: args += ["--storage", "nvme"]
-            case .recoveryEMMC: args += ["--storage", "emmc"]
-            default: break
-            }
-            if method.rootfsOnly {
-                args += ["--rootfs-only"]
-            } else if board == .orinNano || board == .agxOrin {
-                args += ["--rootfs-only=false"]
-            }
-            // Leave version, target, networking, enrollment and erase confirmation to
-            // the interactive CLI. Never add --force or choose the first host disk.
-            return args
-        }
         // IQ-8275 EDL uses SW2-3 in Qualcomm's current flashing guide:
         // https://dragonwingdocs.qualcomm.com/Linux/devices/iq8275-evk/update-software/flash-using-qualcomm-launcher
         var edlPole: String { "DIP switch 3" }
@@ -100,9 +87,11 @@
             case .unoQ:
                 return
                     "Factory reset of internal eMMC and boot firmware, including both OS slots, device identity, enrollment, Wi-Fi and app data."
-            case .other:
+            case .lite:
                 return
-                    "The installer shows the selected device's write scope before you confirm. Agent installs keep the existing operating system."
+                    "Replaces the firmware on the selected board. Existing settings and app data may be lost."
+            case .other:
+                return "Keeps the existing operating system."
             default:
                 return
                     "Replaces QSPI boot firmware and erases all partitions on the selected OS storage, including /data."
@@ -154,11 +143,15 @@
                     "Bridge the EDL pair with a jumper cap or female-to-female jumper wire, then connect USB-C to your Mac while the pair is shorted.",
                     "A blank display in EDL is expected. Remove the short once the installer detects EDL.",
                 ]
+            case .lite:
+                return [
+                    "Connect the ESP32 to this Mac with a USB data cable. Close any serial monitors using the board.",
+                    "Check the model printed on the board and the chip marking. You’ll select the board profile and port next.",
+                    "Keep USB connected through the build, write and restart. The first build can take several minutes.",
+                ]
             case .other:
                 return [
-                    "For Wendy Lite, connect the board with a USB data cable and select its exact board and serial port in the installer.",
-                    "For an existing Linux machine or headless Mac, choose that option in the installer and follow its target-host instructions.",
-                    "Unitree G1 PC2 keeps vendor Ubuntu. Use the Unitree agent guide instead of a generic Jetson image.",
+                    "Run the command below in Terminal on the target computer. On Linux this enables network access. On macOS, allow network access when prompted."
                 ]
             default: return []
             }
@@ -187,6 +180,11 @@
             case .unoQ:
                 return [
                     "After final success, unplug the board, remove the EDL jumper if still attached, and reconnect USB-C."
+                ]
+            case .lite:
+                return [
+                    "Allow the board to restart. If it stays in download mode, release BOOT and press RESET.",
+                    "Keep the board powered and look for it in Nearby Devices to finish setup.",
                 ]
             case .other:
                 return [
