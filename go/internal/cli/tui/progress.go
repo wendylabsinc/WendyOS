@@ -231,3 +231,22 @@ func FormatBytes(b int64) string {
 func (m ProgressModel) Err() error {
 	return m.err
 }
+
+// RunProgressWork cancels and joins work when the terminal exits. The caller
+// may release resources borrowed by work as soon as this function returns.
+func RunProgressWork(ctx context.Context, p *tea.Program, work func(context.Context, func(ProgressUpdateMsg)) error) (workErr, uiErr error) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		err := work(ctx, func(m ProgressUpdateMsg) { p.Send(m) })
+		p.Send(ProgressDoneMsg{Err: err})
+	}()
+	final, err := RunProgram(p)
+	cancel()
+	<-done
+	if err != nil {
+		return nil, fmt.Errorf("progress TUI: %w", err)
+	}
+	return final.(ProgressModel).Err(), nil
+}

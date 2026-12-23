@@ -20,6 +20,25 @@ check_graph() {
         return 1
     fi
 }
+check_libraries() {
+    local os=$1 arch=$2
+    # Include test imports and fixtures outside the product dependency graphs.
+    # Ask Go for the roots so platform constraints and nested modules apply.
+    GOOS=$os GOARCH=$arch go list -find -mod=readonly ./go/... |
+        awk -F/ -v os="$os" '
+            $5 == "cmd" { next }
+            $5 != "internal" || $6 == "shared" { print; next }
+            os == "linux" && $6 != "cli" && $6 != "native" { print }
+        ' > "$stage/roots"
+    test -s "$stage/roots"
+    local libraries=()
+    while IFS= read -r pkg; do libraries+=("$pkg"); done < "$stage/roots"
+    check_graph "$os" "$arch" "libraries and tests" -test "${libraries[@]}"
+    if grep -E '^github.com/wendylabsinc/wendy/(go/internal/native|apps|sdk)(/|$)' "$stage/deps"; then
+        echo "Go libraries must be independent of product hosts and native SDKs" >&2
+        exit 1
+    fi
+}
 check_target() {
     local roots=(./go/internal/native/backend ./go/internal/native/mobile ./go/internal/native/host)
     case "$1" in
@@ -31,17 +50,11 @@ check_target() {
 }
 case "${1:-}" in
     deps)
-        # Include test imports and fixtures outside the product dependency graphs.
-        # Ask Go for the roots so platform constraints and nested modules apply.
-        GOOS=linux GOARCH=amd64 go list -mod=readonly ./go/... |
-            grep -Ev '^github.com/wendylabsinc/wendy/go/(cmd|internal/(cli|native))(/|$)' > "$stage/roots"
-        libraries=()
-        while IFS= read -r pkg; do libraries+=("$pkg"); done < "$stage/roots"
-        check_graph linux amd64 "libraries and tests" -test "${libraries[@]}"
-        if grep -E '^github.com/wendylabsinc/wendy/(go/internal/native|apps|sdk)(/|$)' "$stage/deps"; then
-            echo "Go libraries must be independent of product hosts and native SDKs" >&2
-            exit 1
-        fi
+        for os in linux windows darwin ios android; do
+            for arch in arm64 amd64; do
+                check_libraries "$os" "$arch"
+            done
+        done
         check_graph linux amd64 "native tests" -test ./go/internal/native/... ./sdk/bridge
         failed=0
         check_graph linux amd64 shared "${sdk[@]}" ./go/internal/native/backend \

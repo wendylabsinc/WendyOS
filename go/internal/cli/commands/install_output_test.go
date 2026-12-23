@@ -2,6 +2,7 @@ package commands
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -140,8 +141,8 @@ func TestRunProgressWithoutTerminal(t *testing.T) {
 			ran := false
 			var workErr, uiErr error
 			out := captureStdout(t, func() {
-				workErr, uiErr = runProgress("Writing to /dev/sdz", tui.NewProgress("Writing to /dev/sdz").Transient(),
-					func(send func(tui.ProgressUpdateMsg)) error {
+				workErr, uiErr = runProgress(t.Context(), "Writing to /dev/sdz", tui.NewProgress("Writing to /dev/sdz").Transient(),
+					func(_ context.Context, send func(tui.ProgressUpdateMsg)) error {
 						ran = true
 						send(tui.ProgressUpdateMsg{Percent: 0.5, Written: 1, Total: 2})
 						return errors.New("device gone")
