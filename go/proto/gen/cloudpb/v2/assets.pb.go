@@ -1758,6 +1758,148 @@ func (x *ListAssetsByAppResponse) GetTotal() int32 {
 	return 0
 }
 
+type ListAppDevicesRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	OrganizationId string                 `protobuf:"bytes,1,opt,name=organization_id,json=organizationId,proto3" json:"organization_id,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *ListAppDevicesRequest) Reset() {
+	*x = ListAppDevicesRequest{}
+	mi := &file_wendycloud_v2_assets_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListAppDevicesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListAppDevicesRequest) ProtoMessage() {}
+
+func (x *ListAppDevicesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_v2_assets_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListAppDevicesRequest.ProtoReflect.Descriptor instead.
+func (*ListAppDevicesRequest) Descriptor() ([]byte, []int) {
+	return file_wendycloud_v2_assets_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *ListAppDevicesRequest) GetOrganizationId() string {
+	if x != nil {
+		return x.OrganizationId
+	}
+	return ""
+}
+
+type ListAppDevicesResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Ordered by app_id, then device_id.
+	AppDevices    []*AppDevice `protobuf:"bytes,1,rep,name=app_devices,json=appDevices,proto3" json:"app_devices,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListAppDevicesResponse) Reset() {
+	*x = ListAppDevicesResponse{}
+	mi := &file_wendycloud_v2_assets_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListAppDevicesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListAppDevicesResponse) ProtoMessage() {}
+
+func (x *ListAppDevicesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_v2_assets_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListAppDevicesResponse.ProtoReflect.Descriptor instead.
+func (*ListAppDevicesResponse) Descriptor() ([]byte, []int) {
+	return file_wendycloud_v2_assets_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *ListAppDevicesResponse) GetAppDevices() []*AppDevice {
+	if x != nil {
+		return x.AppDevices
+	}
+	return nil
+}
+
+// One compute device an app is set to run on.
+type AppDevice struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AppId         string                 `protobuf:"bytes,1,opt,name=app_id,json=appId,proto3" json:"app_id,omitempty"`
+	DeviceId      string                 `protobuf:"bytes,2,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"` // the device's asset id
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AppDevice) Reset() {
+	*x = AppDevice{}
+	mi := &file_wendycloud_v2_assets_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AppDevice) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AppDevice) ProtoMessage() {}
+
+func (x *AppDevice) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_v2_assets_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AppDevice.ProtoReflect.Descriptor instead.
+func (*AppDevice) Descriptor() ([]byte, []int) {
+	return file_wendycloud_v2_assets_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *AppDevice) GetAppId() string {
+	if x != nil {
+		return x.AppId
+	}
+	return ""
+}
+
+func (x *AppDevice) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
+}
+
 type FilterAssetsRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	OrganizationId string                 `protobuf:"bytes,1,opt,name=organization_id,json=organizationId,proto3" json:"organization_id,omitempty"`
@@ -1771,7 +1913,7 @@ type FilterAssetsRequest struct {
 
 func (x *FilterAssetsRequest) Reset() {
 	*x = FilterAssetsRequest{}
-	mi := &file_wendycloud_v2_assets_proto_msgTypes[15]
+	mi := &file_wendycloud_v2_assets_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1783,7 +1925,7 @@ func (x *FilterAssetsRequest) String() string {
 func (*FilterAssetsRequest) ProtoMessage() {}
 
 func (x *FilterAssetsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_assets_proto_msgTypes[15]
+	mi := &file_wendycloud_v2_assets_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1796,7 +1938,7 @@ func (x *FilterAssetsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilterAssetsRequest.ProtoReflect.Descriptor instead.
 func (*FilterAssetsRequest) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_assets_proto_rawDescGZIP(), []int{15}
+	return file_wendycloud_v2_assets_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *FilterAssetsRequest) GetOrganizationId() string {
@@ -1838,7 +1980,7 @@ type FilterAssetsResponse struct {
 
 func (x *FilterAssetsResponse) Reset() {
 	*x = FilterAssetsResponse{}
-	mi := &file_wendycloud_v2_assets_proto_msgTypes[16]
+	mi := &file_wendycloud_v2_assets_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1850,7 +1992,7 @@ func (x *FilterAssetsResponse) String() string {
 func (*FilterAssetsResponse) ProtoMessage() {}
 
 func (x *FilterAssetsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_assets_proto_msgTypes[16]
+	mi := &file_wendycloud_v2_assets_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1863,7 +2005,7 @@ func (x *FilterAssetsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilterAssetsResponse.ProtoReflect.Descriptor instead.
 func (*FilterAssetsResponse) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_assets_proto_rawDescGZIP(), []int{16}
+	return file_wendycloud_v2_assets_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *FilterAssetsResponse) GetAsset() *Asset {
@@ -2176,7 +2318,15 @@ const file_wendycloud_v2_assets_proto_rawDesc = "" +
 	"\a_filter\"[\n" +
 	"\x17ListAssetsByAppResponse\x12*\n" +
 	"\x05asset\x18\x01 \x01(\v2\x14.wendycloud.v2.AssetR\x05asset\x12\x14\n" +
-	"\x05total\x18\x02 \x01(\x05R\x05total\"\xbb\x01\n" +
+	"\x05total\x18\x02 \x01(\x05R\x05total\"@\n" +
+	"\x15ListAppDevicesRequest\x12'\n" +
+	"\x0forganization_id\x18\x01 \x01(\tR\x0eorganizationId\"S\n" +
+	"\x16ListAppDevicesResponse\x129\n" +
+	"\vapp_devices\x18\x01 \x03(\v2\x18.wendycloud.v2.AppDeviceR\n" +
+	"appDevices\"?\n" +
+	"\tAppDevice\x12\x15\n" +
+	"\x06app_id\x18\x01 \x01(\tR\x05appId\x12\x1b\n" +
+	"\tdevice_id\x18\x02 \x01(\tR\bdeviceId\"\xbb\x01\n" +
 	"\x13FilterAssetsRequest\x12'\n" +
 	"\x0forganization_id\x18\x01 \x01(\tR\x0eorganizationId\x12 \n" +
 	"\tjq_filter\x18\x02 \x01(\tH\x00R\bjqFilter\x88\x01\x01\x12\x1b\n" +
@@ -2194,7 +2344,7 @@ const file_wendycloud_v2_assets_proto_rawDesc = "" +
 	"\x10ASSET_KIND_DRONE\x10\x01\x12\x12\n" +
 	"\x0eASSET_KIND_CAR\x10\x02\x12\x18\n" +
 	"\x14ASSET_KIND_QUADRUPED\x10\x03\x12\x19\n" +
-	"\x15ASSET_KIND_STATIONARY\x10\x042\x99\x06\n" +
+	"\x15ASSET_KIND_STATIONARY\x10\x042\xf8\x06\n" +
 	"\fAssetService\x12G\n" +
 	"\vCreateAsset\x12\x1c.wendycloud.v2.SignedRequest\x1a\x14.wendycloud.v2.Asset\"\x04\x88\xb5\x18\x01\x12@\n" +
 	"\bGetAsset\x12\x1e.wendycloud.v2.GetAssetRequest\x1a\x14.wendycloud.v2.Asset\x12G\n" +
@@ -2202,7 +2352,8 @@ const file_wendycloud_v2_assets_proto_rawDesc = "" +
 	"\vDeleteAsset\x12\x1c.wendycloud.v2.SignedRequest\x1a\".wendycloud.v2.DeleteAssetResponse\"\x04\x88\xb5\x18\x01\x12S\n" +
 	"\n" +
 	"ListAssets\x12 .wendycloud.v2.ListAssetsRequest\x1a!.wendycloud.v2.ListAssetsResponse0\x01\x12b\n" +
-	"\x0fListAssetsByApp\x12%.wendycloud.v2.ListAssetsByAppRequest\x1a&.wendycloud.v2.ListAssetsByAppResponse0\x01\x12h\n" +
+	"\x0fListAssetsByApp\x12%.wendycloud.v2.ListAssetsByAppRequest\x1a&.wendycloud.v2.ListAssetsByAppResponse0\x01\x12]\n" +
+	"\x0eListAppDevices\x12$.wendycloud.v2.ListAppDevicesRequest\x1a%.wendycloud.v2.ListAppDevicesResponse\x12h\n" +
 	"\x11ListAssetChildren\x12'.wendycloud.v2.ListAssetChildrenRequest\x1a(.wendycloud.v2.ListAssetChildrenResponse0\x01\x12`\n" +
 	"\x0fGetAssetLineage\x12%.wendycloud.v2.GetAssetLineageRequest\x1a&.wendycloud.v2.GetAssetLineageResponse\x12Y\n" +
 	"\fFilterAssets\x12\".wendycloud.v2.FilterAssetsRequest\x1a#.wendycloud.v2.FilterAssetsResponse0\x01b\x06proto3"
@@ -2220,7 +2371,7 @@ func file_wendycloud_v2_assets_proto_rawDescGZIP() []byte {
 }
 
 var file_wendycloud_v2_assets_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_wendycloud_v2_assets_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
+var file_wendycloud_v2_assets_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_wendycloud_v2_assets_proto_goTypes = []any{
 	(AssetKind)(0),                    // 0: wendycloud.v2.AssetKind
 	(*Asset)(nil),                     // 1: wendycloud.v2.Asset
@@ -2238,50 +2389,56 @@ var file_wendycloud_v2_assets_proto_goTypes = []any{
 	(*GetAssetLineageResponse)(nil),   // 13: wendycloud.v2.GetAssetLineageResponse
 	(*ListAssetsByAppRequest)(nil),    // 14: wendycloud.v2.ListAssetsByAppRequest
 	(*ListAssetsByAppResponse)(nil),   // 15: wendycloud.v2.ListAssetsByAppResponse
-	(*FilterAssetsRequest)(nil),       // 16: wendycloud.v2.FilterAssetsRequest
-	(*FilterAssetsResponse)(nil),      // 17: wendycloud.v2.FilterAssetsResponse
-	(*structpb.Struct)(nil),           // 18: google.protobuf.Struct
-	(*timestamppb.Timestamp)(nil),     // 19: google.protobuf.Timestamp
-	(*SignedRequest)(nil),             // 20: wendycloud.v2.SignedRequest
+	(*ListAppDevicesRequest)(nil),     // 16: wendycloud.v2.ListAppDevicesRequest
+	(*ListAppDevicesResponse)(nil),    // 17: wendycloud.v2.ListAppDevicesResponse
+	(*AppDevice)(nil),                 // 18: wendycloud.v2.AppDevice
+	(*FilterAssetsRequest)(nil),       // 19: wendycloud.v2.FilterAssetsRequest
+	(*FilterAssetsResponse)(nil),      // 20: wendycloud.v2.FilterAssetsResponse
+	(*structpb.Struct)(nil),           // 21: google.protobuf.Struct
+	(*timestamppb.Timestamp)(nil),     // 22: google.protobuf.Timestamp
+	(*SignedRequest)(nil),             // 23: wendycloud.v2.SignedRequest
 }
 var file_wendycloud_v2_assets_proto_depIdxs = []int32{
-	18, // 0: wendycloud.v2.Asset.blob_metadata:type_name -> google.protobuf.Struct
-	19, // 1: wendycloud.v2.Asset.last_heartbeat:type_name -> google.protobuf.Timestamp
+	21, // 0: wendycloud.v2.Asset.blob_metadata:type_name -> google.protobuf.Struct
+	22, // 1: wendycloud.v2.Asset.last_heartbeat:type_name -> google.protobuf.Timestamp
 	0,  // 2: wendycloud.v2.Asset.kind:type_name -> wendycloud.v2.AssetKind
-	19, // 3: wendycloud.v2.Asset.created_at:type_name -> google.protobuf.Timestamp
-	19, // 4: wendycloud.v2.Asset.updated_at:type_name -> google.protobuf.Timestamp
-	18, // 5: wendycloud.v2.CreateAssetRequest.blob_metadata:type_name -> google.protobuf.Struct
-	18, // 6: wendycloud.v2.UpdateAssetRequest.blob_metadata:type_name -> google.protobuf.Struct
-	19, // 7: wendycloud.v2.DeletedAsset.deleted_at:type_name -> google.protobuf.Timestamp
+	22, // 3: wendycloud.v2.Asset.created_at:type_name -> google.protobuf.Timestamp
+	22, // 4: wendycloud.v2.Asset.updated_at:type_name -> google.protobuf.Timestamp
+	21, // 5: wendycloud.v2.CreateAssetRequest.blob_metadata:type_name -> google.protobuf.Struct
+	21, // 6: wendycloud.v2.UpdateAssetRequest.blob_metadata:type_name -> google.protobuf.Struct
+	22, // 7: wendycloud.v2.DeletedAsset.deleted_at:type_name -> google.protobuf.Timestamp
 	1,  // 8: wendycloud.v2.ListAssetsResponse.asset:type_name -> wendycloud.v2.Asset
 	1,  // 9: wendycloud.v2.ListAssetChildrenResponse.asset:type_name -> wendycloud.v2.Asset
 	1,  // 10: wendycloud.v2.GetAssetLineageResponse.root_asset:type_name -> wendycloud.v2.Asset
 	1,  // 11: wendycloud.v2.GetAssetLineageResponse.all_assets:type_name -> wendycloud.v2.Asset
 	1,  // 12: wendycloud.v2.ListAssetsByAppResponse.asset:type_name -> wendycloud.v2.Asset
-	1,  // 13: wendycloud.v2.FilterAssetsResponse.asset:type_name -> wendycloud.v2.Asset
-	20, // 14: wendycloud.v2.AssetService.CreateAsset:input_type -> wendycloud.v2.SignedRequest
-	3,  // 15: wendycloud.v2.AssetService.GetAsset:input_type -> wendycloud.v2.GetAssetRequest
-	20, // 16: wendycloud.v2.AssetService.UpdateAsset:input_type -> wendycloud.v2.SignedRequest
-	20, // 17: wendycloud.v2.AssetService.DeleteAsset:input_type -> wendycloud.v2.SignedRequest
-	8,  // 18: wendycloud.v2.AssetService.ListAssets:input_type -> wendycloud.v2.ListAssetsRequest
-	14, // 19: wendycloud.v2.AssetService.ListAssetsByApp:input_type -> wendycloud.v2.ListAssetsByAppRequest
-	10, // 20: wendycloud.v2.AssetService.ListAssetChildren:input_type -> wendycloud.v2.ListAssetChildrenRequest
-	12, // 21: wendycloud.v2.AssetService.GetAssetLineage:input_type -> wendycloud.v2.GetAssetLineageRequest
-	16, // 22: wendycloud.v2.AssetService.FilterAssets:input_type -> wendycloud.v2.FilterAssetsRequest
-	1,  // 23: wendycloud.v2.AssetService.CreateAsset:output_type -> wendycloud.v2.Asset
-	1,  // 24: wendycloud.v2.AssetService.GetAsset:output_type -> wendycloud.v2.Asset
-	1,  // 25: wendycloud.v2.AssetService.UpdateAsset:output_type -> wendycloud.v2.Asset
-	7,  // 26: wendycloud.v2.AssetService.DeleteAsset:output_type -> wendycloud.v2.DeleteAssetResponse
-	9,  // 27: wendycloud.v2.AssetService.ListAssets:output_type -> wendycloud.v2.ListAssetsResponse
-	15, // 28: wendycloud.v2.AssetService.ListAssetsByApp:output_type -> wendycloud.v2.ListAssetsByAppResponse
-	11, // 29: wendycloud.v2.AssetService.ListAssetChildren:output_type -> wendycloud.v2.ListAssetChildrenResponse
-	13, // 30: wendycloud.v2.AssetService.GetAssetLineage:output_type -> wendycloud.v2.GetAssetLineageResponse
-	17, // 31: wendycloud.v2.AssetService.FilterAssets:output_type -> wendycloud.v2.FilterAssetsResponse
-	23, // [23:32] is the sub-list for method output_type
-	14, // [14:23] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	18, // 13: wendycloud.v2.ListAppDevicesResponse.app_devices:type_name -> wendycloud.v2.AppDevice
+	1,  // 14: wendycloud.v2.FilterAssetsResponse.asset:type_name -> wendycloud.v2.Asset
+	23, // 15: wendycloud.v2.AssetService.CreateAsset:input_type -> wendycloud.v2.SignedRequest
+	3,  // 16: wendycloud.v2.AssetService.GetAsset:input_type -> wendycloud.v2.GetAssetRequest
+	23, // 17: wendycloud.v2.AssetService.UpdateAsset:input_type -> wendycloud.v2.SignedRequest
+	23, // 18: wendycloud.v2.AssetService.DeleteAsset:input_type -> wendycloud.v2.SignedRequest
+	8,  // 19: wendycloud.v2.AssetService.ListAssets:input_type -> wendycloud.v2.ListAssetsRequest
+	14, // 20: wendycloud.v2.AssetService.ListAssetsByApp:input_type -> wendycloud.v2.ListAssetsByAppRequest
+	16, // 21: wendycloud.v2.AssetService.ListAppDevices:input_type -> wendycloud.v2.ListAppDevicesRequest
+	10, // 22: wendycloud.v2.AssetService.ListAssetChildren:input_type -> wendycloud.v2.ListAssetChildrenRequest
+	12, // 23: wendycloud.v2.AssetService.GetAssetLineage:input_type -> wendycloud.v2.GetAssetLineageRequest
+	19, // 24: wendycloud.v2.AssetService.FilterAssets:input_type -> wendycloud.v2.FilterAssetsRequest
+	1,  // 25: wendycloud.v2.AssetService.CreateAsset:output_type -> wendycloud.v2.Asset
+	1,  // 26: wendycloud.v2.AssetService.GetAsset:output_type -> wendycloud.v2.Asset
+	1,  // 27: wendycloud.v2.AssetService.UpdateAsset:output_type -> wendycloud.v2.Asset
+	7,  // 28: wendycloud.v2.AssetService.DeleteAsset:output_type -> wendycloud.v2.DeleteAssetResponse
+	9,  // 29: wendycloud.v2.AssetService.ListAssets:output_type -> wendycloud.v2.ListAssetsResponse
+	15, // 30: wendycloud.v2.AssetService.ListAssetsByApp:output_type -> wendycloud.v2.ListAssetsByAppResponse
+	17, // 31: wendycloud.v2.AssetService.ListAppDevices:output_type -> wendycloud.v2.ListAppDevicesResponse
+	11, // 32: wendycloud.v2.AssetService.ListAssetChildren:output_type -> wendycloud.v2.ListAssetChildrenResponse
+	13, // 33: wendycloud.v2.AssetService.GetAssetLineage:output_type -> wendycloud.v2.GetAssetLineageResponse
+	20, // 34: wendycloud.v2.AssetService.FilterAssets:output_type -> wendycloud.v2.FilterAssetsResponse
+	25, // [25:35] is the sub-list for method output_type
+	15, // [15:25] is the sub-list for method input_type
+	15, // [15:15] is the sub-list for extension type_name
+	15, // [15:15] is the sub-list for extension extendee
+	0,  // [0:15] is the sub-list for field type_name
 }
 
 func init() { file_wendycloud_v2_assets_proto_init() }
@@ -2299,14 +2456,14 @@ func file_wendycloud_v2_assets_proto_init() {
 	file_wendycloud_v2_assets_proto_msgTypes[7].OneofWrappers = []any{}
 	file_wendycloud_v2_assets_proto_msgTypes[9].OneofWrappers = []any{}
 	file_wendycloud_v2_assets_proto_msgTypes[13].OneofWrappers = []any{}
-	file_wendycloud_v2_assets_proto_msgTypes[15].OneofWrappers = []any{}
+	file_wendycloud_v2_assets_proto_msgTypes[18].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_wendycloud_v2_assets_proto_rawDesc), len(file_wendycloud_v2_assets_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   17,
+			NumMessages:   20,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -81,7 +81,8 @@ type DriverService struct {
 	verifier *sigverify.Verifier
 
 	// apply touches the shared /usr sysext overlay; serialize concurrent applies.
-	mu sync.Mutex
+	mu  sync.Mutex
+	ota sync.RWMutex
 
 	// requireSignature makes an install fail closed when no signing key is
 	// embedded. Set for unattended config-partition seeding.
@@ -99,10 +100,9 @@ type DriverService struct {
 	mergedExtensions  func(ctx context.Context) ([]string, error)
 	httpGet           func(ctx context.Context, url string) (io.ReadCloser, error)
 
-	// Seams for staging rebuilds after an OS update (StageForNewSlot).
+	// Registry used before boot selection.
 	registryOrigin string
 	deviceType     func() string
-	newSlotKernel  func(ctx context.Context) (string, error)
 }
 
 // NewDriverService builds the driver service with production defaults. Signature
@@ -124,7 +124,6 @@ func NewDriverService(logger *zap.Logger) *DriverService {
 		httpGet:           httpGetBody,
 		registryOrigin:    agentReleaseOrigin,
 		deviceType:        readDeviceType,
-		newSlotKernel:     wendyOSNewSlotKernel,
 	}
 }
 
@@ -293,6 +292,12 @@ func (s *DriverService) checkKernel(name, kernelVersion string, remote, stageOnl
 // place+apply mutate shared state (/data store and the merged /usr), so they
 // must not interleave with another install or a remove.
 func (s *DriverService) finalize(ctx context.Context, spec DriverInstallSpec, tmpPath string, digest []byte) (bool, error) {
+	if !spec.onlyIfInstalled {
+		if !s.beginDriverChange() {
+			return false, errors.New("OS update in progress")
+		}
+		defer s.ota.RUnlock()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -551,16 +556,15 @@ func (s *DriverService) place(kernel, name, tmpPath string, modules []string) er
 		return fmt.Errorf("preparing modules-load dir: %w", err)
 	}
 	if len(modules) == 0 {
-		os.Remove(conf) //nolint:errcheck // no modules to autoload for this add-on
-		return fsyncDir(filepath.Dir(dst))
+		if err := os.Remove(conf); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return syncDriverDirs(dst, conf)
 	}
-	if err := os.WriteFile(conf, []byte(strings.Join(modules, "\n")+"\n"), 0o644); err != nil {
+	if err := writeDriverConf(conf, []byte(strings.Join(modules, "\n")+"\n")); err != nil {
 		return fmt.Errorf("writing modules-load config: %w", err)
 	}
-	if err := fsyncDir(filepath.Dir(dst)); err != nil {
-		return err
-	}
-	return fsyncDir(filepath.Dir(conf))
+	return syncDriverDirs(dst, conf)
 }
 
 // fsyncDir persists a directory entry created by rename or write. /data is the
@@ -708,6 +712,10 @@ func (s *DriverService) apply(ctx context.Context, subject string) error {
 
 // RemoveDriver drops a driver add-on from the enabled set and re-applies.
 func (s *DriverService) RemoveDriver(req *agentpbv2.RemoveDriverRequest, stream grpc.ServerStreamingServer[agentpbv2.DriverApplyResponse]) error {
+	if !s.beginDriverChange() {
+		return sendDriverFailure(stream, "OS update in progress")
+	}
+	defer s.ota.RUnlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

@@ -126,7 +126,7 @@ func TestStreamOSUpdateReleasesAgentOnCompleted(t *testing.T) {
 		progressFrame("write", 100), progressFrame("done", 100), progressFrame("finalizing", 100), completedFrame(),
 	}, false)
 
-	if err := streamOSUpdate(context.Background(), conn, "http://example.invalid/u.wendy", ""); err != nil {
+	if err := streamOSUpdate(context.Background(), conn, "http://example.invalid/u.wendy", "", false); err != nil {
 		t.Fatalf("streamOSUpdate: %v", err)
 	}
 	// The connection stays open, so only a stream cancel can end the agent's hold.
@@ -155,7 +155,7 @@ func TestStreamOSUpdateConnectionLoss(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			nonInteractive(t)
 			conn, _ := startScriptedOSAgent(t, tc.frames, true)
-			err := streamOSUpdate(context.Background(), conn, "http://example.invalid/u.wendy", "")
+			err := streamOSUpdate(context.Background(), conn, "http://example.invalid/u.wendy", "", false)
 			if tc.installed {
 				if err != nil {
 					t.Fatalf("loss after the install finished returned %v, want nil", err)

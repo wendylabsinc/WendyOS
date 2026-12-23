@@ -43,7 +43,7 @@ esac
 		}
 		return nil
 	}
-	if err := w.install(context.Background(), "https://example.invalid/update.wendy", func(string, int32) {}); err != nil {
+	if err := w.install(context.Background(), "https://example.invalid/update.wendy", nil, func(string, int32) {}); err != nil {
 		t.Fatalf("updater-ready Orin must reach install without legacy EFI repair: %v", err)
 	}
 	if len(f.writes) != 0 {
@@ -88,7 +88,7 @@ func TestWendyOSReadinessFallbackPreservesLegacyPreparation(t *testing.T) {
 				_, err := f.p.prepare(ctx)
 				return err
 			}
-			err := w.install(context.Background(), "https://example.invalid/update.wendy", func(string, int32) { t.Error("unready engine reached install") })
+			err := w.install(context.Background(), "https://example.invalid/update.wendy", nil, func(string, int32) { t.Error("unready engine reached install") })
 			if err == nil || !strings.Contains(err.Error(), "firmware-managed") {
 				t.Fatalf("legacy refusal: %v", err)
 			}
@@ -117,7 +117,7 @@ func TestWendyOSReadinessCancellationDoesNotRepairOrInstall(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	err := w.install(ctx, "https://example.invalid/update.wendy", func(string, int32) { t.Error("cancelled probe reached install") })
+	err := w.install(ctx, "https://example.invalid/update.wendy", nil, func(string, int32) { t.Error("cancelled probe reached install") })
 	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 2*time.Second {
 		t.Fatalf("cancelled check: %v after %v", err, time.Since(start))
 	}
@@ -136,7 +136,7 @@ func TestWendyOSReadinessTimeoutRetainsLegacyRefusal(t *testing.T) {
 		return err
 	}
 	start := time.Now()
-	err := w.install(context.Background(), "https://example.invalid/update.wendy", func(string, int32) { t.Error("unready engine reached install") })
+	err := w.install(context.Background(), "https://example.invalid/update.wendy", nil, func(string, int32) { t.Error("unready engine reached install") })
 	if err == nil || !strings.Contains(err.Error(), "firmware-managed") || time.Since(start) > wendyOSDetectTimeout+2*time.Second {
 		t.Fatalf("bounded fallback: %v after %v", err, time.Since(start))
 	}
@@ -166,7 +166,7 @@ func TestWendyOSLegacyRepairsRemainRequired(t *testing.T) {
 			f.seed(t, rootfsRetryMax, tc.retryAttrs, tc.retries)
 			w := newWendyOSUpdater(zap.NewNop())
 			w.prepareRootfs = func(ctx context.Context) error { _, err := f.p.prepare(ctx); return err }
-			err := w.install(context.Background(), "https://example.invalid/update.wendy", func(string, int32) {})
+			err := w.install(context.Background(), "https://example.invalid/update.wendy", nil, func(string, int32) {})
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("legacy preparation: %v", err)
 			}
@@ -204,7 +204,7 @@ func TestWendyOSReadinessVerdictIsLogged(t *testing.T) {
 			core, logs := observer.New(zap.InfoLevel)
 			w := newWendyOSUpdater(zap.New(core))
 			w.prepareRootfs = func(ctx context.Context) error { _, err := f.p.prepare(ctx); return err }
-			err := w.install(context.Background(), "https://example.invalid/update.wendy", func(string, int32) {})
+			err := w.install(context.Background(), "https://example.invalid/update.wendy", nil, func(string, int32) {})
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("install: %v", err)
 			}

@@ -55,7 +55,7 @@ func TestWendyOSInstallRejectsFailedRootfsPreflight(t *testing.T) {
 	failure := errors.New("firmware rejected RootfsRedundancyLevel")
 	w.prepareRootfs = func(context.Context) error { return failure }
 
-	err := w.install(context.Background(), "https://example.invalid/update.wendy", func(string, int32) {
+	err := w.install(context.Background(), "https://example.invalid/update.wendy", nil, func(string, int32) {
 		recordWendyOSPreflightCall(t, trace, "progress")
 	})
 	if !errors.Is(err, failure) {
@@ -72,7 +72,7 @@ func TestWendyOSInstallPreparesRootfsBeforeInstall(t *testing.T) {
 		return nil
 	}
 
-	if err := w.install(context.Background(), "https://example.invalid/update.wendy", func(string, int32) {
+	if err := w.install(context.Background(), "https://example.invalid/update.wendy", nil, func(string, int32) {
 		recordWendyOSPreflightCall(t, trace, "progress")
 	}); err != nil {
 		t.Fatal(err)
@@ -90,7 +90,7 @@ func TestWendyOSInstallCancelledBeforeRootfsPreflight(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	err := w.install(ctx, "https://example.invalid/update.wendy", func(string, int32) {
+	err := w.install(ctx, "https://example.invalid/update.wendy", nil, func(string, int32) {
 		recordWendyOSPreflightCall(t, trace, "progress")
 	})
 	if !errors.Is(err, context.Canceled) {
@@ -110,7 +110,7 @@ func TestWendyOSInstallCancelledDuringRootfsPreflight(t *testing.T) {
 		return nil
 	}
 
-	err := w.install(ctx, "https://example.invalid/update.wendy", func(string, int32) {
+	err := w.install(ctx, "https://example.invalid/update.wendy", nil, func(string, int32) {
 		recordWendyOSPreflightCall(t, trace, "progress")
 	})
 	if !errors.Is(err, context.Canceled) {
@@ -134,7 +134,7 @@ exit 0
 		return nil
 	}
 
-	if err := w.install(context.Background(), "https://example.invalid/update.wendy", func(string, int32) {}); err != nil {
+	if err := w.install(context.Background(), "https://example.invalid/update.wendy", nil, func(string, int32) {}); err != nil {
 		t.Fatal(err)
 	}
 	assertWendyOSPreflightCalls(t, trace, "prepare\ninstall\nrollback\ninstall\n")

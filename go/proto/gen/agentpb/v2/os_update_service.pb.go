@@ -138,8 +138,10 @@ type UpdateOSRequest struct {
 	ArtifactUrl string                 `protobuf:"bytes,1,opt,name=artifact_url,json=artifactUrl,proto3" json:"artifact_url,omitempty"`
 	// Optional. Empty/'auto' selects the wendyos-update engine; 'wendyos'/'wendyos-update' force it. Retained for wire compatibility.
 	UpdaterBackend string `protobuf:"bytes,2,opt,name=updater_backend,json=updaterBackend,proto3" json:"updater_backend,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Explicitly accept an update that may leave driver add-ons unavailable.
+	AllowDriverLoss bool `protobuf:"varint,3,opt,name=allow_driver_loss,json=allowDriverLoss,proto3" json:"allow_driver_loss,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *UpdateOSRequest) Reset() {
@@ -184,6 +186,13 @@ func (x *UpdateOSRequest) GetUpdaterBackend() string {
 		return x.UpdaterBackend
 	}
 	return ""
+}
+
+func (x *UpdateOSRequest) GetAllowDriverLoss() bool {
+	if x != nil {
+		return x.AllowDriverLoss
+	}
+	return false
 }
 
 type UpdateOSResponse struct {
@@ -996,10 +1005,11 @@ var File_wendy_agent_services_v2_os_update_service_proto protoreflect.FileDescri
 
 const file_wendy_agent_services_v2_os_update_service_proto_rawDesc = "" +
 	"\n" +
-	"/wendy/agent/services/v2/os_update_service.proto\x12\x17wendy.agent.services.v2\"]\n" +
+	"/wendy/agent/services/v2/os_update_service.proto\x12\x17wendy.agent.services.v2\"\x89\x01\n" +
 	"\x0fUpdateOSRequest\x12!\n" +
 	"\fartifact_url\x18\x01 \x01(\tR\vartifactUrl\x12'\n" +
-	"\x0fupdater_backend\x18\x02 \x01(\tR\x0eupdaterBackend\"\xb7\x03\n" +
+	"\x0fupdater_backend\x18\x02 \x01(\tR\x0eupdaterBackend\x12*\n" +
+	"\x11allow_driver_loss\x18\x03 \x01(\bR\x0fallowDriverLoss\"\xb7\x03\n" +
 	"\x10UpdateOSResponse\x12P\n" +
 	"\bprogress\x18\x01 \x01(\v22.wendy.agent.services.v2.UpdateOSResponse.ProgressH\x00R\bprogress\x12S\n" +
 	"\tcompleted\x18\x02 \x01(\v23.wendy.agent.services.v2.UpdateOSResponse.CompletedH\x00R\tcompleted\x12J\n" +
