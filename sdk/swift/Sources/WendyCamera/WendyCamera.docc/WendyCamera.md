@@ -76,6 +76,33 @@ Use ``CameraSession/close()`` when the owner goes away and you want to
 restore the account next time. For multiple simultaneous device connections,
 use ``Account`` directly and close each device when finished.
 
+### Require hardware signing
+
+For a new enrollment, choose a fresh credential slot and set
+``Account/Identity/secureEnclave``. Use the same settings, slot and policy
+when restoring on this device. Keep an existing software login in its own
+slot until the new enrollment succeeds. Use only one writer per slot.
+
+```swift
+import WendyCamera
+
+func hardwareAccount(settings: Account.Settings, slot: String) async throws -> Account {
+    let store = try KeychainStore(settings: settings, slot: slot)
+    return try await Account(settings: settings, store: store, identity: .secureEnclave)
+}
+```
+
+Call the account's sign-in method from a user action to enroll its public key.
+The SDK requires macOS or iOS 26 or later and compatible hardware. If
+``CameraError/hardwareUnavailable`` occurs, keep the required policy and
+explain the device requirement. Enrollment and restoration can also fail
+when key access is unavailable.
+
+The Secure Enclave signs without releasing the private key. The credential
+record still holds session secrets and a device-bound key reference. Keep
+the record private. Signing does not prompt for biometrics. Configure any
+foreground unlock requirement separately.
+
 ## Topics
 
 ### Account and device selection

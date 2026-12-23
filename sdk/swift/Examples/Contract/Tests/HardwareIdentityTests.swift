@@ -1,0 +1,89 @@
+import CryptoKit
+import Foundation
+import Synchronization
+import XCTest
+@testable import WendyCamera
+
+final class HardwareIdentityTests: XCTestCase {
+    private struct UnexpectedWrite: Error {}
+    private final class Store: CredentialStore {
+        let mutations = Mutex(0)
+        func load() throws -> Data? { nil }
+        func save(_ record: Data) throws {
+            mutations.withLock { $0 += 1 }
+            throw UnexpectedWrite()
+        }
+        func clear() throws {
+            mutations.withLock { $0 += 1 }
+            throw UnexpectedWrite()
+        }
+    }
+
+    @MainActor func testRequiredIdentityHasNoFallback() async throws {
+        let settings = Account.Settings(
+            authBase: "https://auth.example.invalid", clientID: "demo",
+            identityResource: "https://pki.example.invalid/identity",
+            identityEndpoint: "https://identity.example.invalid/v1/identity/certificate",
+            cloudResource: "https://cloud.example.invalid/api", cloudGRPC: "api.example.invalid:443",
+            relayIssuer: "https://api.example.invalid")
+        let store = Store()
+        defer { XCTAssertEqual(store.mutations.withLock { $0 }, 0) }
+        let supported: Bool
+        #if targetEnvironment(simulator)
+        supported = false
+        #else
+        if #available(macOS 26, iOS 26, *) { supported = SecureEnclave.isAvailable }
+        else { supported = false }
+        #endif
+        do {
+            let account = try await Account(settings: settings, store: store, identity: .secureEnclave)
+            defer { account.close() }
+            XCTAssertTrue(supported)
+            do {
+                _ = try await account.restore()
+                XCTFail("An empty slot cannot restore a login")
+            } catch CameraError.signIn {}
+            // Empty email constructs the URL locally. Cancel before opening any browser.
+            let redirect = try XCTUnwrap(URL(string: "https://app.example.invalid/auth/callback"))
+            _ = try await account.begin(email: "", redirect: redirect)
+            try await account.cancelLogin()
+        } catch CameraError.hardwareUnavailable {
+            XCTAssertFalse(supported)
+        }
+    }
+
+    func testDisposableSignerRoundTrip() throws {
+        guard #available(macOS 26, iOS 26, *), EnclaveSigner.isAvailable else {
+            throw XCTSkip("Requires Secure Enclave ML-DSA-65 support")
+        }
+        let callbacks = EnclaveSigner.callbacks()
+        var reference: UnsafeMutableRawPointer?
+        var length = 0
+        var publicBytes = Data(count: 1952)
+        let created = publicBytes.withUnsafeMutableBytes {
+            callbacks.create(&reference, &length, $0.baseAddress, $0.count)
+        }
+        XCTAssertEqual(created, 0)
+        let bytes = try XCTUnwrap(reference)
+        defer { free(bytes) }
+        var restored = Data(count: publicBytes.count)
+        let result = restored.withUnsafeMutableBytes {
+            callbacks.restore(bytes, length, $0.baseAddress, $0.count)
+        }
+        XCTAssertEqual(result, 0)
+        XCTAssertEqual(publicBytes, restored)
+        let key = try MLDSA65.PublicKey(rawRepresentation: restored)
+        for message in [Data(), Data("disposable signing test".utf8)] {
+            var signature = Data(count: 3309)
+            let status = signature.withUnsafeMutableBytes { output in
+                message.withUnsafeBytes { input in
+                    callbacks.sign(bytes, length, input.isEmpty ? nil : input.baseAddress,
+                                   input.count, output.baseAddress, output.count)
+                }
+            }
+            XCTAssertEqual(status, 0)
+            XCTAssertTrue(key.isValidSignature(signature, for: message))
+        }
+        XCTAssertNotEqual(callbacks.restore(nil, 0, nil, 0), 0)
+    }
+}

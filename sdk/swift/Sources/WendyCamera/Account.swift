@@ -12,6 +12,21 @@ import SwiftUI
 /// before switching operators. Closing an account and signing out are distinct
 /// operations. Only ``signOut()`` attempts revocation and credential deletion.
 public final class Account: Sendable {
+    /// Where this account keeps its operator signing key. Use a different
+    /// credential slot for each identity and only one writer per slot.
+    public enum Identity: Sendable {
+        /// Generate and manage the signing key in software. This is the default.
+        case software
+
+        /// Require a Secure Enclave ML-DSA-65 key on macOS or iOS 26 or later.
+        ///
+        /// Use a new login to enroll the public key. Restore requires the
+        /// same mode and device. There is no software fallback or automatic
+        /// migration. Protect the session record because it still contains
+        /// credentials and a device-bound key reference.
+        case secureEnclave
+    }
+
     /// Trusted service locations and OAuth registration for one deployment.
     ///
     /// Bundle these values with the app or obtain them from trusted configuration.
@@ -93,9 +108,17 @@ public final class Account: Sendable {
     /// - Parameters:
     ///   - settings: Trusted settings for the intended deployment.
     ///   - store: A store dedicated to one account. The default keeps the login in memory.
-    /// - Throws: ``CameraError/invalid`` for rejected deployment settings.
-    public init(settings: Settings, store: (any CredentialStore)? = nil) async throws {
-        guard let h = try await Request(op: "account", settings: settings).run(store: store).handle else {
+    ///   - identity: The required signing-key policy for new and restored logins.
+    /// - Throws: ``CameraError/invalid`` for rejected deployment settings, or
+    ///   ``CameraError/hardwareUnavailable`` if Secure Enclave support is absent.
+    ///   Actual key creation occurs during enrollment and may still fail.
+    public init(settings: Settings, store: (any CredentialStore)? = nil, identity: Identity = .software) async throws {
+        try Task.checkCancellation()
+        if identity == .secureEnclave && !EnclaveSigner.isAvailable {
+            throw CameraError.hardwareUnavailable
+        }
+        let request = Request(op: "account", settings: settings)
+        guard let h = try await request.run(store: store, identity: identity).handle else {
             throw CameraError.failed
         }
         handle = h

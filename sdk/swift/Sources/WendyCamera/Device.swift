@@ -29,6 +29,8 @@ public enum CameraError: String, LocalizedError, Sendable {
     case stalled
     /// The operation failed without a more specific recovery action.
     case failed
+    /// The required hardware signing identity is unavailable on this system.
+    case hardwareUnavailable
 
     /// A short message suitable for display to the user.
     public var errorDescription: String? {
@@ -44,6 +46,7 @@ public enum CameraError: String, LocalizedError, Sendable {
         case .storage: "The saved session could not be accessed."
         case .stalled: "No video was displayed after reconnecting. Check the camera and try again."
         case .failed: "The camera request failed."
+        case .hardwareUnavailable: "This device cannot use the required Secure Enclave identity."
         }
     }
 }
