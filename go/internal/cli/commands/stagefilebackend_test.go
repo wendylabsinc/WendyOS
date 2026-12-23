@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 )
@@ -121,7 +122,7 @@ func TestDirectStagefileLLBPlanPreservesVariantOptions(t *testing.T) {
 		stagefile.WithBuildProfile(stagefile.BuildProfileDebug),
 		stagefile.WithROS2Runtime("jazzy", "rmw_cyclonedds_cpp"),
 	}
-	imagebuild.RememberStagefileLLBPlan(dir, generated, "prod.stagefile.yaml", opts)
+	cliBuilder.RememberStagefileLLBPlan(dir, generated, "prod.stagefile.yaml", opts)
 
 	ctx := imagebuild.WithStagefileBackend(context.Background(), imagebuild.StagefileBackendLLBValue)
 	plan, ok, err := cliBuilder.DirectStagefileLLBPlan(ctx, dir, generated, imagebuild.ImageBuilderDocker)
@@ -133,6 +134,25 @@ func TestDirectStagefileLLBPlanPreservesVariantOptions(t *testing.T) {
 	}
 	if len(plan.Options) != len(opts) {
 		t.Fatalf("options = %d, want %d", len(plan.Options), len(opts))
+	}
+}
+
+func TestServicePlanBelongsToCurrentRun(t *testing.T) {
+	dir := writeSwiftStagefileProject(t)
+	ctx := imagebuild.WithStagefileBackend(t.Context(), imagebuild.StagefileBackendLLBValue)
+	run := imagebuild.WithStagefileBuild(ctx)
+	services := map[string]*appconfig.ServiceConfig{"app": {Context: "."}}
+	plans := computeServicePlans(run, dir, "linux/arm64", imagebuild.StagefileBackendLLBValue, "", nil, services, nil, imagebuild.DebugStagefileOptions(true)...)
+	generated := plans["app"].dockerfile
+	if generated != imagebuild.GeneratedDockerfileName {
+		t.Fatalf("unexpected planned build file %q", generated)
+	}
+	if _, ok, err := cliBuilder.DirectStagefileLLBPlan(run, dir, generated, imagebuild.ImageBuilderDocker); err != nil || !ok {
+		t.Fatalf("current run lost its compiler plan: ok=%v err=%v", ok, err)
+	}
+	fresh := imagebuild.WithStagefileBuild(ctx)
+	if _, ok, err := cliBuilder.DirectStagefileLLBPlan(fresh, dir, generated, imagebuild.ImageBuilderDocker); ok || err == nil {
+		t.Fatalf("fresh run should report a missing compiler plan: ok=%v err=%v", ok, err)
 	}
 }
 

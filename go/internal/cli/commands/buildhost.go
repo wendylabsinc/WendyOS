@@ -308,7 +308,7 @@ func runRemoteBuild(
 	// stage is compiled for the hardware that will RUN the image. Asking the
 	// Spark would pin the image to the Spark's GPU and quietly mis-target the
 	// robot.
-	resolved, err := cliBuilder.PrepareDockerBuildFile(cwd, dockerfile, imagebuild.ResolveGPUArch(ctx, cwd, opts.gpuArch, target))
+	resolved, err := cliBuilder.ForBuild(ctx).PrepareDockerBuildFile(cwd, dockerfile, imagebuild.ResolveGPUArch(ctx, cwd, opts.gpuArch, target))
 	if err != nil {
 		return err
 	}

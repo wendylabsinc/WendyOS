@@ -895,6 +895,7 @@ func runCommand(ctx context.Context, opts runOptions) (retErr error) {
 	if useLLB && len(opts.buildArgs) > 0 {
 		return usageErrorf("--build-arg requires --stagefile-backend=dockerfile")
 	}
+	ctx = imagebuild.WithStagefileBuild(ctx)
 	ctx = imagebuild.WithStagefileBackend(ctx, opts.stagefileBackend)
 	if opts.maxConcurrency < 0 {
 		return markUsage(commandErrorf(errConfigInvalid, "--max-concurrency must be >= 0 (0 = default limit of 4)"))
@@ -1021,7 +1022,7 @@ func runCommand(ctx context.Context, opts runOptions) (retErr error) {
 		if err != nil {
 			return err
 		}
-		resolved, err := cliBuilder.ResolveDockerfile(cwd, opts.dockerfile, !opts.yes && isInteractiveTerminal(),
+		resolved, err := cliBuilder.ForBuild(ctx).ResolveDockerfile(cwd, opts.dockerfile, !opts.yes && isInteractiveTerminal(),
 			imagebuild.ResolveGPUArch(ctx, cwd, opts.gpuArch, agentConn(target)),
 			imagebuild.DebugStagefileOptions(opts.debug)...)
 		if err != nil {
@@ -1110,7 +1111,7 @@ func runCommand(ctx context.Context, opts runOptions) (retErr error) {
 		if source, ok := imagebuild.StagefileSourceForGenerated(opts.dockerfile); ok {
 			if _, statErr := os.Stat(filepath.Join(cwd, source)); statErr == nil {
 				sfOpts = append(imagebuild.DebugStagefileOptions(opts.debug), sfOpts...)
-				resolved, compileErr := cliBuilder.PrepareDockerBuildFile(cwd, source,
+				resolved, compileErr := cliBuilder.ForBuild(ctx).PrepareDockerBuildFile(cwd, source,
 					imagebuild.ResolveGPUArch(ctx, cwd, opts.gpuArch, agentConn(target)), sfOpts...)
 				if compileErr != nil {
 					return compileErr
@@ -1388,6 +1389,16 @@ func macOSNativeCreateContainerError(err error, appCfg *appconfig.AppConfig) err
 	return deviceRefusalOr(err, "creating container")
 }
 
+func buildSwiftContainerForRun(ctx context.Context, cwd, product, registryAddr, architecture string, useMTLS, debug bool) error {
+	var out io.Writer = runProgressWriter(ctx)
+	if !detachedJSONRun(ctx) {
+		dim := &dimWriter{}
+		defer dim.Flush()
+		out = dim
+	}
+	return imagebuild.BuildSwiftContainerImage(ctx, cwd, product, registryAddr, architecture, useMTLS, debug, out, runDiagnosticWriter(ctx))
+}
+
 // runSwiftWithAgent builds a Swift package using swift-container-plugin, which
 // pushes the image directly to the device's registry. Then it creates and
 // starts the container on the agent.
@@ -1437,11 +1448,7 @@ func runSwiftWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, cw
 	defer proxyCleanup()
 
 	cliLogln("Building Swift container image for %s (%s)...", tui.App(product), tui.Value(architecture))
-	var buildOut io.Writer = &dimWriter{}
-	if detachedJSONRun(ctx) {
-		buildOut = runProgressWriter(ctx)
-	}
-	if err := imagebuild.BuildSwiftContainerImage(ctx, cwd, product, registryAddr, architecture, swiftUseMTLS, opts.debug, buildOut, os.Stderr); err != nil {
+	if err := buildSwiftContainerForRun(ctx, cwd, product, registryAddr, architecture, swiftUseMTLS, opts.debug); err != nil {
 		// A Mac agent only runs a container registry when it found a Linux
 		// container backend (Docker, OrbStack, or Apple `container`) at startup;
 		// otherwise the registry proxy above never reaches anything and the push

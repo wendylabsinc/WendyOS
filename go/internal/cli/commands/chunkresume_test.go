@@ -80,7 +80,7 @@ func TestRetryableTunnelError(t *testing.T) {
 		{"Unimplemented wrapped", fmt.Errorf("querychunks: %w", status.Error(codes.Unimplemented, "no chunk-diff support")), false},
 		{"context.Canceled", context.Canceled, false},
 		{"context.Canceled wrapped", fmt.Errorf("push: %w", context.Canceled), false},
-		{"imageBuildFailedError", &imagebuild.ImageBuildFailedError{errors.New("build failed")}, false},
+		{"imageBuildFailedError", &imagebuild.ImageBuildFailedError{Err: errors.New("build failed")}, false},
 		{"wrapped io.EOF", fmt.Errorf("recv: %w", io.EOF), true},
 	}
 	for _, tc := range tests {

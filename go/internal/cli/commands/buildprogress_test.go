@@ -384,7 +384,7 @@ func TestRunBuildWithProgressReturnsTheStepAndCause(t *testing.T) {
 	defer func() { persistBuildFailureLog = originalPersist }()
 	persistBuildFailureLog = func(string, string) (string, error) { return "/tmp/wendy-build-image-test.log", nil }
 
-	buildErr := &imagebuild.ImageBuildFailedError{errors.New("docker buildx build (OCI export) failed: exit status 1")}
+	buildErr := &imagebuild.ImageBuildFailedError{Err: errors.New("docker buildx build (OCI export) failed: exit status 1")}
 	err := runBuildWithProgress(context.Background(), "Building image (OCI layout)...", shouldDumpChunkDiffBuildLog(chunkingAuto), func(_ context.Context, stream, _ io.Writer) error {
 		io.WriteString(stream, readBuildFailureFixture(t, "go-compile.log"))
 		return buildErr
@@ -480,7 +480,7 @@ func TestChunkDiffBuildLogDumpedForImageBuildFailureUnderAutoChunking(t *testing
 		return "/tmp/wendy-build-image-test.log", nil
 	}
 
-	wantErr := &imagebuild.ImageBuildFailedError{errors.New("container build (OCI layout) failed: exit status 1")}
+	wantErr := &imagebuild.ImageBuildFailedError{Err: errors.New("container build (OCI layout) failed: exit status 1")}
 	err := runBuildWithProgress(context.Background(), "Building image (OCI layout)...", shouldDumpChunkDiffBuildLog(chunkingAuto), func(_ context.Context, stream, logw io.Writer) error {
 		io.WriteString(stream, "#5 [3/5] COPY Package.swift .\n")
 		io.WriteString(stream, "#5 ERROR: failed to compute cache key: \"/Package.swift\": not found\n")
@@ -556,7 +556,7 @@ func TestAppleContainerContextMonitorIgnoresNonTmpOrNonEmptyTransfer(t *testing.
 }
 
 func TestShouldDumpChunkDiffBuildLog(t *testing.T) {
-	buildErr := &imagebuild.ImageBuildFailedError{errors.New("boom")}
+	buildErr := &imagebuild.ImageBuildFailedError{Err: errors.New("boom")}
 	setupErr := errors.New("creating buildx builder: boom")
 	cases := []struct {
 		chunking string

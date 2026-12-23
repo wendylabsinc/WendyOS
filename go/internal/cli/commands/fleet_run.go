@@ -90,6 +90,7 @@ func runFleetRun(ctx context.Context, opts runOptions, group, cloudGRPC, brokerU
 	if _, err := imagebuild.StagefileBackendLLB(opts.stagefileBackend, normalizedBuilder); err != nil {
 		return err
 	}
+	ctx = imagebuild.WithStagefileBuild(ctx)
 	ctx = imagebuild.WithStagefileBackend(ctx, opts.stagefileBackend)
 	if err := validateChunkingMode(opts.chunking); err != nil {
 		return err
@@ -149,7 +150,7 @@ func runFleetRun(ctx context.Context, opts runOptions, group, cloudGRPC, brokerU
 		// A fleet deploys one image to many devices, which may not share a GPU
 		// architecture, so there is no device here to read it from — a cuda:
 		// stage has to be told which board the image is for.
-		resolved, err := cliBuilder.ResolveDockerfile(cwd, opts.dockerfile, !opts.yes && isInteractiveTerminal(), opts.gpuArch,
+		resolved, err := cliBuilder.ForBuild(ctx).ResolveDockerfile(cwd, opts.dockerfile, !opts.yes && isInteractiveTerminal(), opts.gpuArch,
 			imagebuild.DebugStagefileOptions(opts.debug)...)
 		if err != nil {
 			return err

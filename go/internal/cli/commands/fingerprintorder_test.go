@@ -98,7 +98,7 @@ func TestComputeServicePlansSkipsHashingUnpinnedServices(t *testing.T) {
 
 	orig := planResolveDockerfile
 	defer func() { planResolveDockerfile = orig }()
-	planResolveDockerfile = func(string, string, bool, string, ...stagefile.Option) (string, error) {
+	planResolveDockerfile = func(*imagebuild.Builder, string, string, bool, string, ...stagefile.Option) (string, error) {
 		return "Dockerfile", nil
 	}
 	origHasher := cliBuilder.Hash
@@ -114,7 +114,7 @@ func TestComputeServicePlansSkipsHashingUnpinnedServices(t *testing.T) {
 		return cliBuilder.ComputeBuildInputHash(cwd, dockerfile, platform, backend, args, env)
 	}
 
-	plans := computeServicePlans(root, "linux/arm64", "", "", nil, services, nil)
+	plans := computeServicePlans(t.Context(), root, "linux/arm64", "", "", nil, services, nil)
 
 	if p, ok := plans["svc00"]; !ok || !p.contentPinned || p.inputHash == "" {
 		t.Fatalf("pinned svc00 plan = %+v (ok=%v), want a hash", p, ok)

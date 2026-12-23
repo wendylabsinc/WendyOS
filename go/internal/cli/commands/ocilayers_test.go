@@ -26,7 +26,7 @@ import (
 // imageBuildFailedError (the Dockerfile build itself failing) suppresses the
 // fallback; builder-setup and transport failures stay eligible for it. (#1166)
 func TestIsImageBuildFailure(t *testing.T) {
-	buildErr := &imagebuild.ImageBuildFailedError{errors.New("colcon: error: unrecognized arguments: --log-base log")}
+	buildErr := &imagebuild.ImageBuildFailedError{Err: errors.New("colcon: error: unrecognized arguments: --log-base log")}
 
 	cases := []struct {
 		name string

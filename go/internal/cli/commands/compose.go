@@ -431,6 +431,7 @@ func composeStagefileOverride(dir, gpuArch string, sfOpts ...stagefile.Option) (
 	if err != nil {
 		return "", nil, err
 	}
+	builder := cliBuilder.ForBuild(imagebuild.WithStagefileBuild(context.Background()))
 	overrides := map[string]any{}
 	for name, svc := range cfg.Services {
 		ctxDir, dockerfile, _, err := composeBuildContext(svc, dir)
@@ -442,7 +443,7 @@ func composeStagefileOverride(dir, gpuArch string, sfOpts ...stagefile.Option) (
 		}
 		serviceOpts := append([]stagefile.Option{}, sfOpts...)
 		serviceOpts = append(serviceOpts, imagebuild.FrameworkStagefileOptions(serviceConfigs[name].Frameworks)...)
-		compiled, err := cliBuilder.PrepareDockerBuildFile(ctxDir, dockerfile, gpuArch, serviceOpts...)
+		compiled, err := builder.PrepareDockerBuildFile(ctxDir, dockerfile, gpuArch, serviceOpts...)
 		if err != nil {
 			return "", nil, fmt.Errorf("service %s: %w", name, err)
 		}
@@ -893,7 +894,7 @@ func runComposeWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, 
 			// same way the single-service path does — docker build itself knows
 			// nothing about build.stagefile.yaml.
 			sfOpts := append(imagebuild.DebugStagefileOptions(opts.debug), imagebuild.FrameworkStagefileOptions(appCfg.Frameworks)...)
-			if dockerfile, err = cliBuilder.PrepareDockerBuildFile(ctxDir, dockerfile, gpuArch, sfOpts...); err != nil {
+			if dockerfile, err = cliBuilder.ForBuild(ctx).PrepareDockerBuildFile(ctxDir, dockerfile, gpuArch, sfOpts...); err != nil {
 				return fmt.Errorf("service %s: %w", name, err)
 			}
 			// Only a service with digest-pinned bases can skip its build, so an

@@ -96,7 +96,7 @@ func serviceGPUArch(ctx context.Context, cwd string, services map[string]*appcon
 // planResolveDockerfile is the build-file resolution step used while planning.
 // Like buildServiceImage it is a package var so concurrency tests can substitute
 // a stub and exercise the parallel scheduling without a real project on disk.
-var planResolveDockerfile = cliBuilder.ResolveDockerfile
+var planResolveDockerfile = (*imagebuild.Builder).ResolveDockerfile
 
 // maxConcurrentPlans bounds how many services are planned at once. Planning is
 // local work — a build-file resolve (a Stagefile compile, for a Stagefile
@@ -131,7 +131,7 @@ type servicePlan struct {
 // plan as "don't skip this service, and don't reuse anything for it", so the
 // real error surfaces from the build path instead of aborting the whole group
 // during planning.
-func computeServicePlans(cwd, platform, backend, gpuArch string, serviceEnvs map[string][]string, services map[string]*appconfig.ServiceConfig, buildArgs map[string]string, sfOpts ...stagefile.Option) map[string]servicePlan {
+func computeServicePlans(ctx context.Context, cwd, platform, backend, gpuArch string, serviceEnvs map[string][]string, services map[string]*appconfig.ServiceConfig, buildArgs map[string]string, sfOpts ...stagefile.Option) map[string]servicePlan {
 	var mu sync.Mutex
 	plans := make(map[string]servicePlan, len(services))
 
@@ -143,7 +143,7 @@ func computeServicePlans(cwd, platform, backend, gpuArch string, serviceEnvs map
 			defer func() { <-sem }()
 
 			contextDir := filepath.Join(cwd, svc.Context)
-			dockerfile, err := planResolveDockerfile(contextDir, "", false, gpuArch, sfOpts...)
+			dockerfile, err := planResolveDockerfile(cliBuilder.ForBuild(ctx), contextDir, "", false, gpuArch, sfOpts...)
 			if err != nil {
 				return
 			}
@@ -266,7 +266,7 @@ func planServicePushSkips(ctx context.Context, conn *grpcclient.AgentConnection,
 		return skip, hashes, dockerfiles
 	}
 
-	plans := computeServicePlans(cwd, platform, imagebuild.ResolvedStagefileBackend(ctx), serviceGPUArch(ctx, cwd, services, conn), serviceEnvs, services, buildArgs, sfOpts...)
+	plans := computeServicePlans(ctx, cwd, platform, imagebuild.ResolvedStagefileBackend(ctx), serviceGPUArch(ctx, cwd, services, conn), serviceEnvs, services, buildArgs, sfOpts...)
 	present := deviceContainerNames(ctx, conn)
 	type candidate struct {
 		name string
@@ -833,7 +833,7 @@ func buildServicesParallelCore(
 			dockerfile, planned := dockerfiles[name]
 			var dockerfileErr error
 			if !planned {
-				dockerfile, dockerfileErr = planResolveDockerfile(contextDir, "", false, gpuArch, sfOpts...)
+				dockerfile, dockerfileErr = planResolveDockerfile(cliBuilder.ForBuild(ctx), contextDir, "", false, gpuArch, sfOpts...)
 			}
 
 			var buildOut io.Writer
