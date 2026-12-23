@@ -214,3 +214,17 @@ func mappedVMAppURL(ctx context.Context, name, candidate string) (string, error)
 	u.Host = net.JoinHostPort("127.0.0.1", strconv.Itoa(hostPort))
 	return u.String(), nil
 }
+
+func runDiagnosticWriter(ctx context.Context) io.Writer {
+	if detachedJSONRun(ctx) {
+		return runProgressWriter(ctx)
+	}
+	return os.Stderr
+}
+
+func runToolchainWriter(ctx context.Context) io.Writer {
+	if detachedJSONRun(ctx) {
+		return runProgressWriter(ctx)
+	}
+	return &dimWriter{}
+}

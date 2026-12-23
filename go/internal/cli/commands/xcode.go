@@ -16,9 +16,10 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -61,7 +62,7 @@ func runXcodebuildAttempt(ctx context.Context, dir string, allowRecovery bool, a
 	cmd.Stdout = logFile
 	cmd.Stderr = io.MultiWriter(logFile, &stderrBuf)
 
-	if err := cmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, cmd); err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			return commandErrorf(errBuilderUnavailable, "xcodebuild is required but not found in PATH; install Xcode from the App Store")
 		}
@@ -143,7 +144,7 @@ func findXcodeSchemeAttempt(ctx context.Context, dir string, allowRecovery bool)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, cmd); err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			return "", commandErrorf(errBuilderUnavailable, "xcodebuild is required but not found in PATH; install Xcode from the App Store")
 		}

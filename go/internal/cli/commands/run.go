@@ -45,6 +45,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 )
 
 var cliStyle = lipgloss.NewStyle().Foreground(tui.ColorDim)
@@ -1521,11 +1523,11 @@ func runSwiftWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, cw
 	if err := checkAgentEntitlements(versionResp, appCfg); err != nil {
 		return err
 	}
-	if err := swifttoolchain.EnsureSwiftVersion(ctx, &dimWriter{}, os.Stderr); err != nil {
+	if err := swifttoolchain.EnsureSwiftVersion(ctx, runToolchainWriter(ctx), runDiagnosticWriter(ctx)); err != nil {
 		return classifyCommandError(errBuilderUnavailable, err)
 	}
 
-	product, err := swifttoolchain.FindSwiftProductWithOptions(cwd, opts.product, !opts.yes && isInteractiveTerminal())
+	product, err := swifttoolchain.FindRunProduct(ctx, cwd, opts.product, !opts.yes && isInteractiveTerminal(), false)
 	if err != nil {
 		if errors.Is(err, swifttoolchain.ErrUserCancelled) {
 			return ErrUserCancelled
@@ -1542,9 +1544,9 @@ func runSwiftWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, cw
 	cliLogln("Building Swift container image for %s (%s)...", tui.App(product), tui.Value(architecture))
 	var buildOut io.Writer = &dimWriter{}
 	if detachedJSONRun(ctx) {
-		buildOut = os.Stderr
+		buildOut = runProgressWriter(ctx)
 	}
-	if err := buildSwiftContainerImage(ctx, cwd, product, registryAddr, architecture, swiftUseMTLS, opts.debug, buildOut, os.Stderr); err != nil {
+	if err := buildSwiftContainerImage(ctx, cwd, product, registryAddr, architecture, swiftUseMTLS, opts.debug, buildOut, runDiagnosticWriter(ctx)); err != nil {
 		// A Mac agent only runs a container registry when it found a Linux
 		// container backend (Docker, OrbStack, or Apple `container`) at startup;
 		// otherwise the registry proxy above never reaches anything and the push
@@ -1626,7 +1628,7 @@ func runMacOSSwiftPMWithAgent(ctx context.Context, conn *grpcclient.AgentConnect
 		return err
 	}
 
-	product, err := swifttoolchain.FindSwiftProductWithActiveSwiftOptions(cwd, opts.product, !opts.yes && isInteractiveTerminal())
+	product, err := swifttoolchain.FindRunProduct(ctx, cwd, opts.product, !opts.yes && isInteractiveTerminal(), true)
 	if err != nil {
 		if errors.Is(err, swifttoolchain.ErrUserCancelled) {
 			return ErrUserCancelled
@@ -1644,8 +1646,8 @@ func runMacOSSwiftPMWithAgent(ctx context.Context, conn *grpcclient.AgentConnect
 	buildCmd := exec.CommandContext(ctx, "swift", "build", "-c", buildConfig)
 	buildCmd.Dir = cwd
 	buildCmd.Stdout = runProgressWriter(ctx)
-	buildCmd.Stderr = os.Stderr
-	if err := buildCmd.Run(); err != nil {
+	buildCmd.Stderr = runDiagnosticWriter(ctx)
+	if err := buildprocess.Run(ctx, buildCmd); err != nil {
 		return commandErrorf(errBuildFailed, "swift build failed: %w", err)
 	}
 	cliLogln("Build completed.")
@@ -1685,7 +1687,7 @@ func runMacOSSwiftPMWithAgent(ctx context.Context, conn *grpcclient.AgentConnect
 func swiftBuildBinPath(ctx context.Context, cwd, buildConfig string) (string, error) {
 	showBinCmd := exec.CommandContext(ctx, "swift", "build", "-c", buildConfig, "--show-bin-path")
 	showBinCmd.Dir = cwd
-	out, err := showBinCmd.CombinedOutput()
+	out, err := buildprocess.CombinedOutput(ctx, showBinCmd)
 	if err != nil {
 		return "", fmt.Errorf("swift build -c %s --show-bin-path: %w\n%s", buildConfig, err, string(out))
 	}
@@ -1844,7 +1846,7 @@ func runWithProvider(ctx context.Context, p providers.DeviceProvider, device mod
 		if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 			return commandErrorf(errProjectTargetMismatch, "`wendy run` for Swift packages is not supported on %s; provide a Dockerfile or Containerfile", runtime.GOOS)
 		}
-		if err := swifttoolchain.EnsureSwiftVersion(ctx, &dimWriter{}, os.Stderr); err != nil {
+		if err := swifttoolchain.EnsureSwiftVersion(ctx, runToolchainWriter(ctx), runDiagnosticWriter(ctx)); err != nil {
 			return classifyCommandError(errBuilderUnavailable, err)
 		}
 		swiftProduct, err := swifttoolchain.FindSwiftProductWithOptions(projectPath, opts.product, !opts.yes && isInteractiveTerminal())
