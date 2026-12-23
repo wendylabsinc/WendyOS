@@ -293,6 +293,7 @@ func TestMeshRetrySlowStart(t *testing.T) {
 		name                           string
 		picture                        []byte
 		understated, damaged, periodic bool
+		transient                      bool
 		setup, by                      time.Duration
 	}{
 		{name: "periodic sensor", periodic: true, setup: 23 * time.Second, by: 67 * time.Second},
@@ -303,8 +304,9 @@ func TestMeshRetrySlowStart(t *testing.T) {
 		{name: "4096x2304 understated with sensor", picture: wide, understated: true, periodic: true, setup: 33 * time.Second, by: ordinary},
 		{name: "4000x3000 color with sensor", picture: color, periodic: true, setup: 33 * time.Second, by: ordinary},
 		{name: "4000x3000 color understated", picture: color, understated: true, setup: 33 * time.Second, by: ordinary},
-		{name: "4000x3000 cut scan then silence", picture: color, damaged: true, setup: 33 * time.Second, by: 110 * time.Second},
-		{name: "4096x2304 understated cut scan then silence", picture: wide, understated: true, damaged: true, setup: 33 * time.Second, by: 110 * time.Second},
+		{name: "4000x3000 good frame after a cut scan", picture: color, transient: true, setup: 33 * time.Second, by: ordinary + time.Second},
+		{name: "4000x3000 cut scan then silence", picture: color, damaged: true, setup: 33 * time.Second, by: 126 * time.Second},
+		{name: "4096x2304 understated cut scan then silence", picture: wide, understated: true, damaged: true, setup: 33 * time.Second, by: 126 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -345,11 +347,13 @@ func TestMeshRetrySlowStart(t *testing.T) {
 						client.manifest.Sensors = append(client.manifest.Sensors, ch)
 					}
 					client.onSubscribe = func() {
-						if tc.damaged && dial < 57*time.Second {
+						if tc.transient || (tc.damaged && dial < 57*time.Second) {
 							frame := wholeFrame(1, 1)
 							frame.Payload = append(bytes.Clone(tc.picture[:len(tc.picture)/2]), 0xff, 0xd9)
 							client.send(frame)
-							return
+							if !tc.transient {
+								return
+							}
 						}
 						for _, id := range client.subscribed[0] {
 							if id == 3 {
@@ -363,7 +367,11 @@ func TestMeshRetrySlowStart(t *testing.T) {
 							for i := range 4 {
 								frame := wholeFrame(id, uint32(i+1))
 								frame.Payload = tc.picture
-								time.AfterFunc(time.Duration(i)*time.Second, func() { client.send(frame) })
+								delay := time.Duration(i) * time.Second
+								if tc.transient {
+									delay += time.Second
+								}
+								time.AfterFunc(delay, func() { client.send(frame) })
 							}
 						}
 					}
@@ -489,17 +497,18 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 		{name: "large mode discarded by input selection", declaredWidth: 4097, alternateMode: true, sendOn: 1, want: early},
 		{name: "large camera setup ends during lookup", declaredWidth: 4097, manifestOnly: true,
 			setup: 12500 * time.Millisecond, validPicture: large, sendOn: 2, want: retried},
-		// After discovery finishes at 57s, a damaged large picture must
-		// still trigger the ordinary attempt without the first-sample wait.
+		// A cut picture alone does not close the subscription. If nothing
+		// else arrives, the 15s startup timer expires at 73s and the
+		// one-second discovery window refreshes the route before retrying.
 		{name: "slow setup with large cut scan refreshes port", declaredWidth: 4097, change: 57500 * time.Millisecond,
 			setup: 14 * time.Second, retrySetup: 14 * time.Second, firstPicture: halfScan(large),
-			validPicture: large, sendOn: 2, want: []time.Duration{44 * time.Second, 58 * time.Second}},
+			validPicture: large, sendOn: 2, want: []time.Duration{44 * time.Second, 74 * time.Second}},
 		{name: "slow setup with unexpected large cut scan", declaredWidth: 4096,
 			setup: 14 * time.Second, retrySetup: 14 * time.Second, firstPicture: halfScan(large),
-			validPicture: large, sendOn: 2, want: []time.Duration{44 * time.Second, 58 * time.Second}},
+			validPicture: large, sendOn: 2, want: []time.Duration{44 * time.Second, 74 * time.Second}},
 		{name: "slow setup with unexpected large scan after another sensor delivers", periodicSibling: true,
 			setup: 14 * time.Second, retrySetup: 14 * time.Second, firstPicture: halfScan(large),
-			validPicture: large, sendOn: 2, want: []time.Duration{44 * time.Second, 58500 * time.Millisecond}},
+			validPicture: large, sendOn: 2, want: []time.Duration{44 * time.Second, 74 * time.Second}},
 		{name: "slow setup still rejects small half scan", setup: 33 * time.Second,
 			firstPicture: halfScan(picture), sampleDelay: 2 * time.Second, sendOn: 1, want: early},
 		{name: "large camera ordinary launch", declaredWidth: 4097, pinned: true,
@@ -674,8 +683,10 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 						check = 56750 * time.Millisecond
 					}
 					time.AfterFunc(check, func() {
-						if sup.IsPairingConnected(p) {
-							t.Error("one unverified JPEG marked the pairing connected")
+						// A successful sibling sample establishes the pairing.
+						// A damaged JPEG alone must leave it disconnected.
+						if got := sup.IsPairingConnected(p); got != tc.periodicSibling {
+							t.Errorf("connected after damaged JPEG = %t, sibling delivered = %t", got, tc.periodicSibling)
 						}
 					})
 				}

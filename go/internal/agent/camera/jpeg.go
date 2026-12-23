@@ -66,11 +66,13 @@ func JPEGFrameInBuffer(buffer []byte) (frame []byte, ok bool) {
 // this frame. cfg must come from jpeg.DecodeConfig on the same buffer.
 func JPEGFrameForDecode(buffer []byte, cfg image.Config) (frame []byte, decodeBytes int64) {
 	var frameHeaders int
+	var sof []byte
 	var progressive, lateColor bool
-	frame, ok := jpegFrameInBuffer(buffer, func(marker byte) {
+	frame, ok := jpegFrameInBuffer(buffer, func(marker byte, data []byte) {
 		switch marker {
 		case jpegBaseline, jpegExtended, jpegProgressive:
 			frameHeaders++
+			sof = data
 			progressive = marker == jpegProgressive
 		case jpegFirstApplication, jpegApplication14:
 			// DecodeConfig can return at SOF. A later APP0 or APP14
@@ -81,28 +83,49 @@ func JPEGFrameForDecode(buffer []byte, cfg image.Config) (frame []byte, decodeBy
 	if !ok || frameHeaders != 1 {
 		return nil, 0
 	}
-	// Each plane can be full resolution. Progressive scans also retain
-	// one int32 coefficient per sample until the image is reconstructed.
-	planes := int64(3)
+	// Pad to complete MCUs, at most four 8x8 blocks per axis. The two
+	// chroma planes may each have fewer samples than the luma plane.
+	mcuWidth, mcuHeight, divisor := jpegChromaLayout(sof)
+	padded := func(n, unit int) int64 { return int64((n + unit - 1) / unit * unit) }
+	pixels := padded(cfg.Width, mcuWidth) * padded(cfg.Height, mcuHeight)
+	samples := pixels + 2*pixels/divisor
 	switch cfg.ColorModel {
 	case color.GrayModel:
-		planes = 1
+		samples = pixels
 	case color.CMYKModel:
-		planes = 4
+		samples = 4 * pixels
 	}
-	perPixel := planes
+	// Progressive scans also retain one int32 coefficient per sample.
+	decodeBytes = samples
 	if progressive {
-		perPixel += 4 * planes
+		decodeBytes += 4 * samples
 	}
 	if cfg.ColorModel == color.RGBAModel || cfg.ColorModel == color.CMYKModel || lateColor {
-		perPixel += 4
+		decodeBytes += 4 * pixels
 	}
-	// The decoder pads to complete MCUs, at most four 8x8 blocks per axis.
-	padded := func(n int) int64 { return int64((n + 31) &^ 31) }
-	return frame, padded(cfg.Width) * padded(cfg.Height) * perPixel
+	return frame, decodeBytes
 }
 
-func jpegFrameInBuffer(buffer []byte, segment func(byte)) (frame []byte, ok bool) {
+// image/jpeg stores nonstandard layouts in full-resolution planes. Only
+// discount chroma for the six standard ratios with equal Cb and Cr factors.
+func jpegChromaLayout(sof []byte) (mcuWidth, mcuHeight int, divisor int64) {
+	// After the six-byte SOF prefix, each component has an identifier,
+	// packed horizontal and vertical sampling factors, and a table ID.
+	if len(sof) == 6+3*3 && sof[5] == 3 && sof[10] == sof[13] {
+		yh, yv := int(sof[7]>>4), int(sof[7]&15)
+		ch, cv := int(sof[10]>>4), int(sof[10]&15)
+		if ch > 0 && cv > 0 && yh%ch == 0 && yv%cv == 0 {
+			h, v := yh/ch, yv/cv
+			switch h<<4 | v {
+			case 0x11, 0x12, 0x21, 0x22, 0x41, 0x42:
+				return 8 * yh, 8 * yv, int64(h * v)
+			}
+		}
+	}
+	return 32, 32, 1
+}
+
+func jpegFrameInBuffer(buffer []byte, segment func(byte, []byte)) (frame []byte, ok bool) {
 	if len(buffer) < 2 || buffer[0] != jpegMarkerPrefix || buffer[1] != jpegStartOfImage {
 		return nil, false
 	}
@@ -130,7 +153,7 @@ func jpegFrameInBuffer(buffer []byte, segment func(byte)) (frame []byte, ok bool
 				return nil, false
 			}
 			if segment != nil {
-				segment(marker)
+				segment(marker, buffer[at+2+jpegSegmentLengthBytes:at+2+length])
 			}
 			at += 2 + length
 			if marker == jpegStartOfScan {

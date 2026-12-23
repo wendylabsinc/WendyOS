@@ -848,13 +848,13 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 			}
 			if early != nil && early.waiting[f.ChannelID] && frame.Codec == ros2camera.CodecMJPEG {
 				late := early.lookupDone.Load()
-				usable, oversized := usableFirstJPEG(ctx, frame.Data, late)
+				usable, overBudget := usableFirstJPEG(ctx, frame.Data, late)
+				if late && overBudget {
+					return delivered, errWaitForScheduledRetry
+				}
 				if !usable {
-					// Give a large camera one bounded check. On failure,
-					// preserve the ordinary attempt without the sample wait.
-					if late && (oversized || uint64(frame.Width)*uint64(frame.Height) > earlyJPEGPixelBudget) {
-						return delivered, errWaitForScheduledRetry
-					}
+					// A damaged picture can be followed by good ones on
+					// this subscription. Leave the first-sample timer armed.
 					continue
 				}
 			}
@@ -946,19 +946,19 @@ func cameraCodec(v *sensorlinkpb.VideoFormat) (ros2camera.Codec, bool) {
 
 // A camera can close a truncated scan with an end marker. Decode only
 // while the early subscription still needs its first usable picture.
-func usableFirstJPEG(ctx context.Context, data []byte, late bool) (usable, oversized bool) {
+func usableFirstJPEG(ctx context.Context, data []byte, late bool) (usable, overBudget bool) {
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
 	if err != nil || cfg.Width == 0 || cfg.Height == 0 {
 		return false, false
 	}
 	// The camera may send larger pictures than its manifest advertised.
-	oversized = uint64(cfg.Width)*uint64(cfg.Height) > earlyJPEGPixelBudget
+	oversized := uint64(cfg.Width)*uint64(cfg.Height) > earlyJPEGPixelBudget
 	if oversized && !late {
 		return false, true
 	}
 	picture, size := camera.JPEGFrameForDecode(data, cfg)
 	if picture == nil {
-		return false, oversized
+		return false, false
 	}
 	if oversized {
 		// The loopback writer accepts up to 8192 pixels on either axis.
@@ -970,7 +970,7 @@ func usableFirstJPEG(ctx context.Context, data []byte, late bool) (usable, overs
 	// Abbreviated MJPEG can omit the standard Huffman tables. Supply them
 	// just after SOI for this check only. The frame's own tables override them.
 	_, err = jpeg.Decode(io.MultiReader(bytes.NewReader(picture[:2]), bytes.NewReader(mjpegHuffmanTables()), bytes.NewReader(picture[2:])))
-	return err == nil, oversized
+	return err == nil, false
 }
 
 // The Go JPEG encoder writes the standard Annex K.3 tables for color images.
