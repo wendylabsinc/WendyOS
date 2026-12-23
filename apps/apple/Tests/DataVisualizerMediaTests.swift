@@ -1,7 +1,29 @@
+@testable import WendyHost
 import XCTest
 @testable import WendyDesktop
 
 final class DataVisualizerMediaTests: XCTestCase {
+    func testNativeRecordingBuffersValidateBeforeReading() throws {
+        let missing: UnsafeMutablePointer<Double>? = nil
+        XCTAssertTrue(try NativeBuffer.checked(start: missing, count: 0).isEmpty)
+        XCTAssertThrowsError(try NativeBuffer.checked(start: missing, count: 1))
+        XCTAssertThrowsError(try NativeBuffer.checked(start: missing, count: -1))
+        var sample = 13.5
+        try withUnsafeMutablePointer(to: &sample) { pointer in
+            XCTAssertEqual(try NativeBuffer.checked(start: pointer, count: 1).first, 13.5)
+            XCTAssertThrowsError(try NativeBuffer.checked(start: pointer, count: Int.max))
+        }
+    }
+
+    func testRecordingArgumentsRejectTruncatedIDsAndInvalidMediaPaths() throws {
+        let strings = NativeStrings()
+        defer { withExtendedLifetime(strings) {} }
+        XCTAssertThrowsError(try strings.add("clip\0other"))
+        XCTAssertThrowsError(try NativeBuffer.file(nil))
+        XCTAssertThrowsError(try NativeBuffer.file(strings.add("relative/file")))
+        XCTAssertEqual(try NativeBuffer.file(strings.add("/tmp/file")).path, "/tmp/file")
+    }
+
     func testAdoptionMovesVerifiedMediaAndReleasesItWithOwner() throws {
         let source = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let content = Data([1, 2, 3, 4])

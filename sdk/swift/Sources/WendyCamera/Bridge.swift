@@ -1,5 +1,9 @@
 import Foundation
-import WendyNative
+#if WENDY_SDK
+internal import CWendyHost
+#else
+internal import WendyNative
+#endif
 
 struct Reply: Decodable, Sendable {
     var url: URL?

@@ -3,7 +3,7 @@
 package main
 
 /*
-#include "../../../../apps/apple/Sources/Shared/AccountPickerTypes.h"
+#include "../../../../sdk/swift/Host/Sources/CWendyHost/include/AccountPickerTypes.h"
 */
 import "C"
 import (

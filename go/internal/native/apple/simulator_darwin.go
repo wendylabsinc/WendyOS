@@ -4,7 +4,7 @@ package main
 
 /*
 #include <stdlib.h>
-#include "../../../../apps/apple/Sources/Shared/SimulatorTypes.h"
+#include "../../../../sdk/swift/Host/Sources/CWendyHost/include/SimulatorTypes.h"
 */
 import "C"
 

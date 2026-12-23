@@ -1,3 +1,4 @@
+@_spi(Bridge) import WendyHost
 import XCTest
 @testable import WendyDesktop
 

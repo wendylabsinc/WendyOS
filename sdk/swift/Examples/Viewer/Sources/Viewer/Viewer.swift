@@ -96,6 +96,7 @@ struct Viewer: View {
         case .connecting: "Connecting…"
         case .refreshingCameras: "Loading cameras…"
         case .signingOut: "Signing out…"
+        @unknown default: "Working…"
         }
     }
 

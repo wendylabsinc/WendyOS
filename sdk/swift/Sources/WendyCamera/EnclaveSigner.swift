@@ -2,7 +2,11 @@ import CryptoKit
 import Foundation
 import LocalAuthentication
 import Security
-import WendyNative
+#if WENDY_SDK
+internal import CWendyHost
+#else
+internal import WendyNative
+#endif
 
 // The callbacks contain no borrowed Swift state. A connection may still
 // need the same signing identity after its account handle is released.

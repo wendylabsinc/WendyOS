@@ -1,3 +1,4 @@
+@_spi(Bridge) import WendyHost
 import XCTest
 import SwiftUI
 #if os(macOS)
@@ -125,11 +126,24 @@ final class ThermalCameraTests: XCTestCase {
         feed.start(stream: 42)
         feed.receive(BridgeEvent(session: 1, stream: 41, payload: .thermal(image)))
         XCTAssertNil(feed.thermalFrame)
-        feed.receive(BridgeEvent(session: 1, stream: 42, payload: .thermal(image)))
+        let frameEvent = BridgeEvent(session: 1, stream: 42, payload: .thermal(image))
+        let first = Date.now
+        feed.receive(frameEvent, at: first)
+        XCTAssertEqual(feed.playbackStatus(at: first), "Live")
+        let later = first.addingTimeInterval(6)
+        XCTAssertFalse(feed.shouldAutoStart(at: later))
+        XCTAssertEqual(feed.playbackStatus(at: later), "Video stalled")
+        feed.receive(frameEvent, at: later)
+        XCTAssertEqual(feed.playbackStatus(at: later), "Live")
         XCTAssertTrue(feed.receivedVideo)
+        XCTAssertEqual(feed.imageSize?.width, image.width)
+        XCTAssertEqual(feed.imageSize?.height, image.height)
+        XCTAssertTrue(feed.latestImage === image.image)
         XCTAssertNotNil(feed.thermalFrame)
         XCTAssertEqual(feed.thermalScale, .counts)
         feed.fail("Camera disconnected", stream: 42)
+        XCTAssertNil(feed.latestImage)
+        XCTAssertNil(feed.imageSize)
         XCTAssertNil(feed.thermalFrame)
         XCTAssertFalse(feed.receivedVideo)
         feed.start(stream: 43)
@@ -137,6 +151,20 @@ final class ThermalCameraTests: XCTestCase {
         feed.pause()
         XCTAssertNil(feed.thermalFrame)
         XCTAssertFalse(feed.running)
+    }
+
+    @MainActor
+    func testSnapshotReadersReleaseIndependently() {
+        let feed = CameraFeed(camera: Camera(id: 1, name: "Camera"))
+        feed.start(stream: 42)
+        let first = feed.acquireSnapshots()
+        let second = feed.acquireSnapshots()
+        feed.releaseSnapshots(first)
+        feed.releaseSnapshots(first)
+        XCTAssertTrue(feed.decoder.calibrationFrames.isEnabled)
+        feed.releaseSnapshots(second)
+        XCTAssertFalse(feed.decoder.calibrationFrames.isEnabled)
+        XCTAssertTrue(feed.running)
     }
 
     @MainActor

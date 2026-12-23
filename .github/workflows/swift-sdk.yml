@@ -39,10 +39,10 @@ jobs:
         run: bash sdk/swift/test.sh
       - name: Build the standalone iOS viewer against the live SDK
         run: |
-          command -v xcodegen || brew install xcodegen
+          brew install xcodegen cmake ninja
           SDK_OUTPUT="$RUNNER_TEMP/WendyCamera" bash sdk/swift/build.sh
           cp -R sdk/swift/Examples/Viewer "$RUNNER_TEMP/Viewer"
           cd "$RUNNER_TEMP/Viewer"
           xcodegen generate
-          xcodebuild -scheme Orchard -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
-          xcodebuild -scheme Orchard -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -scheme Orchard -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO ARCHS=arm64 build
+          xcodebuild -scheme Orchard -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO ARCHS=arm64 build

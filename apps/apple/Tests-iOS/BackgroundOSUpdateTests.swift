@@ -51,7 +51,7 @@ final class BackgroundOSUpdateTests: XCTestCase {
         XCTAssertNil(runner.failure(device: "tenant/device"))
     }
 
-    func testExpirationCancelsInstallationWithoutReportingSuccess() async throws {
+    func testExpirationInterruptsLocalRPCWithoutReportingSuccess() async throws {
         var launch: MobileOSUpdateTask.Launch?
         let started = AsyncCallback<Void>()
         let pending = AsyncCallback<OSUpdateSnapshot>()
@@ -91,5 +91,45 @@ final class BackgroundOSUpdateTests: XCTestCase {
         XCTAssertFalse(runner.active)
         XCTAssertEqual(cancelled, [7])
         XCTAssertEqual(task.completions, [false])
+    }
+
+    func testProgressUsesReadOnlyStatusAfterSingleStart() async throws {
+        try await checkProgress(losesStatus: false)
+    }
+
+    func testLostStatusDoesNotInterruptInstallOrClaimSuccess() async throws {
+        try await checkProgress(losesStatus: true)
+    }
+
+    private func checkProgress(losesStatus: Bool) async throws {
+        var launch: MobileOSUpdateTask.Launch?
+        var commands = [Bool]()
+        let id = UUID()
+        let runner = MobileOSUpdateTask(submit: { _, handler in launch = handler }, update: { _, artifact, start in
+            commands.append(start)
+            XCTAssertEqual(artifact.isEmpty, !start)
+            if !start && losesStatus { throw URLError(.networkConnectionLost) }
+            let json = #"{"status":{},"install":{"id":"\#(id)","active":false,"phase":"Installed","percent":100,"rebootRequired":true,"error":"","baseline":12}}"#
+            var result = try JSONDecoder().decode(OSUpdateSnapshot.self, from: Data(json.utf8))
+            if start {
+                result.install.active = true
+                result.install.percent = 20
+                result.install.phase = "Installing"
+            }
+            return result
+        }, cancelUpdate: { _ in XCTFail("Must not interrupt an installation") })
+        try runner.start(session: 7, scope: "a", device: "tenant/device", name: "test", artifact: "https://example.test/os")
+        let task = FakeOSBackgroundTask()
+        launch?(task)
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await runner.run() }
+            _ = try? await task.completed.value()
+            group.cancelAll()
+        }
+        XCTAssertEqual(commands, [true, false])
+        XCTAssertEqual(task.percentages, losesStatus ? [20] : [20, 100])
+        XCTAssertEqual(task.completions, [!losesStatus])
+        XCTAssertEqual(runner.error != nil, losesStatus)
+        XCTAssertEqual(runner.snapshot?.install.id, id)
     }
 }

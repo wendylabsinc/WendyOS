@@ -1,14 +1,12 @@
-# WendyCamera
+# Wendy SDK for Apple platforms
 
 Display live H.264 video from an enrolled Wendy device in SwiftUI. The
 package includes device discovery within your account, browser sign-in,
 Keychain storage and a player. Requires Swift 6 with iOS 18+ or macOS 15+.
 
-In Xcode, choose **File → Add Package Dependencies**. Use the URL and exact
-version supplied by your SDK distributor, or choose **Add Local** and select
+In Xcode, choose **File → Add Package Dependencies**. Choose **Add Local** and select
 the staged `WendyCamera` directory. Link the **WendyCamera** product to your
-app target. You can now import a single module. In Xcode, choose
-**Product → Build Documentation** for the API reference and camera wall example.
+app target. You can now import a single module.
 
 ## Display a camera
 
@@ -140,7 +138,7 @@ Each subscription has one reader. Cancelling a pending read closes that subscrip
 
 To build the package from source, run
 `SDK_OUTPUT=/absolute/path/to/WendyCamera bash sdk/swift/build.sh` from the
-repository root with Xcode, Go and an empty destination.
+repository root with Xcode, Go, CMake, Ninja and an unused destination.
 From `sdk/swift`, copy `Examples/Viewer` beside the generated WendyCamera package and run
 `xcodegen generate` inside Viewer. Open Orchard.xcodeproj, choose Orchard
 or OrchardMac, and configure signing. The example accepts an exported login.
@@ -157,3 +155,63 @@ for both targets. Never bundle tokens or private credentials.
 Run `bash sdk/swift/test.sh` for offline contract tests. Set `SIMULATOR_UDID`
 to include an iOS simulator. These builds use a local video fixture and are
 isolated from the package for real devices.
+
+## Apple binary package
+
+Run `bash sdk/swift/Companion/build.sh /path/to/WendyCompanionKit` in a clean
+checkout with Xcode, Go, CMake and Ninja. Copy the resulting folder to the
+consumer, verify `shasum -a 256 -c SHA256SUMS` inside it and add it as a local
+Swift package in Xcode. It supports arm64 devices and simulators on iOS 18+ and Apple silicon Macs on macOS 15+.
+`REVISION` identifies the source commit. Rebuild the whole package when updating.
+
+Choose `WendyHost` for device services, `WendyPlayback` for video, or
+`WendyCamera` for a sign-in and streaming client. On iOS, `WendyCompanion`
+adds SwiftUI screens. These products share one native runtime. Camera sessions
+and the companion manage their own sign-in state. For the companion,
+set `WendyProfileAccessGroup` in Info.plist to an entitled App Group. Supply
+the privacy descriptions for the features you enable, including Bluetooth and
+local network discovery. Own one model and appearance store per app. If you use
+the companion without its views, call `try await HostSession.shared.initializeMobile()`
+instead of starting the model.
+
+```swift
+import SwiftUI
+import WendyCompanion
+
+struct Devices: View {
+    @StateObject private var model = AppModel()
+    @StateObject private var appearances = DeviceAppearanceStore()
+
+    var body: some View {
+        NavigationStack { NearbySetupButton() }
+            .modifier(NearbySetupPrompt())
+            .environmentObject(model)
+            .environmentObject(appearances)
+            .task { await model.start() }
+            .task { await model.cleanup.run() }
+            .task(id: model.initialized) { await model.observeEvents() }
+    }
+}
+```
+
+For VPN, link `WendyTunnel` only in a packet tunnel extension with the same
+App Group and `WendyProfileAccessGroup`. Set its principal class to a stateless
+`final class PacketTunnelProvider: WendyPacketTunnelProvider, @unchecked Sendable {}`.
+Use the app identifier plus `.NetProxy` or set `WendyTunnelProviderIdentifier`
+in the app. Enable Network Extensions on both targets. Present
+`MobileVPNView(model: model)` and observe status in a scene task with
+`await model.vpn.observeStatus()`.
+
+## Host sessions
+
+`HostSession.shared` owns the main connection. For a wall of independent
+previews, create a fresh `PreviewSession` for each stream. Call
+`cameras(selector:requiresMTLS:)` with the selected device's transport policy,
+pass a stable ID to `play(_:)`, then use `for try await event in preview.events`.
+Each session supports one reader. Cancel the consuming task and await
+`preview.close()` when leaving the view. The main session stays connected.
+Use `HostSession.shared.events` for app-wide account, logging and device events.
+
+`WendyPlayback` is pure Swift. Its `CameraSurface` and
+`VideoDecoder` support custom playback and calibration without choosing
+a transport. The camera product uses the same decoder.

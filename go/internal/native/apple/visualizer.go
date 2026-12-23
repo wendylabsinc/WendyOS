@@ -1,7 +1,7 @@
 package main
 
 /*
-#include "../../../../apps/apple/Sources/Shared/Bridge.h"
+#include "../../../../sdk/swift/Host/Sources/CWendyHost/include/WendyHost.h"
 */
 import "C"
 
@@ -15,15 +15,19 @@ import (
 	"unsafe"
 )
 
+func galleryTarget(selector *C.char, secure C.int32_t) backend.GalleryTarget {
+	return backend.GalleryTarget{Selector: C.GoString(selector), RequiresMTLS: secure != 0}
+}
+
 //export WDNotificationVideoAt
-func WDNotificationVideoAt(selector, campaign, eventID *C.char) *C.WDNotificationVideoResult {
-	return WDNotificationVideoNear(selector, campaign, eventID, 0, nil)
+func WDNotificationVideoAt(selector *C.char, secure C.int32_t, campaign, eventID *C.char) *C.WDNotificationVideoResult {
+	return WDNotificationVideoNear(selector, secure, campaign, eventID, 0, nil)
 }
 
 //export WDNotificationVideoNear
-func WDNotificationVideoNear(selector, campaign, eventID *C.char, notificationUnix C.double, hint *C.char) *C.WDNotificationVideoResult {
+func WDNotificationVideoNear(selector *C.char, secure C.int32_t, campaign, eventID *C.char, notificationUnix C.double, hint *C.char) *C.WDNotificationVideoResult {
 	p := alloc[C.WDNotificationVideoResult](1)
-	result, err := desktop.NotificationVideoNear(C.GoString(selector), C.GoString(campaign), C.GoString(eventID), float64(notificationUnix), C.GoString(hint))
+	result, err := desktop.NotificationVideoNear(galleryTarget(selector, secure), C.GoString(campaign), C.GoString(eventID), float64(notificationUnix), C.GoString(hint))
 	p.status = status(err)
 	if err != nil || result.Episode == nil {
 		return p
@@ -69,9 +73,9 @@ func WDVisualEpisodes(session C.uint64_t) *C.WDVisualEpisodesResult {
 }
 
 //export WDVisualEpisodesAt
-func WDVisualEpisodesAt(selector *C.char) *C.WDVisualEpisodesResult {
+func WDVisualEpisodesAt(selector *C.char, secure C.int32_t) *C.WDVisualEpisodesResult {
 	p := alloc[C.WDVisualEpisodesResult](1)
-	rows, err := desktop.VisualEpisodesAt(C.GoString(selector))
+	rows, err := desktop.VisualEpisodesAt(galleryTarget(selector, secure))
 	p.status = status(err)
 	p.items, p.count = alloc[C.WDVisualEpisode](len(rows)), C.size_t(len(rows))
 	for i, r := range rows {
@@ -81,9 +85,9 @@ func WDVisualEpisodesAt(selector *C.char) *C.WDVisualEpisodesResult {
 }
 
 //export WDVisualPreviewAt
-func WDVisualPreviewAt(selector, episode *C.char) *C.WDVisualPreviewResult {
+func WDVisualPreviewAt(selector *C.char, secure C.int32_t, episode *C.char) *C.WDVisualPreviewResult {
 	p := alloc[C.WDVisualPreviewResult](1)
-	preview, err := desktop.VisualPreviewAt(C.GoString(selector), C.GoString(episode))
+	preview, err := desktop.VisualPreviewAt(galleryTarget(selector, secure), C.GoString(episode))
 	p.status = status(err)
 	p.local_path = C.CString(preview.Path)
 	p.reason = C.CString(preview.Reason)
@@ -132,8 +136,8 @@ func WDVisualEpisodeLoad(session C.uint64_t, episode *C.char) *C.WDVisualSnapsho
 }
 
 //export WDVisualEpisodeLoadAt
-func WDVisualEpisodeLoadAt(selector, episode *C.char) *C.WDVisualSnapshotResult {
-	snapshot, err := desktop.VisualEpisodeAt(C.GoString(selector), C.GoString(episode))
+func WDVisualEpisodeLoadAt(selector *C.char, secure C.int32_t, episode *C.char) *C.WDVisualSnapshotResult {
+	snapshot, err := desktop.VisualEpisodeAt(galleryTarget(selector, secure), C.GoString(episode))
 	return visualSnapshotResult(snapshot, err)
 }
 
@@ -293,9 +297,9 @@ func WDHomeCampaign(session C.uint64_t, name *C.char, trigger C.int32_t) *C.WDVi
 }
 
 //export WDGalleryMetadataAt
-func WDGalleryMetadataAt(selector, episode *C.char) *C.WDGalleryMetadataResult {
+func WDGalleryMetadataAt(selector *C.char, secure C.int32_t, episode *C.char) *C.WDGalleryMetadataResult {
 	p := alloc[C.WDGalleryMetadataResult](1)
-	metadata, err := desktop.GalleryMetadataAt(C.GoString(selector), C.GoString(episode))
+	metadata, err := desktop.GalleryMetadataFor(galleryTarget(selector, secure), C.GoString(episode), false)
 	if err == nil {
 		var raw []byte
 		raw, err = json.Marshal(metadata)
@@ -306,9 +310,9 @@ func WDGalleryMetadataAt(selector, episode *C.char) *C.WDGalleryMetadataResult {
 }
 
 //export WDGalleryMediaAt
-func WDGalleryMediaAt(selector, episode *C.char) *C.WDGalleryMetadataResult {
+func WDGalleryMediaAt(selector *C.char, secure C.int32_t, episode *C.char) *C.WDGalleryMetadataResult {
 	p := alloc[C.WDGalleryMetadataResult](1)
-	metadata, err := desktop.GalleryMediaAt(C.GoString(selector), C.GoString(episode))
+	metadata, err := desktop.GalleryMetadataFor(galleryTarget(selector, secure), C.GoString(episode), true)
 	if err == nil {
 		var raw []byte
 		raw, err = json.Marshal(metadata)
@@ -329,8 +333,8 @@ func WDGalleryMetadataFree(p *C.WDGalleryMetadataResult) {
 }
 
 //export WDVisualGalleryDataAt
-func WDVisualGalleryDataAt(selector, episode *C.char, summary C.int) *C.WDVisualSnapshotResult {
-	snapshot, err := desktop.VisualGalleryDataAt(C.GoString(selector), C.GoString(episode), summary != 0)
+func WDVisualGalleryDataAt(selector *C.char, secure C.int32_t, episode *C.char, summary C.int) *C.WDVisualSnapshotResult {
+	snapshot, err := desktop.VisualGalleryDataAt(galleryTarget(selector, secure), C.GoString(episode), summary != 0)
 	return visualSnapshotResult(snapshot, err)
 }
 

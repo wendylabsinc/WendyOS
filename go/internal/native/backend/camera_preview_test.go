@@ -339,3 +339,37 @@ func TestPreviewSensorNamesUseSavedPairingsOnExistingConnection(t *testing.T) {
 		t.Fatal("closed preview accepted")
 	}
 }
+
+func TestPreviewPlayOnceSeparatesBufferedStreams(t *testing.T) {
+	b := previewFixture(t)
+	first := b.PreviewCreate()
+	if _, err := b.PreviewCameras(first, "device", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.PreviewPlayOnce(first, "missing"); err == nil {
+		t.Fatal("missing camera accepted")
+	}
+	if err := b.PreviewPlayOnce(first, "camera"); err != nil {
+		t.Fatal(err)
+	}
+	previewVideo(t, b, first)
+	child := b.preview(first).backend
+	child.emit(t.Context(), Event{Kind: EventVideo, Stream: first})
+	child.emit(t.Context(), Event{Kind: EventCameraError, Stream: first})
+	pending := b.PreviewWait(first)[1:]
+	child.emit(t.Context(), Event{Kind: EventVideo, Stream: first})
+	if err := b.PreviewPlayOnce(first, "second"); err == nil {
+		t.Fatal("reused a stream with outstanding events")
+	}
+	b.PreviewClose(first)
+	second := b.PreviewCreate()
+	if _, err := b.PreviewCameras(second, "device", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.PreviewPlayOnce(second, "second"); err != nil {
+		t.Fatal(err)
+	}
+	if frame := previewVideo(t, b, second); frame[len(frame)-1] != 4 || pending[0].Stream == second {
+		t.Fatalf("old events leaked into new stream: %v", frame)
+	}
+}

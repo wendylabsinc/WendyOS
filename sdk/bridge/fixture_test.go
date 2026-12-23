@@ -1,6 +1,6 @@
 //go:build viewerfixture
 
-package main
+package bridge
 
 import (
 	"bytes"

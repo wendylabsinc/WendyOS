@@ -114,6 +114,7 @@ public final class CameraPlayback {
             case .playing: return .playing
             case .stalled: return .stalled
             case .opening, .idle: break
+            @unknown default: break
             }
         }
         return phase

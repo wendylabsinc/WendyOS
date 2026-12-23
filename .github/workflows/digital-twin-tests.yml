@@ -5,7 +5,7 @@ on:
       - 'go/internal/twin/**'
       - 'go/internal/twinvision/**'
       - 'go/internal/twinrobot/**'
-      - 'apps/apple/Sources/App/SiteTwin/**'
+      - 'sdk/swift/Companion/Sources/Shared/SiteTwin/**'
       - 'apps/apple/Sources/App/SiteLocalization.cpp'
       - 'apps/apple/Sources/Shared/SiteLocalization.h'
       - 'apps/apple/Scripts/bundle-twin.py'

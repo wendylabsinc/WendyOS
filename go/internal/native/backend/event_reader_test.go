@@ -109,3 +109,32 @@ func TestPreviewWaitIsolatedAcrossAccountChange(t *testing.T) {
 		}
 	})
 }
+
+func TestEventReaderNextSurvivesRetiredLogin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newTestBackend()
+		id := b.EventReaderCreate()
+		result := make(chan []Event, 1)
+		for _, cancel := range []bool{false, true} {
+			attempt := b.loginAttempt.Add(1)
+			b.emit(t.Context(), Event{Kind: EventLoginURL, loginAttempt: attempt})
+			b.loginAttempt.Add(1)
+			go func() { result <- b.EventReaderNext(id) }()
+			synctest.Wait()
+			if len(result) != 0 {
+				t.Fatal("filtered login ended the event feed")
+			}
+			if cancel {
+				b.EventReaderCancel(id)
+				if batch := <-result; len(batch) != 0 {
+					t.Fatal("cancelled reader returned events")
+				}
+			} else {
+				b.emit(t.Context(), Event{Kind: EventVideo, Stream: 7})
+				if batch := <-result; len(batch) != 1 || batch[0].Stream != 7 {
+					t.Fatalf("lost subsequent video: %+v", batch)
+				}
+			}
+		}
+	})
+}

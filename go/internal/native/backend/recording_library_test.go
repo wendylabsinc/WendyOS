@@ -412,7 +412,7 @@ func TestRecordingMediaRequestedOnlyForGallery(t *testing.T) {
 		want bool
 		run  func() error
 	}{
-		{"Gallery", true, func() error { _, err := b.VisualEpisodesAt("fixture"); return err }},
+		{"Gallery", true, func() error { _, err := b.VisualEpisodesAt(GalleryTarget{Selector: "fixture"}); return err }},
 		{"Visualizer", false, func() error { _, err := b.VisualEpisodes(1); return err }},
 		{"RecordingLibrary", false, func() error { _, err := readRecordingLibrary(ctx, conn.DataService); return err }},
 		{"CampaignClips", false, func() error {
