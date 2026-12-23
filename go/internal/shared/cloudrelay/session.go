@@ -34,14 +34,17 @@ func RouteOf(transport any) Route {
 }
 
 type Session struct {
-	ctx     context.Context
-	stream  pb.TunnelBrokerV2Service_JoinSessionClient
-	cancel  context.CancelFunc
-	conn    *grpc.ClientConn
-	mu      sync.Mutex
-	closed  bool
-	direct  *directFrames
-	readFIN bool
+	ctx        context.Context
+	stream     pb.TunnelBrokerV2Service_JoinSessionClient
+	cancel     context.CancelFunc
+	conn       *grpc.ClientConn
+	mu         sync.Mutex
+	closed     bool
+	direct     *directFrames
+	readFIN    bool
+	negotiated bool
+	rawFINs    int
+	rawReceipt atomic.Bool
 }
 
 func (s *Session) route() Route {
@@ -124,11 +127,25 @@ func join(ctx context.Context, broker *pb.BrokerInstance, artifact string, c cla
 		if err := s.selectRoute(&directAttempt{start: start, claims: c, role: label, signing: key, agreement: agreement, grantHash: digest([]byte(artifact))}); err != nil {
 			return nil, err
 		}
+		s.negotiated = true
 	}
 	ok = true
 	return s, nil
 }
 func (s *Session) Close() error { s.cancel(); return s.conn.Close() }
+
+// A negotiated raw TCP join sends one receipt, after sending its FIN and
+// delivering the peer's FIN. The broker ends the join after both receipts.
+func (s *Session) rawTCPFIN() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rawFINs++
+	if s.rawFINs != 2 {
+		return nil
+	}
+	s.rawReceipt.Store(true)
+	return s.stream.CloseSend()
+}
 
 // The caller holds mu so the delimiter and body of each frame stay together.
 func (s *Session) sendFrame(f *pb.TunnelFrame) error {
@@ -213,9 +230,13 @@ func (s *Session) Recv() ([]byte, bool, error) {
 
 // Conn adapts the admitted byte stream to net.Conn with independent EOFs.
 func (s *Session) Conn() net.Conn {
+	return s.tcpConn(s.negotiated)
+}
+
+func (s *Session) tcpConn(receipts bool) net.Conn {
 	reader, toLocal := net.Pipe()
 	writer, fromLocal := net.Pipe()
-	conn := &tcpSessionConn{Conn: reader, writer: writer, done: make(chan struct{}), writeDone: make(chan struct{}), route: s.route()}
+	conn := &tcpSessionConn{Conn: reader, writer: writer, done: make(chan struct{}), writeDone: make(chan struct{}), route: s.route(), receipt: &s.rawReceipt, waitReceipt: receipts}
 	var once sync.Once
 	conn.closeSession = func() {
 		once.Do(func() {
@@ -239,6 +260,13 @@ func (s *Session) Conn() net.Conn {
 				return
 			}
 			if half {
+				if receipts {
+					_ = toLocal.Close()
+					if err := s.rawTCPFIN(); err != nil {
+						return
+					}
+					continue
+				}
 				peerFINFirst := !sendingFIN.Load()
 				conn.peerFINFirst.Store(peerFINFirst)
 				_ = toLocal.Close()
@@ -270,6 +298,9 @@ func (s *Session) Conn() net.Conn {
 			if err == io.EOF {
 				sendingFIN.Store(true)
 				conn.writeErr = s.Send(nil, true)
+				if conn.writeErr == nil && receipts {
+					conn.writeErr = s.rawTCPFIN()
+				}
 				if conn.writeErr != nil {
 					conn.closeSession()
 				}
@@ -303,6 +334,8 @@ type tcpSessionConn struct {
 	onPayloadSent atomic.Pointer[func()]
 	cleanEnd      atomic.Bool
 	peerFINFirst  atomic.Bool
+	receipt       *atomic.Bool
+	waitReceipt   bool
 }
 
 func (c *tcpSessionConn) Write(p []byte) (int, error) { return c.writer.Write(p) }
@@ -314,10 +347,17 @@ func (c *tcpSessionConn) CloseWrite() error {
 func (c *tcpSessionConn) Route() Route                 { return c.route }
 func (c *tcpSessionConn) Done() <-chan struct{}        { return c.done }
 func (c *tcpSessionConn) ObservePayloadSent(fn func()) { c.onPayloadSent.Store(&fn) }
-func (c *tcpSessionConn) cleanReadEnd() bool           { return c.cleanEnd.Load() }
+func (c *tcpSessionConn) cleanReadEnd() bool {
+	select {
+	case <-c.done:
+		return c.cleanEnd.Load() || c.waitReceipt && c.receipt.Load()
+	default:
+		return c.cleanEnd.Load()
+	}
+}
 
 func (c *tcpSessionConn) waitForForwardEnd(ctx context.Context) {
-	if c.peerFINFirst.Load() {
+	if c.waitReceipt || c.peerFINFirst.Load() {
 		// In the reverse direction, closing the join would discard the final
 		// frames still queued for the device. Let the join's lifetime end them.
 		select {

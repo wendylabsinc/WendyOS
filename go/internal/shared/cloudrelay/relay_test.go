@@ -36,6 +36,9 @@ import (
 type testRelay struct {
 	instruction      *pb.DialInstruction
 	directFallback   bool
+	holdCallerFrames <-chan struct{}
+	callerReceipt    chan struct{}
+	agentReceipt     chan struct{}
 	refusePresence   bool
 	rotateRoute      bool
 	renewLease       <-chan struct{}
@@ -451,10 +454,21 @@ func (r *testRelay) JoinSession(s grpc.BidiStreamingServer[pb.JoinSessionRequest
 		peerClosed = r.agentClosed
 	}
 	errs := make(chan error, 1)
+	var receipt, oppositeReceipt chan struct{}
+	if r.callerReceipt != nil {
+		receipt, oppositeReceipt = r.callerReceipt, r.agentReceipt
+		if o.Role == pb.JoinRole_JOIN_ROLE_AGENT {
+			receipt, oppositeReceipt = oppositeReceipt, receipt
+		}
+	}
 	go func() {
 		for {
 			m, e := s.Recv()
 			if e != nil {
+				if e == io.EOF && receipt != nil {
+					close(receipt)
+					return
+				}
 				errs <- e
 				return
 			}
@@ -472,11 +486,25 @@ func (r *testRelay) JoinSession(s grpc.BidiStreamingServer[pb.JoinSessionRequest
 	for {
 		select {
 		case f := <-outgoing:
+			if o.Role == pb.JoinRole_JOIN_ROLE_AGENT && r.holdCallerFrames != nil {
+				select {
+				case <-r.holdCallerFrames:
+				case <-s.Context().Done():
+					return s.Context().Err()
+				}
+			}
 			if e = s.Send(&pb.JoinSessionResponse{Message: &pb.JoinSessionResponse_Frame{Frame: f}}); e != nil {
 				return e
 			}
 		case e := <-errs:
 			return e
+		case <-receipt:
+			select {
+			case <-oppositeReceipt:
+				return nil
+			case <-s.Context().Done():
+				return s.Context().Err()
+			}
 		case <-peerClosed:
 			return nil
 		case <-s.Context().Done():

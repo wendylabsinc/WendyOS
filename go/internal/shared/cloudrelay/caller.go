@@ -196,10 +196,11 @@ func OpenTCP(ctx, authCtx context.Context, cloudConn *grpc.ClientConn, verifier 
 	if err != nil {
 		return nil, err
 	}
-	if RouteOf(conn) == RouteDirect {
+	raw := conn.(*tcpSessionConn)
+	if raw.waitReceipt {
 		return conn, nil
 	}
-	return rawSessionConn{conn.(*tcpSessionConn)}, nil
+	return rawSessionConn{raw}, nil
 }
 
 // Preserve the historical write-side behavior for peers with unknown relay support.

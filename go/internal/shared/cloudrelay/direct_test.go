@@ -138,8 +138,17 @@ func TestDirectQUICFrames(t *testing.T) {
 	t.Run("device half-closes before caller sends", func(t *testing.T) {
 		caller, agent, path := sessions(t)
 		joined := make(chan struct{})
-		defer close(joined)
+		defer func() {
+			select {
+			case <-joined:
+			default:
+				close(joined)
+			}
+		}()
+		receipt := make(chan struct{})
 		attachDirectTestJoin(t, caller, path, time.Now().Add(time.Minute), joined)
+		caller.negotiated = true
+		caller.stream.(*directTestJoin).receipt = receipt
 		conn := caller.Conn().(*tcpSessionConn)
 		defer conn.Close()
 		if err := agent.Send([]byte("device first"), true); err != nil {
@@ -160,6 +169,14 @@ func TestDirectQUICFrames(t *testing.T) {
 		if _, half, err := agent.Recv(); !half || err != nil {
 			t.Fatalf("agent half-close: half=%t, err=%v", half, err)
 		}
+		awaitRelayPhase(t, receipt, "direct caller did not acknowledge both FINs")
+		select {
+		case <-conn.Done():
+			t.Fatal("direct caller closed before the broker ended the join")
+		default:
+		}
+		close(joined)
+		awaitRelayPhase(t, conn.Done(), "direct caller did not end after broker EOF")
 	})
 	t.Run("datagram", func(t *testing.T) {
 		caller, agent, _ := sessions(t)
@@ -252,8 +269,14 @@ func attachDirectTestJoin(t *testing.T, s *Session, path *directPath, expires ti
 
 type directTestJoin struct {
 	pb.TunnelBrokerV2Service_JoinSessionClient
-	ended  <-chan struct{}
-	status chan *pb.DirectSetupStatus
+	ended   <-chan struct{}
+	status  chan *pb.DirectSetupStatus
+	receipt chan struct{}
+}
+
+func (s *directTestJoin) CloseSend() error {
+	close(s.receipt)
+	return nil
 }
 
 func (s *directTestJoin) Recv() (*pb.JoinSessionResponse, error) {

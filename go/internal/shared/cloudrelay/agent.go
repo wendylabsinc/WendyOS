@@ -912,6 +912,11 @@ func (a *Agent) serve(ctx context.Context, broker *pb.BrokerInstance, o *pb.Sess
 			if e != nil {
 				if e == io.EOF {
 					if e = session.Send(nil, true); e == nil {
+						if session.negotiated {
+							if e := session.rawTCPFIN(); e != nil {
+								done <- e
+							}
+						}
 						// The caller closes the join after receiving the response.
 						// Closing here could discard frames still queued at the broker.
 						return
@@ -944,6 +949,12 @@ func (a *Agent) serve(ctx context.Context, broker *pb.BrokerInstance, o *pb.Sess
 			if half {
 				if tcp, ok := local.(*net.TCPConn); ok {
 					if e = tcp.CloseWrite(); e != nil {
+						done <- e
+						return
+					}
+				}
+				if session.negotiated {
+					if e := session.rawTCPFIN(); e != nil {
 						done <- e
 						return
 					}

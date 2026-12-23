@@ -78,7 +78,7 @@ func OpenTCPMux(ctx, authCtx context.Context, cloudConn *grpc.ClientConn, verifi
 		return nil, time.Time{}, err
 	}
 	expires, _ := s.ctx.Deadline()
-	return s.Conn(), expires, nil
+	return s.tcpConn(false), expires, nil
 }
 
 // MuxClient opens connections inside one multiplexed relay session.
@@ -243,7 +243,7 @@ func (a *Agent) serveMux(session *Session, c claims, d *pb.DialInstruction) erro
 	if err != nil {
 		return err
 	}
-	conn := tls.Server(session.Conn(), cfg)
+	conn := tls.Server(session.tcpConn(false), cfg)
 	defer conn.Close()
 	handshakeCtx, cancel := context.WithTimeout(session.ctx, 30*time.Second)
 	err = conn.HandshakeContext(handshakeCtx)
