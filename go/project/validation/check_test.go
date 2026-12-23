@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -313,4 +314,45 @@ func TestCheckComposeDependenciesAndInputLimit(t *testing.T) {
 			t.Fatalf("missing %q diagnostic: %+v", tc.want, got.Diagnostics)
 		})
 	}
+}
+
+func TestCheckRelativeProjectPath(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"docker":  {"demo/wendy.json": `{"appId":"demo"}`, "demo/Dockerfile": "FROM scratch\n"},
+		"compose": {"demo/compose.yaml": "services:\n  api: {image: api}\n  db: {image: db}\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(projectFixture(t, files), "demo")
+			t.Chdir(dir)
+			want, err := validation.Check(t.Context(), validation.Options{ProjectPath: dir})
+			if err != nil || !want.Valid || want.BuildType != name {
+				t.Fatalf("absolute path returned %+v, %v", want, err)
+			}
+			got, err := validation.Check(t.Context(), validation.Options{ProjectPath: "."})
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("relative path returned %+v, %v, want %+v", got, err, want)
+			}
+			empty, err := validation.Check(t.Context(), validation.Options{})
+			if err != nil || empty.Valid || len(empty.Diagnostics) == 0 || empty.Diagnostics[0].Field != "project_path" {
+				t.Fatalf("empty path returned %+v, %v", empty, err)
+			}
+		})
+	}
+}
+
+func TestCheckCMakeInputLimit(t *testing.T) {
+	dir := projectFixture(t, map[string]string{"CMakeLists.txt": "include($ENV{IDF_PATH}/tools/cmake/project.cmake)"})
+	if err := os.Truncate(filepath.Join(dir, "CMakeLists.txt"), 2*1024*1024+1); err != nil {
+		t.Fatal(err)
+	}
+	got, err := validation.Check(t.Context(), validation.Options{ProjectPath: dir})
+	if err != nil || got.Valid || got.BuildType == "esp-idf" {
+		t.Fatalf("oversized CMake input returned %+v, %v", got, err)
+	}
+	for _, d := range got.Diagnostics {
+		if d.Severity == "error" && strings.Contains(d.Message, "CMakeLists.txt") && strings.Contains(d.Message, "2 MiB") {
+			return
+		}
+	}
+	t.Fatalf("missing size limit diagnostic: %+v", got.Diagnostics)
 }

@@ -64,7 +64,11 @@ func TestIsESPIDFProject(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if got := isESPIDFProject(dir); got != tt.want {
+			got, err := isESPIDFProject(dir, os.ReadFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tt.want {
 				t.Errorf("isESPIDFProject() = %v, want %v", got, tt.want)
 			}
 		})
