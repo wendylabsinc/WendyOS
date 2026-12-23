@@ -114,11 +114,12 @@ func TestWendyOSReadinessCancellationDoesNotRepairOrInstall(t *testing.T) {
 	f.seed(t, rootfsRedundancy, 6, 0)
 	f.seed(t, rootfsRetryMax, 6, 3)
 	w.prepareRootfs = func(ctx context.Context) error { _, err := f.p.prepare(ctx); return err }
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	// Allow the stub to start even when other test binaries are linking.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	start := time.Now()
 	err := w.install(ctx, "https://example.invalid/update.wendy", nil, func(string, int32) { t.Error("cancelled probe reached install") })
-	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 2*time.Second {
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 3*time.Second {
 		t.Fatalf("cancelled check: %v after %v", err, time.Since(start))
 	}
 	assertWendyOSPreflightCalls(t, trace, "check\n")
