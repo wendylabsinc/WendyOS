@@ -114,7 +114,9 @@ func TestDriverExtensionsForChannel(t *testing.T) {
 			var exts []extensionEntry
 			var err error
 			if tt.legacy {
-				exts, err = driverExtensionsFor(device, tt.osVersion, tt.pr)
+				var v deviceVersion
+				v, err = targetReleaseEntry(context.Background(), device, tt.osVersion, tt.pr)
+				exts = v.Extensions
 			} else {
 				exts, err = driverExtensionsForChannel(context.Background(), device, tt.osVersion, tt.nightly, tt.pr)
 			}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"go.uber.org/zap"
@@ -53,8 +54,8 @@ func (s *DriverService) beginDriverUpdate(ctx context.Context, url string, repor
 		s.ota.Unlock()
 		return nil, nil, err
 	}
-
-	if len(names) == 0 {
+	builtins := s.inUseBuiltins()
+	if len(names)+len(builtins) == 0 {
 		return nil, s.ota.Unlock, nil
 	}
 	supported, err := s.supportsDriverGate(ctx)
@@ -65,7 +66,7 @@ func (s *DriverService) beginDriverUpdate(ctx context.Context, url string, repor
 	// For a published artifact, fail known-bad rebuilds before writing the
 	// inactive slot. Missing or ambiguous metadata defers to the mounted image.
 	if path := releaseregistry.ArtifactPath(s.registryOrigin, url); path != "" {
-		if err := s.preflightDrivers(ctx, url, path, names, report); err != nil {
+		if err := s.preflightDrivers(ctx, url, path, names, builtins, supported, report); err != nil {
 			s.ota.Unlock()
 			return nil, nil, err
 		}
@@ -83,9 +84,21 @@ func (s *DriverService) beginDriverUpdate(ctx context.Context, url string, repor
 		if err != nil {
 			return err
 		}
-		err = s.ensureDrivers(ctx, url, target, names, nil, report)
+		bundled := func(name string) bool { return s.targetBuiltin(root, target, name) }
+		err = s.ensureDrivers(ctx, url, target, names, builtins, bundled, nil, true, report)
 		if err != nil {
 			return err
+		}
+		// A fallback the target hides is no coverage for a broken bundle. Check
+		// after staging, which may have just placed one.
+		if fileExists(filepath.Join(root, "usr/lib/wendyos/driver-fallback-v1")) {
+			image := &DriverService{logger: s.logger, builtinDir: filepath.Join(root, driverBuiltinDir)}
+			for _, name := range append(slices.Clone(names), builtins...) {
+				path := s.rawPath(target, name)
+				if sameFile(path, path+".fallback") && s.hidesFallback(image, name) && !bundled(name) {
+					return fmt.Errorf("target hides the fallback for %s but its built-in driver is unusable (use --no-drivers to accept driver loss)", name)
+				}
+			}
 		}
 		// Never prune a bucket until every driver in this update has been checked.
 		s.mu.Lock()
@@ -95,7 +108,7 @@ func (s *DriverService) beginDriverUpdate(ctx context.Context, url string, repor
 	}, s.ota.Unlock, nil
 }
 
-func (s *DriverService) preflightDrivers(ctx context.Context, url, path string, names []string, report func(string)) error {
+func (s *DriverService) preflightDrivers(ctx context.Context, url, path string, names, builtins []string, supported bool, report func(string)) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	dm, err := s.fetchRegistryDevice(ctx, path)
@@ -136,7 +149,7 @@ func (s *DriverService) preflightDrivers(ctx context.Context, url, path string, 
 	if err := validateKernelDir(kernel); err != nil {
 		return err
 	}
-	return s.ensureDrivers(ctx, url, kernel, names, dm, report)
+	return s.ensureDrivers(ctx, url, kernel, names, builtins, func(name string) bool { return slices.Contains(v.BuiltinDrivers, name) }, dm, supported, report)
 }
 
 // WendyOS uses a merged /usr. Never follow an absolute /lib symlink into
@@ -175,6 +188,32 @@ func targetKernel(root string) (string, error) {
 	return kernel, nil
 }
 
+func (s *DriverService) targetBuiltin(root, kernel, name string) bool {
+	if s.builtinDisabled(name) {
+		return false
+	}
+	// Reject links out of the inactive filesystem, including absolute links
+	// which would otherwise check the running image instead.
+	dir := root
+	for _, part := range []string{"opt", "wendyos", "builtin-drivers"} {
+		dir = filepath.Join(dir, part)
+		info, err := os.Lstat(dir)
+		if err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	for _, ext := range []string{".conf", ".raw"} {
+		info, err := os.Lstat(filepath.Join(dir, name+ext))
+		if err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	// Match boot eligibility, including the actual sidecar and PCI inventory.
+	target := DriverService{logger: s.logger, builtinDir: dir}
+	b, ok := target.findBuiltin(name)
+	return ok && s.pciPresent(b.pci) && verifyImageKernel(b.rawPath, name, kernel, kernel) == nil
+}
+
 // Return the first path boot will link, even when its contents are invalid.
 func (s *DriverService) targetCopy(kernel, name string) (string, error) {
 	for _, path := range []string{s.rawPath(kernel, name), s.rawPath("", name), filepath.Join(s.enabledDir, name+".raw")} {
@@ -190,7 +229,7 @@ func (s *DriverService) targetCopy(kernel, name string) (string, error) {
 	return "", nil
 }
 
-func (s *DriverService) ensureDrivers(ctx context.Context, url, target string, names []string, dm *registryDevice, report func(string)) error {
+func (s *DriverService) ensureDrivers(ctx context.Context, url, target string, names, builtins []string, bundles func(string) bool, dm *registryDevice, supported bool, report func(string)) error {
 	path := releaseregistry.ArtifactPath(s.registryOrigin, url)
 
 	var fetchErr error
@@ -201,7 +240,13 @@ func (s *DriverService) ensureDrivers(ctx context.Context, url, target string, n
 		failures = append(failures, err)
 		report(err.Error())
 	}
-	for _, name := range names {
+	all := slices.Clone(names)
+	for _, n := range builtins {
+		if !slices.Contains(all, n) {
+			all = append(all, n)
+		}
+	}
+	for _, name := range all {
 		if err := validateDriverName(name); err != nil {
 			return err
 		}
@@ -214,6 +259,12 @@ func (s *DriverService) ensureDrivers(ctx context.Context, url, target string, n
 			continue
 		}
 		if copyPath != "" && invalid == nil {
+			continue
+		}
+		builtin := slices.Contains(builtins, name)
+		// A broken higher-precedence file also masks a healthy bundled image.
+		fallback := copyPath == "" && bundles(name)
+		if fallback && ((builtin && !slices.Contains(names, name)) || path == "") {
 			continue
 		}
 		if path == "" {
@@ -229,6 +280,9 @@ func (s *DriverService) ensureDrivers(ctx context.Context, url, target string, n
 		}
 		e, n := pickRebuild(dm, name, target, path)
 		switch {
+		case n == 0 && fallback:
+			report(fmt.Sprintf("driver add-on %s: no rebuild published; the image's bundled copy will be used", name))
+			continue
 		case n > 1:
 			fail(name, fmt.Errorf("the manifest has %d rebuilds for kernel %s", n, target))
 			continue
@@ -239,7 +293,13 @@ func (s *DriverService) ensureDrivers(ctx context.Context, url, target string, n
 			fail(name, fmt.Errorf("no rebuild published for kernel %s", target))
 			continue
 		}
-		if err := s.stageRebuild(ctx, e); err != nil {
+		if !supported && !s.fallbackSupported && builtin && target == s.unameR() {
+			// Publishing a replacement would shadow the running bundle even
+			// if installation fails. Older images cannot keep it dormant.
+			report(fmt.Sprintf("Warning: this WendyOS build cannot safely stage %s alongside the running built-in. The driver may be unavailable after reboot.", name))
+			continue
+		}
+		if err := s.stageRebuild(ctx, e, builtin); err != nil {
 			fail(name, err)
 			continue
 		}
@@ -253,6 +313,76 @@ func (s *DriverService) ensureDrivers(ctx context.Context, url, target string, n
 		return fmt.Errorf("%w (use --no-drivers to accept driver loss)", errors.Join(failures...))
 	}
 	return ctx.Err()
+}
+
+// A second hard link identifies a fallback by inode, so a later explicit
+// install can never inherit its status. Persist the marker before publishing
+// the .raw. An interruption before or after the rename leaves the original builtin in
+// charge on this slot. A slot without the builtin uses the ordinary .raw.
+func (s *DriverService) placeFallback(kernel, name, tmp string) error {
+	path := s.rawPath(kernel, name)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0644); err != nil {
+		return err
+	}
+	marker := path + ".fallback"
+	if old, err := os.Stat(path); err == nil {
+		if sameFile(path, marker) && old.Mode().IsRegular() {
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+			if err := fsyncDir(dir); err != nil {
+				return err
+			}
+		} else {
+			return errors.New("refusing to overwrite an installed driver")
+		}
+	}
+	if err := os.Remove(marker); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.Link(tmp, marker); err != nil {
+		return err
+	}
+	if err := fsyncDir(dir); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	return syncDriverDirs(path)
+}
+
+func sameFile(a, b string) bool {
+	x, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	y, err := os.Stat(b)
+	return err == nil && os.SameFile(x, y)
+}
+
+func (s *DriverService) hiddenFallback(path, name string) bool {
+	if !s.fallbackSupported || path != s.rawPath(s.unameR(), name) || !sameFile(path, path+".fallback") {
+		return false
+	}
+	return s.hidesFallback(s, name)
+}
+
+// hidesFallback mirrors the boot script's builtin_hides_fallback for the image
+// whose bundled drivers image describes.
+func (s *DriverService) hidesFallback(image *DriverService, name string) bool {
+	if !fileExists(filepath.Join(image.builtinDir, name+".raw")) {
+		return false
+	}
+	if s.builtinDisabled(name) {
+		return true
+	}
+	_, sound := image.findBuiltin(name)
+	return sound
 }
 
 func writeDriverConf(path string, data []byte) error {
