@@ -28,7 +28,9 @@ type writerRecovery struct {
 	writers       []rtps.GUID
 	cursor        rtps.GUID
 	firstProbe    rtps.GUID
-	rejected      map[rtps.GUID]bool
+	deferred      map[rtps.GUID]bool
+	hint          rtps.GUID
+	checkedAt     time.Time
 	attempts      int
 	failures      int
 	timer         *time.Timer
@@ -74,8 +76,7 @@ func (m *Manager) syncRecoveryLocked(cam *cameraState, matches []rtps.GUID) {
 	if !slices.Equal(r.writers, matches) {
 		backingOff := r.candidate == nil && r.attempts > 0
 		r.writers = matches
-		r.rejected = nil
-		r.attempts = 0
+		r.resetPass()
 		// A probe that was last in line may have the whole remaining
 		// window. Share it with new writers, without extending a probe
 		// or shortening the original publisher's silence grace.
@@ -133,10 +134,7 @@ func (m *Manager) rejectProbeFrame(cam *cameraState, key writerKey, err error) {
 	// Bad traffic must not win another early turn. The ordinary
 	// rotation can still retry after the first pass.
 	if len(r.writers) > 2 && r.attempts < len(r.writers)-1 {
-		if r.rejected == nil {
-			r.rejected = make(map[rtps.GUID]bool)
-		}
-		r.rejected[key.guid] = true
+		r.deferHint(key.guid)
 	}
 	m.unsubscribeCandidateLocked(cam)
 	// A rejected candidate no longer needs its full listening window.
@@ -155,8 +153,7 @@ func (m *Manager) watchWriterLocked(cam *cameraState) {
 	if r == nil || !cam.subscribed {
 		return
 	}
-	r.attempts = 0
-	r.rejected = nil
+	r.resetPass()
 	if r.candidate == nil && r.timer != nil && r.timer.Stop() {
 		r.timer.Reset(cam.grace)
 		return
@@ -165,17 +162,39 @@ func (m *Manager) watchWriterLocked(cam *cameraState) {
 	m.scheduleProbeLocked(cam, time.Until(cam.lastSuccess.Add(cam.grace)))
 }
 
+func (r *writerRecovery) resetPass() {
+	r.attempts = 0
+	r.deferred = nil
+	r.hint = rtps.GUID{}
+	r.checkedAt = time.Time{}
+}
+
+// A rejected writer or one given an extra turn must wait for its ordinary
+// place in the rotation. Allocate only when a hint actually needs deferral.
+func (r *writerRecovery) deferHint(guid rtps.GUID) {
+	if r.deferred == nil {
+		r.deferred = make(map[rtps.GUID]bool)
+	}
+	r.deferred[guid] = true
+}
+
+func nextActivityCheck(left time.Duration) time.Duration {
+	return min(left, writerProbe, max(minProbeWindow, left/2))
+}
+
 func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 	r := cam.recovery
-	// A writer can start after its turn with no discovery change. During
-	// the last turn of the first pass, use the same timer to check for
-	// sustained new traffic without interrupting a sparse subscription.
-	since := time.Now()
-	r.probeDeadline = since.Add(delay)
-	checkLate := r.candidate != nil && len(r.writers) > 2 && r.attempts == len(r.writers)-1
-	var hint rtps.GUID
+	// A writer can start after its turn with no discovery change. Reuse
+	// the rotation timer during the first pass, keeping activity evidence
+	// across turns so even short probes can observe slow senders.
+	now := time.Now()
+	r.probeDeadline = now.Add(delay)
+	checkLate := r.candidate != nil && len(r.writers) > 2 && r.attempts < len(r.writers)
 	if checkLate {
-		delay = min(writerProbe, max(minProbeWindow, delay/2))
+		if r.checkedAt.IsZero() {
+			r.checkedAt = now
+		}
+		delay = nextActivityCheck(delay)
 	}
 	var timer *time.Timer
 	timer = time.AfterFunc(delay, func() {
@@ -188,23 +207,26 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 			return
 		}
 		var late rtps.GUID
-		if left := time.Until(r.probeDeadline); checkLate && left > 0 && r.candidate != nil {
-			active, ok := activeBackup(cam, since)
-			since = time.Now()
-			if !ok || active == r.cursor || active != hint || cam.checkingFrame {
-				// Remember a slow sender between packets. A single stale
-				// packet cannot count twice because since advances.
-				next := min(writerProbe, max(minProbeWindow, left/2))
+		if checkLate && r.candidate != nil {
+			active, ok := activeBackup(cam, r.checkedAt)
+			r.checkedAt = time.Now()
+			if ok && active != r.candidate.GUID && active == r.hint && !cam.checkingFrame {
+				late = active
+			} else {
+				// Only a new packet may confirm an earlier observation.
+				left := time.Until(r.probeDeadline)
+				next := nextActivityCheck(left)
 				if ok {
-					hint = active
-					if active != r.cursor {
-						next = minProbeWindow
+					r.hint = active
+					if active != r.candidate.GUID {
+						next = min(left, minProbeWindow)
 					}
 				}
-				timer.Reset(min(left, next))
-				return
+				if left > 0 {
+					timer.Reset(next)
+					return
+				}
 			}
-			late = active
 		}
 		r.timer = nil
 		if r.candidate != nil && len(r.writers) == 2 {
@@ -218,6 +240,30 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 func (m *Manager) startNextProbeLocked(cam *cameraState, late rtps.GUID) {
 	r := cam.recovery
 	m.stopProbeLocked(cam)
+	guid, window := r.nextProbe(cam, late)
+	// The reader announcement matches the original DDS topic and type.
+	ep := rtps.Endpoint{GUID: guid, Topic: cam.endpoint.Topic, Type: cam.endpoint.Type}
+	if err := cam.participant.Subscribe(ep); err == nil {
+		r.candidate = &publisherTrial{Endpoint: ep}
+		r.failures = 0
+		m.byWriter[writerKey{cam.participant, ep.GUID}] = cam
+	}
+	if r.candidate == nil || len(r.writers) > 2 {
+		if late == (rtps.GUID{}) {
+			r.attempts++
+		}
+		m.scheduleProbeLocked(cam, window)
+	}
+}
+
+func (r *writerRecovery) nextProbe(cam *cameraState, late rtps.GUID) (rtps.GUID, time.Duration) {
+	window := r.probeWindow(cam)
+	if late != (rtps.GUID{}) {
+		// One extra turn for new, sustained activity. Preserve the normal
+		// cursor and allow time for another picture from a slow sender.
+		r.deferHint(late)
+		return late, max(writerProbe, window)
+	}
 	// Keep our place even if the discovery snapshot changed size.
 	i, found := slices.BinarySearchFunc(r.writers, r.cursor, compareWriters)
 	if found {
@@ -232,13 +278,10 @@ func (m *Manager) startNextProbeLocked(cam *cameraState, late rtps.GUID) {
 		i++
 		guid = r.writers[i%len(r.writers)]
 	}
-	window := r.probeWindow(cam)
 	// The topic reader may already see another writer's packets.
 	// Check at startup and once more for a writer that started later.
 	// A stale hint must still yield to the remaining candidates.
-	if late != (rtps.GUID{}) {
-		guid = late
-	} else if len(r.writers) > 2 && r.attempts < 2 {
+	if len(r.writers) > 2 && r.attempts < 2 {
 		if active, ok := activeBackup(cam, cam.lastSuccess); ok && (r.attempts == 0 || active != r.cursor) {
 			guid = active
 			if r.attempts == 0 {
@@ -252,25 +295,15 @@ func (m *Manager) startNextProbeLocked(cam *cameraState, late rtps.GUID) {
 		r.firstProbe = guid
 	}
 	r.cursor = guid
-	// The reader announcement matches the original DDS topic and type.
-	ep := rtps.Endpoint{GUID: guid, Topic: cam.endpoint.Topic, Type: cam.endpoint.Type}
-	if err := cam.participant.Subscribe(ep); err == nil {
-		r.candidate = &publisherTrial{Endpoint: ep}
-		r.failures = 0
-		m.byWriter[writerKey{cam.participant, ep.GUID}] = cam
-	}
-	if r.candidate == nil || len(r.writers) > 2 {
-		r.attempts++
-		m.scheduleProbeLocked(cam, window)
-	}
+	return guid, window
 }
 
-// Only an unambiguous hint changes the normal rotation order. Seeing a
-// packet is never enough to promote a writer or bypass subscription filters.
+// Prefer an active trial, then use a stable order among other active
+// writers. Traffic only guides scheduling. A valid picture is still required.
 func activeBackup(cam *cameraState, since time.Time) (rtps.GUID, bool) {
 	var active rtps.GUID
 	for _, ep := range cam.participant.Endpoints() {
-		if !ep.LastData.After(since) || ep.GUID == cam.endpoint.GUID || cam.recovery.rejected[ep.GUID] {
+		if !ep.LastData.After(since) || ep.GUID == cam.endpoint.GUID {
 			continue
 		}
 		if ep.Topic != cam.endpoint.Topic || ep.Type != cam.endpoint.Type {
@@ -279,10 +312,15 @@ func activeBackup(cam *cameraState, since time.Time) (rtps.GUID, bool) {
 		if _, ok := slices.BinarySearchFunc(cam.recovery.writers, ep.GUID, compareWriters); !ok {
 			continue
 		}
-		if active != (rtps.GUID{}) {
-			return rtps.GUID{}, false
+		if trial := cam.recovery.candidate; trial != nil && ep.GUID == trial.GUID {
+			return ep.GUID, true
 		}
-		active = ep.GUID
+		if cam.recovery.deferred[ep.GUID] {
+			continue
+		}
+		if active == (rtps.GUID{}) || compareWriters(ep.GUID, active) < 0 {
+			active = ep.GUID
+		}
 	}
 	return active, active != (rtps.GUID{})
 }

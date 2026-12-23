@@ -224,20 +224,32 @@ func TestManagerTriesEveryBackupDespiteStaleTraffic(t *testing.T) {
 // discovery announcement. Keep a sparse last writer's turn on a lone hint.
 func TestManagerRechecksTrafficBeforeViewerDeadline(t *testing.T) {
 	for _, tc := range []struct {
-		name                  string
-		running, singlePacket bool
-		start, interval       time.Duration
+		name                            string
+		running, singlePacket, multiple bool
+		writers                         int
+		start, interval                 time.Duration
 	}{
-		{"opens", false, false, 9100 * time.Millisecond, 100 * time.Millisecond},
-		{"resumes", true, false, 6600 * time.Millisecond, 100 * time.Millisecond},
-		{"slow stream", false, false, 9100 * time.Millisecond, time.Second},
-		{"one packet leaves sparse writer subscribed", false, true, 9100 * time.Millisecond, 100 * time.Millisecond},
+		{"opens", false, false, false, 3, 9100 * time.Millisecond, 100 * time.Millisecond},
+		{"resumes", true, false, false, 3, 6600 * time.Millisecond, 100 * time.Millisecond},
+		{"two writers open", false, false, true, 4, 11100 * time.Millisecond, 100 * time.Millisecond},
+		{"two writers resume", true, false, true, 4, 7800 * time.Millisecond, 100 * time.Millisecond},
+		{"many silent writers", false, false, false, 50, 7200 * time.Millisecond, 100 * time.Millisecond},
+		{"slow sender between turns", false, false, false, 8, 7400 * time.Millisecond, time.Second},
+		{"slow sender during playback", true, false, false, 5, 5600 * time.Millisecond, time.Second},
+		{"slow stream", false, false, false, 3, 9100 * time.Millisecond, time.Second},
+		{"one packet leaves sparse writer subscribed", false, true, false, 3, 9100 * time.Millisecond, 100 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				old, first, last := imagePublisher(1), imagePublisher(2), imagePublisher(3)
+				old, first, other := imagePublisher(1), imagePublisher(2), imagePublisher(3)
+				last := imagePublisher(byte(tc.writers))
 				f := newPublisherFixture(t, old)
-				f.announce(old, first, last)
+				// Reverse discovery order to check ties between active writers.
+				endpoints := []rtps.Endpoint{old}
+				for i := tc.writers; i >= 2; i-- {
+					endpoints = append(endpoints, imagePublisher(byte(i)))
+				}
+				f.announce(endpoints...)
 				view := f.open(t.Context())
 				deadline := firstFrameTimeout
 				if tc.running {
@@ -246,7 +258,9 @@ func TestManagerRechecksTrafficBeforeViewerDeadline(t *testing.T) {
 				}
 				start, before := time.Now(), f.writer.frames
 				time.Sleep(tc.start)
-				f.checkSubscriptions(t, old, last)
+				if tc.writers <= 4 {
+					f.checkSubscriptions(t, old, last)
+				}
 				live := first
 				if tc.singlePacket {
 					f.publish(first, f.frame)
@@ -255,6 +269,9 @@ func TestManagerRechecksTrafficBeforeViewerDeadline(t *testing.T) {
 					live = last
 				}
 				for time.Since(start) < deadline && f.writer.frames == before {
+					if tc.multiple {
+						f.publish(other, f.frame)
+					}
 					f.publish(live, f.frame)
 					if f.writer.frames == before {
 						time.Sleep(tc.interval)
