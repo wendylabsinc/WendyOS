@@ -95,9 +95,9 @@ func TestRenderDriversListShowsBuiltin(t *testing.T) {
 	}
 }
 
-func builtinTarget(t *testing.T, client fakeDriverClient, builtin bool) {
+func builtinTarget(t *testing.T, client fakeDriverClient, builtin bool, installed ...*agentpbv2.InstalledDriver) {
 	t.Helper()
-	list := &agentpbv2.ListDriversResponse{BaseVersion: "0.20.0", KernelVersion: "6.1.0"}
+	list := &agentpbv2.ListDriversResponse{Installed: installed, BaseVersion: "0.20.0", KernelVersion: "6.1.0"}
 	if builtin {
 		list.BuiltinDrivers = []*agentpbv2.BuiltinDriver{{Name: "intel-be202", Enabled: false}}
 	}
@@ -257,5 +257,16 @@ func TestDriversInstallHelpExplainsBuiltinReenable(t *testing.T) {
 	long := newDriversInstallCmd().Long
 	if !strings.Contains(long, "built in") || !strings.Contains(long, "/data copy") {
 		t.Errorf("install help does not explain the built-in re-enable:\n%s", long)
+	}
+}
+
+func TestDriversInstallRequiresConfirmationForOverride(t *testing.T) {
+	var enables []string
+	builtinTarget(t, fakeDriverClient{enables: &enables}, true, &agentpbv2.InstalledDriver{Name: "intel-be202"})
+	if err := runDriversInstall(); err == nil || len(enables) != 0 {
+		t.Fatalf("override deleted without consent: %v", err)
+	}
+	if err := runDriversInstall("--force"); err != nil || len(enables) != 1 {
+		t.Fatalf("explicit replacement failed: %v", err)
 	}
 }

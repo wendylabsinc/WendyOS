@@ -219,10 +219,14 @@ func warnDriverAddonsBeforeUpdate(ctx context.Context, conn *grpcclient.AgentCon
 				if stageDrivers {
 					pf.unstaged = append(pf.unstaged, unstagedAddon{name, "no rebuild published for " + targetVersion})
 				}
-			case targetKernel == dl.GetKernelVersion() && deviceStages:
-				// Staged now, the rebuild would shadow the bundled copy at once; the agent
-				// stages it after the install, which it cannot do for an image the CLI serves.
-				cliLogln("  %s: rebuild published for kernel %s — the device stages it once the update is written", name, targetKernel)
+			case targetKernel == dl.GetKernelVersion() && deviceStages && stageDrivers:
+				if _, reason := validatedRebuild(targetKernel, byName[name]); reason != "" {
+					cliLogln("  %s: %s", name, reason)
+					pf.unstaged = append(pf.unstaged, unstagedAddon{name, reason})
+					continue
+				}
+				// The agent has the registry URL and can prepare the fallback itself.
+				cliLogln("  %s: rebuild published for kernel %s — the device can stage it if the running OS supports a standby copy", name, targetKernel)
 			case stageDrivers:
 				if reason := stageRebuild(ctx, conn, name, targetKernel, byName[name], bundledOnly[name] && targetKernel == dl.GetKernelVersion()); reason != "" {
 					pf.unstaged = append(pf.unstaged, unstagedAddon{name, reason})
@@ -314,10 +318,7 @@ func hasDriverForKernel(entries []extensionEntry, kernel string) bool {
 	return false
 }
 
-// stageRebuild puts the published rebuild in place for the kernel the update is
-// about to boot into, so the add-on loads on the first boot of the new slot.
-// Returns "" on success, or why it could not be staged.
-func stageRebuild(ctx context.Context, conn *grpcclient.AgentConnection, name, targetKernel string, entries []extensionEntry, replacesBuiltin bool) string {
+func validatedRebuild(targetKernel string, entries []extensionEntry) (*agentpbv2.DriverSpec, string) {
 	var matches []extensionEntry
 	for _, e := range entries {
 		if e.KernelVersion == targetKernel {
@@ -325,21 +326,15 @@ func stageRebuild(ctx context.Context, conn *grpcclient.AgentConnection, name, t
 		}
 	}
 	if len(matches) != 1 {
-		reason := fmt.Sprintf("the manifest has %d rebuilds for target kernel %s", len(matches), targetKernel)
-		cliLogln("  %s: %s", name, reason)
-		return reason
+		return nil, fmt.Sprintf("the manifest has %d rebuilds for target kernel %s", len(matches), targetKernel)
 	}
 	e := matches[0]
 	if e.Path == "" {
-		reason := "the published rebuild has no artifact in the manifest"
-		cliLogln("  %s: %s", name, reason)
-		return reason
+		return nil, "the published rebuild has no artifact in the manifest"
 	}
 	sig, err := base64.StdEncoding.DecodeString(e.Signature)
 	if err != nil {
-		reason := "the published rebuild has an unreadable signature"
-		cliLogln("  %s: %s", name, reason)
-		return reason
+		return nil, "the published rebuild has an unreadable signature"
 	}
 	spec := &agentpbv2.DriverSpec{
 		Name:          e.Name,
@@ -351,16 +346,28 @@ func stageRebuild(ctx context.Context, conn *grpcclient.AgentConnection, name, t
 		ModulesLoad:   e.ModulesLoad,
 		StageOnly:     true,
 	}
+	return spec, ""
+}
+
+// stageRebuild puts the published rebuild in place for the kernel the update is
+// about to boot into, so the add-on loads on the first boot of the new slot.
+// Returns "" on success, or why it could not be staged.
+func stageRebuild(ctx context.Context, conn *grpcclient.AgentConnection, name, targetKernel string, entries []extensionEntry, replacesBuiltin bool) string {
+	spec, reason := validatedRebuild(targetKernel, entries)
+	if reason != "" {
+		cliLogln("  %s: %s", name, reason)
+		return reason
+	}
 	if err := runDriverStage(ctx, conn, spec); err != nil {
 		reason := fmt.Sprintf("staging failed: %v", err)
 		cliLogln("  %s: %s", name, reason)
 		return reason
 	}
 	if replacesBuiltin {
-		cliLogln("  %s: staged for kernel %s — it replaces the built-in copy from the next boot", name, e.KernelVersion)
+		cliLogln("  %s: staged for kernel %s — it replaces the built-in copy from the next boot", name, spec.KernelVersion)
 		return ""
 	}
-	cliLogln("  %s: staged for kernel %s — it will load on the first boot of the new slot", name, e.KernelVersion)
+	cliLogln("  %s: staged for kernel %s — it will load on the first boot of the new slot", name, spec.KernelVersion)
 	return ""
 }
 

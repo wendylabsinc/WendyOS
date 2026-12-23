@@ -1062,6 +1062,16 @@ func applyPreProvisioning(logger *zap.Logger, cfgDir, configPath string) {
 		return
 	}
 
+	// An import repeats at every boot while its file cannot be deleted. Only the
+	// first one is a new enrollment.
+	key, err := os.ReadFile(filepath.Join(configPath, "device-key.pem"))
+	if err != nil || string(key) != state.KeyPEM {
+		if err := services.ResetBuildHost(configPath); err != nil {
+			logger.Error("Failed to reset the build host", zap.Error(err))
+			return
+		}
+	}
+
 	// Flashing is an explicit local reset. Valid first-boot provisioning may
 	// replace prior recovery state; it does not perform Cloud cleanup.
 	if err := services.WriteDeviceKey(configPath, []byte(state.KeyPEM)); err != nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image/jpeg"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,6 +52,94 @@ type sensorCameraFrames struct {
 	declared      [2]int
 	width, height uint32
 	framerate     uint32
+	arrivals      sensorFrameArrivals
+}
+
+// The feed sees the camera even before a viewer joins. Measure delivery here,
+// independently of the board's clock and the rate it declared at pairing.
+type sensorFrameArrivals struct {
+	last time.Time
+	gaps [3]time.Duration
+}
+
+func (a *sensorFrameArrivals) observe(now time.Time) {
+	gap := now.Sub(a.last)
+	if a.last.IsZero() || gap <= 0 || gap >= sensorFrameStall {
+		a.gaps = [3]time.Duration{}
+	} else {
+		a.gaps = [3]time.Duration{gap, a.gaps[0], a.gaps[1]}
+	}
+	a.last = now
+}
+
+// One late frame should not shorten a fast camera's GOP. Use the median
+// of the last three gaps. With two gaps the zero slot makes us take the
+// shorter one, and with fewer the rate is still unknown.
+func (a sensorFrameArrivals) frameRate() uint32 {
+	slices.Sort(a.gaps[:])
+	period := a.gaps[1]
+	if period == 0 {
+		return 0
+	}
+	return uint32(max(1, (time.Second+period/2)/period))
+}
+
+// Wake the sampler after the hub offers a picture to the encoder. A separate
+// subscription could miss a picture already on its way through capture.
+type sensorEncoderSample struct {
+	queue   <-chan *videoFrame
+	offered chan struct{}
+}
+
+func (s sensorEncoderSample) notify() {
+	if len(s.queue) == 0 {
+		return
+	}
+	select {
+	case s.offered <- struct{}{}:
+	default:
+	}
+}
+
+// Sample up to two intervals so one delayed picture doesn't turn a fast
+// stream into all keyframes. The child starts reading the queue only after
+// this returns. A wake left over from an earlier launch is harmless.
+func (f *SensorFrameFeed) encoderRate(ctx context.Context, path string, sample sensorEncoderSample) uint32 {
+	var pendingSince time.Time
+	for {
+		sent, known := f.framesAt(path)
+		a := sent.arrivals
+		if fps := a.frameRate(); fps > 0 || !known {
+			return fps
+		}
+
+		// Capture owns the stall deadline between writers. Measure only
+		// the current writer, but never extend the wait for a picture
+		// already received during this launch, even if its writer closed.
+		if pendingSince.IsZero() && len(sample.queue) > 0 {
+			pendingSince = time.Now()
+		}
+		first := a.last.Add(-a.gaps[0])
+		if !pendingSince.IsZero() && (first.IsZero() || pendingSince.Before(first)) {
+			first = pendingSince
+		}
+		var timeout <-chan time.Time
+		if !first.IsZero() {
+			if remaining := time.Until(first.Add(time.Second / 2)); remaining > 0 {
+				timeout = time.After(remaining)
+			} else if gap := a.gaps[0]; gap > 0 {
+				return uint32(max(1, (time.Second+gap/2)/gap))
+			} else {
+				return 1
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-sample.offered:
+		case <-timeout:
+		}
+	}
 }
 
 func describeSensorFrame(frame ros2camera.Frame) sensorCameraFrames {
@@ -70,6 +159,7 @@ func (f *SensorFrameFeed) note(path string, sent sensorCameraFrames) {
 	if f.sent == nil {
 		f.sent = make(map[string]sensorCameraFrames)
 	}
+	sent.arrivals = f.sent[path].arrivals
 	f.sent[path] = sent
 }
 
@@ -121,9 +211,17 @@ func (w *sensorFeedWriter) WriteFrame(frame ros2camera.Frame) error {
 	return w.next.WriteFrame(frame)
 }
 
-// Close closes the node writer only. Subscribers stay subscribed, so a link
-// that reconnects with a new writer for the same node continues their stream.
-func (w *sensorFeedWriter) Close() error { return w.next.Close() }
+// Keep subscribers and the last format across reconnects. A new writer may
+// represent a different camera on this node, so it must measure its own rate.
+func (w *sensorFeedWriter) Close() error {
+	w.feed.mu.Lock()
+	if sent, ok := w.feed.sent[w.path]; ok {
+		sent.arrivals = sensorFrameArrivals{}
+		w.feed.sent[w.path] = sent
+	}
+	w.feed.mu.Unlock()
+	return w.next.Close()
+}
 
 func (f *SensorFrameFeed) subscribe(path string) (<-chan ros2camera.Frame, func()) {
 	ch := make(chan ros2camera.Frame, sensorFrameBuffer)
@@ -144,17 +242,24 @@ func (f *SensorFrameFeed) subscribe(path string) (<-chan ros2camera.Frame, func(
 }
 
 func (f *SensorFrameFeed) publish(path string, frame ros2camera.Frame) {
+	f.publishAt(path, frame, time.Now())
+}
+
+func (f *SensorFrameFeed) publishAt(path string, frame ros2camera.Frame, now time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	// A picture's header is read again only when what the board declares
 	// changes: it is not read for every frame of a camera nobody captures.
-	if last, known := f.sent[path]; !known || last.codec != frame.Codec || last.declared != [2]int{frame.Width, frame.Height} ||
+	last, known := f.sent[path]
+	if !known || last.codec != frame.Codec || last.declared != [2]int{frame.Width, frame.Height} ||
 		last.framerate != frame.FrameRate || last.width == 0 {
 		if f.sent == nil {
 			f.sent = make(map[string]sensorCameraFrames)
 		}
-		f.sent[path] = describeSensorFrame(frame)
+		last = describeSensorFrame(frame)
 	}
+	last.arrivals.observe(now)
+	f.sent[path] = last
 	subs := f.subs[path]
 	if len(subs) == 0 {
 		return
@@ -304,6 +409,13 @@ func (s *VideoService) captureSensorLinkCamera(ctx context.Context, cam localCam
 	if err != nil {
 		return status.Errorf(codes.FailedPrecondition, "pictures and H.264 cannot be derived from the frames of SensorLink camera %s on this device: %v", path, err)
 	}
+	var sample sensorEncoderSample
+	if keyframeIntervalFrames(layer.framerate) > 1 && keyframeArg(layer.encoder.element, 1) != "" {
+		sample = sensorEncoderSample{queue: layer.feed, offered: make(chan struct{}, 1)}
+		layer.observedFrameRate = func(ctx context.Context) uint32 {
+			return s.sensorFrames.encoderRate(ctx, path, sample)
+		}
+	}
 	clock := readProducedClock()
 	send := cam.sendDeciding(func() { layer.offerTo(cam.sink) })
 	return s.captureDeriving(ctx, cam.hub, layer, func(ctx context.Context) error {
@@ -311,6 +423,7 @@ func (s *VideoService) captureSensorLinkCamera(ctx context.Context, cam localCam
 			if !send(frame.Data, sensorFrameStamp(frame, clock, time.Now()), videoCodecMJPEG) {
 				return nil
 			}
+			sample.notify()
 			next, err := nextSensorFrame(ctx, frames)
 			if err != nil {
 				if ctx.Err() != nil {

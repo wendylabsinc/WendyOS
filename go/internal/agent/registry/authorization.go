@@ -14,6 +14,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	"github.com/wendylabsinc/wendy/go/internal/shared/builddelivery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
@@ -54,7 +55,7 @@ func authorizationMiddleware(source delivery.Source, mode interceptor.OrgMode) f
 				return
 			}
 			leaf := r.TLS.PeerCertificates[0]
-			if !time.Now().Before(leaf.NotAfter) {
+			if clockskew.Passed(leaf.NotAfter, time.Now()) {
 				_ = ociregistry.WriteError(w, ociregistry.ErrUnauthorized)
 				return
 			}

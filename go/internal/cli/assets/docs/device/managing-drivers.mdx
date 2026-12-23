@@ -137,20 +137,16 @@ works the same way.
 
 ## Updating across an OS update
 
-An OS update that changes the kernel would leave every add-on unable to load. So
-`wendy os update` and `wendy device update` run a pre-flight: for each installed add-on
-they look up the rebuild published for the target version and **stage** it — stored in
-the new kernel's bucket, not applied — so the add-on merges on the first boot of the new
-slot. For a published release, the device also stages any rebuild still missing once it
-has written the new slot, so updates from the MCP `os_update` tool or the macOS app keep
-their add-ons too; it reports an add-on it could not stage but does not stop the update.
-If you update to an image that does not include a built-in driver you are using, the
-update stages the published copy on `/data` for you. When the CLI downloads a registry
-image and serves it to a device with no internet, the CLI stages the driver itself
-before the update starts. If you update from a local file or a mirror, the copy is not
-staged: run `wendy device drivers install <name>` afterwards.
-Back on an image with the driver built in, `list` shows the built-in one as
-`overridden`, and `install <name>` switches back to it.
+Both update commands check for driver rebuilds before starting. The agent checks
+the new slot before selecting it for boot, including updates from MCP and the macOS
+app. It uses compatible installed drivers, eligible built-ins or verified rebuilds.
+Older WendyOS builds warn and continue with preflight checks only. The slot check
+starts with the first update run from a build that supports it.
+
+A replacement for a built-in driver can be needed even when the kernel stays
+the same. On supported images the replacement stays dormant while the original
+built-in is available. To discard installed overrides and return to a built-in
+driver, confirm `drivers install <name>` or pass `--force` in a script.
 
 If an add-on cannot be staged, both commands stop rather than quietly proceeding:
 
@@ -164,9 +160,8 @@ Interactively this is a prompt; non-interactively, or with `wendy device update 
 it exits non-zero, so it cannot be missed in a script. It blocks when no rebuild is
 published (unless the new image has that driver built in), the manifest is unreachable,
 the download or signature check fails, or the installed set is unreadable. `--no-drivers`
-is the documented way to say you accept the risk. An update from a local file, or from an
-`--artifact-url` the release manifest does not list, cannot check a built-in driver you
-are using, so for that driver it only warns.
+is the documented way to say you accept the risk. For a local file or mirror, supported builds check
+the written image and local drivers before switching slots.
 
 An add-on the target publishes for the kernel you are already running is reported as
 `unaffected` and never blocks.

@@ -46,6 +46,7 @@ type prImageDevice struct {
 	// The image's own agent predates the build report.
 	imageAgentSilent bool
 	updated          bool
+	allowLoss        bool
 	// SHA-256 of the uploaded agent that runs; empty for the image's own.
 	agent   string
 	uploads []string
@@ -92,11 +93,12 @@ func (d *prImageDevice) GetOSUpdateStatus(context.Context, *agentpb.GetOSUpdateS
 	}, nil
 }
 
-func (d *prImageDevice) UpdateOS(_ *agentpb.UpdateOSRequest, stream grpc.ServerStreamingServer[agentpb.UpdateOSResponse]) error {
+func (d *prImageDevice) UpdateOS(req *agentpb.UpdateOSRequest, stream grpc.ServerStreamingServer[agentpb.UpdateOSResponse]) error {
 	if d.onUpdate != nil {
 		d.onUpdate()
 	}
 	d.mu.Lock()
+	d.allowLoss = req.GetAllowDriverLoss()
 	d.updated, d.agent = true, ""
 	d.mu.Unlock()
 	return stream.Send(&agentpb.UpdateOSResponse{ResponseType: &agentpb.UpdateOSResponse_Completed_{

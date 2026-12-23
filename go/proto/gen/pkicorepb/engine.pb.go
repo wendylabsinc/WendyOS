@@ -6783,7 +6783,7 @@ type RecordPrincipalDisableRequest struct {
 	PrincipalUri  string                 `protobuf:"bytes,2,opt,name=principal_uri,json=principalUri,proto3" json:"principal_uri,omitempty"` // SPIFFE URI of the disabled principal (authority: from the verified SET sub_id)
 	EventType     string                 `protobuf:"bytes,3,opt,name=event_type,json=eventType,proto3" json:"event_type,omitempty"`          // short form: "account-disabled" | "account-purged" (RISC; disable) | "session-revoked" (CAEP; audit only, WDY-3448)
 	SourceJti     string                 `protobuf:"bytes,4,opt,name=source_jti,json=sourceJti,proto3" json:"source_jti,omitempty"`          // the SET jti — idempotency key for the replay cache
-	SetExpUnix    int64                  `protobuf:"varint,5,opt,name=set_exp_unix,json=setExpUnix,proto3" json:"set_exp_unix,omitempty"`    // the SET exp (unix seconds) — bounds the replay-cache row TTL
+	SetExpUnix    int64                  `protobuf:"varint,5,opt,name=set_exp_unix,json=setExpUnix,proto3" json:"set_exp_unix,omitempty"`    // the SET exp (unix seconds) — the replay-cache row is kept until exp + 60 s
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -6900,7 +6900,7 @@ type RecordTenantDeletedRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TenantId      string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`          // injected from gRPC metadata x-tenant-id (the deleted tenant, from the verified SET sub_id)
 	SourceJti     string                 `protobuf:"bytes,2,opt,name=source_jti,json=sourceJti,proto3" json:"source_jti,omitempty"`       // the SET jti — idempotency key for the replay cache
-	SetExpUnix    int64                  `protobuf:"varint,3,opt,name=set_exp_unix,json=setExpUnix,proto3" json:"set_exp_unix,omitempty"` // the SET exp (unix seconds) — bounds the replay-cache row TTL
+	SetExpUnix    int64                  `protobuf:"varint,3,opt,name=set_exp_unix,json=setExpUnix,proto3" json:"set_exp_unix,omitempty"` // the SET exp (unix seconds) — the replay-cache row is kept until exp + 60 s
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -7001,8 +7001,8 @@ type RecordTenantLifecycleRequest struct {
 	TenantId         string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`                            // injected from gRPC metadata x-tenant-id (from the verified SET sub_id)
 	EventType        string                 `protobuf:"bytes,2,opt,name=event_type,json=eventType,proto3" json:"event_type,omitempty"`                         // short form: "tenant-disabled" | "tenant-enabled" | "tenant-renamed"
 	SourceJti        string                 `protobuf:"bytes,3,opt,name=source_jti,json=sourceJti,proto3" json:"source_jti,omitempty"`                         // the SET jti — idempotency key for the replay cache
-	SetExpUnix       int64                  `protobuf:"varint,4,opt,name=set_exp_unix,json=setExpUnix,proto3" json:"set_exp_unix,omitempty"`                   // the SET exp (unix seconds) — bounds the replay-cache row TTL
-	EventTimeUnix    int64                  `protobuf:"varint,5,opt,name=event_time_unix,json=eventTimeUnix,proto3" json:"event_time_unix,omitempty"`          // the event's event_timestamp — orders disable/enable, and separately renames (the fabric refuses one later than iat + skew)
+	SetExpUnix       int64                  `protobuf:"varint,4,opt,name=set_exp_unix,json=setExpUnix,proto3" json:"set_exp_unix,omitempty"`                   // the SET exp (unix seconds) — the replay-cache row is kept until exp + 60 s
+	EventTimeUnix    int64                  `protobuf:"varint,5,opt,name=event_time_unix,json=eventTimeUnix,proto3" json:"event_time_unix,omitempty"`          // the event's event_timestamp — orders disable/enable, and separately renames (the fabric refuses one later than iat + 60 s)
 	OldSlug          string                 `protobuf:"bytes,6,opt,name=old_slug,json=oldSlug,proto3" json:"old_slug,omitempty"`                               // tenant-renamed only: the slug the realm was renamed away from
 	NewSlug          string                 `protobuf:"bytes,7,opt,name=new_slug,json=newSlug,proto3" json:"new_slug,omitempty"`                               // tenant-renamed only: the realm's slug after the rename
 	AliasExpiresUnix int64                  `protobuf:"varint,8,opt,name=alias_expires_unix,json=aliasExpiresUnix,proto3" json:"alias_expires_unix,omitempty"` // tenant-renamed only: until when old_slug still names this tenant (wendy-auth's alias grace)
@@ -7782,10 +7782,12 @@ type RenewCertificateRequest struct {
 	// with or without a grant (WDY-3437). Device lineages do not use it.
 	// JWS Compact signed with presented_cert's key (alg per the key: ML-DSA-44/
 	// 65/87, ES256, ES384, EdDSA), payload JSON, no other members:
-	//   {"op":"renew",
-	//    "cert_sha256":"<base64url, no padding, SHA-256 of presented_cert>",
-	//    "csr_sha256":"<base64url, no padding, SHA-256 of csr>",
-	//    "jti":"<unique, at most 128 bytes>","iat":<unix seconds>}
+	//
+	//	{"op":"renew",
+	//	 "cert_sha256":"<base64url, no padding, SHA-256 of presented_cert>",
+	//	 "csr_sha256":"<base64url, no padding, SHA-256 of csr>",
+	//	 "jti":"<unique, at most 128 bytes>","iat":<unix seconds>}
+	//
 	// iat must be within the last 5 minutes (60s future skew); jti is single-use
 	// per tenant.
 	PossessionProof []byte `protobuf:"bytes,6,opt,name=possession_proof,json=possessionProof,proto3" json:"possession_proof,omitempty"`
@@ -8278,8 +8280,9 @@ type PickupOverDurationCertificateRequest struct {
 	CollectionId  string                 `protobuf:"bytes,1,opt,name=collection_id,json=collectionId,proto3" json:"collection_id,omitempty"`    // RequestOverDurationIssuanceResponse.collection_id
 	PresentedCert []byte                 `protobuf:"bytes,2,opt,name=presented_cert,json=presentedCert,proto3" json:"presented_cert,omitempty"` // DER of the collecting operator's leaf
 	// Operator-signed JWS (compact) whose payload is the pickup descriptor:
-	//   {"op":"over_duration_pickup","tenant":<uuid>,"collection_id":<handle>,
-	//    "iat":<unix>,"exp":<unix>,"jti":<unique>}
+	//
+	//	{"op":"over_duration_pickup","tenant":<uuid>,"collection_id":<handle>,
+	//	 "iat":<unix>,"exp":<unix>,"jti":<unique>}
 	//
 	// REQUIRED (WDY-2691). Without it the presented certificate proves only
 	// POSSESSION of a key, never INTENT to collect: any earlier JWS from that
@@ -9173,23 +9176,25 @@ type ValidateOperatorCertificateResponse struct {
 	// principal has no disabled_principals record.
 	Valid bool `protobuf:"varint,1,opt,name=valid,proto3" json:"valid,omitempty"`
 	// Machine-readable cause when !valid — the FIRST failure in check order:
-	//   "malformed"          — leaf does not parse as an X.509 certificate
-	//   "untrusted"          — does not chain to the tenant's Operator-Authority
-	//                          CA (also covers a leaf of a DIFFERENT tenant:
-	//                          anchors are strictly per-tenant; a Lite operator
-	//                          leaf never chains here)
-	//   "operator_class"     — chains, but is not an ML-DSA operator leaf (a
-	//                          non-ML-DSA key or the Lite marker; lite-relay-v1
-	//                          § Operator dual-key). This RPC has no Lite opt-in.
-	//   "not_operator"       — chains, but the SPIFFE SAN is not an operator
-	//                          principal of the tenant
-	//   "not_yet_valid"      — NotBefore is in the future
-	//   "expired"            — NotAfter has passed (no roll-forward: an expired
-	//                          operator re-onboards via wendy-auth)
-	//   "not_issued"         — no certificate_ledger row: pki-core never minted
-	//                          this leaf (definite refusal, not a lookup miss)
-	//   "revoked"            — certificate_ledger revoked_at is set
-	//   "principal_disabled" — sticky SSF-driven disabled_principals kill switch
+	//
+	//	"malformed"          — leaf does not parse as an X.509 certificate
+	//	"untrusted"          — does not chain to the tenant's Operator-Authority
+	//	                       CA (also covers a leaf of a DIFFERENT tenant:
+	//	                       anchors are strictly per-tenant; a Lite operator
+	//	                       leaf never chains here)
+	//	"operator_class"     — chains, but is not an ML-DSA operator leaf (a
+	//	                       non-ML-DSA key or the Lite marker; lite-relay-v1
+	//	                       § Operator dual-key). This RPC has no Lite opt-in.
+	//	"not_operator"       — chains, but the SPIFFE SAN is not an operator
+	//	                       principal of the tenant
+	//	"not_yet_valid"      — NotBefore is in the future
+	//	"expired"            — NotAfter has passed (no roll-forward: an expired
+	//	                       operator re-onboards via wendy-auth)
+	//	"not_issued"         — no certificate_ledger row: pki-core never minted
+	//	                       this leaf (definite refusal, not a lookup miss)
+	//	"revoked"            — certificate_ledger revoked_at is set
+	//	"principal_disabled" — sticky SSF-driven disabled_principals kill switch
+	//
 	// Empty when valid.
 	Reason string `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
 	// Server-derived SPIFFE URI of the operator principal, set only when valid.
@@ -9270,6 +9275,291 @@ func (x *ValidateOperatorCertificateResponse) GetCertificate() []byte {
 		return x.Certificate
 	}
 	return nil
+}
+
+// Only WendyOS devices proving possession of the expired leaf's key and signing
+// a CSR with that same key may queue. Tenant comes from the authenticated route.
+// Duplicate polls of the same leaf and CSR return the same pending request.
+type ListPendingDeviceRecoveriesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Principal     string                 `protobuf:"bytes,1,opt,name=principal,proto3" json:"principal,omitempty"` // Required canonical device SPIFFE URI within this tenant.
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListPendingDeviceRecoveriesRequest) Reset() {
+	*x = ListPendingDeviceRecoveriesRequest{}
+	mi := &file_pkicore_v1_engine_proto_msgTypes[137]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListPendingDeviceRecoveriesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListPendingDeviceRecoveriesRequest) ProtoMessage() {}
+
+func (x *ListPendingDeviceRecoveriesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkicore_v1_engine_proto_msgTypes[137]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListPendingDeviceRecoveriesRequest.ProtoReflect.Descriptor instead.
+func (*ListPendingDeviceRecoveriesRequest) Descriptor() ([]byte, []int) {
+	return file_pkicore_v1_engine_proto_rawDescGZIP(), []int{137}
+}
+
+func (x *ListPendingDeviceRecoveriesRequest) GetPrincipal() string {
+	if x != nil {
+		return x.Principal
+	}
+	return ""
+}
+
+type PendingDeviceRecovery struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"` // Immutable opaque handle, unique per tenant, leaf and exact CSR.
+	Principal     string                 `protobuf:"bytes,2,opt,name=principal,proto3" json:"principal,omitempty"`
+	Serial        string                 `protobuf:"bytes,3,opt,name=serial,proto3" json:"serial,omitempty"`                             // Expired leaf, hex.
+	CsrSha256     []byte                 `protobuf:"bytes,4,opt,name=csr_sha256,json=csrSha256,proto3" json:"csr_sha256,omitempty"`      // SHA-256 of DER, never a PEM serialization.
+	CsrSpkiDer    []byte                 `protobuf:"bytes,5,opt,name=csr_spki_der,json=csrSpkiDer,proto3" json:"csr_spki_der,omitempty"` // Verified by PKI and used only to bind the Cloud grant.
+	CreatedAtUnix int64                  `protobuf:"varint,6,opt,name=created_at_unix,json=createdAtUnix,proto3" json:"created_at_unix,omitempty"`
+	ExpiredAtUnix int64                  `protobuf:"varint,7,opt,name=expired_at_unix,json=expiredAtUnix,proto3" json:"expired_at_unix,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PendingDeviceRecovery) Reset() {
+	*x = PendingDeviceRecovery{}
+	mi := &file_pkicore_v1_engine_proto_msgTypes[138]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PendingDeviceRecovery) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PendingDeviceRecovery) ProtoMessage() {}
+
+func (x *PendingDeviceRecovery) ProtoReflect() protoreflect.Message {
+	mi := &file_pkicore_v1_engine_proto_msgTypes[138]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PendingDeviceRecovery.ProtoReflect.Descriptor instead.
+func (*PendingDeviceRecovery) Descriptor() ([]byte, []int) {
+	return file_pkicore_v1_engine_proto_rawDescGZIP(), []int{138}
+}
+
+func (x *PendingDeviceRecovery) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *PendingDeviceRecovery) GetPrincipal() string {
+	if x != nil {
+		return x.Principal
+	}
+	return ""
+}
+
+func (x *PendingDeviceRecovery) GetSerial() string {
+	if x != nil {
+		return x.Serial
+	}
+	return ""
+}
+
+func (x *PendingDeviceRecovery) GetCsrSha256() []byte {
+	if x != nil {
+		return x.CsrSha256
+	}
+	return nil
+}
+
+func (x *PendingDeviceRecovery) GetCsrSpkiDer() []byte {
+	if x != nil {
+		return x.CsrSpkiDer
+	}
+	return nil
+}
+
+func (x *PendingDeviceRecovery) GetCreatedAtUnix() int64 {
+	if x != nil {
+		return x.CreatedAtUnix
+	}
+	return 0
+}
+
+func (x *PendingDeviceRecovery) GetExpiredAtUnix() int64 {
+	if x != nil {
+		return x.ExpiredAtUnix
+	}
+	return 0
+}
+
+type ListPendingDeviceRecoveriesResponse struct {
+	state         protoimpl.MessageState   `protogen:"open.v1"`
+	Requests      []*PendingDeviceRecovery `protobuf:"bytes,1,rep,name=requests,proto3" json:"requests,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListPendingDeviceRecoveriesResponse) Reset() {
+	*x = ListPendingDeviceRecoveriesResponse{}
+	mi := &file_pkicore_v1_engine_proto_msgTypes[139]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListPendingDeviceRecoveriesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListPendingDeviceRecoveriesResponse) ProtoMessage() {}
+
+func (x *ListPendingDeviceRecoveriesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkicore_v1_engine_proto_msgTypes[139]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListPendingDeviceRecoveriesResponse.ProtoReflect.Descriptor instead.
+func (*ListPendingDeviceRecoveriesResponse) Descriptor() ([]byte, []int) {
+	return file_pkicore_v1_engine_proto_rawDescGZIP(), []int{139}
+}
+
+func (x *ListPendingDeviceRecoveriesResponse) GetRequests() []*PendingDeviceRecovery {
+	if x != nil {
+		return x.Requests
+	}
+	return nil
+}
+
+// Decision, tenant, principal, pending_request_id and jti are taken ONLY from
+// the verified operator management JWS (op approve_device_recovery or
+// deny_device_recovery). Validate the row and consume the decision atomically.
+type DecideDeviceRecoveryRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	SignedRequest []byte                 `protobuf:"bytes,1,opt,name=signed_request,json=signedRequest,proto3" json:"signed_request,omitempty"`
+	SignedRights  []byte                 `protobuf:"bytes,2,opt,name=signed_rights,json=signedRights,proto3" json:"signed_rights,omitempty"` // Cloud device:enroll attestation for this operator and jti.
+	// Required only for approval. Verify the W9 grant against the queued
+	// principal and CSR key. Consume once on the same expired mTLS leaf and
+	// exact CSR at /v1/renew. Never return the grant to the operator or device.
+	Grant         []byte `protobuf:"bytes,3,opt,name=grant,proto3" json:"grant,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DecideDeviceRecoveryRequest) Reset() {
+	*x = DecideDeviceRecoveryRequest{}
+	mi := &file_pkicore_v1_engine_proto_msgTypes[140]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DecideDeviceRecoveryRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DecideDeviceRecoveryRequest) ProtoMessage() {}
+
+func (x *DecideDeviceRecoveryRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pkicore_v1_engine_proto_msgTypes[140]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DecideDeviceRecoveryRequest.ProtoReflect.Descriptor instead.
+func (*DecideDeviceRecoveryRequest) Descriptor() ([]byte, []int) {
+	return file_pkicore_v1_engine_proto_rawDescGZIP(), []int{140}
+}
+
+func (x *DecideDeviceRecoveryRequest) GetSignedRequest() []byte {
+	if x != nil {
+		return x.SignedRequest
+	}
+	return nil
+}
+
+func (x *DecideDeviceRecoveryRequest) GetSignedRights() []byte {
+	if x != nil {
+		return x.SignedRights
+	}
+	return nil
+}
+
+func (x *DecideDeviceRecoveryRequest) GetGrant() []byte {
+	if x != nil {
+		return x.Grant
+	}
+	return nil
+}
+
+type DecideDeviceRecoveryResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DecideDeviceRecoveryResponse) Reset() {
+	*x = DecideDeviceRecoveryResponse{}
+	mi := &file_pkicore_v1_engine_proto_msgTypes[141]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DecideDeviceRecoveryResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DecideDeviceRecoveryResponse) ProtoMessage() {}
+
+func (x *DecideDeviceRecoveryResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkicore_v1_engine_proto_msgTypes[141]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DecideDeviceRecoveryResponse.ProtoReflect.Descriptor instead.
+func (*DecideDeviceRecoveryResponse) Descriptor() ([]byte, []int) {
+	return file_pkicore_v1_engine_proto_rawDescGZIP(), []int{141}
 }
 
 var File_pkicore_v1_engine_proto protoreflect.FileDescriptor
@@ -9966,7 +10256,26 @@ const file_pkicore_v1_engine_proto_rawDesc = "" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x1c\n" +
 	"\tprincipal\x18\x03 \x01(\tR\tprincipal\x12\x1b\n" +
 	"\tnot_after\x18\x04 \x01(\tR\bnotAfter\x12 \n" +
-	"\vcertificate\x18\x05 \x01(\fR\vcertificate*j\n" +
+	"\vcertificate\x18\x05 \x01(\fR\vcertificate\"B\n" +
+	"\"ListPendingDeviceRecoveriesRequest\x12\x1c\n" +
+	"\tprincipal\x18\x01 \x01(\tR\tprincipal\"\xee\x01\n" +
+	"\x15PendingDeviceRecovery\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1c\n" +
+	"\tprincipal\x18\x02 \x01(\tR\tprincipal\x12\x16\n" +
+	"\x06serial\x18\x03 \x01(\tR\x06serial\x12\x1d\n" +
+	"\n" +
+	"csr_sha256\x18\x04 \x01(\fR\tcsrSha256\x12 \n" +
+	"\fcsr_spki_der\x18\x05 \x01(\fR\n" +
+	"csrSpkiDer\x12&\n" +
+	"\x0fcreated_at_unix\x18\x06 \x01(\x03R\rcreatedAtUnix\x12&\n" +
+	"\x0fexpired_at_unix\x18\a \x01(\x03R\rexpiredAtUnix\"d\n" +
+	"#ListPendingDeviceRecoveriesResponse\x12=\n" +
+	"\brequests\x18\x01 \x03(\v2!.pkicore.v1.PendingDeviceRecoveryR\brequests\"\x7f\n" +
+	"\x1bDecideDeviceRecoveryRequest\x12%\n" +
+	"\x0esigned_request\x18\x01 \x01(\fR\rsignedRequest\x12#\n" +
+	"\rsigned_rights\x18\x02 \x01(\fR\fsignedRights\x12\x14\n" +
+	"\x05grant\x18\x03 \x01(\fR\x05grant\"\x1e\n" +
+	"\x1cDecideDeviceRecoveryResponse*j\n" +
 	"\bCertType\x12\x19\n" +
 	"\x15CERT_TYPE_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12CERT_TYPE_OPERATOR\x10\x01\x12\x14\n" +
@@ -10000,7 +10309,7 @@ const file_pkicore_v1_engine_proto_rawDesc = "" +
 	"!OVER_DURATION_OUTCOME_UNSPECIFIED\x10\x00\x12 \n" +
 	"\x1cOVER_DURATION_OUTCOME_MINTED\x10\x01\x12:\n" +
 	"6OVER_DURATION_OUTCOME_ADDITIONAL_VERIFICATION_REQUIRED\x10\x02\x120\n" +
-	",OVER_DURATION_OUTCOME_AUTHORIZATION_RECORDED\x10\x032\xec3\n" +
+	",OVER_DURATION_OUTCOME_AUTHORIZATION_RECORDED\x10\x032\xd75\n" +
 	"\bCAEngine\x12]\n" +
 	"\x10IssueCertificate\x12#.pkicore.v1.IssueCertificateRequest\x1a$.pkicore.v1.IssueCertificateResponse\x12`\n" +
 	"\x11RevokeCertificate\x12$.pkicore.v1.RevokeCertificateRequest\x1a%.pkicore.v1.RevokeCertificateResponse\x12]\n" +
@@ -10060,6 +10369,8 @@ const file_pkicore_v1_engine_proto_rawDesc = "" +
 	"\x1aRecordChangeRequestReceipt\x12-.pkicore.v1.RecordChangeRequestReceiptRequest\x1a..pkicore.v1.RecordChangeRequestReceiptResponse\x12f\n" +
 	"\x13GetPostboxFreshness\x12&.pkicore.v1.GetPostboxFreshnessRequest\x1a'.pkicore.v1.GetPostboxFreshnessResponse\x12]\n" +
 	"\x10RenewCertificate\x12#.pkicore.v1.RenewCertificateRequest\x1a$.pkicore.v1.RenewCertificateResponse\x12~\n" +
+	"\x1bListPendingDeviceRecoveries\x12..pkicore.v1.ListPendingDeviceRecoveriesRequest\x1a/.pkicore.v1.ListPendingDeviceRecoveriesResponse\x12i\n" +
+	"\x14DecideDeviceRecovery\x12'.pkicore.v1.DecideDeviceRecoveryRequest\x1a(.pkicore.v1.DecideDeviceRecoveryResponse\x12~\n" +
 	"\x1bRequestOverDurationIssuance\x12..pkicore.v1.RequestOverDurationIssuanceRequest\x1a/.pkicore.v1.RequestOverDurationIssuanceResponse\x12~\n" +
 	"\x1bApproveOverDurationIssuance\x12..pkicore.v1.ApproveOverDurationIssuanceRequest\x1a/.pkicore.v1.ApproveOverDurationIssuanceResponse\x12\x84\x01\n" +
 	"\x1dPickupOverDurationCertificate\x120.pkicore.v1.PickupOverDurationCertificateRequest\x1a1.pkicore.v1.PickupOverDurationCertificateResponse\x12\x8a\x01\n" +
@@ -10083,7 +10394,7 @@ func file_pkicore_v1_engine_proto_rawDescGZIP() []byte {
 }
 
 var file_pkicore_v1_engine_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_pkicore_v1_engine_proto_msgTypes = make([]protoimpl.MessageInfo, 137)
+var file_pkicore_v1_engine_proto_msgTypes = make([]protoimpl.MessageInfo, 142)
 var file_pkicore_v1_engine_proto_goTypes = []any{
 	(CertType)(0),                                      // 0: pkicore.v1.CertType
 	(AuditLogOrder)(0),                                 // 1: pkicore.v1.AuditLogOrder
@@ -10227,18 +10538,23 @@ var file_pkicore_v1_engine_proto_goTypes = []any{
 	(*CheckOperatorAuthorityResponse)(nil),             // 139: pkicore.v1.CheckOperatorAuthorityResponse
 	(*ValidateOperatorCertificateRequest)(nil),         // 140: pkicore.v1.ValidateOperatorCertificateRequest
 	(*ValidateOperatorCertificateResponse)(nil),        // 141: pkicore.v1.ValidateOperatorCertificateResponse
-	(*AuthContext)(nil),                                // 142: pkicore.v1.AuthContext
-	(*Extension)(nil),                                  // 143: pkicore.v1.Extension
-	(KeyAlgorithm)(0),                                  // 144: pkicore.v1.KeyAlgorithm
-	(*AuditLogEntry)(nil),                              // 145: pkicore.v1.AuditLogEntry
+	(*ListPendingDeviceRecoveriesRequest)(nil),         // 142: pkicore.v1.ListPendingDeviceRecoveriesRequest
+	(*PendingDeviceRecovery)(nil),                      // 143: pkicore.v1.PendingDeviceRecovery
+	(*ListPendingDeviceRecoveriesResponse)(nil),        // 144: pkicore.v1.ListPendingDeviceRecoveriesResponse
+	(*DecideDeviceRecoveryRequest)(nil),                // 145: pkicore.v1.DecideDeviceRecoveryRequest
+	(*DecideDeviceRecoveryResponse)(nil),               // 146: pkicore.v1.DecideDeviceRecoveryResponse
+	(*AuthContext)(nil),                                // 147: pkicore.v1.AuthContext
+	(*Extension)(nil),                                  // 148: pkicore.v1.Extension
+	(KeyAlgorithm)(0),                                  // 149: pkicore.v1.KeyAlgorithm
+	(*AuditLogEntry)(nil),                              // 150: pkicore.v1.AuditLogEntry
 }
 var file_pkicore_v1_engine_proto_depIdxs = []int32{
-	142, // 0: pkicore.v1.IssueCertificateRequest.auth:type_name -> pkicore.v1.AuthContext
-	143, // 1: pkicore.v1.IssueCertificateRequest.extra_extensions:type_name -> pkicore.v1.Extension
+	147, // 0: pkicore.v1.IssueCertificateRequest.auth:type_name -> pkicore.v1.AuthContext
+	148, // 1: pkicore.v1.IssueCertificateRequest.extra_extensions:type_name -> pkicore.v1.Extension
 	0,   // 2: pkicore.v1.ListCertMetadataRequest.cert_type:type_name -> pkicore.v1.CertType
 	0,   // 3: pkicore.v1.CertMetadata.cert_type:type_name -> pkicore.v1.CertType
 	12,  // 4: pkicore.v1.ListCertMetadataResponse.items:type_name -> pkicore.v1.CertMetadata
-	144, // 5: pkicore.v1.CreateCustomerCARequest.algorithm:type_name -> pkicore.v1.KeyAlgorithm
+	149, // 5: pkicore.v1.CreateCustomerCARequest.algorithm:type_name -> pkicore.v1.KeyAlgorithm
 	1,   // 6: pkicore.v1.GetAuditLogRequest.order:type_name -> pkicore.v1.AuditLogOrder
 	2,   // 7: pkicore.v1.CAInfo.role:type_name -> pkicore.v1.CARole
 	38,  // 8: pkicore.v1.ListCAsResponse.cas:type_name -> pkicore.v1.CAInfo
@@ -10252,141 +10568,146 @@ var file_pkicore_v1_engine_proto_depIdxs = []int32{
 	4,   // 16: pkicore.v1.ApproveOverDurationIssuanceResponse.outcome:type_name -> pkicore.v1.OverDurationOutcome
 	129, // 17: pkicore.v1.ListPendingOverDurationRequestsResponse.requests:type_name -> pkicore.v1.PendingOverDurationRequest
 	129, // 18: pkicore.v1.GetPendingOverDurationRequestResponse.request:type_name -> pkicore.v1.PendingOverDurationRequest
-	5,   // 19: pkicore.v1.CAEngine.IssueCertificate:input_type -> pkicore.v1.IssueCertificateRequest
-	7,   // 20: pkicore.v1.CAEngine.RevokeCertificate:input_type -> pkicore.v1.RevokeCertificateRequest
-	9,   // 21: pkicore.v1.CAEngine.ListCertificates:input_type -> pkicore.v1.ListCertificatesRequest
-	11,  // 22: pkicore.v1.CAEngine.ListCertMetadata:input_type -> pkicore.v1.ListCertMetadataRequest
-	14,  // 23: pkicore.v1.CAEngine.GetCRL:input_type -> pkicore.v1.GetCRLRequest
-	16,  // 24: pkicore.v1.CAEngine.GetOCSP:input_type -> pkicore.v1.GetOCSPRequest
-	18,  // 25: pkicore.v1.CAEngine.CreateCustomerCA:input_type -> pkicore.v1.CreateCustomerCARequest
-	22,  // 26: pkicore.v1.CAEngine.RotateCA:input_type -> pkicore.v1.RotateCARequest
-	24,  // 27: pkicore.v1.CAEngine.RevokeCA:input_type -> pkicore.v1.RevokeCARequest
-	26,  // 28: pkicore.v1.CAEngine.GetCAChain:input_type -> pkicore.v1.GetCAChainRequest
-	28,  // 29: pkicore.v1.CAEngine.GetAuditLog:input_type -> pkicore.v1.GetAuditLogRequest
-	29,  // 30: pkicore.v1.CAEngine.GetCACerts:input_type -> pkicore.v1.GetCACertsRequest
-	31,  // 31: pkicore.v1.CAEngine.VerifyEABSignature:input_type -> pkicore.v1.VerifyEABSignatureRequest
-	58,  // 32: pkicore.v1.CAEngine.GetCertificate:input_type -> pkicore.v1.GetCertificateRequest
-	33,  // 33: pkicore.v1.CAEngine.SetTenantPolicy:input_type -> pkicore.v1.SetTenantPolicyRequest
-	35,  // 34: pkicore.v1.CAEngine.GetTenantPolicy:input_type -> pkicore.v1.GetTenantPolicyRequest
-	37,  // 35: pkicore.v1.CAEngine.ListCAs:input_type -> pkicore.v1.ListCAsRequest
-	40,  // 36: pkicore.v1.CAEngine.OffboardTenant:input_type -> pkicore.v1.OffboardTenantRequest
-	42,  // 37: pkicore.v1.CAEngine.CreateEABKey:input_type -> pkicore.v1.CreateEABKeyRequest
-	44,  // 38: pkicore.v1.CAEngine.ListEABKeys:input_type -> pkicore.v1.ListEABKeysRequest
-	47,  // 39: pkicore.v1.CAEngine.RevokeEABKey:input_type -> pkicore.v1.RevokeEABKeyRequest
-	49,  // 40: pkicore.v1.CAEngine.CreateEnrollmentToken:input_type -> pkicore.v1.CreateEnrollmentTokenRequest
-	51,  // 41: pkicore.v1.CAEngine.ListEnrollmentTokens:input_type -> pkicore.v1.ListEnrollmentTokensRequest
-	54,  // 42: pkicore.v1.CAEngine.RevokeEnrollmentToken:input_type -> pkicore.v1.RevokeEnrollmentTokenRequest
-	56,  // 43: pkicore.v1.CAEngine.IssueOperatorCert:input_type -> pkicore.v1.IssueOperatorCertRequest
-	20,  // 44: pkicore.v1.CAEngine.LookupTenant:input_type -> pkicore.v1.LookupTenantRequest
-	60,  // 45: pkicore.v1.CAEngine.MigrateCA:input_type -> pkicore.v1.MigrateCARequest
-	62,  // 46: pkicore.v1.CAEngine.SignBlob:input_type -> pkicore.v1.SignBlobRequest
-	64,  // 47: pkicore.v1.CAEngine.IssueTimestamp:input_type -> pkicore.v1.IssueTimestampRequest
-	66,  // 48: pkicore.v1.CAEngine.MintTunnelAttestation:input_type -> pkicore.v1.MintTunnelAttestationRequest
-	68,  // 49: pkicore.v1.CAEngine.GetTunnelAttestationJWKS:input_type -> pkicore.v1.GetTunnelAttestationJWKSRequest
-	70,  // 50: pkicore.v1.CAEngine.GetSecurityEventJWKS:input_type -> pkicore.v1.GetSecurityEventJWKSRequest
-	72,  // 51: pkicore.v1.CAEngine.ClaimSecurityEvents:input_type -> pkicore.v1.ClaimSecurityEventsRequest
-	75,  // 52: pkicore.v1.CAEngine.AckSecurityEvent:input_type -> pkicore.v1.AckSecurityEventRequest
-	77,  // 53: pkicore.v1.CAEngine.BootstrapPlatformCodeSigningRoot:input_type -> pkicore.v1.BootstrapPlatformCodeSigningRootRequest
-	79,  // 54: pkicore.v1.CAEngine.ProvisionPlatformCodeSigningActive:input_type -> pkicore.v1.ProvisionPlatformCodeSigningActiveRequest
-	81,  // 55: pkicore.v1.CAEngine.BootstrapPlatformTSA:input_type -> pkicore.v1.BootstrapPlatformTSARequest
-	83,  // 56: pkicore.v1.CAEngine.AttachCodeSigningCA:input_type -> pkicore.v1.AttachCodeSigningCARequest
-	85,  // 57: pkicore.v1.CAEngine.CreateCodeSigningSigner:input_type -> pkicore.v1.CreateCodeSigningSignerRequest
-	87,  // 58: pkicore.v1.CAEngine.RetireCodeSigningSigner:input_type -> pkicore.v1.RetireCodeSigningSignerRequest
-	89,  // 59: pkicore.v1.CAEngine.ListCodeSigningSigners:input_type -> pkicore.v1.ListCodeSigningSignersRequest
-	92,  // 60: pkicore.v1.CAEngine.CreateCodeSigningRule:input_type -> pkicore.v1.CreateCodeSigningRuleRequest
-	94,  // 61: pkicore.v1.CAEngine.UpdateCodeSigningRule:input_type -> pkicore.v1.UpdateCodeSigningRuleRequest
-	96,  // 62: pkicore.v1.CAEngine.DeleteCodeSigningRule:input_type -> pkicore.v1.DeleteCodeSigningRuleRequest
-	98,  // 63: pkicore.v1.CAEngine.ListCodeSigningRules:input_type -> pkicore.v1.ListCodeSigningRulesRequest
-	101, // 64: pkicore.v1.CAEngine.RecordCodeSignDenial:input_type -> pkicore.v1.RecordCodeSignDenialRequest
-	103, // 65: pkicore.v1.CAEngine.CheckACMEAccount:input_type -> pkicore.v1.CheckACMEAccountRequest
-	105, // 66: pkicore.v1.CAEngine.RecordPrincipalDisable:input_type -> pkicore.v1.RecordPrincipalDisableRequest
-	107, // 67: pkicore.v1.CAEngine.RecordTenantDeleted:input_type -> pkicore.v1.RecordTenantDeletedRequest
-	109, // 68: pkicore.v1.CAEngine.RecordTenantLifecycle:input_type -> pkicore.v1.RecordTenantLifecycleRequest
-	111, // 69: pkicore.v1.CAEngine.RecordEnrollmentTokenRevoke:input_type -> pkicore.v1.RecordEnrollmentTokenRevokeRequest
-	113, // 70: pkicore.v1.CAEngine.RecordGrantJWKS:input_type -> pkicore.v1.RecordGrantJWKSRequest
-	115, // 71: pkicore.v1.CAEngine.NotarizePostboxHead:input_type -> pkicore.v1.NotarizePostboxHeadRequest
-	117, // 72: pkicore.v1.CAEngine.RecordChangeRequestReceipt:input_type -> pkicore.v1.RecordChangeRequestReceiptRequest
-	119, // 73: pkicore.v1.CAEngine.GetPostboxFreshness:input_type -> pkicore.v1.GetPostboxFreshnessRequest
-	121, // 74: pkicore.v1.CAEngine.RenewCertificate:input_type -> pkicore.v1.RenewCertificateRequest
-	123, // 75: pkicore.v1.CAEngine.RequestOverDurationIssuance:input_type -> pkicore.v1.RequestOverDurationIssuanceRequest
-	125, // 76: pkicore.v1.CAEngine.ApproveOverDurationIssuance:input_type -> pkicore.v1.ApproveOverDurationIssuanceRequest
-	127, // 77: pkicore.v1.CAEngine.PickupOverDurationCertificate:input_type -> pkicore.v1.PickupOverDurationCertificateRequest
-	130, // 78: pkicore.v1.CAEngine.ListPendingOverDurationRequests:input_type -> pkicore.v1.ListPendingOverDurationRequestsRequest
-	132, // 79: pkicore.v1.CAEngine.GetPendingOverDurationRequest:input_type -> pkicore.v1.GetPendingOverDurationRequestRequest
-	133, // 80: pkicore.v1.CAEngine.DenyOverDurationIssuance:input_type -> pkicore.v1.DenyOverDurationIssuanceRequest
-	135, // 81: pkicore.v1.CAEngine.RevokeByPrincipal:input_type -> pkicore.v1.RevokeByPrincipalRequest
-	138, // 82: pkicore.v1.CAEngine.CheckOperatorAuthority:input_type -> pkicore.v1.CheckOperatorAuthorityRequest
-	140, // 83: pkicore.v1.CAEngine.ValidateOperatorCertificate:input_type -> pkicore.v1.ValidateOperatorCertificateRequest
-	6,   // 84: pkicore.v1.CAEngine.IssueCertificate:output_type -> pkicore.v1.IssueCertificateResponse
-	8,   // 85: pkicore.v1.CAEngine.RevokeCertificate:output_type -> pkicore.v1.RevokeCertificateResponse
-	10,  // 86: pkicore.v1.CAEngine.ListCertificates:output_type -> pkicore.v1.ListCertificatesResponse
-	13,  // 87: pkicore.v1.CAEngine.ListCertMetadata:output_type -> pkicore.v1.ListCertMetadataResponse
-	15,  // 88: pkicore.v1.CAEngine.GetCRL:output_type -> pkicore.v1.GetCRLResponse
-	17,  // 89: pkicore.v1.CAEngine.GetOCSP:output_type -> pkicore.v1.GetOCSPResponse
-	19,  // 90: pkicore.v1.CAEngine.CreateCustomerCA:output_type -> pkicore.v1.CreateCustomerCAResponse
-	23,  // 91: pkicore.v1.CAEngine.RotateCA:output_type -> pkicore.v1.RotateCAResponse
-	25,  // 92: pkicore.v1.CAEngine.RevokeCA:output_type -> pkicore.v1.RevokeCAResponse
-	27,  // 93: pkicore.v1.CAEngine.GetCAChain:output_type -> pkicore.v1.GetCAChainResponse
-	145, // 94: pkicore.v1.CAEngine.GetAuditLog:output_type -> pkicore.v1.AuditLogEntry
-	30,  // 95: pkicore.v1.CAEngine.GetCACerts:output_type -> pkicore.v1.GetCACertsResponse
-	32,  // 96: pkicore.v1.CAEngine.VerifyEABSignature:output_type -> pkicore.v1.VerifyEABSignatureResponse
-	59,  // 97: pkicore.v1.CAEngine.GetCertificate:output_type -> pkicore.v1.GetCertificateResponse
-	34,  // 98: pkicore.v1.CAEngine.SetTenantPolicy:output_type -> pkicore.v1.SetTenantPolicyResponse
-	36,  // 99: pkicore.v1.CAEngine.GetTenantPolicy:output_type -> pkicore.v1.GetTenantPolicyResponse
-	39,  // 100: pkicore.v1.CAEngine.ListCAs:output_type -> pkicore.v1.ListCAsResponse
-	41,  // 101: pkicore.v1.CAEngine.OffboardTenant:output_type -> pkicore.v1.OffboardTenantResponse
-	43,  // 102: pkicore.v1.CAEngine.CreateEABKey:output_type -> pkicore.v1.CreateEABKeyResponse
-	46,  // 103: pkicore.v1.CAEngine.ListEABKeys:output_type -> pkicore.v1.ListEABKeysResponse
-	48,  // 104: pkicore.v1.CAEngine.RevokeEABKey:output_type -> pkicore.v1.RevokeEABKeyResponse
-	50,  // 105: pkicore.v1.CAEngine.CreateEnrollmentToken:output_type -> pkicore.v1.CreateEnrollmentTokenResponse
-	53,  // 106: pkicore.v1.CAEngine.ListEnrollmentTokens:output_type -> pkicore.v1.ListEnrollmentTokensResponse
-	55,  // 107: pkicore.v1.CAEngine.RevokeEnrollmentToken:output_type -> pkicore.v1.RevokeEnrollmentTokenResponse
-	57,  // 108: pkicore.v1.CAEngine.IssueOperatorCert:output_type -> pkicore.v1.IssueOperatorCertResponse
-	21,  // 109: pkicore.v1.CAEngine.LookupTenant:output_type -> pkicore.v1.LookupTenantResponse
-	61,  // 110: pkicore.v1.CAEngine.MigrateCA:output_type -> pkicore.v1.MigrateCAResponse
-	63,  // 111: pkicore.v1.CAEngine.SignBlob:output_type -> pkicore.v1.SignBlobResponse
-	65,  // 112: pkicore.v1.CAEngine.IssueTimestamp:output_type -> pkicore.v1.IssueTimestampResponse
-	67,  // 113: pkicore.v1.CAEngine.MintTunnelAttestation:output_type -> pkicore.v1.MintTunnelAttestationResponse
-	69,  // 114: pkicore.v1.CAEngine.GetTunnelAttestationJWKS:output_type -> pkicore.v1.GetTunnelAttestationJWKSResponse
-	71,  // 115: pkicore.v1.CAEngine.GetSecurityEventJWKS:output_type -> pkicore.v1.GetSecurityEventJWKSResponse
-	74,  // 116: pkicore.v1.CAEngine.ClaimSecurityEvents:output_type -> pkicore.v1.ClaimSecurityEventsResponse
-	76,  // 117: pkicore.v1.CAEngine.AckSecurityEvent:output_type -> pkicore.v1.AckSecurityEventResponse
-	78,  // 118: pkicore.v1.CAEngine.BootstrapPlatformCodeSigningRoot:output_type -> pkicore.v1.BootstrapPlatformCodeSigningRootResponse
-	80,  // 119: pkicore.v1.CAEngine.ProvisionPlatformCodeSigningActive:output_type -> pkicore.v1.ProvisionPlatformCodeSigningActiveResponse
-	82,  // 120: pkicore.v1.CAEngine.BootstrapPlatformTSA:output_type -> pkicore.v1.BootstrapPlatformTSAResponse
-	84,  // 121: pkicore.v1.CAEngine.AttachCodeSigningCA:output_type -> pkicore.v1.AttachCodeSigningCAResponse
-	86,  // 122: pkicore.v1.CAEngine.CreateCodeSigningSigner:output_type -> pkicore.v1.CreateCodeSigningSignerResponse
-	88,  // 123: pkicore.v1.CAEngine.RetireCodeSigningSigner:output_type -> pkicore.v1.RetireCodeSigningSignerResponse
-	91,  // 124: pkicore.v1.CAEngine.ListCodeSigningSigners:output_type -> pkicore.v1.ListCodeSigningSignersResponse
-	93,  // 125: pkicore.v1.CAEngine.CreateCodeSigningRule:output_type -> pkicore.v1.CreateCodeSigningRuleResponse
-	95,  // 126: pkicore.v1.CAEngine.UpdateCodeSigningRule:output_type -> pkicore.v1.UpdateCodeSigningRuleResponse
-	97,  // 127: pkicore.v1.CAEngine.DeleteCodeSigningRule:output_type -> pkicore.v1.DeleteCodeSigningRuleResponse
-	100, // 128: pkicore.v1.CAEngine.ListCodeSigningRules:output_type -> pkicore.v1.ListCodeSigningRulesResponse
-	102, // 129: pkicore.v1.CAEngine.RecordCodeSignDenial:output_type -> pkicore.v1.RecordCodeSignDenialResponse
-	104, // 130: pkicore.v1.CAEngine.CheckACMEAccount:output_type -> pkicore.v1.CheckACMEAccountResponse
-	106, // 131: pkicore.v1.CAEngine.RecordPrincipalDisable:output_type -> pkicore.v1.RecordPrincipalDisableResponse
-	108, // 132: pkicore.v1.CAEngine.RecordTenantDeleted:output_type -> pkicore.v1.RecordTenantDeletedResponse
-	110, // 133: pkicore.v1.CAEngine.RecordTenantLifecycle:output_type -> pkicore.v1.RecordTenantLifecycleResponse
-	112, // 134: pkicore.v1.CAEngine.RecordEnrollmentTokenRevoke:output_type -> pkicore.v1.RecordEnrollmentTokenRevokeResponse
-	114, // 135: pkicore.v1.CAEngine.RecordGrantJWKS:output_type -> pkicore.v1.RecordGrantJWKSResponse
-	116, // 136: pkicore.v1.CAEngine.NotarizePostboxHead:output_type -> pkicore.v1.NotarizePostboxHeadResponse
-	118, // 137: pkicore.v1.CAEngine.RecordChangeRequestReceipt:output_type -> pkicore.v1.RecordChangeRequestReceiptResponse
-	120, // 138: pkicore.v1.CAEngine.GetPostboxFreshness:output_type -> pkicore.v1.GetPostboxFreshnessResponse
-	122, // 139: pkicore.v1.CAEngine.RenewCertificate:output_type -> pkicore.v1.RenewCertificateResponse
-	124, // 140: pkicore.v1.CAEngine.RequestOverDurationIssuance:output_type -> pkicore.v1.RequestOverDurationIssuanceResponse
-	126, // 141: pkicore.v1.CAEngine.ApproveOverDurationIssuance:output_type -> pkicore.v1.ApproveOverDurationIssuanceResponse
-	128, // 142: pkicore.v1.CAEngine.PickupOverDurationCertificate:output_type -> pkicore.v1.PickupOverDurationCertificateResponse
-	131, // 143: pkicore.v1.CAEngine.ListPendingOverDurationRequests:output_type -> pkicore.v1.ListPendingOverDurationRequestsResponse
-	137, // 144: pkicore.v1.CAEngine.GetPendingOverDurationRequest:output_type -> pkicore.v1.GetPendingOverDurationRequestResponse
-	134, // 145: pkicore.v1.CAEngine.DenyOverDurationIssuance:output_type -> pkicore.v1.DenyOverDurationIssuanceResponse
-	136, // 146: pkicore.v1.CAEngine.RevokeByPrincipal:output_type -> pkicore.v1.RevokeByPrincipalResponse
-	139, // 147: pkicore.v1.CAEngine.CheckOperatorAuthority:output_type -> pkicore.v1.CheckOperatorAuthorityResponse
-	141, // 148: pkicore.v1.CAEngine.ValidateOperatorCertificate:output_type -> pkicore.v1.ValidateOperatorCertificateResponse
-	84,  // [84:149] is the sub-list for method output_type
-	19,  // [19:84] is the sub-list for method input_type
-	19,  // [19:19] is the sub-list for extension type_name
-	19,  // [19:19] is the sub-list for extension extendee
-	0,   // [0:19] is the sub-list for field type_name
+	143, // 19: pkicore.v1.ListPendingDeviceRecoveriesResponse.requests:type_name -> pkicore.v1.PendingDeviceRecovery
+	5,   // 20: pkicore.v1.CAEngine.IssueCertificate:input_type -> pkicore.v1.IssueCertificateRequest
+	7,   // 21: pkicore.v1.CAEngine.RevokeCertificate:input_type -> pkicore.v1.RevokeCertificateRequest
+	9,   // 22: pkicore.v1.CAEngine.ListCertificates:input_type -> pkicore.v1.ListCertificatesRequest
+	11,  // 23: pkicore.v1.CAEngine.ListCertMetadata:input_type -> pkicore.v1.ListCertMetadataRequest
+	14,  // 24: pkicore.v1.CAEngine.GetCRL:input_type -> pkicore.v1.GetCRLRequest
+	16,  // 25: pkicore.v1.CAEngine.GetOCSP:input_type -> pkicore.v1.GetOCSPRequest
+	18,  // 26: pkicore.v1.CAEngine.CreateCustomerCA:input_type -> pkicore.v1.CreateCustomerCARequest
+	22,  // 27: pkicore.v1.CAEngine.RotateCA:input_type -> pkicore.v1.RotateCARequest
+	24,  // 28: pkicore.v1.CAEngine.RevokeCA:input_type -> pkicore.v1.RevokeCARequest
+	26,  // 29: pkicore.v1.CAEngine.GetCAChain:input_type -> pkicore.v1.GetCAChainRequest
+	28,  // 30: pkicore.v1.CAEngine.GetAuditLog:input_type -> pkicore.v1.GetAuditLogRequest
+	29,  // 31: pkicore.v1.CAEngine.GetCACerts:input_type -> pkicore.v1.GetCACertsRequest
+	31,  // 32: pkicore.v1.CAEngine.VerifyEABSignature:input_type -> pkicore.v1.VerifyEABSignatureRequest
+	58,  // 33: pkicore.v1.CAEngine.GetCertificate:input_type -> pkicore.v1.GetCertificateRequest
+	33,  // 34: pkicore.v1.CAEngine.SetTenantPolicy:input_type -> pkicore.v1.SetTenantPolicyRequest
+	35,  // 35: pkicore.v1.CAEngine.GetTenantPolicy:input_type -> pkicore.v1.GetTenantPolicyRequest
+	37,  // 36: pkicore.v1.CAEngine.ListCAs:input_type -> pkicore.v1.ListCAsRequest
+	40,  // 37: pkicore.v1.CAEngine.OffboardTenant:input_type -> pkicore.v1.OffboardTenantRequest
+	42,  // 38: pkicore.v1.CAEngine.CreateEABKey:input_type -> pkicore.v1.CreateEABKeyRequest
+	44,  // 39: pkicore.v1.CAEngine.ListEABKeys:input_type -> pkicore.v1.ListEABKeysRequest
+	47,  // 40: pkicore.v1.CAEngine.RevokeEABKey:input_type -> pkicore.v1.RevokeEABKeyRequest
+	49,  // 41: pkicore.v1.CAEngine.CreateEnrollmentToken:input_type -> pkicore.v1.CreateEnrollmentTokenRequest
+	51,  // 42: pkicore.v1.CAEngine.ListEnrollmentTokens:input_type -> pkicore.v1.ListEnrollmentTokensRequest
+	54,  // 43: pkicore.v1.CAEngine.RevokeEnrollmentToken:input_type -> pkicore.v1.RevokeEnrollmentTokenRequest
+	56,  // 44: pkicore.v1.CAEngine.IssueOperatorCert:input_type -> pkicore.v1.IssueOperatorCertRequest
+	20,  // 45: pkicore.v1.CAEngine.LookupTenant:input_type -> pkicore.v1.LookupTenantRequest
+	60,  // 46: pkicore.v1.CAEngine.MigrateCA:input_type -> pkicore.v1.MigrateCARequest
+	62,  // 47: pkicore.v1.CAEngine.SignBlob:input_type -> pkicore.v1.SignBlobRequest
+	64,  // 48: pkicore.v1.CAEngine.IssueTimestamp:input_type -> pkicore.v1.IssueTimestampRequest
+	66,  // 49: pkicore.v1.CAEngine.MintTunnelAttestation:input_type -> pkicore.v1.MintTunnelAttestationRequest
+	68,  // 50: pkicore.v1.CAEngine.GetTunnelAttestationJWKS:input_type -> pkicore.v1.GetTunnelAttestationJWKSRequest
+	70,  // 51: pkicore.v1.CAEngine.GetSecurityEventJWKS:input_type -> pkicore.v1.GetSecurityEventJWKSRequest
+	72,  // 52: pkicore.v1.CAEngine.ClaimSecurityEvents:input_type -> pkicore.v1.ClaimSecurityEventsRequest
+	75,  // 53: pkicore.v1.CAEngine.AckSecurityEvent:input_type -> pkicore.v1.AckSecurityEventRequest
+	77,  // 54: pkicore.v1.CAEngine.BootstrapPlatformCodeSigningRoot:input_type -> pkicore.v1.BootstrapPlatformCodeSigningRootRequest
+	79,  // 55: pkicore.v1.CAEngine.ProvisionPlatformCodeSigningActive:input_type -> pkicore.v1.ProvisionPlatformCodeSigningActiveRequest
+	81,  // 56: pkicore.v1.CAEngine.BootstrapPlatformTSA:input_type -> pkicore.v1.BootstrapPlatformTSARequest
+	83,  // 57: pkicore.v1.CAEngine.AttachCodeSigningCA:input_type -> pkicore.v1.AttachCodeSigningCARequest
+	85,  // 58: pkicore.v1.CAEngine.CreateCodeSigningSigner:input_type -> pkicore.v1.CreateCodeSigningSignerRequest
+	87,  // 59: pkicore.v1.CAEngine.RetireCodeSigningSigner:input_type -> pkicore.v1.RetireCodeSigningSignerRequest
+	89,  // 60: pkicore.v1.CAEngine.ListCodeSigningSigners:input_type -> pkicore.v1.ListCodeSigningSignersRequest
+	92,  // 61: pkicore.v1.CAEngine.CreateCodeSigningRule:input_type -> pkicore.v1.CreateCodeSigningRuleRequest
+	94,  // 62: pkicore.v1.CAEngine.UpdateCodeSigningRule:input_type -> pkicore.v1.UpdateCodeSigningRuleRequest
+	96,  // 63: pkicore.v1.CAEngine.DeleteCodeSigningRule:input_type -> pkicore.v1.DeleteCodeSigningRuleRequest
+	98,  // 64: pkicore.v1.CAEngine.ListCodeSigningRules:input_type -> pkicore.v1.ListCodeSigningRulesRequest
+	101, // 65: pkicore.v1.CAEngine.RecordCodeSignDenial:input_type -> pkicore.v1.RecordCodeSignDenialRequest
+	103, // 66: pkicore.v1.CAEngine.CheckACMEAccount:input_type -> pkicore.v1.CheckACMEAccountRequest
+	105, // 67: pkicore.v1.CAEngine.RecordPrincipalDisable:input_type -> pkicore.v1.RecordPrincipalDisableRequest
+	107, // 68: pkicore.v1.CAEngine.RecordTenantDeleted:input_type -> pkicore.v1.RecordTenantDeletedRequest
+	109, // 69: pkicore.v1.CAEngine.RecordTenantLifecycle:input_type -> pkicore.v1.RecordTenantLifecycleRequest
+	111, // 70: pkicore.v1.CAEngine.RecordEnrollmentTokenRevoke:input_type -> pkicore.v1.RecordEnrollmentTokenRevokeRequest
+	113, // 71: pkicore.v1.CAEngine.RecordGrantJWKS:input_type -> pkicore.v1.RecordGrantJWKSRequest
+	115, // 72: pkicore.v1.CAEngine.NotarizePostboxHead:input_type -> pkicore.v1.NotarizePostboxHeadRequest
+	117, // 73: pkicore.v1.CAEngine.RecordChangeRequestReceipt:input_type -> pkicore.v1.RecordChangeRequestReceiptRequest
+	119, // 74: pkicore.v1.CAEngine.GetPostboxFreshness:input_type -> pkicore.v1.GetPostboxFreshnessRequest
+	121, // 75: pkicore.v1.CAEngine.RenewCertificate:input_type -> pkicore.v1.RenewCertificateRequest
+	142, // 76: pkicore.v1.CAEngine.ListPendingDeviceRecoveries:input_type -> pkicore.v1.ListPendingDeviceRecoveriesRequest
+	145, // 77: pkicore.v1.CAEngine.DecideDeviceRecovery:input_type -> pkicore.v1.DecideDeviceRecoveryRequest
+	123, // 78: pkicore.v1.CAEngine.RequestOverDurationIssuance:input_type -> pkicore.v1.RequestOverDurationIssuanceRequest
+	125, // 79: pkicore.v1.CAEngine.ApproveOverDurationIssuance:input_type -> pkicore.v1.ApproveOverDurationIssuanceRequest
+	127, // 80: pkicore.v1.CAEngine.PickupOverDurationCertificate:input_type -> pkicore.v1.PickupOverDurationCertificateRequest
+	130, // 81: pkicore.v1.CAEngine.ListPendingOverDurationRequests:input_type -> pkicore.v1.ListPendingOverDurationRequestsRequest
+	132, // 82: pkicore.v1.CAEngine.GetPendingOverDurationRequest:input_type -> pkicore.v1.GetPendingOverDurationRequestRequest
+	133, // 83: pkicore.v1.CAEngine.DenyOverDurationIssuance:input_type -> pkicore.v1.DenyOverDurationIssuanceRequest
+	135, // 84: pkicore.v1.CAEngine.RevokeByPrincipal:input_type -> pkicore.v1.RevokeByPrincipalRequest
+	138, // 85: pkicore.v1.CAEngine.CheckOperatorAuthority:input_type -> pkicore.v1.CheckOperatorAuthorityRequest
+	140, // 86: pkicore.v1.CAEngine.ValidateOperatorCertificate:input_type -> pkicore.v1.ValidateOperatorCertificateRequest
+	6,   // 87: pkicore.v1.CAEngine.IssueCertificate:output_type -> pkicore.v1.IssueCertificateResponse
+	8,   // 88: pkicore.v1.CAEngine.RevokeCertificate:output_type -> pkicore.v1.RevokeCertificateResponse
+	10,  // 89: pkicore.v1.CAEngine.ListCertificates:output_type -> pkicore.v1.ListCertificatesResponse
+	13,  // 90: pkicore.v1.CAEngine.ListCertMetadata:output_type -> pkicore.v1.ListCertMetadataResponse
+	15,  // 91: pkicore.v1.CAEngine.GetCRL:output_type -> pkicore.v1.GetCRLResponse
+	17,  // 92: pkicore.v1.CAEngine.GetOCSP:output_type -> pkicore.v1.GetOCSPResponse
+	19,  // 93: pkicore.v1.CAEngine.CreateCustomerCA:output_type -> pkicore.v1.CreateCustomerCAResponse
+	23,  // 94: pkicore.v1.CAEngine.RotateCA:output_type -> pkicore.v1.RotateCAResponse
+	25,  // 95: pkicore.v1.CAEngine.RevokeCA:output_type -> pkicore.v1.RevokeCAResponse
+	27,  // 96: pkicore.v1.CAEngine.GetCAChain:output_type -> pkicore.v1.GetCAChainResponse
+	150, // 97: pkicore.v1.CAEngine.GetAuditLog:output_type -> pkicore.v1.AuditLogEntry
+	30,  // 98: pkicore.v1.CAEngine.GetCACerts:output_type -> pkicore.v1.GetCACertsResponse
+	32,  // 99: pkicore.v1.CAEngine.VerifyEABSignature:output_type -> pkicore.v1.VerifyEABSignatureResponse
+	59,  // 100: pkicore.v1.CAEngine.GetCertificate:output_type -> pkicore.v1.GetCertificateResponse
+	34,  // 101: pkicore.v1.CAEngine.SetTenantPolicy:output_type -> pkicore.v1.SetTenantPolicyResponse
+	36,  // 102: pkicore.v1.CAEngine.GetTenantPolicy:output_type -> pkicore.v1.GetTenantPolicyResponse
+	39,  // 103: pkicore.v1.CAEngine.ListCAs:output_type -> pkicore.v1.ListCAsResponse
+	41,  // 104: pkicore.v1.CAEngine.OffboardTenant:output_type -> pkicore.v1.OffboardTenantResponse
+	43,  // 105: pkicore.v1.CAEngine.CreateEABKey:output_type -> pkicore.v1.CreateEABKeyResponse
+	46,  // 106: pkicore.v1.CAEngine.ListEABKeys:output_type -> pkicore.v1.ListEABKeysResponse
+	48,  // 107: pkicore.v1.CAEngine.RevokeEABKey:output_type -> pkicore.v1.RevokeEABKeyResponse
+	50,  // 108: pkicore.v1.CAEngine.CreateEnrollmentToken:output_type -> pkicore.v1.CreateEnrollmentTokenResponse
+	53,  // 109: pkicore.v1.CAEngine.ListEnrollmentTokens:output_type -> pkicore.v1.ListEnrollmentTokensResponse
+	55,  // 110: pkicore.v1.CAEngine.RevokeEnrollmentToken:output_type -> pkicore.v1.RevokeEnrollmentTokenResponse
+	57,  // 111: pkicore.v1.CAEngine.IssueOperatorCert:output_type -> pkicore.v1.IssueOperatorCertResponse
+	21,  // 112: pkicore.v1.CAEngine.LookupTenant:output_type -> pkicore.v1.LookupTenantResponse
+	61,  // 113: pkicore.v1.CAEngine.MigrateCA:output_type -> pkicore.v1.MigrateCAResponse
+	63,  // 114: pkicore.v1.CAEngine.SignBlob:output_type -> pkicore.v1.SignBlobResponse
+	65,  // 115: pkicore.v1.CAEngine.IssueTimestamp:output_type -> pkicore.v1.IssueTimestampResponse
+	67,  // 116: pkicore.v1.CAEngine.MintTunnelAttestation:output_type -> pkicore.v1.MintTunnelAttestationResponse
+	69,  // 117: pkicore.v1.CAEngine.GetTunnelAttestationJWKS:output_type -> pkicore.v1.GetTunnelAttestationJWKSResponse
+	71,  // 118: pkicore.v1.CAEngine.GetSecurityEventJWKS:output_type -> pkicore.v1.GetSecurityEventJWKSResponse
+	74,  // 119: pkicore.v1.CAEngine.ClaimSecurityEvents:output_type -> pkicore.v1.ClaimSecurityEventsResponse
+	76,  // 120: pkicore.v1.CAEngine.AckSecurityEvent:output_type -> pkicore.v1.AckSecurityEventResponse
+	78,  // 121: pkicore.v1.CAEngine.BootstrapPlatformCodeSigningRoot:output_type -> pkicore.v1.BootstrapPlatformCodeSigningRootResponse
+	80,  // 122: pkicore.v1.CAEngine.ProvisionPlatformCodeSigningActive:output_type -> pkicore.v1.ProvisionPlatformCodeSigningActiveResponse
+	82,  // 123: pkicore.v1.CAEngine.BootstrapPlatformTSA:output_type -> pkicore.v1.BootstrapPlatformTSAResponse
+	84,  // 124: pkicore.v1.CAEngine.AttachCodeSigningCA:output_type -> pkicore.v1.AttachCodeSigningCAResponse
+	86,  // 125: pkicore.v1.CAEngine.CreateCodeSigningSigner:output_type -> pkicore.v1.CreateCodeSigningSignerResponse
+	88,  // 126: pkicore.v1.CAEngine.RetireCodeSigningSigner:output_type -> pkicore.v1.RetireCodeSigningSignerResponse
+	91,  // 127: pkicore.v1.CAEngine.ListCodeSigningSigners:output_type -> pkicore.v1.ListCodeSigningSignersResponse
+	93,  // 128: pkicore.v1.CAEngine.CreateCodeSigningRule:output_type -> pkicore.v1.CreateCodeSigningRuleResponse
+	95,  // 129: pkicore.v1.CAEngine.UpdateCodeSigningRule:output_type -> pkicore.v1.UpdateCodeSigningRuleResponse
+	97,  // 130: pkicore.v1.CAEngine.DeleteCodeSigningRule:output_type -> pkicore.v1.DeleteCodeSigningRuleResponse
+	100, // 131: pkicore.v1.CAEngine.ListCodeSigningRules:output_type -> pkicore.v1.ListCodeSigningRulesResponse
+	102, // 132: pkicore.v1.CAEngine.RecordCodeSignDenial:output_type -> pkicore.v1.RecordCodeSignDenialResponse
+	104, // 133: pkicore.v1.CAEngine.CheckACMEAccount:output_type -> pkicore.v1.CheckACMEAccountResponse
+	106, // 134: pkicore.v1.CAEngine.RecordPrincipalDisable:output_type -> pkicore.v1.RecordPrincipalDisableResponse
+	108, // 135: pkicore.v1.CAEngine.RecordTenantDeleted:output_type -> pkicore.v1.RecordTenantDeletedResponse
+	110, // 136: pkicore.v1.CAEngine.RecordTenantLifecycle:output_type -> pkicore.v1.RecordTenantLifecycleResponse
+	112, // 137: pkicore.v1.CAEngine.RecordEnrollmentTokenRevoke:output_type -> pkicore.v1.RecordEnrollmentTokenRevokeResponse
+	114, // 138: pkicore.v1.CAEngine.RecordGrantJWKS:output_type -> pkicore.v1.RecordGrantJWKSResponse
+	116, // 139: pkicore.v1.CAEngine.NotarizePostboxHead:output_type -> pkicore.v1.NotarizePostboxHeadResponse
+	118, // 140: pkicore.v1.CAEngine.RecordChangeRequestReceipt:output_type -> pkicore.v1.RecordChangeRequestReceiptResponse
+	120, // 141: pkicore.v1.CAEngine.GetPostboxFreshness:output_type -> pkicore.v1.GetPostboxFreshnessResponse
+	122, // 142: pkicore.v1.CAEngine.RenewCertificate:output_type -> pkicore.v1.RenewCertificateResponse
+	144, // 143: pkicore.v1.CAEngine.ListPendingDeviceRecoveries:output_type -> pkicore.v1.ListPendingDeviceRecoveriesResponse
+	146, // 144: pkicore.v1.CAEngine.DecideDeviceRecovery:output_type -> pkicore.v1.DecideDeviceRecoveryResponse
+	124, // 145: pkicore.v1.CAEngine.RequestOverDurationIssuance:output_type -> pkicore.v1.RequestOverDurationIssuanceResponse
+	126, // 146: pkicore.v1.CAEngine.ApproveOverDurationIssuance:output_type -> pkicore.v1.ApproveOverDurationIssuanceResponse
+	128, // 147: pkicore.v1.CAEngine.PickupOverDurationCertificate:output_type -> pkicore.v1.PickupOverDurationCertificateResponse
+	131, // 148: pkicore.v1.CAEngine.ListPendingOverDurationRequests:output_type -> pkicore.v1.ListPendingOverDurationRequestsResponse
+	137, // 149: pkicore.v1.CAEngine.GetPendingOverDurationRequest:output_type -> pkicore.v1.GetPendingOverDurationRequestResponse
+	134, // 150: pkicore.v1.CAEngine.DenyOverDurationIssuance:output_type -> pkicore.v1.DenyOverDurationIssuanceResponse
+	136, // 151: pkicore.v1.CAEngine.RevokeByPrincipal:output_type -> pkicore.v1.RevokeByPrincipalResponse
+	139, // 152: pkicore.v1.CAEngine.CheckOperatorAuthority:output_type -> pkicore.v1.CheckOperatorAuthorityResponse
+	141, // 153: pkicore.v1.CAEngine.ValidateOperatorCertificate:output_type -> pkicore.v1.ValidateOperatorCertificateResponse
+	87,  // [87:154] is the sub-list for method output_type
+	20,  // [20:87] is the sub-list for method input_type
+	20,  // [20:20] is the sub-list for extension type_name
+	20,  // [20:20] is the sub-list for extension extendee
+	0,   // [0:20] is the sub-list for field type_name
 }
 
 func init() { file_pkicore_v1_engine_proto_init() }
@@ -10403,7 +10724,7 @@ func file_pkicore_v1_engine_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pkicore_v1_engine_proto_rawDesc), len(file_pkicore_v1_engine_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   137,
+			NumMessages:   142,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

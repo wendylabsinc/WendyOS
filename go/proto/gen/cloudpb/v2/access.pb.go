@@ -96,6 +96,9 @@ const (
 	// ref = the App.id. Only app-kind roles bind here. A binding goes when its
 	// app is deleted.
 	BindingScopeType_BINDING_SCOPE_TYPE_APP BindingScopeType = 5
+	// ref = the lowercase DNS-SD service type, such as _http._tcp.
+	// Applies only to Cloud service discovery permissions.
+	BindingScopeType_BINDING_SCOPE_TYPE_SERVICE_TYPE BindingScopeType = 6
 )
 
 // Enum value maps for BindingScopeType.
@@ -107,6 +110,7 @@ var (
 		3: "BINDING_SCOPE_TYPE_TAG",
 		4: "BINDING_SCOPE_TYPE_DEVICE",
 		5: "BINDING_SCOPE_TYPE_APP",
+		6: "BINDING_SCOPE_TYPE_SERVICE_TYPE",
 	}
 	BindingScopeType_value = map[string]int32{
 		"BINDING_SCOPE_TYPE_UNSPECIFIED":  0,
@@ -115,6 +119,7 @@ var (
 		"BINDING_SCOPE_TYPE_TAG":          3,
 		"BINDING_SCOPE_TYPE_DEVICE":       4,
 		"BINDING_SCOPE_TYPE_APP":          5,
+		"BINDING_SCOPE_TYPE_SERVICE_TYPE": 6,
 	}
 )
 
@@ -1301,6 +1306,117 @@ func (x *ListRoleHoldersResponse) GetNextPageToken() string {
 	return ""
 }
 
+type EvaluateRightsRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Required. The person being checked: their Wendy Auth subject (sub) in
+	// the caller's tenant.
+	Subject string `protobuf:"bytes,1,opt,name=subject,proto3" json:"subject,omitempty"`
+	// Required. A device-targeted catalog permission ID, e.g. `device:data`.
+	PermissionId string `protobuf:"bytes,2,opt,name=permission_id,json=permissionId,proto3" json:"permission_id,omitempty"`
+	// Required. The device's UUID (Asset.id). There is no organization-wide
+	// question. A device caller may name only itself.
+	DeviceId      string `protobuf:"bytes,3,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EvaluateRightsRequest) Reset() {
+	*x = EvaluateRightsRequest{}
+	mi := &file_wendycloud_v2_access_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EvaluateRightsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EvaluateRightsRequest) ProtoMessage() {}
+
+func (x *EvaluateRightsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_v2_access_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EvaluateRightsRequest.ProtoReflect.Descriptor instead.
+func (*EvaluateRightsRequest) Descriptor() ([]byte, []int) {
+	return file_wendycloud_v2_access_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *EvaluateRightsRequest) GetSubject() string {
+	if x != nil {
+		return x.Subject
+	}
+	return ""
+}
+
+func (x *EvaluateRightsRequest) GetPermissionId() string {
+	if x != nil {
+		return x.PermissionId
+	}
+	return ""
+}
+
+func (x *EvaluateRightsRequest) GetDeviceId() string {
+	if x != nil {
+		return x.DeviceId
+	}
+	return ""
+}
+
+type EvaluateRightsResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The person's decision. Only an authorized caller gets one; see
+	// AccessService.EvaluateRights for the errors.
+	Allowed       bool `protobuf:"varint,1,opt,name=allowed,proto3" json:"allowed,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EvaluateRightsResponse) Reset() {
+	*x = EvaluateRightsResponse{}
+	mi := &file_wendycloud_v2_access_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EvaluateRightsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EvaluateRightsResponse) ProtoMessage() {}
+
+func (x *EvaluateRightsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_v2_access_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EvaluateRightsResponse.ProtoReflect.Descriptor instead.
+func (*EvaluateRightsResponse) Descriptor() ([]byte, []int) {
+	return file_wendycloud_v2_access_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *EvaluateRightsResponse) GetAllowed() bool {
+	if x != nil {
+		return x.Allowed
+	}
+	return false
+}
+
 var File_wendycloud_v2_access_proto protoreflect.FileDescriptor
 
 const file_wendycloud_v2_access_proto_rawDesc = "" +
@@ -1384,19 +1500,26 @@ const file_wendycloud_v2_access_proto_rawDesc = "" +
 	"page_token\x18\x04 \x01(\tR\tpageToken\"u\n" +
 	"\x17ListRoleHoldersResponse\x122\n" +
 	"\bbindings\x18\x01 \x03(\v2\x16.wendycloud.v2.BindingR\bbindings\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken*\xa4\x01\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"s\n" +
+	"\x15EvaluateRightsRequest\x12\x18\n" +
+	"\asubject\x18\x01 \x01(\tR\asubject\x12#\n" +
+	"\rpermission_id\x18\x02 \x01(\tR\fpermissionId\x12\x1b\n" +
+	"\tdevice_id\x18\x03 \x01(\tR\bdeviceId\"2\n" +
+	"\x16EvaluateRightsResponse\x12\x18\n" +
+	"\aallowed\x18\x01 \x01(\bR\aallowed*\xa4\x01\n" +
 	"\x14BindingPrincipalType\x12&\n" +
 	"\"BINDING_PRINCIPAL_TYPE_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bBINDING_PRINCIPAL_TYPE_USER\x10\x01\x12 \n" +
 	"\x1cBINDING_PRINCIPAL_TYPE_GROUP\x10\x02\x12!\n" +
-	"\x1dBINDING_PRINCIPAL_TYPE_DEVICE\x10\x03*\xcf\x01\n" +
+	"\x1dBINDING_PRINCIPAL_TYPE_DEVICE\x10\x03*\xf4\x01\n" +
 	"\x10BindingScopeType\x12\"\n" +
 	"\x1eBINDING_SCOPE_TYPE_UNSPECIFIED\x10\x00\x12#\n" +
 	"\x1fBINDING_SCOPE_TYPE_ORGANIZATION\x10\x01\x12\x1b\n" +
 	"\x17BINDING_SCOPE_TYPE_SITE\x10\x02\x12\x1a\n" +
 	"\x16BINDING_SCOPE_TYPE_TAG\x10\x03\x12\x1d\n" +
 	"\x19BINDING_SCOPE_TYPE_DEVICE\x10\x04\x12\x1a\n" +
-	"\x16BINDING_SCOPE_TYPE_APP\x10\x05*b\n" +
+	"\x16BINDING_SCOPE_TYPE_APP\x10\x05\x12#\n" +
+	"\x1fBINDING_SCOPE_TYPE_SERVICE_TYPE\x10\x06*b\n" +
 	"\rBindingEffect\x12\x1e\n" +
 	"\x1aBINDING_EFFECT_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14BINDING_EFFECT_ALLOW\x10\x01\x12\x17\n" +
@@ -1412,12 +1535,13 @@ const file_wendycloud_v2_access_proto_rawDesc = "" +
 	"\x15RealmGroupsEvaluation\x12'\n" +
 	"#REALM_GROUPS_EVALUATION_UNSPECIFIED\x10\x00\x12%\n" +
 	"!REALM_GROUPS_EVALUATION_EVALUATED\x10\x01\x12#\n" +
-	"\x1fREALM_GROUPS_EVALUATION_UNKNOWN\x10\x022\xec\x03\n" +
+	"\x1fREALM_GROUPS_EVALUATION_UNKNOWN\x10\x022\xcb\x04\n" +
 	"\rAccessService\x12W\n" +
 	"\fListBindings\x12\".wendycloud.v2.ListBindingsRequest\x1a#.wendycloud.v2.ListBindingsResponse\x12K\n" +
 	"\rCreateBinding\x12\x1c.wendycloud.v2.SignedRequest\x1a\x16.wendycloud.v2.Binding\"\x04\x88\xb5\x18\x01\x12Y\n" +
 	"\rDeleteBinding\x12\x1c.wendycloud.v2.SignedRequest\x1a$.wendycloud.v2.DeleteBindingResponse\"\x04\x88\xb5\x18\x01\x12x\n" +
-	"\x17GetEffectivePermissions\x12-.wendycloud.v2.GetEffectivePermissionsRequest\x1a..wendycloud.v2.GetEffectivePermissionsResponse\x12`\n" +
+	"\x17GetEffectivePermissions\x12-.wendycloud.v2.GetEffectivePermissionsRequest\x1a..wendycloud.v2.GetEffectivePermissionsResponse\x12]\n" +
+	"\x0eEvaluateRights\x12$.wendycloud.v2.EvaluateRightsRequest\x1a%.wendycloud.v2.EvaluateRightsResponse\x12`\n" +
 	"\x0fListRoleHolders\x12%.wendycloud.v2.ListRoleHoldersRequest\x1a&.wendycloud.v2.ListRoleHoldersResponseb\x06proto3"
 
 var (
@@ -1433,7 +1557,7 @@ func file_wendycloud_v2_access_proto_rawDescGZIP() []byte {
 }
 
 var file_wendycloud_v2_access_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_wendycloud_v2_access_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_wendycloud_v2_access_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_wendycloud_v2_access_proto_goTypes = []any{
 	(BindingPrincipalType)(0),               // 0: wendycloud.v2.BindingPrincipalType
 	(BindingScopeType)(0),                   // 1: wendycloud.v2.BindingScopeType
@@ -1454,19 +1578,21 @@ var file_wendycloud_v2_access_proto_goTypes = []any{
 	(*GetEffectivePermissionsResponse)(nil), // 16: wendycloud.v2.GetEffectivePermissionsResponse
 	(*ListRoleHoldersRequest)(nil),          // 17: wendycloud.v2.ListRoleHoldersRequest
 	(*ListRoleHoldersResponse)(nil),         // 18: wendycloud.v2.ListRoleHoldersResponse
-	(RoleKind)(0),                           // 19: wendycloud.v2.RoleKind
-	(*timestamppb.Timestamp)(nil),           // 20: google.protobuf.Timestamp
-	(*SignedRequest)(nil),                   // 21: wendycloud.v2.SignedRequest
+	(*EvaluateRightsRequest)(nil),           // 19: wendycloud.v2.EvaluateRightsRequest
+	(*EvaluateRightsResponse)(nil),          // 20: wendycloud.v2.EvaluateRightsResponse
+	(RoleKind)(0),                           // 21: wendycloud.v2.RoleKind
+	(*timestamppb.Timestamp)(nil),           // 22: google.protobuf.Timestamp
+	(*SignedRequest)(nil),                   // 23: wendycloud.v2.SignedRequest
 }
 var file_wendycloud_v2_access_proto_depIdxs = []int32{
 	0,  // 0: wendycloud.v2.BindingPrincipal.type:type_name -> wendycloud.v2.BindingPrincipalType
-	19, // 1: wendycloud.v2.BindingRole.kind:type_name -> wendycloud.v2.RoleKind
+	21, // 1: wendycloud.v2.BindingRole.kind:type_name -> wendycloud.v2.RoleKind
 	1,  // 2: wendycloud.v2.BindingScope.type:type_name -> wendycloud.v2.BindingScopeType
 	5,  // 3: wendycloud.v2.Binding.principal:type_name -> wendycloud.v2.BindingPrincipal
 	6,  // 4: wendycloud.v2.Binding.role:type_name -> wendycloud.v2.BindingRole
 	7,  // 5: wendycloud.v2.Binding.scope:type_name -> wendycloud.v2.BindingScope
 	2,  // 6: wendycloud.v2.Binding.effect:type_name -> wendycloud.v2.BindingEffect
-	20, // 7: wendycloud.v2.Binding.created_at:type_name -> google.protobuf.Timestamp
+	22, // 7: wendycloud.v2.Binding.created_at:type_name -> google.protobuf.Timestamp
 	3,  // 8: wendycloud.v2.Binding.origin:type_name -> wendycloud.v2.BindingOrigin
 	0,  // 9: wendycloud.v2.ListBindingsRequest.principal_type:type_name -> wendycloud.v2.BindingPrincipalType
 	1,  // 10: wendycloud.v2.ListBindingsRequest.scope_type:type_name -> wendycloud.v2.BindingScopeType
@@ -1479,20 +1605,22 @@ var file_wendycloud_v2_access_proto_depIdxs = []int32{
 	8,  // 17: wendycloud.v2.GrantedPermission.bindings:type_name -> wendycloud.v2.Binding
 	15, // 18: wendycloud.v2.GetEffectivePermissionsResponse.permissions:type_name -> wendycloud.v2.GrantedPermission
 	4,  // 19: wendycloud.v2.GetEffectivePermissionsResponse.realm_groups:type_name -> wendycloud.v2.RealmGroupsEvaluation
-	20, // 20: wendycloud.v2.GetEffectivePermissionsResponse.realm_groups_as_of:type_name -> google.protobuf.Timestamp
+	22, // 20: wendycloud.v2.GetEffectivePermissionsResponse.realm_groups_as_of:type_name -> google.protobuf.Timestamp
 	8,  // 21: wendycloud.v2.ListRoleHoldersResponse.bindings:type_name -> wendycloud.v2.Binding
 	9,  // 22: wendycloud.v2.AccessService.ListBindings:input_type -> wendycloud.v2.ListBindingsRequest
-	21, // 23: wendycloud.v2.AccessService.CreateBinding:input_type -> wendycloud.v2.SignedRequest
-	21, // 24: wendycloud.v2.AccessService.DeleteBinding:input_type -> wendycloud.v2.SignedRequest
+	23, // 23: wendycloud.v2.AccessService.CreateBinding:input_type -> wendycloud.v2.SignedRequest
+	23, // 24: wendycloud.v2.AccessService.DeleteBinding:input_type -> wendycloud.v2.SignedRequest
 	14, // 25: wendycloud.v2.AccessService.GetEffectivePermissions:input_type -> wendycloud.v2.GetEffectivePermissionsRequest
-	17, // 26: wendycloud.v2.AccessService.ListRoleHolders:input_type -> wendycloud.v2.ListRoleHoldersRequest
-	10, // 27: wendycloud.v2.AccessService.ListBindings:output_type -> wendycloud.v2.ListBindingsResponse
-	8,  // 28: wendycloud.v2.AccessService.CreateBinding:output_type -> wendycloud.v2.Binding
-	13, // 29: wendycloud.v2.AccessService.DeleteBinding:output_type -> wendycloud.v2.DeleteBindingResponse
-	16, // 30: wendycloud.v2.AccessService.GetEffectivePermissions:output_type -> wendycloud.v2.GetEffectivePermissionsResponse
-	18, // 31: wendycloud.v2.AccessService.ListRoleHolders:output_type -> wendycloud.v2.ListRoleHoldersResponse
-	27, // [27:32] is the sub-list for method output_type
-	22, // [22:27] is the sub-list for method input_type
+	19, // 26: wendycloud.v2.AccessService.EvaluateRights:input_type -> wendycloud.v2.EvaluateRightsRequest
+	17, // 27: wendycloud.v2.AccessService.ListRoleHolders:input_type -> wendycloud.v2.ListRoleHoldersRequest
+	10, // 28: wendycloud.v2.AccessService.ListBindings:output_type -> wendycloud.v2.ListBindingsResponse
+	8,  // 29: wendycloud.v2.AccessService.CreateBinding:output_type -> wendycloud.v2.Binding
+	13, // 30: wendycloud.v2.AccessService.DeleteBinding:output_type -> wendycloud.v2.DeleteBindingResponse
+	16, // 31: wendycloud.v2.AccessService.GetEffectivePermissions:output_type -> wendycloud.v2.GetEffectivePermissionsResponse
+	20, // 32: wendycloud.v2.AccessService.EvaluateRights:output_type -> wendycloud.v2.EvaluateRightsResponse
+	18, // 33: wendycloud.v2.AccessService.ListRoleHolders:output_type -> wendycloud.v2.ListRoleHoldersResponse
+	28, // [28:34] is the sub-list for method output_type
+	22, // [22:28] is the sub-list for method input_type
 	22, // [22:22] is the sub-list for extension type_name
 	22, // [22:22] is the sub-list for extension extendee
 	0,  // [0:22] is the sub-list for field type_name
@@ -1512,7 +1640,7 @@ func file_wendycloud_v2_access_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_wendycloud_v2_access_proto_rawDesc), len(file_wendycloud_v2_access_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   14,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -22,7 +22,7 @@ Runs your app on a Wendy-enabled device:
 | `--restart-on-failure` | Restart the container on failure. |
 | `--no-restart` | Do not restart the container on exit. |
 | `--debug` | Enable debug logging and inject debug tooling via `WENDY_DEBUG=true`. For SwiftPM projects (both native macOS and cross-compiled Linux container targets), builds with `-c debug` instead of `-c release`. |
-| `--yes` / `-y` | Accept all device-selection prompts automatically. |
+| `--yes` / `-y` | Accept all device-selection prompts automatically. It does not turn on the [build-host role](./device/build-host.md). |
 | `--builder <name>` | Image builder for Dockerfile/Containerfile builds: `docker`, `apple-container`, or `buildkit`. Cannot be combined with `--build-host`. |
 | `--build-arg KEY=VALUE` | Repeatable build argument for container builds targeting WendyOS devices. Overrides device defaults and Compose build args for every built service; the last occurrence wins. See [Image build-args](#image-build-args) for examples and restrictions. |
 | `--stagefile-backend <name>` | Stagefile compiler backend: `dockerfile` (default) or experimental direct `llb`. Direct LLB requires Docker/BuildKit and cannot be combined with Apple Container or `--build-host`. |

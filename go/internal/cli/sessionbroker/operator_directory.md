@@ -39,8 +39,9 @@ List, Watch and topology reads connect only to an existing matching broker.
 They do not start a participant, discover radios, log in to Cloud or renew
 credentials. The separately named `ReadOperatorDirectoryAutomatic` and
 `WatchOperatorDirectoryAutomatic` helpers permit preparation only as part of an
-explicitly requested discovery action. The CLI discovery, service browser and
-desktop Networks view consume these APIs.
+explicitly requested discovery action. The CLI's `wendy discover` command
+handles certificate renewal before calling these helpers. The service browser
+and desktop Networks view also consume the directory APIs.
 
 Service browsing projects inherited entries from the same manifests, filtered
 by optional mesh/type, with at most 512 rows and 256 KiB. Unreachable or expired

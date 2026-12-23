@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"os"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/relaypb"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -121,8 +123,8 @@ func TestCloudArtifactConformance(t *testing.T) {
 				name, jws, typ, aud string
 				when                time.Time
 			}{
-				{"expired", tt.jws, tt.typ, tt.c.Aud, time.Unix(tt.c.Exp, 0)},
-				{"future beyond skew", tt.jws, tt.typ, tt.c.Aud, time.Unix(tt.c.Iat, 0).Add(-cloudClockSkew - time.Second)},
+				{"expired", tt.jws, tt.typ, tt.c.Aud, time.Unix(tt.c.Exp, 0).Add(clockskew.Allowance)},
+				{"future beyond skew", tt.jws, tt.typ, tt.c.Aud, time.Unix(tt.c.Iat, 0).Add(-clockskew.Allowance - time.Second)},
 				{"wrong audience", tt.jws, tt.typ, tt.c.Aud + "x", now},
 				{"wrong type", tt.jws, "other", tt.c.Aud, now},
 				{"signature", tt.jws[:len(tt.jws)-8] + "AAAAAAAA", tt.typ, tt.c.Aud, now},
@@ -138,9 +140,9 @@ func TestCloudArtifactConformance(t *testing.T) {
 	}
 }
 
-// Cloud stamps lease and grant iat from its own clock, and the agent and CLI
-// check them against theirs. A verifier whose clock runs up to cloudClockSkew
-// behind Cloud must still accept a fresh artifact; exp stays strict.
+// Cloud stamps lease and grant iat and exp with its own clock, and the agent
+// and CLI check them against theirs: Cloud 30 s off either way is accepted,
+// 90 s off is refused, and the refusal names the clock (WDY-4643).
 func TestCloudArtifactIatClockSkew(t *testing.T) {
 	v := loadVectors(t)
 	verifier := fixtureVerifier(t, v)
@@ -148,24 +150,25 @@ func TestCloudArtifactIatClockSkew(t *testing.T) {
 		name, typ, jws string
 		c              claims
 	}{{"presence", leaseType, v.Artifacts.Presence.JWS, v.Artifacts.Presence.Claims}, {"session", grantType, v.Artifacts.Session.JWS, v.Artifacts.Session.Claims}} {
-		iat := time.Unix(tt.c.Iat, 0)
+		iat, exp := time.Unix(tt.c.Iat, 0), time.Unix(tt.c.Exp, 0)
 		for _, c := range []struct {
 			name string
 			now  time.Time
 			ok   bool
 		}{
-			{"3s behind", iat.Add(-3 * time.Second), true},
-			{"skew behind", iat.Add(-cloudClockSkew), true},
-			{"beyond skew", iat.Add(-cloudClockSkew - time.Second), false},
-			{"at exp", time.Unix(tt.c.Exp, 0), false},
+			{"fresh, Cloud 30s ahead", iat.Add(-30 * time.Second), true},
+			{"fresh, Cloud 90s ahead", iat.Add(-90 * time.Second), false},
+			{"at expiry, Cloud 30s behind", exp.Add(30 * time.Second), true},
+			{"at expiry, Cloud 90s behind", exp.Add(90 * time.Second), false},
 		} {
 			t.Run(tt.name+"/"+c.name, func(t *testing.T) {
 				_, e := verifier.verify(context.Background(), tt.jws, tt.typ, tt.c.Aud, c.now)
 				if c.ok && e != nil {
 					t.Fatalf("want accept, got %v", e)
 				}
-				if !c.ok && e == nil {
-					t.Fatal("want reject, got accept")
+				var clock *clockskew.Error
+				if !c.ok && !errors.As(e, &clock) {
+					t.Fatalf("want a refusal that names the clock, got %v", e)
 				}
 			})
 		}
@@ -241,7 +244,7 @@ func TestProofConformance(t *testing.T) {
 			if !ecdsa.Verify(&key.PublicKey, digest(preimage), new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])) {
 				t.Fatal("proof differs from frozen domain/framing contract")
 			}
-			ch.ExpiresAt = timestamppb.New(time.Now().Add(-2 * cloudClockSkew))
+			ch.ExpiresAt = timestamppb.New(time.Now().Add(-2 * clockskew.Allowance))
 			if _, e = proof(key, domain, p.Audience, p.Opaque, p.JTI, artifact, p.Role, ch); e == nil {
 				t.Fatal("signed expired challenge")
 			}
@@ -273,9 +276,9 @@ func TestCloudMLDSAGrant(t *testing.T) {
 	}
 }
 
-// TestProofBrokerChallengeClockSkew pins the bounded ±skew tolerance added for
-// WDY-3117: a fresh challenge is accepted despite a few seconds of clock skew on
-// either side, while genuinely stale or absurd-TTL challenges are still rejected.
+// TestProofBrokerChallengeClockSkew: the broker mints expires_at 30 s after
+// issue on its clock. A fresh challenge from a broker 30 s off either way is
+// accepted; 90 s off is refused (WDY-3117, WDY-4643).
 func TestProofBrokerChallengeClockSkew(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -293,10 +296,10 @@ func TestProofBrokerChallengeClockSkew(t *testing.T) {
 		ok   bool
 	}{
 		{"fresh", now.Add(20 * time.Second), true},
-		{"expired within skew", now.Add(-cloudClockSkew + time.Second), true},
-		{"excessive within skew", now.Add(30*time.Second + cloudClockSkew - time.Second), true},
-		{"stale beyond skew", now.Add(-2 * cloudClockSkew), false},
-		{"absurd TTL beyond skew", now.Add(30*time.Second + 2*cloudClockSkew), false},
+		{"broker 30s ahead", now.Add(60 * time.Second), true},
+		{"broker 90s ahead", now.Add(120 * time.Second), false},
+		{"broker 30s behind, at expiry", now.Add(-30 * time.Second), true},
+		{"broker 90s behind, at expiry", now.Add(-90 * time.Second), false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := accept(c.exp)

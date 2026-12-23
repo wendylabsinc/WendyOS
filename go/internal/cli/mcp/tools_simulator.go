@@ -59,7 +59,7 @@ type SimulatorCreateOptions struct {
 	// Version is the WendyOS version to download, or for a Wendy Lite
 	// profile the Wendy Lite version, branch or commit to build.
 	Name, Profile, Image, Version string
-	// Nightly builds the Wendy Lite nightly tag; only the CLI sets it.
+	// Nightly builds the latest Wendy Lite nightly. Only the CLI sets it.
 	Nightly bool
 	// Arch is the guest architecture, arm64 or amd64; empty uses the host's
 	// default, and ARM64 for a local image.

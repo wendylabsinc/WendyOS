@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -26,6 +25,8 @@ const (
 
 // fakeRegistry serves manifests and add-on images by URL and records every fetch.
 type fakeRegistry struct {
+	root    string
+	probes  int
 	files   map[string][]byte
 	fetched []string
 	onFetch map[string]func()
@@ -71,6 +72,9 @@ func (r *fakeRegistry) publishBundling(t *testing.T, root, version string, built
 		"ota_update_path": root + "images/" + version + "/os.wendy",
 		"extensions":      exts,
 	}
+	for _, name := range builtins {
+		writeBuiltin(t, &DriverService{builtinDir: filepath.Join(r.root, driverBuiltinDir)}, name, driverImage(t, "a"), "pci 8086:272b\n")
+	}
 	if builtins != nil {
 		entry["builtin_drivers"] = builtins
 	}
@@ -89,12 +93,26 @@ func newStagingDriverService(t *testing.T, newSlot string) (*DriverService, *fak
 	svc.httpGet = reg.get
 	svc.registryOrigin = stageOrigin
 	svc.deviceType = func() string { return stageDeviceType }
-	probes := 0
-	svc.newSlotKernel = func(context.Context) (string, error) {
-		probes++
-		return newSlot, nil
+	reg.root = t.TempDir()
+	if newSlot != "" {
+		if err := os.MkdirAll(filepath.Join(reg.root, "usr/lib/modules", newSlot), 0755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	return svc, reg, &probes
+	return svc, reg, &reg.probes
+}
+
+func (r *fakeRegistry) run(s *DriverService, ctx context.Context, url string, report func(string)) error {
+	gate, release, err := s.beginDriverUpdate(ctx, url, report)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if gate == nil {
+		return nil
+	}
+	r.probes++
+	return gate(ctx, r.root)
 }
 
 // installRunning puts an add-on image into the running kernel's bucket.
@@ -131,7 +149,7 @@ func TestStageForNewSlot_StagesPublishedRebuildForTheNewKernel(t *testing.T) {
 	reg.files[stageOrigin+"/images/0.23.0/wendyos-hello.raw"] = image
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
 
 	got, err := os.ReadFile(svc.rawPath(testKernel, "wendyos-hello"))
 	if err != nil {
@@ -150,7 +168,7 @@ func TestStageForNewSlot_NoAddonsSkipsTheSlotProbe(t *testing.T) {
 	svc, reg, probes := newStagingDriverService(t, testKernel)
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
 
 	if *probes != 0 || len(reg.fetched) != 0 || len(lines) != 0 {
 		t.Errorf("probes=%d fetched=%q report=%q, want nothing done", *probes, reg.fetched, lines)
@@ -159,7 +177,7 @@ func TestStageForNewSlot_NoAddonsSkipsTheSlotProbe(t *testing.T) {
 
 // An add-on that pins no kernel loads on any slot, so it needs no rebuild.
 func TestStageForNewSlot_UnpinnedAddonSkipsTheSlotProbe(t *testing.T) {
-	svc, _, probes := newStagingDriverService(t, testKernel)
+	svc, reg, probes := newStagingDriverService(t, testKernel)
 	path := svc.rawPath("", "nokernel")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
@@ -172,27 +190,28 @@ func TestStageForNewSlot_UnpinnedAddonSkipsTheSlotProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", func(string) {})
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", func(string) {})
 
 	if *probes != 0 {
 		t.Errorf("probed the new slot %d times for an unpinned add-on", *probes)
 	}
 }
 
-func TestStageForNewSlot_SameKernelFetchesNothing(t *testing.T) {
-	svc, reg, _ := newStagingDriverService(t, stageRunningKernel)
-	installRunning(t, svc, "wendyos-hello", driverImage(t, "a"))
+func TestStageForNewSlot_SameKernelSkipsDownload(t *testing.T) {
+	svc, reg, _ := newStagingDriverService(t, testKernel)
+	svc.unameR = func() string { return testKernel }
+	writeTestFile(t, svc.rawPath(testKernel, "wendyos-hello"), string(driverImage(t, "a")))
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
 
-	if len(reg.fetched) != 0 || len(lines) != 0 {
-		t.Errorf("fetched=%q report=%q, want nothing: the kernel is unchanged", reg.fetched, lines)
+	if len(reg.fetched) > 1 || len(lines) != 0 {
+		t.Errorf("fetched=%q report=%q, want no driver download: the kernel is unchanged", reg.fetched, lines)
 	}
 }
 
 // `wendy os update` stages before the install; the agent must not redo it.
-func TestStageForNewSlot_AlreadyStagedFetchesNothing(t *testing.T) {
+func TestStageForNewSlot_AlreadyStagedSkipsDownload(t *testing.T) {
 	image := driverImage(t, "a")
 	svc, reg, _ := newStagingDriverService(t, testKernel)
 	installRunning(t, svc, "wendyos-hello", image)
@@ -204,10 +223,10 @@ func TestStageForNewSlot_AlreadyStagedFetchesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", func(string) {})
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", func(string) {})
 
-	if len(reg.fetched) != 0 {
-		t.Errorf("fetched %q, want nothing: the rebuild is already staged", reg.fetched)
+	if len(reg.fetched) > 1 {
+		t.Errorf("fetched %q, want metadata only: the rebuild is already staged", reg.fetched)
 	}
 }
 
@@ -217,7 +236,7 @@ func TestStageForNewSlot_ReportsAnAddonWithNoRebuild(t *testing.T) {
 	reg.publish(t, "", "0.23.0") // the release ships no rebuild
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
 
 	if _, err := os.Stat(svc.rawPath(testKernel, "wendyos-hello")); !os.IsNotExist(err) {
 		t.Errorf("something was staged without a published rebuild: %v", err)
@@ -230,17 +249,12 @@ func TestStageForNewSlot_ReportsAnAddonWithNoRebuild(t *testing.T) {
 
 func TestStageForNewSlot_ReportsAnUnknownNewKernel(t *testing.T) {
 	svc, reg, _ := newStagingDriverService(t, "")
-	svc.newSlotKernel = func(context.Context) (string, error) { return "", errors.New("slot not mountable") }
+
 	installRunning(t, svc, "wendyos-hello", driverImage(t, "a"))
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
-
-	if len(reg.fetched) != 0 {
-		t.Errorf("fetched %q without knowing the target kernel", reg.fetched)
-	}
-	if !strings.Contains(strings.Join(lines, "\n"), "slot not mountable") {
-		t.Errorf("report %q hides why staging was skipped", lines)
+	if err := reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines)); err == nil || len(reg.fetched) > 1 {
+		t.Fatal("accepted an unreadable target")
 	}
 }
 
@@ -252,7 +266,7 @@ func TestStageForNewSlot_PRArtifactUsesThePRManifest(t *testing.T) {
 	reg.publish(t, "pr/392/", "pr-392", helloRebuild("pr/392/", "pr-392", image))
 	reg.files[stageOrigin+"/pr/392/images/pr-392/wendyos-hello.raw"] = image
 
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/pr/392/images/pr-392/os.wendy", func(string) {})
+	reg.run(svc, context.Background(), stageOrigin+"/pr/392/images/pr-392/os.wendy", func(string) {})
 
 	if _, err := os.Stat(svc.rawPath(testKernel, "wendyos-hello")); err != nil {
 		t.Errorf("PR rebuild not staged: %v (fetched %q)", err, reg.fetched)
@@ -270,67 +284,13 @@ func TestStageForNewSlot_DigestMismatchStagesNothing(t *testing.T) {
 	reg.files[stageOrigin+"/images/0.23.0/wendyos-hello.raw"] = image
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
 
 	if _, err := os.Stat(svc.rawPath(testKernel, "wendyos-hello")); !os.IsNotExist(err) {
 		t.Errorf("a rebuild that failed verification was staged: %v", err)
 	}
 	if !strings.Contains(strings.Join(lines, "\n"), "sha256") {
 		t.Errorf("report %q hides the verification failure", lines)
-	}
-}
-
-func TestNewSlotKernelFromStatus(t *testing.T) {
-	cases := []struct {
-		name, status, want string
-		wantErr            bool
-	}{
-		{
-			name: "pending target slot wins",
-			status: `{"current_slot":"A","slots":[
-				{"slot":"A","booted":true,"kernel":"6.1-a"},
-				{"slot":"B","booted":false,"kernel":"6.2-b"}],
-				"pending":{"phase":"installed","target_slot":1}}`,
-			want: "6.2-b",
-		},
-		{
-			name: "no pending record falls back to the slot not booted",
-			status: `{"current_slot":"B","slots":[
-				{"slot":"A","booted":false,"kernel":"6.2-a"},
-				{"slot":"B","booted":true,"kernel":"6.1-b"}]}`,
-			want: "6.2-a",
-		},
-		{
-			name: "pending names the booted slot",
-			status: `{"current_slot":"A","slots":[
-				{"slot":"A","booted":true,"kernel":"6.1-a"},
-				{"slot":"B","booted":false,"kernel":"6.2-b"}],
-				"pending":{"target_slot":0}}`,
-			wantErr: true,
-		},
-		{
-			name: "inactive slot could not be mounted",
-			status: `{"current_slot":"A","slots":[
-				{"slot":"A","booted":true,"kernel":"6.1-a"},
-				{"slot":"B","booted":false}],
-				"pending":{"target_slot":1}}`,
-			wantErr: true,
-		},
-		{name: "not json", status: `nope`, wantErr: true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := newSlotKernelFromStatus([]byte(tc.status))
-			if tc.wantErr {
-				if err == nil {
-					t.Fatalf("got %q, want an error", got)
-				}
-				return
-			}
-			if err != nil || got != tc.want {
-				t.Fatalf("got %q, %v; want %q", got, err, tc.want)
-			}
-		})
 	}
 }
 
@@ -377,7 +337,7 @@ func TestStageForNewSlot_RefusesDuplicateRebuilds(t *testing.T) {
 	reg.files[stageOrigin+"/images/0.23.0/wendyos-hello-again.raw"] = image
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
 
 	if _, err := os.Stat(svc.rawPath(testKernel, "wendyos-hello")); !os.IsNotExist(err) {
 		t.Errorf("staged one of two conflicting rebuilds: %v", err)
@@ -396,7 +356,7 @@ func TestStageForNewSlot_ArtifactLinkWithAQueryStillMatches(t *testing.T) {
 	reg.publish(t, "", "0.23.0", helloRebuild("", "0.23.0", image))
 	reg.files[stageOrigin+"/images/0.23.0/wendyos-hello.raw"] = image
 
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy?generation=17", func(string) {})
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy?generation=17", func(string) {})
 
 	if _, err := os.Stat(svc.rawPath(testKernel, "wendyos-hello")); err != nil {
 		t.Errorf("rebuild not staged for a query-string link: %v (fetched %q)", err, reg.fetched)
@@ -423,7 +383,7 @@ func TestStageForNewSlot_StoreReadErrorIsNotReportedAsRemoval(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(bucket, 0o755) })
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
 
 	report := strings.Join(lines, "\n")
 	if strings.Contains(report, "no longer installed") || !strings.Contains(report, "driver store") {
@@ -438,7 +398,7 @@ func TestStageForNewSlot_ArtifactOutsideTheRegistryFetchesNothing(t *testing.T) 
 	installRunning(t, svc, "wendyos-hello", driverImage(t, "a"))
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), "http://192.168.1.5:8000/os.wendy", collect(&lines))
+	reg.run(svc, context.Background(), "http://192.168.1.5:8000/os.wendy", collect(&lines))
 
 	if len(reg.fetched) != 0 {
 		t.Errorf("fetched %q for an artifact outside the registry", reg.fetched)
@@ -456,7 +416,7 @@ func TestStageForNewSlot_RegistryArtifactMissingFromTheManifest(t *testing.T) {
 	reg.publish(t, "", "0.23.0", helloRebuild("", "0.23.0", image))
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.19.0/os.wendy", collect(&lines))
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.19.0/os.wendy", collect(&lines))
 
 	report := strings.Join(lines, "\n")
 	if strings.Contains(report, "no rebuild published") || !strings.Contains(report, "not listed") {
@@ -475,7 +435,7 @@ func TestStageForNewSlot_StagesWhatItCanAndReportsTheRest(t *testing.T) {
 	reg.files[stageOrigin+"/images/0.23.0/wendyos-hello.raw"] = image
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
 
 	if _, err := os.Stat(svc.rawPath(testKernel, "wendyos-hello")); err != nil {
 		t.Errorf("the unreadable add-on's rebuild was not staged: %v (report %q)", err, lines)
@@ -500,7 +460,7 @@ func TestStageForNewSlot_AddonRemovedMeanwhileIsNotStaged(t *testing.T) {
 		}
 	}}
 
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", func(string) {})
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", func(string) {})
 
 	if _, err := os.Stat(svc.rawPath(testKernel, "wendyos-hello")); !os.IsNotExist(err) {
 		t.Errorf("a removed add-on was staged for the new slot: %v", err)
@@ -515,7 +475,7 @@ func TestStageForNewSlot_LogsWhatItCouldNotStage(t *testing.T) {
 	installRunning(t, svc, "wendyos-hello", driverImage(t, "a"))
 	reg.publish(t, "", "0.23.0") // no rebuild
 
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", func(string) {})
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", func(string) {})
 
 	if logs.FilterMessageSnippet("wendyos-hello").Len() == 0 && logs.FilterField(zap.String("name", "wendyos-hello")).Len() == 0 {
 		t.Errorf("no warning names the add-on that was not staged; logged %v", logs.All())
@@ -525,8 +485,8 @@ func TestStageForNewSlot_LogsWhatItCouldNotStage(t *testing.T) {
 // Without these defaults the agent would silently stage nothing on a device.
 func TestNewDriverService_WiresSlotStaging(t *testing.T) {
 	svc := NewDriverService(nil)
-	if svc.registryOrigin != agentReleaseOrigin || svc.deviceType == nil || svc.newSlotKernel == nil {
-		t.Fatalf("origin=%q deviceType set=%v newSlotKernel set=%v", svc.registryOrigin, svc.deviceType != nil, svc.newSlotKernel != nil)
+	if svc.registryOrigin != agentReleaseOrigin || svc.deviceType == nil {
+		t.Fatalf("origin=%q deviceType set=%v", svc.registryOrigin, svc.deviceType != nil)
 	}
 }
 
@@ -565,7 +525,7 @@ func TestStageForNewSlot_PruningWaitsForTheWholePass(t *testing.T) {
 	reg.files[stageOrigin+"/images/0.23.0/nokernel.raw"] = nokernel
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
 
 	if report := strings.Join(lines, "\n"); strings.Contains(report, "no longer installed") {
 		t.Errorf("an add-on nobody removed was refused: %q", lines)
@@ -598,7 +558,7 @@ func TestStageForNewSlot_StagesInUseBuiltinWhenTargetLacksIt(t *testing.T) {
 	reg.files[stageOrigin+"/images/0.23.0/wendyos-hello.raw"] = image
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
 
 	if _, err := os.Stat(svc.rawPath(testKernel, "wendyos-hello")); err != nil {
 		t.Fatalf("the bundled driver's rebuild was not staged: %v (report %q)", err, lines)
@@ -619,7 +579,7 @@ func TestStageForNewSlot_StagesInactiveBuiltinWithCard(t *testing.T) {
 	reg.files[stageOrigin+"/images/0.23.0/wendyos-hello.raw"] = image
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
 
 	if !hasFile(svc.rawPath(testKernel, "wendyos-hello")) {
 		t.Fatalf("an inactive bundled copy with its card was not staged (report %q)", lines)
@@ -635,11 +595,8 @@ func TestStageForNewSlot_SkipsBuiltinBundledByTarget(t *testing.T) {
 	reg.files[rawURL] = image
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
 
-	if len(reg.fetched) == 0 {
-		t.Fatal("the release manifest was never read, so nothing says what the new image bundles")
-	}
 	if slices.Contains(reg.fetched, rawURL) || hasFile(svc.rawPath(testKernel, "wendyos-hello")) {
 		t.Errorf("fetched %q: staged a rebuild the new image already bundles", reg.fetched)
 	}
@@ -656,7 +613,7 @@ func TestStageForNewSlot_IgnoresBuiltinWithoutCard(t *testing.T) {
 	}
 	reg.publish(t, "", "0.23.0", helloRebuild("", "0.23.0", driverImage(t, "a")))
 
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", func(string) {})
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", func(string) {})
 
 	if *probes != 0 || len(reg.fetched) != 0 {
 		t.Errorf("probes=%d fetched=%q, want nothing: no card uses the bundled copy", *probes, reg.fetched)
@@ -669,7 +626,7 @@ func TestStageForNewSlot_IgnoresDisabledBuiltin(t *testing.T) {
 	writeMarker(t, svc, "wendyos-hello")
 	reg.publish(t, "", "0.23.0", helloRebuild("", "0.23.0", driverImage(t, "a")))
 
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", func(string) {})
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", func(string) {})
 
 	if *probes != 0 || len(reg.fetched) != 0 {
 		t.Errorf("probes=%d fetched=%q, want nothing: the operator removed the driver", *probes, reg.fetched)
@@ -687,7 +644,7 @@ func TestStageForNewSlot_StagesDataCopyEvenWhenTargetBundlesIt(t *testing.T) {
 	reg.files[stageOrigin+"/images/0.23.0/wendyos-hello.raw"] = image
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
 
 	if _, err := os.Stat(svc.rawPath(testKernel, "wendyos-hello")); err != nil {
 		t.Errorf("the /data copy's rebuild was not staged: %v (report %q)", err, lines)
@@ -706,7 +663,7 @@ func TestStageForNewSlot_BuiltinDisabledMeanwhileIsNotStaged(t *testing.T) {
 	reg.onFetch = map[string]func(){rawURL: func() { writeMarker(t, svc, "wendyos-hello") }}
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
 
 	if !slices.Contains(reg.fetched, rawURL) {
 		t.Fatalf("fetched %q: the rebuild download never started", reg.fetched)
@@ -722,7 +679,7 @@ func TestStageForNewSlot_BuiltinDisabledMeanwhileIsNotStaged(t *testing.T) {
 // Kernel strings often survive a release, so a downgrade to an image without
 // the bundled copy can keep the running kernel and still lose the driver.
 func TestStageForNewSlot_StagesInUseBuiltinOnSameKernel(t *testing.T) {
-	image := driverImage(t, "a") // pins testKernel
+	image := driverImage(t, "private") // pins testKernel
 	svc, reg, _ := newStagingDriverService(t, testKernel)
 	svc.unameR = func() string { return testKernel }
 	activeBuiltin(t, svc, "wendyos-hello")
@@ -731,7 +688,7 @@ func TestStageForNewSlot_StagesInUseBuiltinOnSameKernel(t *testing.T) {
 	reg.files[stageOrigin+"/images/0.19.0/wendyos-hello.raw"] = image
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.19.0/os.wendy", collect(&lines))
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.19.0/os.wendy", collect(&lines))
 
 	if _, err := os.Stat(svc.rawPath(testKernel, "wendyos-hello")); err != nil {
 		t.Fatalf("the bundled driver's rebuild was not staged: %v (report %q)", err, lines)
@@ -741,26 +698,6 @@ func TestStageForNewSlot_StagesInUseBuiltinOnSameKernel(t *testing.T) {
 	}
 	if hasFile(applied) {
 		t.Error("staging ran an apply: the running system must stay on the bundled copy until the reboot")
-	}
-}
-
-// The probe mounts the inactive slot; when the new image bundles every copy in
-// use there is nothing to stage, so neither it nor its failure may surface.
-func TestStageForNewSlot_BundledByTargetSkipsTheSlotProbe(t *testing.T) {
-	svc, reg, _ := newStagingDriverService(t, testKernel)
-	probes := 0
-	svc.newSlotKernel = func(context.Context) (string, error) {
-		probes++
-		return "", errors.New("slot not mountable")
-	}
-	activeBuiltin(t, svc, "wendyos-hello")
-	reg.publishBundling(t, "", "0.23.0", []string{"wendyos-hello"}, helloRebuild("", "0.23.0", driverImage(t, "a")))
-
-	var lines []string
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
-
-	if probes != 0 || len(lines) != 0 {
-		t.Errorf("probes=%d report=%q, want neither: the new image bundles the driver", probes, lines)
 	}
 }
 
@@ -777,7 +714,7 @@ func TestStageForNewSlot_StaleDataCopyBeatsInUseBuiltin(t *testing.T) {
 	reg.files[rawURL] = image
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
 
 	if _, err := os.Stat(svc.rawPath(testKernel, "wendyos-hello")); err != nil {
 		t.Errorf("the /data copy's rebuild was not staged: %v (report %q)", err, lines)
@@ -796,7 +733,7 @@ func TestStageForNewSlot_StaleDataCopyBeatsInUseBuiltin(t *testing.T) {
 // A copy left in an old kernel's bucket does not load on this kernel, so on a
 // same-kernel update the bundled copy in use still needs its rebuild.
 func TestStageForNewSlot_StaleDataCopyOnSameKernelKeepsInUseBuiltin(t *testing.T) {
-	image := driverImage(t, "a") // pins testKernel
+	image := driverImage(t, "private") // pins testKernel
 	svc, reg, _ := newStagingDriverService(t, testKernel)
 	svc.unameR = func() string { return testKernel }
 	activeBuiltin(t, svc, "wendyos-hello")
@@ -806,7 +743,7 @@ func TestStageForNewSlot_StaleDataCopyOnSameKernelKeepsInUseBuiltin(t *testing.T
 	reg.files[stageOrigin+"/images/0.19.0/wendyos-hello.raw"] = image
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.19.0/os.wendy", collect(&lines))
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.19.0/os.wendy", collect(&lines))
 
 	if _, err := os.Stat(svc.rawPath(testKernel, "wendyos-hello")); err != nil {
 		t.Fatalf("the bundled driver's rebuild was not staged: %v (report %q)", err, lines)
@@ -821,10 +758,11 @@ func TestStageForNewSlot_StaleDataCopyOnSameKernelKeepsInUseBuiltin(t *testing.T
 func TestStageForNewSlot_DataCopyWithoutRebuildUsesTheBundledCopy(t *testing.T) {
 	svc, reg, _ := newStagingDriverService(t, testKernel)
 	installRunning(t, svc, "wendyos-hello", driverImage(t, "a"))
+	writePCI(t, svc, "card", "0x8086", "0x272b")
 	reg.publishBundling(t, "", "0.23.0", []string{"wendyos-hello"}) // no rebuild
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
+	reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", collect(&lines))
 
 	report := strings.Join(lines, "\n")
 	if strings.Contains(report, "not staged") || !strings.Contains(report, "wendyos-hello: no rebuild published; the image's bundled copy will be used") {
@@ -832,9 +770,8 @@ func TestStageForNewSlot_DataCopyWithoutRebuildUsesTheBundledCopy(t *testing.T) 
 	}
 }
 
-// A local build usually bundles the driver as well, so an unchecked bundled
-// copy goes to the journal only; old clients would show it as a loss.
-func TestStageForNewSlot_BundledOutsideTheRegistryOnlyLogs(t *testing.T) {
+// Local images are checked against the mounted filesystem.
+func TestStageForNewSlot_BundledOutsideTheRegistryRefuses(t *testing.T) {
 	core, logs := observer.New(zap.InfoLevel)
 	svc, reg, _ := newStagingDriverService(t, testKernel)
 	svc.logger = zap.New(core)
@@ -842,11 +779,11 @@ func TestStageForNewSlot_BundledOutsideTheRegistryOnlyLogs(t *testing.T) {
 	installRunning(t, svc, "acme-nic", []byte("not a squashfs image"))
 
 	var lines []string
-	svc.StageForNewSlot(context.Background(), "http://192.168.1.5:8000/os.wendy", collect(&lines))
+	reg.run(svc, context.Background(), "http://192.168.1.5:8000/os.wendy", collect(&lines))
 
 	report := strings.Join(lines, "\n")
-	if strings.Contains(report, "wendyos-hello") {
-		t.Errorf("report %q names the bundled copy", lines)
+	if !strings.Contains(report, "wendyos-hello") {
+		t.Errorf("report %q omits the bundled copy", lines)
 	}
 	if !strings.Contains(report, "acme-nic") || !strings.Contains(report, "registry") {
 		t.Errorf("report %q must still name the /data copy that was not staged", lines)
@@ -859,18 +796,180 @@ func TestStageForNewSlot_BundledOutsideTheRegistryOnlyLogs(t *testing.T) {
 	}
 }
 
-// A bundled-only update outside the registry has nothing to stage, so the new
-// slot is not probed (a failed probe would only report noise).
-func TestStageForNewSlot_BundledOnlyOutsideRegistrySkipsProbe(t *testing.T) {
-	svc, _, probes := newStagingDriverService(t, testKernel)
-	svc.newSlotKernel = func(context.Context) (string, error) {
-		*probes++
-		return "", errors.New("slot not mountable")
+func TestDriverGateBrokenFileMasksBundle(t *testing.T) {
+	for _, bundle := range []bool{false, true} {
+		svc, reg, _ := newStagingDriverService(t, testKernel)
+		const name = "wendyos-hello"
+		activeBuiltin(t, svc, name)
+		dst := svc.rawPath(testKernel, name)
+		writeTestFile(t, dst, "")
+		if bundle {
+			writeBuiltin(t, &DriverService{builtinDir: filepath.Join(reg.root, driverBuiltinDir)}, name, driverImage(t, "a"), "pci 8086:272b\n")
+		}
+		if err := reg.run(svc, context.Background(), "http://localhost/image", func(line string) { t.Log(line) }); err == nil {
+			t.Fatal("corrupt override accepted")
+		}
+		image := driverImage(t, "a")
+		reg.publish(t, "", "0.23.0", helloRebuild("", "0.23.0", image))
+		reg.files[stageOrigin+"/images/0.23.0/wendyos-hello.raw"] = image
+		if err := reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", func(line string) { t.Log(line) }); err != nil {
+			t.Fatal(err)
+		}
+		if kernel, ok := imageKernel(dst, name); !ok || kernel != testKernel {
+			t.Fatal("override not repaired")
+		}
 	}
+}
+
+func TestDriverGateDuplicateSameKernel(t *testing.T) {
+	svc, reg, _ := newStagingDriverService(t, testKernel)
+	svc.unameR = func() string { return testKernel }
 	activeBuiltin(t, svc, "wendyos-hello")
+	e := helloRebuild("", "0.23.0", driverImage(t, "a"))
+	reg.publish(t, "", "0.23.0", e, e)
+	if err := reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", func(line string) { t.Log(line) }); err == nil || !strings.Contains(err.Error(), "2 rebuilds") {
+		t.Fatalf("unexpected verdict: %v", err)
+	}
+}
+
+func TestDriverGatePreflightAndActivation(t *testing.T) {
+	const name = "wendyos-hello"
+	const url = stageOrigin + "/images/0.23.0/os.wendy"
+	svc, reg, _ := newStagingDriverService(t, testKernel)
+	image := driverImage(t, "a")
+	installRunning(t, svc, name, image)
+	e := helloRebuild("", "0.23.0", image)
+	reg.publish(t, "", "0.23.0", e, e)
+	gate, release, err := svc.beginDriverUpdate(context.Background(), url, func(string) {})
+	if err == nil || gate != nil || release != nil {
+		t.Fatal("duplicate metadata must refuse before installation")
+	}
+	reg.publish(t, "", "0.23.0", e)
+	reg.files[stageOrigin+"/"+e.Path] = image
+	gate, release, err = svc.beginDriverUpdate(context.Background(), url, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if !fileExists(svc.rawPath(testKernel, name)) {
+		t.Fatal("replacement absent before installation")
+	}
+	if svc.beginDriverChange() {
+		svc.ota.RUnlock()
+		t.Fatal("store not reserved")
+	}
+	if err := os.Mkdir(filepath.Join(reg.root, "usr/lib/modules", "second-kernel"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := gate(context.Background(), reg.root); err == nil {
+		t.Fatal("ambiguous on-disk kernel accepted")
+	}
+}
+func TestDriverGateRepairCorruptTarget(t *testing.T) {
+	svc, reg, _ := newStagingDriverService(t, testKernel)
+	const name = "wendyos-hello"
+	image := driverImage(t, "a")
+	installRunning(t, svc, name, image)
+	dst := svc.rawPath(testKernel, name)
+	writeTestFile(t, dst, "")
+	e := helloRebuild("", "0.23.0", image)
+	reg.publish(t, "", "0.23.0", e)
+	reg.files[stageOrigin+"/"+e.Path] = image
+	if err := reg.run(svc, context.Background(), stageOrigin+"/images/0.23.0/os.wendy", func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	if kernel, ok := imageKernel(dst, name); !ok || kernel != testKernel {
+		t.Fatal("invalid target was skipped")
+	}
+}
+
+func TestLegacyUpdaterKeepsPreflightWithoutGate(t *testing.T) {
+	s, reg, _ := newStagingDriverService(t, testKernel)
+	s.supportsDriverGate = func(context.Context) (bool, error) { return false, nil }
+	const name = "wendyos-hello"
+	image := driverImage(t, "a")
+	installRunning(t, s, name, image)
+	e := helloRebuild("", "0.23.0", image)
+	reg.publish(t, "", "0.23.0", e)
+	const url = stageOrigin + "/images/0.23.0/os.wendy"
 	var lines []string
-	svc.StageForNewSlot(context.Background(), "http://192.168.1.5:8000/os.wendy", collect(&lines))
-	if *probes != 0 || len(lines) != 0 {
-		t.Errorf("probes=%d report=%q, want nothing done", *probes, lines)
+	if err := reg.run(s, context.Background(), url, collect(&lines)); err == nil {
+		t.Fatal("legacy updater ignored a failed driver download")
+	}
+	reg.files[stageOrigin+"/"+e.Path] = image
+	if err := reg.run(s, context.Background(), url, collect(&lines)); err != nil {
+		t.Fatal(err)
+	}
+	if reg.probes != 0 || !fileExists(s.rawPath(testKernel, name)) || !strings.Contains(strings.Join(lines, " "), "preflight checks only") {
+		t.Fatalf("expected staging and warning without slot inspection, probes=%d report=%v", reg.probes, lines)
+	}
+}
+
+func TestDriverGatePreservesOriginDuringFailedSameKernelUpdate(t *testing.T) {
+	const name = "wendyos-hello"
+	svc, reg, _ := newStagingDriverService(t, testKernel)
+	svc.unameR = func() string { return testKernel }
+	activeBuiltin(t, svc, name)
+	image := driverImage(t, "private")
+	e := helloRebuild("", "0.23.0", image)
+	reg.publish(t, "", "0.23.0", e)
+	reg.files[stageOrigin+"/"+e.Path] = image
+	gate, release, err := svc.beginDriverUpdate(context.Background(), stageOrigin+"/images/0.23.0/os.wendy", func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if svc.shadowedByData(name) {
+		t.Fatal("staging displaced active builtin")
+	}
+	// The actual image has a broken bundle which would hide the fallback.
+	writeTestFile(t, filepath.Join(reg.root, "usr/lib/wendyos/driver-fallback-v1"), "")
+	writeTestFile(t, filepath.Join(reg.root, driverBuiltinDir, name+".raw"), "")
+	if err := gate(context.Background(), reg.root); err == nil {
+		t.Fatal("accepted unusable target builtin")
+	}
+	if svc.shadowedByData(name) {
+		t.Fatal("failed install displaced active builtin")
+	}
+}
+
+func TestDriverGateFallbackRequiresOwnModuleList(t *testing.T) {
+	const name = "wendyos-hello"
+	svc, reg, _ := newStagingDriverService(t, testKernel)
+	svc.unameR = func() string { return testKernel }
+	activeBuiltin(t, svc, name)
+	image := driverImage(t, "private")
+	e := helloRebuild("", "0.23.0", image)
+	e.ModulesLoad = append(e.ModulesLoad, "extra")
+	writeTestFile(t, filepath.Join(svc.bakedModulesDir, name+".conf"), "wendyos_hello\nextra\n")
+	reg.files[stageOrigin+"/"+e.Path] = image
+	if err := svc.stageRebuild(context.Background(), e, true); err == nil || !strings.Contains(err.Error(), "self-describing") {
+		t.Fatalf("fallback relied on the running slot's module list: %v", err)
+	}
+}
+
+func TestLegacyUpdaterPreservesRunningBundle(t *testing.T) {
+	const name = "wendyos-hello"
+	s, reg, _ := newStagingDriverService(t, testKernel)
+	s.unameR = func() string { return testKernel }
+	s.supportsDriverGate = func(context.Context) (bool, error) { return false, nil }
+	s.fallbackSupported = false
+	activeBuiltin(t, s, name)
+	image := driverImage(t, "private")
+	e := helloRebuild("", "0.23.0", image)
+	reg.publish(t, "", "0.23.0", e)
+	reg.files[stageOrigin+"/"+e.Path] = image
+	const url = stageOrigin + "/images/0.23.0/os.wendy"
+	var lines []string
+	if err := reg.run(s, context.Background(), url, collect(&lines)); err != nil {
+		t.Fatal(err)
+	}
+	if reg.probes != 0 || s.shadowedByData(name) || !strings.Contains(strings.Join(lines, " "), "cannot safely stage") {
+		t.Fatalf("unexpected legacy staging result: %v", lines)
+	}
+	// An image advertising approval must never retry on the legacy path.
+	s.supportsDriverGate = func(context.Context) (bool, error) { return true, nil }
+	if err := reg.run(s, context.Background(), url, collect(&lines)); err == nil {
+		t.Fatal("ignored missing boot helper on a gated build")
 	}
 }

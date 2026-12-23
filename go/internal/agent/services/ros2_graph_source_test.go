@@ -56,3 +56,43 @@ func TestROS2GraphSourceListsRunningAppsWithWhatTheyMayRead(t *testing.T) {
 		t.Fatal("a failed listing was reported as no apps")
 	}
 }
+
+func TestROS2GraphSourceRetainsOnlyCameraReadersOnPartialScans(t *testing.T) {
+	old := ROS2Target{ContainerID: "old", DomainID: 7, Running: true, TaskPID: 107, SensorRead: true}
+	rt := &graphRuntime{targets: []ROS2Target{old}}
+	cameras := ros2GraphSource(rt)
+	sensors := newROS2GraphSource(rt, false)
+	before, err := cameras(t.Context())
+	if err != nil || len(before) != 1 {
+		t.Fatalf("initial graphs %v, %v", before, err)
+	}
+	rt.targets = []ROS2Target{
+		{ContainerID: "old", DomainID: 7, GraphUnresolved: true, SensorRead: true, HostNetwork: true},
+		{ContainerID: "new", DomainID: 8, Running: true, TaskPID: 108},
+		{ContainerID: "stopped", DomainID: 9},
+	}
+	found, err := cameras(t.Context())
+	if err != nil || len(found) != 2 || found[1].InstanceKey != "new" || !found[1].Verify(t.Context()) {
+		t.Fatalf("healthy graph lost in partial scan %v, %v", found, err)
+	}
+	if g := found[0]; g.InstanceKey != "old" || !g.RetainOnly || g.NetworkNamespacePID != 0 || g.HostNetwork || g.SensorRead || g.Verify != nil || before[0].Verify(t.Context()) {
+		t.Fatalf("unresolved container can still grant access: %+v", g)
+	}
+	visible, err := sensors(t.Context())
+	if err != nil || len(visible) != 1 || visible[0].InstanceKey != "new" {
+		t.Fatalf("unresolved or stopped container changed sensor grants: %v, %v", visible, err)
+	}
+
+	// A spec read can fail even with a confirmed PID. Only the sensor bridge
+	// uses that live PID directly to determine the network.
+	old.GraphUnresolved = true
+	rt.targets = []ROS2Target{old}
+	found, err = cameras(t.Context())
+	if err != nil || len(found) != 1 || !found[0].RetainOnly || found[0].NetworkNamespacePID != 0 || before[0].Verify(t.Context()) {
+		t.Fatalf("unknown network passed camera verification: %v, %v", found, err)
+	}
+	visible, err = sensors(t.Context())
+	if err != nil || len(visible) != 1 || !visible[0].SensorRead || !visible[0].Verify(t.Context()) {
+		t.Fatalf("verified sensor graph changed on spec failure: %v, %v", visible, err)
+	}
+}

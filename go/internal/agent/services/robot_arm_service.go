@@ -28,7 +28,7 @@ func (s *RobotArmService) list(ctx context.Context) ([]*pb.RobotArm, error) {
 		return nil, status.Error(codes.Unimplemented, err.Error())
 	}
 	if err != nil {
-		return nil, status.Error(codes.Unavailable, "USB serial inventory unavailable on target Agent")
+		return nil, status.Error(codes.Unavailable, "USB arm inventory unavailable on target Agent")
 	}
 	saved, err := s.store.List()
 	if err != nil {
@@ -61,6 +61,9 @@ func (s *RobotArmService) BindRobotArm(ctx context.Context, req *pb.BindRobotArm
 		}
 		if !d.Connected {
 			return nil, status.Error(codes.FailedPrecondition, "USB identity is disconnected or ambiguous; rescan on target Agent")
+		}
+		if !robotarm.HasSerialDevicePath(d) {
+			return nil, status.Error(codes.FailedPrecondition, "SO-101 binding requires a USB serial device")
 		}
 		if d.IdentityKind == "usb_location" && !req.AllowLocationBinding {
 			return nil, status.Error(codes.FailedPrecondition, "no USB serial ID; explicitly acknowledge a location binding that follows the USB port")

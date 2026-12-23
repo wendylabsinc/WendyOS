@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -395,6 +397,63 @@ func TestManagerSharedGraphSurvivesSelectedContainerDisappearance(t *testing.T) 
 	}
 }
 
+type pausedEmptyLease struct {
+	*fakeDiscoveryLease
+	copied, resume chan struct{}
+}
+
+func (l *pausedEmptyLease) Endpoints() []rtps.Endpoint {
+	snapshot := l.fakeDiscoveryLease.Endpoints()
+	if len(snapshot) == 0 {
+		close(l.copied)
+		<-l.resume
+	}
+	return snapshot
+}
+
+func TestManagerReplayCannotRemoveNewlyDiscoveredCamera(t *testing.T) {
+	m := NewManager(t.Context(), zap.NewNop(), nil, filepath.Join(t.TempDir(), "registry.json"), nil, nil)
+	t.Cleanup(m.Shutdown)
+	ep := rtps.Endpoint{Topic: "rt/front", Type: TypeImage, GUID: rtps.GUID{EntityID: 1}}
+	old := &participantState{participant: newFakeLease("lo"), graphKey: "app", cancel: func() {}}
+	m.participants["old"] = old
+	m.registerEndpoint(old, ep)
+	id := m.List()[0].ID
+
+	lease := &pausedEmptyLease{newFakeLease("lo"), make(chan struct{}), make(chan struct{})}
+	p := &participantState{participant: lease, graphKey: "app", cancel: func() {}}
+	m.participants["new"] = p
+
+	// Cleanup has copied an empty snapshot when the replacement publisher appears.
+	replayed := make(chan struct{})
+	go func() {
+		m.stopStaleParticipants(map[string]bool{"new": true})
+		close(replayed)
+	}()
+	<-lease.copied
+	ep.GUID.EntityID++
+	lease.endpoints = []rtps.Endpoint{ep}
+	started := make(chan struct{})
+	discovered := make(chan struct{})
+	go func() {
+		close(started)
+		m.syncEndpoints(p)
+		close(discovered)
+	}()
+	// Let an unordered notification finish first, or release a serialized one.
+	<-started
+	select {
+	case <-discovered:
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(lease.resume)
+	<-replayed
+	<-discovered
+	if got := m.List(); len(got) != 1 || got[0].ID != id || m.cameras[id].endpoint.GUID != ep.GUID {
+		t.Fatalf("camera lost after replay: %+v", got)
+	}
+}
+
 func TestManagerOneGraphEnumerationFailureDoesNotPinOtherStaleLeases(t *testing.T) {
 	// A container whose namespace cannot be enumerated keeps the coverage it
 	// already has, but must not stop every other stale participant from being
@@ -470,4 +529,44 @@ func TestCameraIdentitySurvivesRediscoveryAndSeparatesGraphs(t *testing.T) {
 	if a.ID == rebound.ID || a.StableID != rebound.StableID {
 		t.Fatalf("identity must survive changed discovery order and publisher GUID: %+v %+v", a, rebound)
 	}
+}
+
+func TestManagerRefreshAfterStartDuringScan(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cameras.json")
+	synctest.Test(t, func(t *testing.T) {
+		scans := 0
+		resume := make(chan struct{})
+		m := NewManager(t.Context(), zap.NewNop(), &fakeLoopback{}, path, func(context.Context) ([]Graph, error) {
+			scans++
+			if scans == 2 {
+				// The periodic scan already saw the app stopped when it restarted.
+				<-resume
+				return nil, nil
+			}
+			return []Graph{{DomainID: 7, NetworkNamespacePID: 12, HostNetwork: true}}, nil
+		}, nil)
+		defer m.Shutdown()
+		m.hostInterfaces = func() ([]string, error) { return nil, nil }
+		m.acquire = func(_ context.Context, cfg rtps.Config) (discoveryLease, error) {
+			l := newFakeLease(cfg.Interface)
+			l.endpoints = []rtps.Endpoint{{Topic: "rt/front", Type: TypeImage, GUID: rtps.GUID{EntityID: 1}}}
+			l.changed <- struct{}{}
+			return l, nil
+		}
+		m.Start()
+		synctest.Wait()
+		before := m.List()
+		if len(before) != 1 {
+			t.Fatal("missing initial camera")
+		}
+		time.Sleep(reconcileInterval)
+		synctest.Wait()
+		m.RequestRefresh()
+		m.RequestRefresh()
+		close(resume)
+		synctest.Wait()
+		if got := m.List(); len(got) != 1 || got[0].ID != before[0].ID || scans != 3 {
+			t.Fatalf("after restart got %v in %d scans, want same camera after one follow-up scan", got, scans)
+		}
+	})
 }

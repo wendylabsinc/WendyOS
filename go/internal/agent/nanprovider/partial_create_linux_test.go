@@ -47,6 +47,13 @@ func init() {
 		}
 	}
 	switch os.Args[1] {
+	case "help":
+		if os.Getenv("WENDY_NAN_LEGACY_HELPER") == "1" {
+			fmt.Fprintln(os.Stderr, "Usage: wendyos-nan <command> [arguments]\n  ndi-create [interface]")
+			os.Exit(2)
+		}
+		fmt.Fprintln(os.Stderr, "Usage: wendyos-nan <command> [arguments]\n  mesh-ndi-create  Apply mesh firewall\n  ndi-create [interface]")
+		os.Exit(2)
 	case "status":
 		state := os.Getenv("WENDY_NAN_FIXTURE_EXTERNAL")
 		if state == "" {
@@ -55,7 +62,7 @@ func init() {
 		}
 		fmt.Println("nan_started=" + state)
 	case "start", "schedule-default":
-	case "ndi-create":
+	case "mesh-ndi-create":
 		if err := netlink.LinkAdd(&netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: ndiName}}); err != nil {
 			fail(err)
 		}
@@ -91,6 +98,11 @@ type unusedPartialCreateNode struct{}
 
 func (unusedPartialCreateNode) AttachWithCost(context.Context, meshid.Device, *quic.Conn, uint16) error {
 	return fmt.Errorf("unexpected peer attachment")
+}
+
+func TestLegacyHelperParksBeforeSessionStart(t *testing.T) {
+	t.Setenv("WENDY_NAN_LEGACY_HELPER", "1")
+	checkPartialCreateCleanup(t, false, "", false, false)
 }
 
 func TestProviderRemovesNDIAfterPartialCreateFailure(t *testing.T) {
@@ -193,6 +205,32 @@ func checkPartialCreateCleanup(t *testing.T, cancelAfterCreate bool, externalSta
 		}
 	}
 	provider := Provider{Credentials: &localmesh.Credentials{Device: id}, Node: unusedPartialCreateNode{}}
+	if os.Getenv("WENDY_NAN_LEGACY_HELPER") == "1" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		reported := make(chan error, 1)
+		provider.Status = func(status localmesh.CarrierStatus) { reported <- status.Err }
+		done := make(chan error, 1)
+		go func() { done <- provider.Run(ctx) }()
+		select {
+		case err := <-reported:
+			if err != errUpgradeNAN {
+				t.Fatal(err)
+			}
+		case err := <-done:
+			t.Fatalf("unexpected retry: %v", err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		cancel()
+		if err := <-done; err != context.Canceled {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(commandsPath); err != nil || string(got) != "status\nhelp\n" {
+			t.Fatalf("legacy commands %q, %v", got, err)
+		}
+		return
+	}
 	if cancelAfterCreate {
 		t.Setenv("WENDY_NAN_PARTIAL_CREATE_WAIT", "1")
 		ctx, cancel := context.WithCancel(context.Background())

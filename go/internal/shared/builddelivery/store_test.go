@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 )
 
 func TestDurableAdmissionSurvivesOperatorExpiryAndPinsOutput(t *testing.T) {
@@ -178,14 +180,16 @@ func TestStoreRejectsExpiredPeerOnAnAdmittedSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	clock = f.now.Add(clockskew.Allowance) // expired by more than the clock allowance
 	if _, err := s.Admit(compact, expiredOperator); err == nil {
 		t.Fatal("expired operator connection admitted a valid grant")
 	}
+	clock = f.now
 	id, err := s.Admit(compact, f.builder)
 	if err != nil {
 		t.Fatal(err)
 	}
-	clock = f.builder.NotAfter
+	clock = f.builder.NotAfter.Add(clockskew.Allowance)
 	if _, err := s.Policy(id, f.builder); err == nil {
 		t.Fatal("expired builder connection retained session access")
 	}
@@ -255,5 +259,32 @@ func TestUploadIssuanceSurvivesRestartAndRejectsInventedResumeIDs(t *testing.T) 
 	}
 	if err = s.CheckUpload(id, f.builder, "55555555-5555-4555-8555-555555555555"); err == nil {
 		t.Fatal("restart allowed invented upload")
+	}
+}
+
+// A contract is admitted until admit_before + clockskew.Allowance, so its job
+// stays bound that long: inside that window a second contract for the same
+// job is refused and the first one maps to its existing session (WDY-4643).
+func TestStoreKeepsJobThroughClockAllowance(t *testing.T) {
+	f := newFixture(t)
+	clock := f.now
+	s, err := Open(t.TempDir(), f.roots, f.target, func() time.Time { return clock })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	first := f.sign(t, f.claims)
+	id, err := s.Admit(first, f.builder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := f.claims
+	other.ValidUntil = f.claims.ValidUntil - 1
+	clock = time.Unix(f.claims.AdmitBefore, 0).Add(30 * time.Second)
+	if again, err := s.Admit(first, f.builder); err != nil || again != id {
+		t.Fatalf("replayed contract: session %q, %v; want %q", again, err, id)
+	}
+	if _, err := s.Admit(f.sign(t, other), f.builder); err == nil || !strings.Contains(err.Error(), "already has a different authorization") {
+		t.Fatalf("second contract for the job inside the clock allowance: %v", err)
 	}
 }

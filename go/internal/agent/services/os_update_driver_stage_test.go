@@ -2,47 +2,19 @@ package services
 
 import (
 	"context"
-	"sync"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"go.uber.org/zap"
 
-	"github.com/wendylabsinc/wendy/go/internal/agent/oshealth"
-
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
-
-// fakeSlotStager records staging calls and reports a fixed line.
-type fakeSlotStager struct {
-	mu       sync.Mutex
-	order    *[]string
-	urls     []string
-	line     string
-	block    chan struct{} // when set, staging waits for it to close
-	ctxErrAt error         // ctx.Err() once unblocked
-	atStage  func(ctx context.Context)
-}
-
-func (f *fakeSlotStager) StageForNewSlot(ctx context.Context, artifactURL string, report func(string)) {
-	f.mu.Lock()
-	f.urls = append(f.urls, artifactURL)
-	if f.order != nil {
-		*f.order = append(*f.order, "stage")
-	}
-	f.mu.Unlock()
-	if f.atStage != nil {
-		f.atStage(ctx)
-	}
-	if f.block != nil {
-		<-f.block
-		f.mu.Lock()
-		f.ctxErrAt = ctx.Err()
-		f.mu.Unlock()
-	}
-	report(f.line)
-}
 
 type stagingHarness struct {
 	client   agentpb.WendyAgentServiceClient
@@ -81,141 +53,170 @@ func startStagingHarness(t *testing.T, stager DriverSlotStager, order *[]string)
 	return h
 }
 
-// assertPendingMarker fails unless the pending-update marker is on disk: a crash
-// while staging must still leave the next boot its healthcheck verdict.
-func assertPendingMarker(t *testing.T, stateDir string) {
-	t.Helper()
-	if _, found, err := oshealth.ReadPendingMarker(stateDir); err != nil || !found {
-		t.Errorf("staging started before the pending update was recorded (found=%v, err=%v)", found, err)
-	}
+type refusingStager struct{}
+
+func (refusingStager) beginDriverUpdate(context.Context, string, func(string)) (driverGate, func(), error) {
+	return func(context.Context, string) error { return errors.New("missing driver") }, func() {}, nil
 }
 
-func TestUpdateOS_StagesDriverAddonsAfterInstallBeforeCompleted(t *testing.T) {
-	var order []string
-	stager := &fakeSlotStager{order: &order, line: "staged driver add-on wendyos-hello for kernel 7.0"}
-	h := startStagingHarness(t, stager, &order)
-	stager.atStage = func(context.Context) { assertPendingMarker(t, h.stateDir) }
-	const url = "https://example.invalid/os.wendy"
-
-	stream, err := h.client.UpdateOS(testCtx(t), &agentpb.UpdateOSRequest{ArtifactUrl: url})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sawLine := false
-	for {
-		resp, err := stream.Recv()
+func TestUpdateOSDriverRefusal(t *testing.T) {
+	for _, allow := range []bool{false, true} {
+		var order []string
+		h := startStagingHarness(t, refusingStager{}, &order)
+		stream, err := h.client.UpdateOS(testCtx(t), &agentpb.UpdateOSRequest{ArtifactUrl: "https://example.invalid/os.wendy", AllowDriverLoss: allow})
 		if err != nil {
-			t.Fatalf("Recv: %v", err)
+			t.Fatal(err)
 		}
-		if resp.GetProgress().GetPhase() == stager.line {
-			sawLine = true
+		for {
+			r, err := stream.Recv()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.GetFailed() != nil {
+				if allow || !strings.Contains(r.GetFailed().GetErrorMessage(), "missing driver") {
+					t.Fatal(r)
+				}
+				break
+			}
+			if r.GetCompleted() != nil {
+				if !allow {
+					t.Fatal(r)
+				}
+				break
+			}
 		}
-		if resp.GetCompleted() != nil {
-			break
+		if allow {
+			select {
+			case <-h.reboots:
+			case <-time.After(time.Second):
+				t.Fatal("no reboot")
+			}
+		} else if osUpdateStagedThisBoot(h.stateDir) || len(h.reboots) > 0 {
+			t.Fatal("refusal left a pending boot")
 		}
-	}
-	if !sawLine {
-		t.Error("the staging report never reached the client before Completed")
-	}
-	if len(stager.urls) != 1 || stager.urls[0] != url {
-		t.Errorf("staged for %q, want exactly %q", stager.urls, url)
-	}
-	if len(order) != 2 || order[0] != "install" || order[1] != "stage" {
-		t.Errorf("order = %q, want install then stage", order)
 	}
 }
-
-// The slot is written once install returns and the reboot follows anyway, so a
-// client that goes away must not cut staging short.
-func TestUpdateOS_StagingOutlivesTheClient(t *testing.T) {
-	var order []string
-	stager := &fakeSlotStager{order: &order, line: "staged", block: make(chan struct{})}
-	h := startStagingHarness(t, stager, &order)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	stream, err := h.client.UpdateOS(ctx, &agentpb.UpdateOSRequest{ArtifactUrl: "https://example.invalid/os.wendy"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for {
-		resp, err := stream.Recv()
-		if err != nil {
-			t.Fatalf("Recv: %v", err)
-		}
-		if resp.GetProgress().GetPhase() == "done" {
-			break
-		}
-	}
-	cancel()
-	select { // the server has seen the client go before staging resumes
-	case <-(<-h.serverCtx).Done():
-	case <-time.After(5 * time.Second):
-		t.Fatal("the server never saw the client cancel")
-	}
-	close(stager.block)
-
-	select {
-	case <-h.reboots:
-	case <-time.After(5 * time.Second):
-		t.Fatal("no reboot after staging")
-	}
-	stager.mu.Lock()
-	defer stager.mu.Unlock()
-	if len(stager.urls) != 1 {
-		t.Fatalf("staging ran %d times, want once", len(stager.urls))
-	}
-	if stager.ctxErrAt != nil {
-		t.Errorf("staging context ended with the client: %v", stager.ctxErrAt)
-	}
-}
-
-func TestUpdateOSV2_StagesDriverAddonsBeforeCompleted(t *testing.T) {
+func TestUpdateOSV2DriverRefusal(t *testing.T) {
 	orig := systemctlFn
 	systemctlFn = func(context.Context, ...string) ([]byte, error) { return nil, nil }
-	t.Cleanup(func() { systemctlFn = orig })
-
-	var order []string
-	stager := &fakeSlotStager{order: &order, line: "staged driver add-on wendyos-hello for kernel 7.0"}
+	defer func() { systemctlFn = orig }()
 	svc := NewOSUpdateService(zap.NewNop(), &AgentInstaller{})
 	svc.isWendyOSHost = func() bool { return true }
 	svc.stateDir = t.TempDir()
-	clientCtx, clientGone := context.WithCancel(context.Background())
-	defer clientGone()
 	svc.selectUpdater = func(string, string) (osUpdater, error) {
-		return scriptedUpdater{fakeUpdater: fakeUpdater{nameVal: updaterNameWendyOS}, fn: func(_ context.Context, onProgress func(string, int32)) error {
-			order = append(order, "install")
-			onProgress("done", 100)
-			clientGone() // the client leaves as the install finishes
-			return nil
-		}}, nil
+		return scriptedUpdater{fakeUpdater: fakeUpdater{nameVal: updaterNameWendyOS}, fn: installsCleanly}, nil
 	}
-	svc.SetDriverStager(stager)
-	stream := &osUpdateV2Stream{ctx: clientCtx}
-	var stageCtxErr error
-	stager.atStage = func(ctx context.Context) {
-		assertPendingMarker(t, svc.stateDir)
-		stageCtxErr = ctx.Err()
-	}
-
+	svc.SetDriverStager(refusingStager{})
+	stream := &osUpdateV2Stream{ctx: context.Background()}
 	if err := svc.UpdateOS(&agentpbv2.UpdateOSRequest{ArtifactUrl: "https://example.invalid/os.wendy"}, stream); err != nil {
 		t.Fatal(err)
 	}
-	lineAt, completedAt := -1, -1
-	for i, r := range stream.sent {
-		if r.GetProgress().GetPhase() == stager.line {
-			lineAt = i
+	if stream.sent[len(stream.sent)-1].GetFailed() == nil || osUpdateStagedThisBoot(svc.stateDir) {
+		t.Fatal(stream.sent)
+	}
+}
+
+func TestDriverGateSubprocess(t *testing.T) {
+	for _, accept := range []bool{true, false} {
+		bin := filepath.Join(t.TempDir(), "updater")
+		if err := os.WriteFile(bin, []byte(`#!/bin/sh
+test "$3" = --driver-gate || exit 2
+echo '{"driver_gate":"/test-root"}'
+test "$(head -c 1)" = Y || exit 1
+echo '{"phase":"done","percent":100}'
+`), 0755); err != nil {
+			t.Fatal(err)
 		}
-		if r.GetCompleted() != nil {
-			completedAt = i
+		gate := func(_ context.Context, root string) error {
+			if root != "/test-root" || !accept {
+				return errors.New("driver unavailable")
+			}
+			return nil
+		}
+		_, err := newWendyOSUpdater(zap.NewNop()).runInstall(context.Background(), bin, "file", gate, func(string, int32) {})
+		if (err == nil) != accept || (!accept && !strings.Contains(err.Error(), "driver unavailable")) {
+			t.Errorf("accept=%v err=%v", accept, err)
 		}
 	}
-	if lineAt < 0 || completedAt < 0 || lineAt > completedAt {
-		t.Errorf("staging report at %d, Completed at %d; want the report first", lineAt, completedAt)
+}
+
+func TestDriverGateInstallCompatibility(t *testing.T) {
+	for _, legacy := range []bool{true, false} {
+		t.Run(map[bool]string{true: "legacy", false: "approval required"}[legacy], func(t *testing.T) {
+			s, _, _ := newStagingDriverService(t, testKernel)
+			// An advertised gate that fails must never trigger a legacy retry.
+			s.supportsDriverGate = updaterSupportsDriverGate
+			extra := ""
+			if !legacy {
+				extra = `,"capabilities":{"driver_gate":true}`
+			}
+			trace := stubWendyOSPreflightBinary(t, `
+if [ "$1" = check ]; then
+  test "$2" = --json
+  echo '{"ok":true,"checks":[{"name":"no update pending","ok":true}]`+extra+`}'
+  exit 0
+fi
+if [ "$#" = 3 ] && [ "$3" = --driver-gate ]; then
+  echo gated >> "$WENDY_TEST_UPDATE_TRACE"
+  exit 1
+fi
+test "$#" = 2
+`)
+			installRunning(t, s, "wendyos-hello", driverImage(t, "a"))
+			const url = "https://example.invalid/os.wendy"
+			ctx := context.Background()
+			gate, release, err := s.beginDriverUpdate(ctx, url, func(string) {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			w := newWendyOSUpdater(zap.NewNop())
+			w.prepareRootfs = func(context.Context) error { return nil }
+			err = w.install(ctx, url, gate, func(string, int32) {})
+			if (err == nil) != legacy {
+				t.Fatalf("legacy=%v: %v", legacy, err)
+			}
+			want := "check\ninstall\n"
+			if !legacy {
+				want += "gated\n"
+			}
+			assertWendyOSPreflightCalls(t, trace, want)
+		})
 	}
-	if len(order) != 2 || order[1] != "stage" {
-		t.Errorf("order = %q, want install then stage", order)
-	}
-	if stageCtxErr != nil {
-		t.Errorf("staging context ended with the client: %v", stageCtxErr)
+}
+
+func TestDriverGateCapabilityProbe(t *testing.T) {
+	const ready = `{"ok":true,"checks":[{"name":"no update pending","ok":true}]`
+	const pending = `{"ok":false,"checks":[{"name":"no update pending","ok":false}]`
+	const enabled = `,"capabilities":{"driver_gate":true}}`
+	for _, tc := range []struct {
+		name, output string
+		exit         int
+		want, fail   bool
+	}{
+		{"ready", ready + enabled, 0, true, false},
+		{"pending", pending + enabled, 5, true, false},
+		{"legacy pending", pending + "}", 5, false, false},
+		{"unknown capability", ready + `,"capabilities":{"future":true}}`, 0, false, false},
+		{"disabled", ready + `,"capabilities":{"driver_gate":false}}`, 0, false, false},
+		{"null", ready + `,"capabilities":null}`, 0, false, true},
+		{"string", ready + `,"capabilities":{"driver_gate":"false"}}`, 0, false, true},
+		{"duplicate", ready + `,"capabilities":{"driver_gate":true,"driver_gate":false}}`, 0, false, true},
+		{"malformed", "{", 0, false, true},
+		{"broken command", "", 1, false, true},
+		{"wrong exit", ready + "}", 5, false, true},
+		{"old usage", "usage:\n  wendyos-update install <url|path>   install a .wendy artifact (no reboot)", 1, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			redirect := ""
+			if tc.exit == 1 {
+				redirect = " >&2"
+			}
+			stubWendyOSPreflightBinary(t, fmt.Sprintf("echo '%s'%s\nexit %d\n", tc.output, redirect, tc.exit))
+			got, err := updaterSupportsDriverGate(context.Background())
+			if got != tc.want || (err != nil) != tc.fail {
+				t.Fatalf("supported=%v err=%v", got, err)
+			}
+		})
 	}
 }

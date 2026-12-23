@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -145,8 +146,18 @@ func lockEIMTools(ctx context.Context) (string, *flock.Flock, error) {
 	return toolsDir, lock, nil
 }
 
+// eimProvisionOutput renders the provisioning stage and streams its subprocesses.
+type eimProvisionOutput interface {
+	StartStep(string)
+	Run(context.Context, *exec.Cmd) error
+}
+
 // The caller holds the EIM tools lock throughout provisioning and verification.
 func provisionEIMToolchain(ctx context.Context, toolchain EIMToolchain, eimVersion, toolsDir string, broken *BrokenEIMToolchainError, out io.Writer) error {
+	progress, _ := out.(eimProvisionOutput)
+	if progress != nil {
+		progress.StartStep("Installing ESP-IDF toolchain...")
+	}
 	python, version, err := chooseEIMPython(ctx, eimVersion)
 	if err != nil {
 		return err
@@ -212,8 +223,13 @@ func provisionEIMToolchain(ctx context.Context, toolchain EIMToolchain, eimVersi
 	cmd := execCommandContext(ctx, "eim", args...)
 	cmd.Dir = launcher.dir
 	cmd.Env = append(cmd.Environ(), "PATH="+launcher.bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	cmd.Stdout, cmd.Stderr = out, os.Stderr
-	if err := cmd.Run(); err != nil {
+	run := cmd.Run
+	if progress != nil {
+		run = func() error { return progress.Run(ctx, cmd) }
+	} else {
+		cmd.Stdout, cmd.Stderr = out, os.Stderr
+	}
+	if err := run(); err != nil {
 		return fmt.Errorf("installing ESP-IDF %s via eim: %w", toolchain.Version, err)
 	}
 	if err := os.RemoveAll(launcher.dir); err != nil {
@@ -263,7 +279,8 @@ func verifyRegisteredEIMToolchain(ctx context.Context, toolchain EIMToolchain, e
 		return nil
 	}
 	fmt.Fprintf(out, "Testing ESP-IDF %s with hello_world for %s...\n", toolchain.Version, toolchain.Target)
-	if err := smokeTestEIMToolchain(ctx, toolchain, installation.path); err != nil {
+	progress, _ := out.(eimProvisionOutput)
+	if err := smokeTestEIMToolchain(ctx, toolchain, installation.path, progress); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -412,7 +429,7 @@ func sameFile(a, b string) bool {
 	return err == nil && os.SameFile(first, second)
 }
 
-func smokeTestEIMToolchain(ctx context.Context, toolchain EIMToolchain, checkout string) error {
+func smokeTestEIMToolchain(ctx context.Context, toolchain EIMToolchain, checkout string, progress eimProvisionOutput) error {
 	dir, err := os.MkdirTemp("", "wendy-idf-hello-world-")
 	if err != nil {
 		return err
@@ -432,7 +449,12 @@ func smokeTestEIMToolchain(ctx context.Context, toolchain EIMToolchain, checkout
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), "IDF_COMPONENT_MANAGER=0", "IDF_TARGET="+toolchain.Target)
 	operation := "building ESP-IDF hello_world for " + toolchain.Target
-	output, err := cmd.CombinedOutput()
+	var output []byte
+	if progress != nil {
+		err = progress.Run(ctx, cmd)
+	} else {
+		output, err = cmd.CombinedOutput()
+	}
 	if ctx.Err() != nil {
 		return fmt.Errorf("%s: %w", operation, ctx.Err())
 	}

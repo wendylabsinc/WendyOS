@@ -194,7 +194,7 @@ func (s *DriverService) shadowedByData(name string) bool {
 		filepath.Join(s.enabledDir, unpinnedKernelDir),
 		s.enabledDir,
 	} {
-		if _, err := os.Stat(filepath.Join(dir, name+".raw")); err == nil {
+		if path := filepath.Join(dir, name+".raw"); fileExists(path) && !s.hiddenFallback(path, name) {
 			return true
 		}
 	}
@@ -278,6 +278,10 @@ func (s *DriverService) restoreBuiltinMarker(name string, disabled bool) {
 // EnableBuiltinDriver drops the removal marker and every /data copy (flat layout
 // included) so the bundled add-on takes over again, without a download.
 func (s *DriverService) EnableBuiltinDriver(req *agentpbv2.EnableBuiltinDriverRequest, stream grpc.ServerStreamingServer[agentpbv2.DriverApplyResponse]) error {
+	if !s.beginDriverChange() {
+		return sendDriverFailure(stream, "OS update in progress")
+	}
+	defer s.ota.RUnlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

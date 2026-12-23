@@ -92,11 +92,11 @@ func TestResetOperatorClockSkew(t *testing.T) {
 		iat, expiry int64
 		ok          bool
 	}{
-		{"operator 10s fast", now + 10, now + 40, true},
-		{"operator 60s fast", now + 60, now + 90, true},
-		{"operator 61s fast", now + 61, now + 91, false},
+		{"operator 30s fast", now + 30, now + 60, true},
+		{"operator 90s fast", now + 90, now + 120, false},
+		{"operator 30s slow, at expiry", now - 60, now - 30, true},
+		{"operator 90s slow, at expiry", now - 120, now - 90, false},
 		{"lifetime over 30s", now + 10, now + 41, false},
-		{"expired", now - 30, now, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			err := verifyOperatorReset(token(c.iat, c.expiry), request, "asset", "tenant", "operator-test", leaf, latest, latest)

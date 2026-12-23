@@ -90,6 +90,9 @@ type DriverService struct {
 
 	// apply touches the shared /usr sysext overlay; serialize concurrent applies.
 	mu sync.Mutex
+	// Block changes to the driver set while the OTA engine is deciding which slot to boot.
+	ota                sync.RWMutex
+	supportsDriverGate func(context.Context) (bool, error)
 
 	// builtinWarned holds the bundled-copy warnings already logged.
 	builtinWarned sync.Map
@@ -113,10 +116,10 @@ type DriverService struct {
 	mergedExtensions  func(ctx context.Context) ([]string, error)
 	httpGet           func(ctx context.Context, url string) (io.ReadCloser, error)
 
-	// Seams for staging rebuilds after an OS update (StageForNewSlot).
-	registryOrigin string
-	deviceType     func() string
-	newSlotKernel  func(ctx context.Context) (string, error)
+	// Registry and boot support for pre-activation staging.
+	fallbackSupported bool
+	registryOrigin    string
+	deviceType        func() string
 }
 
 // NewDriverService builds the driver service with production defaults. Signature
@@ -124,24 +127,25 @@ type DriverService struct {
 // driver-signing key is embedded, matching the agent-update/container paths).
 func NewDriverService(logger *zap.Logger) *DriverService {
 	return &DriverService{
-		logger:            logger,
-		verifier:          sigverify.DefaultVerifier,
-		enabledDir:        driverEnabledDir,
-		modulesDir:        driverModulesDir,
-		bakedModulesDir:   driverBakedModulesDir,
-		privatePayloadDir: driverPrivatePayloadDir,
-		activeStateDir:    driverActiveStateDir,
-		builtinDir:        driverBuiltinDir,
-		disabledDir:       driverDisabledDir,
-		pciDevicesDir:     pciDevicesDir,
-		applyScript:       sysextApplyScript,
-		unameR:            unameRelease,
-		loadedModules:     loadedKernelModules,
-		mergedExtensions:  mergedSysextNames,
-		httpGet:           httpGetBody,
-		registryOrigin:    agentReleaseOrigin,
-		deviceType:        readDeviceType,
-		newSlotKernel:     wendyOSNewSlotKernel,
+		supportsDriverGate: updaterSupportsDriverGate,
+		logger:             logger,
+		verifier:           sigverify.DefaultVerifier,
+		enabledDir:         driverEnabledDir,
+		modulesDir:         driverModulesDir,
+		bakedModulesDir:    driverBakedModulesDir,
+		privatePayloadDir:  driverPrivatePayloadDir,
+		activeStateDir:     driverActiveStateDir,
+		builtinDir:         driverBuiltinDir,
+		disabledDir:        driverDisabledDir,
+		pciDevicesDir:      pciDevicesDir,
+		applyScript:        sysextApplyScript,
+		unameR:             unameRelease,
+		loadedModules:      loadedKernelModules,
+		mergedExtensions:   mergedSysextNames,
+		httpGet:            httpGetBody,
+		registryOrigin:     agentReleaseOrigin,
+		fallbackSupported:  fileExists("/usr/lib/wendyos/driver-fallback-v1"),
+		deviceType:         readDeviceType,
 	}
 }
 
@@ -310,6 +314,12 @@ func (s *DriverService) checkKernel(name, kernelVersion string, remote, stageOnl
 // place+apply mutate shared state (/data store and the merged /usr), so they
 // must not interleave with another install or a remove.
 func (s *DriverService) finalize(ctx context.Context, spec DriverInstallSpec, tmpPath string, digest []byte) (bool, error) {
+	if !spec.onlyIfInstalled && !spec.onlyIfBuiltinEnabled {
+		if !s.beginDriverChange() {
+			return false, errors.New("OS update in progress")
+		}
+		defer s.ota.RUnlock()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -397,6 +407,22 @@ func (s *DriverService) finalize(ctx context.Context, spec DriverInstallSpec, tm
 		return false, err
 	}
 
+	// Same-kernel staging must never replace the running slot's selection.
+	if spec.StageOnly && (kernel == s.unameR() || kernel == "") {
+		if b, ok := s.findBuiltin(spec.Name); ok && !s.builtinDisabled(b.name) && !s.shadowedByData(b.name) {
+			if kernel == "" || !s.fallbackSupported {
+				return false, errors.New("running image cannot protect a same-kernel built-in driver during staging")
+			}
+			// The running slot’s module list disappears when booting a target without the bundle.
+			if len(modulesDifference(spec.ModulesLoad, imageModules(tmpPath, b.name))) != 0 {
+				return false, errors.New("fallback requires a self-describing driver")
+			}
+			return false, s.placeFallback(kernel, b.name, tmpPath)
+		}
+		if s.shadowedByData(spec.Name) {
+			return false, errors.New("staging would replace a running driver; use drivers install explicitly")
+		}
+	}
 	// Roll back to the pre-install state on failure: a reinstall/upgrade that
 	// fails must leave the working version in place, not delete it, and must not
 	// leave the rest of the add-ons unmerged (a failed refresh unmerges all).
@@ -581,24 +607,26 @@ func (s *DriverService) place(kernel, name, tmpPath string, modules []string) er
 	if err := os.Chmod(tmpPath, 0o644); err != nil {
 		return fmt.Errorf("setting driver image permissions: %w", err)
 	}
-	if err := os.Rename(tmpPath, dst); err != nil {
-		return fmt.Errorf("placing driver image: %w", err)
-	}
 	conf := s.confPath(kernel, name)
 	if err := os.MkdirAll(filepath.Dir(conf), 0o755); err != nil {
 		return fmt.Errorf("preparing modules-load dir: %w", err)
 	}
 	if len(modules) == 0 {
-		os.Remove(conf) //nolint:errcheck // no modules to autoload for this add-on
-		return fsyncDir(filepath.Dir(dst))
-	}
-	if err := os.WriteFile(conf, []byte(strings.Join(modules, "\n")+"\n"), 0o644); err != nil {
+		if err := os.Remove(conf); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	} else if err := writeDriverConf(conf, []byte(strings.Join(modules, "\n")+"\n")); err != nil {
 		return fmt.Errorf("writing modules-load config: %w", err)
 	}
-	if err := fsyncDir(filepath.Dir(dst)); err != nil {
+	// A retry treats a valid raw as fully staged. Persist its module list
+	// (or removal) before publishing that completion signal.
+	if err := syncDriverDirs(conf); err != nil {
 		return err
 	}
-	return fsyncDir(filepath.Dir(conf))
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return fmt.Errorf("placing driver image: %w", err)
+	}
+	return syncDriverDirs(dst)
 }
 
 // fsyncDir persists a directory entry created by rename or write. /data is the
@@ -641,7 +669,7 @@ type stashedFile struct{ path, bak string }
 
 // snapshotDriver moves one kernel's copy of a driver aside, for an install.
 func (s *DriverService) snapshotDriver(kernel, name string) (*driverSnapshot, error) {
-	return s.snapshotPaths(s.rawPath(kernel, name), s.confPath(kernel, name))
+	return s.snapshotPaths(s.rawPath(kernel, name), s.confPath(kernel, name), s.rawPath(kernel, name)+".fallback")
 }
 
 // snapshotDriverAllKernels moves every copy of a driver aside, including the
@@ -654,7 +682,7 @@ func (s *DriverService) snapshotDriverAllKernels(name string) (*driverSnapshot, 
 		return nil, err
 	}
 	for _, kernel := range kernels {
-		paths = append(paths, s.rawPath(kernel, name), s.confPath(kernel, name))
+		paths = append(paths, s.rawPath(kernel, name), s.confPath(kernel, name), s.rawPath(kernel, name)+".fallback")
 	}
 	paths = append(paths, filepath.Join(s.enabledDir, name+".raw"), filepath.Join(s.modulesDir, name+".conf"))
 	return s.snapshotPaths(paths...)
@@ -748,6 +776,10 @@ func (s *DriverService) apply(ctx context.Context, subject string) error {
 
 // RemoveDriver drops a driver add-on from the enabled set and re-applies.
 func (s *DriverService) RemoveDriver(req *agentpbv2.RemoveDriverRequest, stream grpc.ServerStreamingServer[agentpbv2.DriverApplyResponse]) error {
+	if !s.beginDriverChange() {
+		return sendDriverFailure(stream, "OS update in progress")
+	}
+	defer s.ota.RUnlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -956,7 +988,7 @@ func (s *DriverService) moveInto(kernel, name, from string) error {
 			return err
 		}
 	}
-	return fsyncDir(filepath.Dir(dst))
+	return syncDriverDirs(dst)
 }
 
 func fileExists(path string) bool {
@@ -1032,7 +1064,7 @@ func (s *DriverService) installedCopies() ([]installedCopy, error) {
 				continue
 			}
 			name := strings.TrimSuffix(e.Name(), ".raw")
-			if seen[name] {
+			if seen[name] || s.hiddenFallback(filepath.Join(dir, e.Name()), name) {
 				continue
 			}
 			seen[name] = true

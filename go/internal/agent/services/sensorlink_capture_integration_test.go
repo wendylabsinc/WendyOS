@@ -124,6 +124,188 @@ func TestSensorLinkSubscribersDecodeWithoutOpeningLoopback(t *testing.T) {
 	}
 }
 
+func TestSensorLinkLateViewerKeyframeInterval(t *testing.T) {
+	launch, available, skip := derivedTestGStreamer(t)
+	if enc, err := derivedLayerEncoder(available); err != nil || enc.element != "x264enc" {
+		skip("this test measures the x264enc keyframe interval")
+	}
+	t.Run("full resolution at 1 Hz retains color", func(t *testing.T) {
+		const width, height = 2048, 1536
+		frame := ros2camera.Frame{
+			Data: redGreenJPEG(t, width, height), Width: width, Height: height,
+			Codec: ros2camera.CodecMJPEG, FrameRate: 30,
+		}
+		feed := NewSensorFrameFeed()
+		now := time.Now()
+		for i := 4; i > 0; i-- {
+			feed.publishAt(sensorLinkTestPath, frame, now.Add(-time.Duration(i)*time.Second))
+		}
+		var nativeID int
+		var native chan *videoFrame
+		capture := feed.captureForTest(t, &agentpb.StreamVideoRequest{}, func(h *deviceHub) {
+			nativeID, native, _ = h.subscribeKind(nativeFrames)
+		})
+		capture.write(t, frame)
+		waitForFrame(t, native, "the native JPEG")
+		id, viewer, err := capture.hub.subscribe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer capture.hub.unsubscribe(id)
+		capture.hub.unsubscribe(nativeID)
+		waitUntil(t, "the encoder takes frames", func() bool {
+			layer := capture.hub.derived.Load()
+			return layer != nil && layer.feeding.Load()
+		})
+		// Once x264 exhausts its initial bit budget it can still emit valid,
+		// independently decodable keyframes whose pixels are all gray.
+		var last *videoFrame
+		for i := range 96 {
+			feed.publishAt(sensorLinkTestPath, frame, now.Add(time.Duration(i+1)*time.Second))
+			last = waitForFrame(t, viewer, "an H.264 keyframe")
+		}
+		if !h264RecoveryPoint(last.data) {
+			t.Fatal("late viewer cannot start on the last frame")
+		}
+		pixels, stderr, err := decodeH264ToRGB(t.Context(), launch, nil, last.data)
+		if err != nil || len(pixels) != width*height*3 {
+			t.Fatalf("decoding full-resolution keyframe: bytes=%d err=%v stderr=%s", len(pixels), err, stderr)
+		}
+		if err := redGreenMismatch(pixels, width, height); err != nil {
+			t.Fatal(err)
+		}
+	})
+	reconnect := func(t *testing.T, disconnectAgain bool) {
+		t.Helper()
+		var nativeID int
+		var native chan *videoFrame
+		capture := captureSensorLinkFeed(t, &agentpb.StreamVideoRequest{}, func(h *deviceHub) {
+			nativeID, native, _ = h.subscribeKind(nativeFrames)
+		})
+		hub, feed := capture.hub, capture.feed
+		defer hub.unsubscribe(nativeID)
+		frame := sensorLinkColorFrame(t, color.RGBA{R: 240, A: 255})
+		frame.FrameRate = 30
+		capture.write(t, frame)
+		waitForFrame(t, native, "native JPEG")
+		if err := capture.writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		// The native reader keeps the hub alive. Let the first viewer
+		// trigger rate sampling (or a premature launch) between writers.
+		join := func() chan *videoFrame {
+			t.Helper()
+			id, viewer, err := hub.subscribe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { hub.unsubscribe(id) })
+			return viewer
+		}
+		first := join()
+		waitUntil(t, "the encoder accepts frames", func() bool {
+			layer := hub.derived.Load()
+			return layer != nil && layer.feeding.Load()
+		})
+		open := feed.WrapWriters(func(string) ros2camera.CameraWriter { return &recordingCameraWriter{} })
+		capture.writer = open(sensorLinkTestPath)
+		next := time.After(time.Second)
+		capture.write(t, frame)
+		if disconnectAgain {
+			// A new writer may disconnect after a single picture. The
+			// encoder must deliver that picture without another write.
+			if err := capture.writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			capture.writer = open(sensorLinkTestPath)
+		}
+		defer capture.writer.Close()
+		returned := waitForFrame(t, native, "initial JPEG after reconnect")
+		encoded := waitForFrame(t, first, "initial H.264 frame")
+		if encoded.sampleID != returned.sampleID || !h264RecoveryPoint(encoded.data) {
+			t.Fatalf("want independent sample %d after reconnect, got sample %d", returned.sampleID, encoded.sampleID)
+		}
+
+		late := join()
+		<-next
+		capture.write(t, frame)
+		jpeg := waitForFrame(t, native, "second JPEG")
+		got := waitForFrame(t, late, "H.264 frame for the late viewer")
+		if got.sampleID != jpeg.sampleID {
+			t.Fatalf("late viewer got sample %d, want the next JPEG's sample %d", got.sampleID, jpeg.sampleID)
+		}
+		if !h264RecoveryPoint(got.data) {
+			t.Fatalf("late viewer's first frame after reconnect (sample %d) lacks an SPS, PPS or IDR", got.sampleID)
+		}
+	}
+	t.Run("30 fps reconnect at 1 Hz", func(t *testing.T) { reconnect(t, false) })
+	t.Run("one picture per reconnect", func(t *testing.T) { reconnect(t, true) })
+	for _, tc := range []struct {
+		name   string
+		fps    uint32
+		period time.Duration
+		prior  int
+		want   int
+	}{
+		{"cold at 1 Hz", 0, time.Second, 0, 1},
+		{"unstated at 1 Hz", 0, time.Second, 4, 1},
+		{"30 fps at 1 Hz", 30, time.Second, 4, 1},
+		{"unstated at 30 Hz", 0, time.Second / 30, 4, 15},
+		{"30 fps at 30 Hz", 30, time.Second / 30, 4, 15},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			feed := NewSensorFrameFeed()
+			frame := sensorLinkColorFrame(t, color.RGBA{R: 240, A: 255})
+			frame.FrameRate = tc.fps
+			// A camera can start before or alongside its first viewer.
+			now := time.Now()
+			for i := tc.prior; i > 0; i-- {
+				feed.publishAt(sensorLinkTestPath, frame, now.Add(-time.Duration(i)*tc.period))
+			}
+			var nativeID int
+			var native chan *videoFrame
+			capture := feed.captureForTest(t, &agentpb.StreamVideoRequest{}, func(h *deviceHub) {
+				nativeID, native, _ = h.subscribeKind(nativeFrames)
+			})
+			capture.write(t, frame)
+			waitForFrame(t, native, "the native JPEG")
+			hub := capture.hub
+			id, first, err := hub.subscribe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			hub.unsubscribe(nativeID)
+			waitUntil(t, "the encoder takes frames", func() bool {
+				layer := hub.derived.Load()
+				return layer != nil && layer.feeding.Load()
+			})
+			now = time.Now()
+			keyframe := func(viewer chan *videoFrame) bool {
+				t.Helper()
+				now = now.Add(tc.period)
+				feed.publishAt(sensorLinkTestPath, frame, now)
+				return h264RecoveryPoint(waitForFrame(t, viewer, "an H.264 access unit").data)
+			}
+			if !keyframe(first) {
+				t.Fatal("first access unit lacks an SPS, PPS or IDR")
+			}
+			// Join just after an IDR, when the wait for the next one is longest.
+			lateID, late, err := hub.subscribe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer hub.unsubscribe(lateID)
+			hub.unsubscribe(id)
+			for i := 1; i <= 2*tc.want; i++ {
+				if got, want := keyframe(late), i%tc.want == 0; got != want {
+					t.Fatalf("late viewer frame %d independently decodable = %v, want a keyframe every %d frames", i, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
 func sensorLinkColorFrame(t *testing.T, left color.RGBA) ros2camera.Frame {
 	t.Helper()
 	frame := image.NewRGBA(image.Rect(0, 0, 64, 48))

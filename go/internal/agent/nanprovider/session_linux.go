@@ -57,7 +57,23 @@ type Provider struct {
 	Status func(localmesh.CarrierStatus)
 }
 
+var errUpgradeNAN = errors.New("update WendyOS to use Wi-Fi Aware mesh networking: the installed NAN helper lacks mesh firewall support")
+
 func (p Provider) Run(parent context.Context) error {
+	err := p.run(parent)
+	if !errors.Is(err, errUpgradeNAN) {
+		return err
+	}
+	// An OS update restarts the agent. Release all reservations before
+	// parking this carrier so app-owned sessions remain available.
+	if p.Status != nil {
+		p.Status(localmesh.CarrierStatus{Err: err})
+	}
+	<-parent.Done()
+	return parent.Err()
+}
+
+func (p Provider) run(parent context.Context) error {
 	if p.Credentials == nil || p.Node == nil {
 		return errors.New("NAN provider needs credentials and a wendy net node")
 	}
@@ -191,6 +207,35 @@ func waitForSupplicantReplacement(ctx context.Context, original *os.File, path s
 	}
 }
 
+// Both helper generations print the command list and exit 2 on an
+// unknown command. Only a recognized legacy usage response is permanent.
+func checkMeshHelper(output string, err error) error {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.HasPrefix(output, "Usage: wendyos-nan ") {
+		if err == nil {
+			return errors.New("unexpected NAN helper usage response")
+		}
+		return err
+	}
+	legacy := false
+	for line := range strings.SplitSeq(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		switch fields[0] {
+		case "mesh-ndi-create":
+			return nil
+		case "ndi-create":
+			legacy = true
+		}
+	}
+	if legacy {
+		return errUpgradeNAN
+	}
+	return err
+}
+
 func prepareSharedSession(ctx context.Context, id meshid.Device, schedule *nanSchedule) (own bool, err error) {
 	unlock, err := nancontrol.Lock(ctx)
 	if err != nil {
@@ -210,6 +255,9 @@ func prepareSharedSession(ctx context.Context, id meshid.Device, schedule *nanSc
 	// A stopped nan0 still belongs to its existing creator. Recovering our
 	// private NDI also does not establish ownership of that shared interface.
 	present := err == nil
+	if err := checkMeshHelper(helperOutput(ctx, "help")); err != nil {
+		return false, err
+	}
 	var currentSocket socketIdentity
 	if present {
 		currentSocket, err = nanControlSocketIdentity()
@@ -432,7 +480,9 @@ func (p Provider) runNDIEpoch(parent context.Context, id meshid.Device, logger *
 			logger.Warn("NAN NDI removal failed", zap.Error(err))
 		}
 	}()
-	if err := runHelper(ctx, "ndi-create", ndiName); err != nil {
+	// This helper command requires the image's firewall transaction to
+	// succeed before creating wnanndi0. Older images must fail closed.
+	if err := runHelper(ctx, "mesh-ndi-create"); err != nil {
 		return err
 	}
 	ndi, err := netlink.LinkByName(ndiName)
@@ -588,11 +638,18 @@ func underlayAddr(id meshid.Device) (netip.Addr, error) {
 	return addr, nil
 }
 
+// Must match WendyOS-Builder's wendy-nan.nft. Keep the mesh TPROXY
+// routing bit (0x40000000) clear on packets sent from this socket.
+const nanSocketMark = 0x10000000
+
 func boundSocket(iface string) func(string, string, syscall.RawConn) error {
 	return func(_, _ string, raw syscall.RawConn) error {
 		var inner error
 		err := raw.Control(func(fd uintptr) {
 			inner = unix.SetsockoptString(int(fd), unix.SOL_SOCKET, unix.SO_BINDTODEVICE, iface)
+			if inner == nil {
+				inner = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_MARK, nanSocketMark)
+			}
 		})
 		if err != nil {
 			return err
