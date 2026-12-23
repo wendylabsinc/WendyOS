@@ -508,22 +508,19 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 					}
 					fmt.Println("Please select the correct device type to continue.")
 					fmt.Println()
-					picked, pickErr := pickDeviceTypeAndGetLatestOTA(storageMedium, nightly)
-					if pickErr != nil {
-						return pickErr
+					otaURL, latestVer, autoErr = pickDeviceTypeAndGetLatestOTA(storageMedium, nightly)
+					if autoErr != nil {
+						return autoErr
 					}
-					artifactURL = picked
-				} else {
-					if osVer := versionResp.GetOsVersion(); osVer != "" && latestVer != "" {
-						if osUpdateShouldSkipAlreadyCurrent(prNumber, osVer, preUpdateOSBuild, latestVer, nightly) {
-							fmt.Printf("OS is already at the latest version (%s).\n", osVersionWithBuild(osVer, preUpdateOSBuild))
-							return nil
-						}
-						fmt.Printf("Latest OS version: %s\n", latestVer)
-					}
-					artifactURL = otaURL
-					targetVersion = latestVer
 				}
+				if osVer := versionResp.GetOsVersion(); osVer != "" && latestVer != "" {
+					if osUpdateShouldSkipAlreadyCurrent(prNumber, osVer, preUpdateOSBuild, latestVer, nightly) {
+						fmt.Printf("OS is already at the latest version (%s).\n", osVersionWithBuild(osVer, preUpdateOSBuild))
+						return nil
+					}
+					fmt.Printf("Latest OS version: %s\n", latestVer)
+				}
+				artifactURL, targetVersion = otaURL, latestVer
 			}
 
 			// If a local path is provided, resolve and serve it.
@@ -743,17 +740,17 @@ func artifactURLPath(filePath string) string {
 var pickListedDeviceFn = pickFromItems
 
 // pickDeviceTypeAndGetLatestOTA shows a device-type picker and returns the OTA
-// artifact URL for the latest stable release (or latest nightly when nightly is
+// artifact URL and manifest key for the latest stable release (or latest nightly when nightly is
 // true). No version picker is shown — the version is chosen automatically.
 // storageMedium is the device's reported medium, which picks the NVMe variant.
-func pickDeviceTypeAndGetLatestOTA(storageMedium string, nightly bool) (string, error) {
+func pickDeviceTypeAndGetLatestOTA(storageMedium string, nightly bool) (string, string, error) {
 	installNote(os.Stdout, "Fetching available devices...")
 
 	// The list and the chosen device's update read the same master manifest.
 	ctx := withMainManifestMemo(context.Background())
 	devices, err := getAvailableDevices(ctx)
 	if err != nil {
-		return "", fmt.Errorf("fetching device manifest: %w", err)
+		return "", "", fmt.Errorf("fetching device manifest: %w", err)
 	}
 
 	var items []tui.PickerItem
@@ -771,7 +768,7 @@ func pickDeviceTypeAndGetLatestOTA(storageMedium string, nightly bool) (string, 
 		})
 	}
 	if len(items) == 0 {
-		return "", fmt.Errorf("no devices found in manifest")
+		return "", "", fmt.Errorf("no devices found in manifest")
 	}
 
 	// The rows came from the master manifest alone. Whether the chosen device
@@ -781,7 +778,7 @@ func pickDeviceTypeAndGetLatestOTA(storageMedium string, nightly bool) (string, 
 		fmt.Println()
 		key, err := pickListedDeviceFn("Select a device type", items)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 
 		otaURL, latestVer, err := getLatestOTAInfoForDeviceTypeContext(ctx, key, storageMedium, nightly)
@@ -790,8 +787,7 @@ func pickDeviceTypeAndGetLatestOTA(storageMedium string, nightly bool) (string, 
 			fmt.Fprintln(os.Stderr, "Choose it again to retry, or choose another device type.")
 			continue
 		}
-		fmt.Printf("Latest OS version: %s\n", latestVer)
-		return otaURL, nil
+		return otaURL, latestVer, nil
 	}
 }
 
