@@ -223,15 +223,54 @@
             },
             "ports": {
               "type": "array",
-              "description": "Host→container port mappings to publish for this service (e.g. so mesh peers can reach a server it runs).",
+              "description": "Ports reachable by direct connections on the selected networks.",
               "items": {
                 "type": "object",
-                "required": ["host", "container"],
+                "anyOf": [{ "required": ["containerPort"] }, { "required": ["container"] }],
                 "additionalProperties": false,
                 "properties": {
-                  "host": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "Host port to publish on." },
-                  "container": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "Container port to forward to." },
-                  "protocol": { "type": "string", "enum": ["tcp", "udp"], "description": "Transport protocol; defaults to tcp. UDP is available in virtual and legacy mesh modes." }
+                  "containerPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+                  "externalPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+                  "container": { "type": "integer", "minimum": 1, "maximum": 65535, "deprecated": true },
+                  "host": { "type": "integer", "minimum": 1, "maximum": 65535, "deprecated": true },
+                  "protocol": { "type": "string", "enum": ["tcp", "udp"], "default": "tcp" },
+                  "expose": {"type": "array", "minItems": 1, "uniqueItems": true, "default": ["wendy-net", "cloud"], "items": {"enum": ["wendy-net", "cloud", "host"]}},
+                  "bindAddress": {"type": "string", "minLength": 1, "description": "Host IP to bind. Use 0.0.0.0 for IPv4 only, :: for both families, or a specific IP. IPv6 link-local addresses require an interface zone."}
+                },
+                "allOf": [{"if": {"required": ["bindAddress"]}, "then": {"required": ["expose"], "properties": {"expose": {"contains": {"const": "host"}}}}}]
+              }
+            },
+            "publish": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "required": ["service"],
+                "additionalProperties": false,
+                "properties": {
+                  "service": {"type": "string", "pattern": "^(\\*|_[a-z0-9][a-z0-9-]{0,14}\\._(tcp|udp))$"},
+                  "containerPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+                  "externalPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+                  "generateService": {"type": "boolean", "default": false, "description": "Advertise this service while the app is running. Requires containerPort and a specific service type."},
+                  "expose": {"type": "array", "minItems": 1, "uniqueItems": true, "default": ["wendy-net", "cloud"], "items": {"enum": ["wendy-net", "cloud", "host"]}},
+                  "bindAddress": {"type": "string", "minLength": 1, "description": "Host IP to bind. Use 0.0.0.0 for IPv4 only, :: for both families, or a specific IP. IPv6 link-local addresses require an interface zone."}
+                },
+                "allOf": [
+                  {"if": {"required": ["bindAddress"]}, "then": {"required": ["expose"], "properties": {"expose": {"contains": {"const": "host"}}}}},
+                  {"if": {"required": ["generateService"], "properties": {"generateService": {"const": true}}}, "then": {"required": ["containerPort"], "properties": {"service": {"not": {"const": "*"}}}}}
+                ]
+              }
+            },
+            "browse": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "type": "object",
+                "required": ["service"],
+                "additionalProperties": false,
+                "properties": {
+                  "service": {"type": "string", "pattern": "^(\\*|_[a-z0-9][a-z0-9-]{0,14}\\._(tcp|udp))$"},
+                  "sources": {"type": "array", "minItems": 1, "uniqueItems": true, "default": ["wendy-net", "cloud"], "items": {"enum": ["wendy-net", "cloud", "host"]}}
                 }
               }
             }
@@ -247,7 +286,8 @@
           },
           "allOf": [
             { "if": { "required": ["internet"] }, "then": { "required": ["mode"], "properties": { "mode": { "const": "virtual" } } } },
-            { "if": { "required": ["serviceCIDR"] }, "then": { "required": ["mode"], "properties": { "mode": { "enum": ["mesh", "virtual"] } } } }
+            { "if": { "required": ["serviceCIDR"] }, "then": { "required": ["mode"], "properties": { "mode": { "enum": ["mesh", "virtual"] } } } },
+            { "if": { "anyOf": [{ "required": ["publish"] }, { "required": ["browse"] }] }, "then": { "required": ["mode"], "properties": { "mode": { "enum": ["mesh", "virtual"] } } } }
           ]
         },
         {

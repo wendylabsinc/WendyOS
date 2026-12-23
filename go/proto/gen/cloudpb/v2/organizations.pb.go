@@ -835,14 +835,9 @@ type UpdateMemberRoleRequest struct {
 	// Deprecated: Marked as deprecated in wendycloud/v2/organizations.proto.
 	Role OrganizationRole `protobuf:"varint,3,opt,name=role,proto3,enum=wendycloud.v2.OrganizationRole" json:"role,omitempty"`
 	// Wins over role when set.
-	RoleId *string `protobuf:"bytes,4,opt,name=role_id,json=roleId,proto3,oneof" json:"role_id,omitempty"`
-	// For a product grant, bind the signer, organization, member and role_id to
-	// this attempt. Cloud commits a pending assignment, confirms it to AuthFabric
-	// and applies it only on a matching product-consent-activated SET. Ordinary
-	// role changes omit this field and take effect as usual.
-	ProductConsentId *string `protobuf:"bytes,5,opt,name=product_consent_id,json=productConsentId,proto3,oneof" json:"product_consent_id,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	RoleId        *string `protobuf:"bytes,4,opt,name=role_id,json=roleId,proto3,oneof" json:"role_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *UpdateMemberRoleRequest) Reset() {
@@ -900,13 +895,6 @@ func (x *UpdateMemberRoleRequest) GetRole() OrganizationRole {
 func (x *UpdateMemberRoleRequest) GetRoleId() string {
 	if x != nil && x.RoleId != nil {
 		return *x.RoleId
-	}
-	return ""
-}
-
-func (x *UpdateMemberRoleRequest) GetProductConsentId() string {
-	if x != nil && x.ProductConsentId != nil {
-		return *x.ProductConsentId
 	}
 	return ""
 }
@@ -1874,16 +1862,14 @@ const file_wendycloud_v2_organizations_proto_rawDesc = "" +
 	"\x04role\x18\x03 \x01(\x0e2\x1f.wendycloud.v2.OrganizationRoleB\x02\x18\x01R\x04role\x12\x1c\n" +
 	"\arole_id\x18\x04 \x01(\tH\x00R\x06roleId\x88\x01\x01B\n" +
 	"\n" +
-	"\b_role_id\"\x88\x02\n" +
+	"\b_role_id\"\xbe\x01\n" +
 	"\x17UpdateMemberRoleRequest\x12\x17\n" +
 	"\auser_id\x18\x01 \x01(\tR\x06userId\x12'\n" +
 	"\x0forganization_id\x18\x02 \x01(\tR\x0eorganizationId\x127\n" +
 	"\x04role\x18\x03 \x01(\x0e2\x1f.wendycloud.v2.OrganizationRoleB\x02\x18\x01R\x04role\x12\x1c\n" +
-	"\arole_id\x18\x04 \x01(\tH\x00R\x06roleId\x88\x01\x01\x121\n" +
-	"\x12product_consent_id\x18\x05 \x01(\tH\x01R\x10productConsentId\x88\x01\x01B\n" +
+	"\arole_id\x18\x04 \x01(\tH\x00R\x06roleId\x88\x01\x01B\n" +
 	"\n" +
-	"\b_role_idB\x15\n" +
-	"\x13_product_consent_id\"W\n" +
+	"\b_role_id\"W\n" +
 	"\x13RemoveMemberRequest\x12'\n" +
 	"\x0forganization_id\x18\x01 \x01(\tR\x0eorganizationId\x12\x17\n" +
 	"\auser_id\x18\x02 \x01(\tR\x06userId\"0\n" +

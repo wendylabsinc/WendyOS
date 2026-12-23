@@ -259,6 +259,9 @@ func main() {
 	var meshDNS *mesh.DNSServer
 	meshIngress := meshingress.NewRegistry()
 	meshCatalog := newMeshCatalogManager(configPath, meshIngress, logger)
+	if !accessPolicy.AllowsNetwork {
+		meshCatalog.SetLocalOnly()
+	}
 	// One sharing manager per catalog: the Linux carrier runner drives it,
 	// and the admin service reports its live status on every platform.
 	meshSharing := newMeshSharingManager(configPath, meshCatalog, logger, timesyncMgr.RequestDirectSyncOnce)
@@ -535,6 +538,7 @@ func main() {
 	// Optional startup work can block after resource-owning workers begin.
 	// Handle termination now so those workers can drain during startup too.
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	go meshCatalog.RunHostDiscovery(ctx)
 	cleanupResetOwnedState := func(resetCtx context.Context) error {
 		return errors.Join(deliveryManager.Reset(), cleanupResetMesh(resetCtx))
 	}
@@ -1386,7 +1390,12 @@ func main() {
 			if accessPolicy.AllowsNetwork {
 				launch(func() { appDialer.RunPhysicalLAN(identityCtx, credentials, meshIngress, appUDPMessages, configPath) })
 			}
-			applicationListener, retireEndpoint := startCloudApplicationEndpoint(identityCtx, credentials, meshIngress, appUDPMessages, logger, launch)
+			meshCatalog.Enroll(identityCtx, credentials, meshVIPs)
+			launch(func() {
+				<-identityCtx.Done()
+				meshCatalog.Unenroll(identityCtx)
+			})
+			applicationListener, retireEndpoint := startCloudApplicationEndpoint(identityCtx, credentials, meshIngress.CloudIngress(), appUDPMessages, logger, launch)
 			applicationRelayMu.Lock()
 			applicationRelayListener = applicationListener
 			retireCloudApplicationEndpoint = retireEndpoint
@@ -1574,14 +1583,14 @@ func main() {
 		if meshDialer.IsSelf(peer) {
 			return meshsession.DialLocalUDP(dialCtx, meshIngress, port, options)
 		}
-		if flow, err := appDialer.DialUDPOnLAN(dialCtx, peer, port, options); !errors.Is(err, meshsession.ErrNoRoute) {
-			return flow, err
-		}
-		localMeshMu.RLock()
-		snapshot := localMeshSnapshot
-		appClient := localMeshAppClient
-		localMeshMu.RUnlock()
 		return dialApplicationUDPWithCloudFallback(func() (mesh.UDPFlow, error) {
+			if flow, err := appDialer.DialUDPOnLAN(dialCtx, peer, port, options); !errors.Is(err, meshsession.ErrNoRoute) {
+				return flow, err
+			}
+			localMeshMu.RLock()
+			snapshot := localMeshSnapshot
+			appClient := localMeshAppClient
+			localMeshMu.RUnlock()
 			if snapshot == nil || appClient == nil {
 				return nil, meshsession.ErrNoRoute
 			}
@@ -1652,6 +1661,7 @@ func main() {
 		postbox.SetLTE(lteHolder)
 		postbox.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
 		reportedState.AttachPostbox(postbox)
+		reportedState.AttachServiceDiscovery(meshCatalog.CloudCatalogue())
 		wg.Add(2)
 		go func() {
 			defer wg.Done()

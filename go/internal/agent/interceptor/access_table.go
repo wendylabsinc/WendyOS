@@ -218,12 +218,10 @@ var methodRoles = map[string]trustedkeys.Role{
 	"/wendy.agent.services.v2.WendyDeviceInfoService/ListHardwareCapabilities": viewer,
 
 	// wendy.agent.services.v2.WendyDriverService
-	"/wendy.agent.services.v2.WendyDriverService/InstallDriver": owner,
-	"/wendy.agent.services.v2.WendyDriverService/ListDrivers":   viewer,
-	"/wendy.agent.services.v2.WendyDriverService/RemoveDriver":  operator,
-	// Generated from the shared pin; not implemented on this branch. Role
-	// as in WendyOS #3285.
 	"/wendy.agent.services.v2.WendyDriverService/EnableBuiltinDriver": operator,
+	"/wendy.agent.services.v2.WendyDriverService/InstallDriver":       owner,
+	"/wendy.agent.services.v2.WendyDriverService/ListDrivers":         viewer,
+	"/wendy.agent.services.v2.WendyDriverService/RemoveDriver":        operator,
 
 	// wendy.agent.services.v2.WendyFileSyncService
 	"/wendy.agent.services.v2.WendyFileSyncService/SyncFiles": operator,

@@ -48,6 +48,11 @@ type provisioningState struct {
 	ACMEDirectoryURL string             `json:"acmeDirectoryURL,omitempty"`
 	Unenrollment     *unenrollmentState `json:"unenrollment,omitempty"`
 	LocalReset       *localResetState   `json:"localReset,omitempty"`
+
+	// Only public recovery state. Persist the exact signed request across
+	// restarts and the need to renew a short-lived grant certificate.
+	RecoveryCSR        string `json:"recoveryCSR,omitempty"`
+	RenewAfterRecovery bool   `json:"renewAfterRecovery,omitempty"`
 }
 
 // Public recovery evidence lives in the existing provisioning state, never

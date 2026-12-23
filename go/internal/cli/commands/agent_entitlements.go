@@ -66,12 +66,17 @@ func checkRunNetworkModes(resp *agentpb.GetAgentVersionResponse, target string, 
 // optional, for a check that the run repeats later.
 func checkNetworkModes(resp *agentpb.GetAgentVersionResponse, target string, warn bool, cfgs ...*appconfig.AppConfig) error {
 	capable := slices.Contains(resp.GetFeatureset(), appconfig.VirtualNetworkFeature)
+	discovery := slices.Contains(resp.GetFeatureset(), appconfig.ServiceDiscoveryFeature)
 	if target == "" {
 		target = resp.GetHostname()
 	}
 	display := target
 	if display == "" {
 		display = "the selected device"
+	}
+	fix := "Update the agent on that device with `wendy device update`, then retry `wendy run`."
+	if target != "" {
+		fix = fmt.Sprintf("Update the agent on that device with `wendy --device %s device update`, then retry `wendy run`.", shellQuoteArg(target))
 	}
 	legacy := make(map[string][]string)
 	var bridgePorts bool
@@ -80,6 +85,10 @@ func checkNetworkModes(resp *agentpb.GetAgentVersionResponse, target string, war
 			if ent.Type != appconfig.EntitlementNetwork {
 				continue
 			}
+			// The agent would ignore the rules and run the app without them.
+			if ent.UsesDiscoveryRules() && !discovery && (capable || ent.Mode != "virtual") {
+				return withNextSteps(commandErrorf(errProjectTargetMismatch, "the device's agent does not support the network publish, browse or host exposure rules requested by %s (device %s, agent version %s). Update the agent on that device before retrying.", cfg.ContainerName(), display, resp.GetVersion()), fix)
+			}
 			switch ent.Mode {
 			case "virtual":
 				if capable {
@@ -87,10 +96,6 @@ func checkNetworkModes(resp *agentpb.GetAgentVersionResponse, target string, war
 				}
 				if strings.EqualFold(resp.GetOs(), appconfig.PlatformDarwin) {
 					return commandErrorf(errProjectTargetMismatch, "%s requests virtual container networking. Select a WendyOS device for this app (target %s runs macOS).", cfg.ContainerName(), display)
-				}
-				fix := "Update the agent on that device with `wendy device update`, then retry `wendy run`."
-				if target != "" {
-					fix = fmt.Sprintf("Update the agent on that device with `wendy --device %s device update`, then retry `wendy run`.", shellQuoteArg(target))
 				}
 				return withNextSteps(commandErrorf(errProjectTargetMismatch, "the device's agent does not support network mode %q requested by %s (device %s, agent version %s). Update the agent on that device before retrying.", ent.Mode, cfg.ContainerName(), display, resp.GetVersion()), fix)
 			case "bridge", "mesh":

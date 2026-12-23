@@ -12,9 +12,12 @@ import (
 	"strings"
 	"time"
 
+	ctrlabels "github.com/containerd/containerd/v2/pkg/labels"
 	"github.com/distribution/reference"
 	"github.com/google/uuid"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -525,4 +528,16 @@ func addReleaseIdentity(labels map[string]string, imageDigest string, releaseID 
 	if releaseID != nil {
 		labels[labelKeyReleaseID] = *releaseID
 	}
+}
+
+// checkContainerLabels applies containerd's label limit before a create.
+// containerd enforces it only inside NewContainer, after the running version
+// has been removed.
+func checkContainerLabels(labels map[string]string) error {
+	for key, value := range labels {
+		if err := ctrlabels.Validate(key, value); err != nil {
+			return status.Error(codes.InvalidArgument, err.Error())
+		}
+	}
+	return nil
 }

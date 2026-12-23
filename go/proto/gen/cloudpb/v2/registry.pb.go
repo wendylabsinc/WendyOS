@@ -2612,9 +2612,10 @@ func (x *GetMyWrapsResponse) GetNextPageToken() string {
 // the value into a DeviceAssignment, the client checks:
 //   - The JWS over set_request verifies with its `x5c` leaf (`kid` is refused),
 //     payload_type is "wendycloud.v2.SetSecretRequest", the JWS operation is
-//     "wendycloud.v2.ArtifactRegistryService/SetSecret", and body_sha256 matches
-//     the payload. Its nonce, iat window and expiry bound the call to Cloud and
-//     are not checked again here.
+//     "wendycloud.v2.ArtifactRegistryService/SetSecret", aud is the broker
+//     audience the client is configured with for this environment, and
+//     body_sha256 matches the payload. Its nonce, iat window and expiry bound
+//     the call to Cloud and are not checked again here.
 //   - The leaf is an operator certificate in the caller's own tenant chain: it
 //     chains through chain_der to the tenant CA, valid at the JWS iat, and that
 //     CA is anchored to the client-pinned platform root, never to the served
@@ -2625,6 +2626,9 @@ func (x *GetMyWrapsResponse) GetNextPageToken() string {
 //     secret_key_id: app_id, name and version equal the requested scope
 //     (WrapScope.secret_version), and secret_key_id equals the scope's key_id
 //     and SHA-256 of the key the caller's own wrap opens to.
+//   - The JWS target.resource is "org/<organization_id>/app/<value.app_id>",
+//     rebuilt by the client (organization_id a canonical lower-case UUID,
+//     app_id its exact text, never case-folded), byte for byte.
 //   - The ciphertext matches: the signed nonce and ciphertext open under that
 //     key with the secret seal AAD, and the SealedSecret the client places in a
 //     DeviceAssignment is byte-equal to the signed one.

@@ -497,6 +497,10 @@ type ArtifactRegistryServiceClient interface {
 	// Signed with `x5c` only (`kid` is refused): Cloud stores the request
 	// verbatim and serves it back as SignedSecretVersion.set_request, which is
 	// what lets a later client check who set the value.
+	// JWS target.resource is "org/<organization_id>/app/<value.app_id>"
+	// (organization_id a canonical lower-case UUID, app_id its exact text, never
+	// case-folded) and aud the environment's broker audience (WDY-4391,
+	// conformance/reqsig).
 	// Signed; payload_type "wendycloud.v2.SetSecretRequest".
 	SetSecret(ctx context.Context, in *SignedRequest, opts ...grpc.CallOption) (*SetSecretResponse, error)
 	// Removes one secret name: every version, its sealed value and every wrap.
@@ -506,6 +510,8 @@ type ArtifactRegistryServiceClient interface {
 	// rollback to a revision that carried a removed secret is refused
 	// (RollbackDeployment). Deleting the app removes its secrets. Same gate as
 	// SetSecret.
+	// JWS target.resource is "org/<organization_id>/app/<app_id>", with the
+	// id and audience rules of SetSecret (WDY-4391, conformance/reqsig).
 	// Signed; payload_type "wendycloud.v2.RemoveSecretRequest".
 	RemoveSecret(ctx context.Context, in *SignedRequest, opts ...grpc.CallOption) (*RemoveSecretResponse, error)
 	// The app's secrets at their current version, by name. Metadata only. Same
@@ -749,6 +755,10 @@ type ArtifactRegistryServiceServer interface {
 	// Signed with `x5c` only (`kid` is refused): Cloud stores the request
 	// verbatim and serves it back as SignedSecretVersion.set_request, which is
 	// what lets a later client check who set the value.
+	// JWS target.resource is "org/<organization_id>/app/<value.app_id>"
+	// (organization_id a canonical lower-case UUID, app_id its exact text, never
+	// case-folded) and aud the environment's broker audience (WDY-4391,
+	// conformance/reqsig).
 	// Signed; payload_type "wendycloud.v2.SetSecretRequest".
 	SetSecret(context.Context, *SignedRequest) (*SetSecretResponse, error)
 	// Removes one secret name: every version, its sealed value and every wrap.
@@ -758,6 +768,8 @@ type ArtifactRegistryServiceServer interface {
 	// rollback to a revision that carried a removed secret is refused
 	// (RollbackDeployment). Deleting the app removes its secrets. Same gate as
 	// SetSecret.
+	// JWS target.resource is "org/<organization_id>/app/<app_id>", with the
+	// id and audience rules of SetSecret (WDY-4391, conformance/reqsig).
 	// Signed; payload_type "wendycloud.v2.RemoveSecretRequest".
 	RemoveSecret(context.Context, *SignedRequest) (*RemoveSecretResponse, error)
 	// The app's secrets at their current version, by name. Metadata only. Same

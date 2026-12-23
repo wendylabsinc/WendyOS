@@ -1711,13 +1711,14 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	if entCfg.HasEntitlement(appconfig.EntitlementNAN) {
 		nanLease.attempted = true
 		c.mu.Unlock()
-		ndi, nanErr := prepareNANEntitlement(ctx, appID)
+		ndi, nanErr := prepareNANEntitlement(ctx, c.logger, appID)
 		c.mu.Lock()
 		if nanErr != nil {
 			return fmt.Errorf("preparing nan entitlement: %w", nanErr)
 		}
 		opts.NANDataInterface = ndi
 		opts.NANClientDirectory = nanAppClientDir(appID)
+		opts.NANSocketDirectory = nanAppSocketDir(appID)
 	}
 
 	// Pre-create v4l2loopback camera nodes before ApplyEntitlements runs, for
@@ -1892,6 +1893,9 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 				labels[labelSharedVirtualNetwork] = "true"
 			}
 		}
+	}
+	if err := checkContainerLabels(labels); err != nil {
+		return err
 	}
 	if validateOnly {
 		return nil
@@ -2386,9 +2390,14 @@ func (c *Client) applyNvidiaCDISpec(spec *localoci.Spec, cdiSpec *cdi.CDISpecifi
 var addMissingAcceleratorAccess = localoci.AddMissingAcceleratorAccess
 
 // refreshAcceleratorAccessForStart re-resolves every host device number pinned
-// in a GPU- or NPU-entitled container's stored spec, adds the accelerator access
-// the host grants now and the spec lacks, persists the spec when either changed
-// it, and refuses the start when a pinned device is gone.
+// in a GPU-, NPU- or camera-entitled container's stored spec, adds the
+// accelerator access the host grants now and the spec lacks, persists the spec
+// when either changed it, and refuses the start when a pinned device is gone.
+//
+// A camera app pins the misc-major nodes its stack uses (/dev/nvmap on a
+// Jetson), whose minors are assigned at boot. One made before those were pinned
+// holds the whole misc major instead, and trades it here for the nodes
+// themselves.
 //
 // Metadata-only annotation upgrades and added access are best-effort: a failed
 // write starts the app with the stored spec. Once the stored bindings are known
@@ -2401,22 +2410,32 @@ var addMissingAcceleratorAccess = localoci.AddMissingAcceleratorAccess
 func (c *Client) refreshAcceleratorAccessForStart(ctx context.Context, container containerd.Container, appName string, labels map[string]string) error {
 	appCfg := &appconfig.AppConfig{Entitlements: parseEntitlementsFromAnnotations(labels)}
 	gpu, npu := appCfg.HasEntitlement(appconfig.EntitlementGPU), appCfg.HasEntitlement(appconfig.EntitlementNPU)
-	if !gpu && !npu {
+	camera := appCfg.HasEntitlement(appconfig.EntitlementCamera) || appCfg.HasEntitlement(appconfig.EntitlementVideo)
+	if !gpu && !npu && !camera {
 		return nil
 	}
 
 	info, err := container.Info(ctx)
 	if err != nil {
+		if camera {
+			return fmt.Errorf("loading camera device policy for %q: %w", appName, err)
+		}
 		c.logger.Warn("Could not load container record to re-resolve accelerator device numbers; starting with the stored spec",
 			zap.String("app_name", appName), zap.Error(err))
 		return nil
 	}
 	if info.Spec == nil {
+		if camera {
+			return fmt.Errorf("missing camera device policy for %q", appName)
+		}
 		return nil
 	}
 
 	var spec localoci.Spec
 	if err := json.Unmarshal(info.Spec.GetValue(), &spec); err != nil {
+		if camera {
+			return fmt.Errorf("decoding camera device policy for %q: %w", appName, err)
+		}
 		c.logger.Warn("Could not decode stored spec to re-resolve accelerator device numbers; starting with the stored spec",
 			zap.String("app_name", appName), zap.Error(err))
 		return nil
@@ -2446,12 +2465,15 @@ func (c *Client) refreshAcceleratorAccessForStart(ctx context.Context, container
 		runtimeMounts = c.applyQualcommNPURuntime(&spec, false)
 	}
 	addedAccess := len(granted) > 0 || runtimeMounts > 0
+	// After the pins above were re-resolved: this records new ones, for the
+	// next start to check.
+	narrowed := camera && localoci.NarrowMiscMajorGrant(&spec)
 
-	if !refresh.SpecModified() && !addedAccess {
+	if !refresh.SpecModified() && !addedAccess && !narrowed {
 		return nil
 	}
 	if perr := c.persistRefreshedSpec(ctx, container, info, &spec, appName, addedAccess); perr != nil {
-		if refresh.Changed() {
+		if narrowed || refresh.Changed() {
 			return fmt.Errorf("persisting required device repair for %s: %w", appName, perr)
 		}
 		c.logger.Warn("Could not persist refreshed accelerator access; starting with the stored spec",
@@ -2468,7 +2490,11 @@ func (c *Client) refreshAcceleratorAccessForStart(ctx context.Context, container
 			zap.String("app_name", appName), zap.Strings("devices", granted),
 			zap.Int("runtime_mounts", runtimeMounts))
 	}
-	if !refresh.Changed() && !addedAccess {
+	if narrowed {
+		c.logger.Info("Replaced a camera app's grant of the whole misc device major with its camera nodes",
+			zap.String("app_name", appName))
+	}
+	if !refresh.Changed() && !addedAccess && !narrowed {
 		// One-time upgrade for a container created before pins were
 		// recorded: its device entries now have explicit provenance.
 		// Legacy cgroup-only bindings cannot be inferred from that list.
@@ -2659,10 +2685,11 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	// network-operation lock above still serializes this container's lifecycle.
 	muHeld = false
 	c.mu.Unlock()
-	if err := c.checkHostPorts(ctx, appID, parseEntitlementsFromAnnotations(containerLabels)); err != nil {
+	startConfig := &appconfig.AppConfig{AppID: appID, Entitlements: parseEntitlementsFromAnnotations(containerLabels)}
+	if err := c.checkHostPorts(ctx, appID, startConfig.Entitlements); err != nil {
 		return nil, err
 	}
-	if hasNANEntitlement(parseEntitlementsFromAnnotations(containerLabels)) {
+	if hasNANEntitlement(startConfig.Entitlements) {
 		unlockNAN := c.lockNANOperation(appID)
 		defer unlockNAN()
 	}
@@ -2692,9 +2719,8 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	// CreateContainer) to bring surviving containers back — so the source
 	// must be recreated here, before container.NewTask below processes the
 	// spec's mounts, or the runtime's bind mount fails and the container never
-	// starts again. The gates are the exact persisted resolv.conf mount sources,
-	// Bluetooth mount, and serial device mounts, so a Spec load failure just
-	// skips the recovery hooks (NewTask will report an invalid stored spec).
+	// starts again. Loading the saved spec is also required to enforce the
+	// current isolation policy before NewTask.
 	storedSpec, storedSpecErr := container.Spec(ctx)
 	if containerLabels[labelSharedVirtualNetwork] == "true" {
 		// An explicit group stop/start also gives the owner a new PID.
@@ -2739,20 +2765,12 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		if serialErr != nil {
 			return nil, fmt.Errorf("refreshing serial devices for %q: %w", appName, serialErr)
 		}
-		policyChanged := c.applyAppResourcePolicy(storedSpec, appID, serviceName)
-		if changed || policyChanged {
-			if updateErr := container.Update(ctx, withUpdatedContainerSpec(storedSpec)); updateErr != nil {
-				if changed {
-					return nil, fmt.Errorf("persisting refreshed serial devices for %q: %w", appName, updateErr)
-				}
-				// The task starts from the saved spec, in its old cgroup.
-				c.logger.Warn("could not save the app resource policy",
-					zap.String("app_name", appName), zap.Error(updateErr))
-			}
+		resourceChanged := c.applyAppResourcePolicy(storedSpec, appID, serviceName)
+		if err := c.persistStartPolicy(ctx, container, storedSpec, startConfig, changed, resourceChanged); err != nil {
+			return nil, fmt.Errorf("saving start policy for %q: %w", appName, err)
 		}
 	} else {
-		c.logger.Warn("could not load container spec to recreate managed start resources",
-			zap.String("app_name", appName), zap.Error(storedSpecErr))
+		return nil, fmt.Errorf("loading isolation policy for %q: %w", appName, storedSpecErr)
 	}
 
 	// Same class of problem as the resolv.conf hook above, for device numbers:
@@ -2791,15 +2809,12 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	if hasNANEntitlement(entitlements) {
 		nanTaskAppID = appID
 		nanStartLease.attempted = true
-		if storedSpecErr != nil {
-			return nil, fmt.Errorf("nan entitlement needs a readable container spec: %w", storedSpecErr)
-		}
 		// A restart can win the old exit callback. Retire only an idle app's
 		// previous NDI before preparing the new task's interface.
 		if nanErr := c.releaseNANIfIdleLocked(ctx, appID); nanErr != nil {
 			return nil, fmt.Errorf("cleaning stale nan entitlement before start: %w", nanErr)
 		}
-		if _, nanErr := prepareNANEntitlement(ctx, appID); nanErr != nil {
+		if _, nanErr := prepareNANEntitlement(ctx, c.logger, appID); nanErr != nil {
 			return nil, fmt.Errorf("preparing nan entitlement before start: %w", nanErr)
 		}
 	}
@@ -3022,7 +3037,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		}
 		if needsPeerNetwork(isolation, entitlements) {
 			if ent, ok := findMeshEntitlement(entitlements); ok {
-				if err := c.applyMeshIngressPorts(appName, appID, reusedNetworkSandbox.path, reusedNetworkSandbox.ip, ent.Ports); err != nil {
+				if err := c.applyMeshIngressPorts(appName, appID, reusedNetworkSandbox.path, reusedNetworkSandbox.ip, ent); err != nil {
 					return nil, failPreparedTask(fmt.Errorf("wendy net ingress setup failed for reused sandbox %q: %w", appName, err))
 				}
 				if err := hostnetwork.AddMeshUDPIntercept(reusedNetworkSandbox.ip, ent.ServiceCIDR, appName, mesh.UDPProxyPort); err != nil {
@@ -3063,7 +3078,8 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		}
 		cniDeleteDuration = time.Since(phaseStarted)
 		phaseStarted = time.Now()
-		ip, cniResult, cniErr := c.CNIAdd(ctx, appID, appName, netnsPath, needsInternetDefaultRoute(entitlements))
+		_, virtual := appconfig.VirtualNetwork(entitlements)
+		ip, cniResult, cniErr := c.CNIAdd(ctx, appID, appName, netnsPath, needsInternetDefaultRoute(entitlements), virtual)
 		cniAddDuration = time.Since(phaseStarted)
 		if cniErr != nil {
 			// Roll back any partial state the failed ADD left behind (e.g. a
@@ -5703,7 +5719,8 @@ func (c *Client) rehydrateRunningMeshIngressAttempt(ctx context.Context, ctr con
 			zap.String("container_id", ctr.ID()), zap.Error(err))
 		return
 	}
-	if err := c.CNICheck(ctx, appID, ctr.ID(), path, checkResult, needsInternetDefaultRoute(entitlements)); err != nil {
+	_, virtual := appconfig.VirtualNetwork(entitlements)
+	if err := c.CNICheck(ctx, appID, ctr.ID(), path, checkResult, needsInternetDefaultRoute(entitlements), virtual); err != nil {
 		c.logger.Warn("wendy net ingress: inherited task failed CNI CHECK; ports remain denied",
 			zap.String("container_id", ctr.ID()), zap.Error(err))
 		return
@@ -5762,7 +5779,7 @@ func (c *Client) rehydrateRunningMeshIngressAttempt(ctx context.Context, ctr con
 		go watchExit()
 		return
 	}
-	if err := c.applyMeshIngressPorts(ctr.ID(), appID, path, ip, ent.Ports); err != nil {
+	if err := c.applyMeshIngressPorts(ctr.ID(), appID, path, ip, ent); err != nil {
 		cancelWait()
 		c.releaseMeshIngressRun(ctr.ID(), run)
 		scheduleRetry("port setup", err)
@@ -5788,6 +5805,9 @@ func (c *Client) rehydrateRunningMeshIngressAttempt(ctx context.Context, ctr con
 		return
 	}
 	for _, pm := range ent.Ports {
+		if pm.Scope()&appconfig.DiscoveryPeers == 0 {
+			continue
+		}
 		owned := c.meshIngress.OwnedBy(ctr.ID(), pm.Host)
 		if pm.Protocol == "udp" {
 			owned = c.meshIngress.OwnedUDPBy(ctr.ID(), pm.Host)
