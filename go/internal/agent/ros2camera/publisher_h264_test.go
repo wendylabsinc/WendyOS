@@ -600,3 +600,54 @@ func TestManagerAcceptsIndependentH264AfterReordering(t *testing.T) {
 		})
 	}
 }
+
+func TestManagerTriesLateH264WriterWhileTrialWaitsForKeyframe(t *testing.T) {
+	requireH264Decoder(t)
+	sps, pps, idr, inter := probeH264Stream(t)
+	good := bytes.Join([][]byte{sps, pps, idr}, nil)
+	for _, tc := range []struct {
+		name    string
+		partial []byte
+		running bool
+	}{
+		{"settings during open", sps, false},
+		{"dependent pictures during open", inter, false},
+		{"settings during playback", sps, true},
+		{"dependent pictures during playback", inter, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, live, waiting := imagePublisher(1), imagePublisher(2), imagePublisher(3)
+				old.Type, live.Type, waiting.Type = TypeGo2FrontVideo, TypeGo2FrontVideo, TypeGo2FrontVideo
+				f := newPublisherFixture(t, old)
+				f.announce(old, waiting, live)
+				f.frame = go2video.Payload(good, 1)
+				view := f.open(t.Context())
+				delay, deadline := 9100*time.Millisecond, firstFrameTimeout
+				if tc.running {
+					defer f.streamBeforeSilence(t, old, view)()
+					delay, deadline = 6600*time.Millisecond, writerIdleLimit
+				}
+				start, before := time.Now(), f.writer.frames
+				time.Sleep(delay)
+				f.checkSubscriptions(t, old, waiting)
+				for n := uint64(1); time.Since(start) < deadline; n++ {
+					f.publish(waiting, go2video.Payload(tc.partial, n))
+					f.publish(live, go2video.Payload(good, n))
+					if f.writer.frames > before {
+						if !tc.running {
+							defer f.requireView(t, view)()
+						}
+						f.checkSubscriptions(t, live)
+						if !bytes.Equal(f.writer.data, good) {
+							t.Fatal("incomplete replacement picture")
+						}
+						return
+					}
+					time.Sleep(100 * time.Millisecond)
+				}
+				t.Fatalf("no independent picture by %s", deadline)
+			})
+		})
+	}
+}

@@ -210,7 +210,7 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 		if checkLate && r.candidate != nil {
 			active, ok := activeBackup(cam, r.checkedAt)
 			r.checkedAt = time.Now()
-			if ok && active != r.candidate.GUID && active == r.hint && !cam.checkingFrame {
+			if ok && active == r.hint && !cam.checkingFrame {
 				late = active
 			} else {
 				// Only a new packet may confirm an earlier observation.
@@ -218,9 +218,7 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 				next := nextActivityCheck(left)
 				if ok {
 					r.hint = active
-					if active != r.candidate.GUID {
-						next = min(left, minProbeWindow)
-					}
+					next = min(left, minProbeWindow)
 				}
 				if left > 0 {
 					timer.Reset(next)
@@ -298,8 +296,9 @@ func (r *writerRecovery) nextProbe(cam *cameraState, late rtps.GUID) (rtps.GUID,
 	return guid, window
 }
 
-// Prefer an active trial, then use a stable order among other active
-// writers. Traffic only guides scheduling. A valid picture is still required.
+// Look for other active writers in stable order. The current trial may
+// receive only setup or dependent pictures while another has usable video.
+// Traffic only guides scheduling. A valid picture is still required.
 func activeBackup(cam *cameraState, since time.Time) (rtps.GUID, bool) {
 	var active rtps.GUID
 	for _, ep := range cam.participant.Endpoints() {
@@ -313,7 +312,7 @@ func activeBackup(cam *cameraState, since time.Time) (rtps.GUID, bool) {
 			continue
 		}
 		if trial := cam.recovery.candidate; trial != nil && ep.GUID == trial.GUID {
-			return ep.GUID, true
+			continue
 		}
 		if cam.recovery.deferred[ep.GUID] {
 			continue
