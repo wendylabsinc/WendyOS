@@ -3694,7 +3694,7 @@ func streamRunContainerWithStarted(ctx context.Context, conn *grpcclient.AgentCo
 		},
 		Stdout: func(data []byte) {
 			recent.stdout = appendRunTail(recent.stdout, data)
-			if opts.detach && opts.detachedOutput && (jsonOutput || opts.issueReceipt != nil) {
+			if detachedJSONRun(ctx) || (opts.detach && opts.detachedOutput && (jsonOutput || opts.issueReceipt != nil)) {
 				// Keep pre-start application logs out of the JSON result.
 				_, _ = os.Stderr.Write(data)
 			} else {
