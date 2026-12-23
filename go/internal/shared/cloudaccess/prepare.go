@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
@@ -85,7 +86,20 @@ func PrepareCertificate(ctx context.Context, auth *config.AuthConfig, ensureFres
 // across different operations and accounts.
 func PrepareDefaultCloudCertificate(ctx context.Context, auth *config.AuthConfig) error {
 	var budget ReissueBudget
-	return PrepareCertificate(ctx, auth, EnsureFreshCertificate, func(ctx context.Context, a *config.AuthConfig) error {
+	err := PrepareCertificate(ctx, auth, EnsureFreshCertificate, func(ctx context.Context, a *config.AuthConfig) error {
 		return budget.Reissue(ctx, a, func(ctx context.Context, a *config.AuthConfig) error { return RefreshOIDCCertificate(ctx, a, false) })
 	}, nil)
+	if err != nil && (IsOIDCSignInRefused(err) || strings.Contains(err.Error(), "wendy auth ")) {
+		return nativeLoginError{err}
+	}
+	return err
 }
+
+// Preserve error classification for the host while keeping terminal commands
+// out of the sign-in message shown in a native application.
+type nativeLoginError struct{ cause error }
+
+func (nativeLoginError) Error() string {
+	return "Cloud credentials need attention. Select the intended account and sign in again."
+}
+func (e nativeLoginError) Unwrap() error { return e.cause }
