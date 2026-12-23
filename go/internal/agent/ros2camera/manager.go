@@ -40,6 +40,12 @@ type Graph struct {
 	DomainID            int
 	NetworkNamespacePID uint32
 	HostNetwork         bool
+	// RetainOnly identifies an unreadable container by InstanceKey alone.
+	// Its existing participants can stay, but no network may be joined.
+	RetainOnly bool
+	// SensorRead reports that the app holds the sensor-read entitlement, which
+	// is what allows it to read the generic channels of paired sensor sources.
+	SensorRead bool
 	// Verify confirms that InstanceKey still owns NetworkNamespacePID after a
 	// stable namespace handle is captured but before it is entered, and once
 	// more before discovery starts.
@@ -82,6 +88,7 @@ type writerKey struct {
 }
 
 type participantState struct {
+	endpointMu  sync.Mutex
 	participant discoveryLease
 	stopped     bool
 	cancel      context.CancelFunc
@@ -116,6 +123,7 @@ type Manager struct {
 	registry  *registry
 	newWriter func(string) cameraWriter
 
+	refresh         chan struct{}
 	reconcileMu     sync.Mutex
 	pool            *rtps.Pool
 	ownPool         bool
@@ -130,6 +138,10 @@ type Manager struct {
 	containerUse    bool
 	started         bool
 	wg              sync.WaitGroup
+
+	// graphParticipants maps each container to its participant keys under
+	// reconcileMu. Several host-network apps can share a participant.
+	graphParticipants map[string][]string
 }
 
 func NewManager(ctx context.Context, logger *zap.Logger, loopback Loopback, registryPath string, graphs GraphSource, pool *rtps.Pool) *Manager {
@@ -144,6 +156,7 @@ func NewManager(ctx context.Context, logger *zap.Logger, loopback Loopback, regi
 	}
 	return &Manager{
 		ctx: ctx, cancel: cancel, logger: logger, loopback: loopback, graphs: graphs,
+		refresh:  make(chan struct{}, 1),
 		registry: r, newWriter: newFrameWriter, pool: pool, ownPool: ownPool,
 		hostInterfaces: rtps.HostInterfaces, graphInterfaces: rtps.DiscoveryInterfaces,
 		acquire:      func(ctx context.Context, cfg rtps.Config) (discoveryLease, error) { return pool.Acquire(ctx, cfg) },
@@ -176,10 +189,20 @@ func (m *Manager) Start() {
 			case <-m.ctx.Done():
 				return
 			case <-ticker.C:
-				m.reconcile(m.ctx)
+			case <-m.refresh:
 			}
+			m.reconcile(m.ctx)
 		}
 	}()
+}
+
+// RequestRefresh queues a graph scan without blocking app startup. A burst
+// of starts during a scan needs only one more pass over the running graphs.
+func (m *Manager) RequestRefresh() {
+	select {
+	case m.refresh <- struct{}{}:
+	default:
+	}
 }
 
 func (m *Manager) Refresh(ctx context.Context) { m.reconcile(ctx) }
@@ -204,13 +227,35 @@ func (m *Manager) reconcile(ctx context.Context) {
 	complete := ifaceErr == nil
 	if m.graphs != nil {
 		if found, err := m.graphs(ctx); err == nil {
+			coverage := make(map[string][]string, len(found))
 			for _, graph := range found {
+				if graph.RetainOnly {
+					// Carry forward only this container's existing coverage.
+					// Never enter a namespace or start a reader on a failed read.
+					if keys := m.graphParticipants[graph.InstanceKey]; len(keys) != 0 {
+						coverage[graph.InstanceKey] = keys
+						for _, key := range keys {
+							desired[key] = true
+						}
+					}
+					continue
+				}
 				if graph.DomainID >= 0 && graph.DomainID <= 232 && graph.NetworkNamespacePID != 0 {
+					want := func(key string) {
+						desired[key] = true
+						coverage[graph.InstanceKey] = append(coverage[graph.InstanceKey], key)
+					}
 					if graph.HostNetwork {
 						// Reuse host camera identities across app restarts.
 						for _, iface := range append([]string{"lo"}, ifaces...) {
-							desired[participantKey(iface, graph.DomainID, 0, "host")] = true
 							m.ensureParticipant(iface, graph.DomainID, 0, "host:"+iface, "host", nil)
+							if ifaceErr == nil {
+								want(participantKey(iface, graph.DomainID, 0, "host"))
+							}
+						}
+						if ifaceErr != nil {
+							// The partial list can omit a working wired reader.
+							m.retainGraph(want, graph)
 						}
 						continue
 					}
@@ -223,16 +268,17 @@ func (m *Manager) reconcile(ctx context.Context) {
 						// Keep what this graph already has, but let every other
 						// stale participant go: one container whose namespace
 						// cannot be entered must not pin the rest until restart.
-						m.retainGraph(desired, graph)
+						m.retainGraph(want, graph)
 						m.logger.Debug("enumerating ROS 2 camera interfaces failed", zap.String("instance", graph.InstanceKey), zap.Uint32("network_namespace_pid", graph.NetworkNamespacePID), zap.Error(err))
 						continue
 					}
 					for _, iface := range ifaces {
-						desired[participantKey(iface, graph.DomainID, graph.NetworkNamespacePID, graph.InstanceKey)] = true
+						want(participantKey(iface, graph.DomainID, graph.NetworkNamespacePID, graph.InstanceKey))
 						m.ensureParticipant(iface, graph.DomainID, graph.NetworkNamespacePID, graph.Key, graph.InstanceKey, graph.Verify)
 					}
 				}
 			}
+			m.graphParticipants = coverage
 		} else {
 			complete = false
 			m.logger.Debug("listing ROS 2 camera graphs failed", zap.Error(err))
@@ -244,12 +290,16 @@ func (m *Manager) reconcile(ctx context.Context) {
 }
 
 // retainGraph marks the participants already serving graph as desired.
-func (m *Manager) retainGraph(desired map[string]bool, graph Graph) {
+func (m *Manager) retainGraph(want func(string), graph Graph) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for key, state := range m.participants {
-		if state.graphKey == graph.Key && state.netnsPID == graph.NetworkNamespacePID {
-			desired[key] = true
+		if graph.HostNetwork {
+			if state.netnsPID == 0 && state.domainID == graph.DomainID {
+				want(key)
+			}
+		} else if state.graphKey == graph.Key && state.netnsPID == graph.NetworkNamespacePID && state.domainID == graph.DomainID {
+			want(key)
 		}
 	}
 }
@@ -347,11 +397,8 @@ func (m *Manager) stopStaleParticipants(desired map[string]bool) {
 	for _, item := range staleCameras {
 		item.camera.pumpMu.Lock()
 		m.mu.Lock()
-		if !item.camera.active && item.camera.participant == item.participant && item.camera.writer != nil {
-			_ = item.camera.writer.Close()
-			item.camera.writer = nil
-			item.camera.ready = make(chan struct{})
-			item.camera.readyClosed = false
+		if !item.camera.active && item.camera.participant == item.participant {
+			m.closeWriterLocked(item.camera)
 		}
 		m.mu.Unlock()
 		item.camera.pumpMu.Unlock()
@@ -375,6 +422,11 @@ func (m *Manager) stopStaleParticipants(desired map[string]bool) {
 // Read the complete snapshot on each coalesced notification. Removals deactivate
 // cameras and release subscriptions; late consumers see already discovered writers.
 func (m *Manager) syncEndpoints(p *participantState) {
+	// Cleanup replay and discovery notifications must read and apply snapshots
+	// in order, or an older snapshot can remove a newly discovered camera.
+	p.endpointMu.Lock()
+	defer p.endpointMu.Unlock()
+
 	endpoints := p.participant.Endpoints()
 	present := make(map[rtps.GUID]bool, len(endpoints))
 	for _, ep := range endpoints {
@@ -425,8 +477,12 @@ func (m *Manager) closeWriterLocked(cam *cameraState) {
 		_ = cam.writer.Close()
 		cam.writer = nil
 	}
-	cam.ready = make(chan struct{})
-	cam.readyClosed = false
+	// Pending Acquire calls for this camera still wait on the open channel
+	// across publisher changes. Only a previously ready writer needs a reset.
+	if cam.readyClosed {
+		cam.ready = make(chan struct{})
+		cam.readyClosed = false
+	}
 }
 
 func (m *Manager) registerEndpoint(p *participantState, endpoint rtps.Endpoint) {
@@ -640,6 +696,10 @@ func (m *Manager) List() []Camera {
 func (m *Manager) Get(id uint32) (Camera, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.getLocked(id)
+}
+
+func (m *Manager) getLocked(id uint32) (Camera, bool) {
 	state := m.cameras[id]
 	if state == nil || !state.active {
 		return Camera{}, false
@@ -678,27 +738,34 @@ func (m *Manager) Acquire(ctx context.Context, id uint32) (Camera, func(), error
 		m.release(cam)
 		return Camera{}, nil, err
 	}
-	m.mu.Lock()
-	ready := cam.ready
-	m.mu.Unlock()
 	timer := time.NewTimer(firstFrameTimeout)
 	defer timer.Stop()
-	select {
-	case <-ready:
-	case <-ctx.Done():
-		m.release(cam)
-		return Camera{}, nil, ctx.Err()
-	case <-timer.C:
-		m.release(cam)
-		return Camera{}, nil, fmt.Errorf("timed out waiting for the first frame on %s", cam.Topic)
+	for {
+		// A writer can be replaced again between waking up and taking the
+		// lock. Check readiness and snapshot the camera together.
+		m.mu.Lock()
+		if cam.readyClosed {
+			result, ok := m.getLocked(id)
+			m.mu.Unlock()
+			if !ok {
+				m.release(cam)
+				return Camera{}, nil, errors.New("ROS 2 camera publisher stopped before streaming began")
+			}
+			var once sync.Once
+			return result, func() { once.Do(func() { m.release(cam) }) }, nil
+		}
+		ready := cam.ready
+		m.mu.Unlock()
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			m.release(cam)
+			return Camera{}, nil, ctx.Err()
+		case <-timer.C:
+			m.release(cam)
+			return Camera{}, nil, fmt.Errorf("timed out waiting for the first frame on %s", cam.Topic)
+		}
 	}
-	result, ok := m.Get(id)
-	if !ok {
-		m.release(cam)
-		return Camera{}, nil, errors.New("ROS 2 camera publisher stopped before streaming began")
-	}
-	var once sync.Once
-	return result, func() { once.Do(func() { m.release(cam) }) }, nil
 }
 
 func (m *Manager) release(cam *cameraState) {
@@ -711,12 +778,7 @@ func (m *Manager) release(cam *cameraState) {
 	wanted := cam.viewRefs > 0 || m.containerUse
 	if !wanted {
 		m.unsubscribeLocked(cam)
-	}
-	if !wanted && cam.writer != nil {
-		_ = cam.writer.Close()
-		cam.writer = nil
-		cam.ready = make(chan struct{})
-		cam.readyClosed = false
+		m.closeWriterLocked(cam)
 	}
 	m.mu.Unlock()
 }
@@ -755,12 +817,7 @@ func (m *Manager) SetContainerConsumers(names []string) {
 			m.mu.Lock()
 			if cam.viewRefs == 0 {
 				m.unsubscribeLocked(cam)
-			}
-			if cam.viewRefs == 0 && cam.writer != nil {
-				_ = cam.writer.Close()
-				cam.writer = nil
-				cam.ready = make(chan struct{})
-				cam.readyClosed = false
+				m.closeWriterLocked(cam)
 			}
 			m.mu.Unlock()
 			cam.pumpMu.Unlock()

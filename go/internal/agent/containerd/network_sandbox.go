@@ -209,7 +209,7 @@ func (c *Client) reusableNetworkSandbox(ctx context.Context, containerID, identi
 	if s == nil || s.identity != identity || !networkSandboxHealthy(s.path, s.ip) {
 		return nil, false
 	}
-	if !networkSandboxChecksPassed(true, c.CNICheck(ctx, s.appID, s.containerID, s.path, s.result, true)) || !c.refreshBridgeDNS(s.containerID, s.appID) {
+	if !networkSandboxChecksPassed(true, c.CNICheck(ctx, s.appID, s.containerID, s.path, s.result, true)) || !c.refreshBridgeDNS(s.containerID, s.appID, s.path) {
 		return nil, false
 	}
 	return s, true
@@ -231,13 +231,21 @@ func networkSandboxChecksPassed(healthOK bool, cniCheckErr error) bool {
 // refreshBridgeDNS drops and reacquires this single-service bridge's listener.
 // Rebinding proves the gateway address is still present and usable instead of
 // trusting only the agent's in-memory reference bookkeeping.
-func (c *Client) refreshBridgeDNS(containerID, appID string) bool {
+func (c *Client) refreshBridgeDNS(containerID, appID, path string) bool {
 	gw, err := meshGateway(appID)
 	if err != nil {
 		return false
 	}
 	c.releaseMeshDNS(containerID, appID)
-	return c.ensureMeshDNS(containerID, gw)
+	if !c.ensureMeshDNS(containerID, gw) {
+		return false
+	}
+	if err := c.refreshInternetDNS(containerID, path, gw); err != nil {
+		c.logger.Warn("restoring bridge internet DNS", zap.Error(err))
+		c.releaseMeshDNS(containerID, appID)
+		return false
+	}
+	return true
 }
 
 func (c *Client) takeNetworkSandbox(containerID string) *networkSandbox {
@@ -335,7 +343,7 @@ func (c *Client) recoverNetworkSandbox(ctx context.Context, ctr containerd.Conta
 	if err != nil || !networkSandboxChecksPassed(true, c.CNICheck(ctx, appID, ctr.ID(), path, result, true)) {
 		return nil, false
 	}
-	if !c.refreshBridgeDNS(ctr.ID(), appID) {
+	if !c.refreshBridgeDNS(ctr.ID(), appID, path) {
 		return nil, false
 	}
 	s := &networkSandbox{appID: appID, serviceName: serviceName, containerID: ctr.ID(), identity: identity, path: path, ip: ip, result: result, isolation: labels[labelKeyIsolation], entitlements: entitlements, cleanup: func() { cleanupNetworkSandboxPath(path) }}

@@ -80,9 +80,23 @@ func TestLinuxObservationsBoundAndFilter(t *testing.T) {
 		t.Fatal("snapshot did not retain newest observations")
 	}
 }
+
+// Only the live scan-state property is available. A cached roster read is an error.
+type scanStateAdapter struct {
+	dbus.BusObject
+	discovering bool
+}
+
+func (a *scanStateAdapter) CallWithContext(_ context.Context, method string, _ dbus.Flags, args ...any) *dbus.Call {
+	if method != bluez.PropsIface+".Get" || len(args) != 2 || args[0] != bluez.AdapterIface || args[1] != "Discovering" {
+		return &dbus.Call{Err: fmt.Errorf("unexpected D-Bus call %s %v", method, args)}
+	}
+	return &dbus.Call{Body: []any{dbus.MakeVariant(a.discovering)}}
+}
+
 func TestLinuxBoundedSnapshotNeverReadsBlueZCachedRoster(t *testing.T) {
-	// No D-Bus connection exists. This fixture must use only observed events.
-	scanner := &linuxScanner{limit: 8}
+	state := &scanStateAdapter{discovering: true}
+	scanner := &linuxScanner{limit: 8, adapter: state}
 	rows, err := scanner.Snapshot(context.Background())
 	if err != nil || len(rows) != 0 {
 		t.Fatalf("unexpected fresh cached devices: %v %v", rows, err)
@@ -92,6 +106,10 @@ func TestLinuxBoundedSnapshotNeverReadsBlueZCachedRoster(t *testing.T) {
 	rows, err = scanner.Snapshot(context.Background())
 	if err != nil || len(rows) != 1 || rows[0].ServiceDataSeen != now {
 		t.Fatalf("missing actual event: %v %v", rows, err)
+	}
+	state.discovering = false
+	if _, err := scanner.Snapshot(context.Background()); err == nil {
+		t.Fatal("stopped Bluetooth scan still reported cached devices")
 	}
 }
 

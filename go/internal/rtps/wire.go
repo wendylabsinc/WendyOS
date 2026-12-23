@@ -1,10 +1,15 @@
-// Package rtps is a minimal, read-oriented RTPS 2.x client: enough to discover
-// a writer on a DDS domain and receive its samples, and nothing more.
+// Package rtps is a minimal RTPS 2.x client: enough to discover a writer on a
+// DDS domain and receive its samples and, for a participant created with
+// Config.Publish, to write small samples that ROS 2 nodes receive.
 //
-// It is not a DDS implementation. There is no reliable-reader state machine
-// (a BEST_EFFORT reader matches a RELIABLE writer under the RxO rule, which is
-// what ROS 2's default QoS offers), bounded DATA_FRAG reassembly, no security,
-// no content filtering, and discovery endpoint disposal only.
+// It is not a DDS implementation. Reading has no reliable-reader state
+// machine for user data (a BEST_EFFORT reader matches a RELIABLE writer under
+// the RxO rule, which is what ROS 2's default QoS offers) and bounded
+// DATA_FRAG reassembly. Writing offers RELIABLE so that every reader matches,
+// but keeps no history and resends nothing: a sample is one datagram, sent
+// once, and a heartbeat tells reliable readers not to wait for a lost one.
+// There is no security, no content filtering, no fragmentation of written
+// samples, and discovery endpoint disposal only.
 package rtps
 
 import (
@@ -25,6 +30,7 @@ var protocolID = [4]byte{'R', 'T', 'P', 'S'}
 const (
 	subACKNACK   = 0x06
 	subHEARTBEAT = 0x07
+	subGAP       = 0x08
 	subINFO_TS   = 0x09
 	subINFO_SRC  = 0x0c
 	subINFO_DST  = 0x0e
@@ -70,9 +76,10 @@ const (
 
 // Builtin endpoint set bits advertised in SPDP: what this participant can do.
 // We announce ourselves, detect other participants, detect their publications,
-// and announce our own subscriptions. We deliberately do not claim to be a
-// publication announcer or subscription detector — we publish no user data and
-// do not care who else subscribes.
+// and announce our own subscriptions. A read-only participant deliberately
+// does not claim to be a publication announcer or subscription detector — it
+// publishes no user data and does not care who else subscribes. A publishing
+// participant adds those two (publishEndpoints).
 const builtinEndpoints = 0x01 | 0x02 | 0x08 | 0x10
 
 // reliabilityBestEffort / reliabilityReliable are the QoS kind values as they
@@ -221,19 +228,13 @@ type DataFragSubmessage struct {
 	Payload               []byte
 }
 
-// ParseData decodes a DATA submessage body.
-//
-// Layout: extraFlags(2) octetsToInlineQos(2) readerId(4) writerId(4)
-// writerSN(8), then optionally an inline QoS parameter list, then the
-// serialized payload. octetsToInlineQos is measured from just after that field
-// itself, which is what lets a reader skip vendor extensions it does not know.
-func ParseData(s Submessage) (*DataSubmessage, error) {
+// dataHeader reads the fixed fields shared by DATA and DATA_FRAG, even
+// when the rest of the submessage cannot be decoded.
+func dataHeader(s Submessage) *DataSubmessage {
 	b, order := s.Body, s.Endian
 	if len(b) < 20 {
-		return nil, ErrShort
+		return nil
 	}
-	octetsToInlineQos := int(order.Uint16(b[2:4]))
-
 	// EntityId_t is NOT byte-order swapped. It is four octets — a 3-byte entity
 	// key followed by a 1-byte entity kind — so it reads big-endian regardless
 	// of the submessage's endianness flag. Reading it with the submessage order
@@ -248,6 +249,22 @@ func ParseData(s Submessage) (*DataSubmessage, error) {
 	hi := int64(int32(order.Uint32(b[12:16])))
 	lo := int64(order.Uint32(b[16:20]))
 	d.WriterSN = SequenceNumber(hi<<32 | lo)
+	return d
+}
+
+// ParseData decodes a DATA submessage body.
+//
+// Layout: extraFlags(2) octetsToInlineQos(2) readerId(4) writerId(4)
+// writerSN(8), then optionally an inline QoS parameter list, then the
+// serialized payload. octetsToInlineQos is measured from just after that field
+// itself, which is what lets a reader skip vendor extensions it does not know.
+func ParseData(s Submessage) (*DataSubmessage, error) {
+	d := dataHeader(s)
+	if d == nil {
+		return nil, ErrShort
+	}
+	b, order := s.Body, s.Endian
+	octetsToInlineQos := int(order.Uint16(b[2:4]))
 
 	// Skip from the end of octetsToInlineQos (offset 4) by the advertised
 	// count. For a stock DATA that lands exactly at offset 24.
@@ -370,62 +387,6 @@ func ParseHeartbeat(s Submessage) (*HeartbeatSubmessage, error) {
 // acknackMaxBits caps how many sequence numbers one ACKNACK can request. The
 // RTPS SequenceNumberSet is limited to 256 bits.
 const acknackMaxBits = 256
-
-// buildAcknack frames an ACKNACK requesting everything from base through last.
-//
-// SEDP builtin endpoints are RELIABLE and TRANSIENT_LOCAL, so a writer
-// announces its history to a late-joining reader with a HEARTBEAT and only
-// replays the DATA once the reader asks. Without this, discovery receives
-// heartbeats indefinitely and never a single publication.
-func buildAcknack(readerID, writerID uint32, base, last SequenceNumber, count uint32) []byte {
-	if base < 1 {
-		base = 1
-	}
-	n := int(last - base + 1)
-	if n < 0 {
-		n = 0
-	}
-	if n > acknackMaxBits {
-		n = acknackMaxBits
-	}
-
-	words := (n + 31) / 32
-	body := make([]byte, 0, 8+8+4+words*4+4)
-
-	idb := make([]byte, 8)
-	binary.BigEndian.PutUint32(idb[0:4], readerID)
-	binary.BigEndian.PutUint32(idb[4:8], writerID)
-	body = append(body, idb...)
-
-	// readerSNState: bitmapBase, numBits, bitmap. Every bit set means "I have
-	// none of these, send them all".
-	snb := make([]byte, 12)
-	binary.LittleEndian.PutUint32(snb[0:4], uint32(int32(base>>32)))
-	binary.LittleEndian.PutUint32(snb[4:8], uint32(base))
-	binary.LittleEndian.PutUint32(snb[8:12], uint32(n))
-	body = append(body, snb...)
-
-	for w := 0; w < words; w++ {
-		var bits uint32
-		for bit := 0; bit < 32; bit++ {
-			if w*32+bit < n {
-				// Bit 0 is the most significant bit of the word.
-				bits |= 1 << (31 - bit)
-			}
-		}
-		tmp := make([]byte, 4)
-		binary.LittleEndian.PutUint32(tmp, bits)
-		body = append(body, tmp...)
-	}
-
-	cnt := make([]byte, 4)
-	binary.LittleEndian.PutUint32(cnt, count)
-	body = append(body, cnt...)
-
-	// Flags: endianness only. Leaving the Final bit clear asks the writer to
-	// respond rather than stay silent.
-	return buildSubmessage(subACKNACK, 0x00, body)
-}
 
 // buildInfoDst frames an INFO_DST naming the participant a following
 // submessage is addressed to. A receiver otherwise has to assume the

@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"net"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -30,6 +31,7 @@ const liteCloudOSType = "wendy-lite"
 func init() {
 	providers.CloudRelayDialer = dialLiteCloudRelay
 	providers.LiteIdentityResolver = localLiteIdentity
+	providers.LiteLeafResolver = localLiteLeaf
 	providers.LiteDeviceCAChainResolver = liteDeviceCAChain
 	providers.LiteBoardIdentityResolver = resolveLiteBoardIdentity
 }
@@ -79,8 +81,8 @@ func resolveLiteBoardIdentity(ctx context.Context, hardwareID string) (string, s
 	return "", "", fmt.Errorf("%s, and several enrollments (devices %s) carry its hardware id %q; connect over LAN, USB or Wendy Cloud, or remove the extra ones with 'wendy device unenroll --cloud-only --device <asset-id>'", noAdvert, strings.Join(ids, ", "), hardwareID)
 }
 
-// localLiteIdentity uses the session's primary credential for LAN and BLE. The
-// P-256 Lite operator leaf belongs to the Cloud relay only.
+// localLiteIdentity uses the session's primary credential for LAN, BLE and mesh.
+// localLiteLeaf supplies the P-256 Lite leaf for boards that cannot verify it.
 func localLiteIdentity(ctx context.Context, auth *config.AuthConfig) (config.CertificateInfo, string, error) {
 	if err := ctx.Err(); err != nil {
 		return config.CertificateInfo{}, "", err
@@ -101,6 +103,20 @@ func localLiteIdentity(ctx context.Context, auth *config.AuthConfig) (config.Cer
 		return config.CertificateInfo{}, "", fmt.Errorf("auth context has no device CA chain; run 'wendy auth login'")
 	}
 	return cert, trust, nil
+}
+
+// localLiteLeaf returns the session's P-256 Lite operator leaf, which LAN, BLE
+// and mesh present only to a board that cannot verify the ML-DSA primary. It
+// requests one when missing or near expiry, as the Cloud relay does. An explicit
+// WENDY_LITE_OPERATOR_* identity already replaces the primary, so it adds none.
+func localLiteLeaf(ctx context.Context, auth *config.AuthConfig) (config.CertificateInfo, error) {
+	if os.Getenv("WENDY_LITE_OPERATOR_CERT") != "" || os.Getenv("WENDY_LITE_OPERATOR_KEY") != "" {
+		return config.CertificateInfo{}, nil
+	}
+	if auth == nil || len(auth.Certificates) == 0 {
+		return config.CertificateInfo{}, fmt.Errorf("no operator certificate")
+	}
+	return liteOperatorCertificate(ctx, auth, false)
 }
 
 // isLiteCloudAsset reports whether Cloud lists asset as a Wendy Lite board.

@@ -11,7 +11,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."   # the go module root
 
-LDFLAGS="-s -w -X github.com/wendylabsinc/wendy/go/internal/shared/version.Version=${VERSION:-dev}"
+LDFLAGS="-s -w -X github.com/wendylabsinc/wendy/go/internal/shared/version.Version=${VERSION:-dev} -X github.com/wendylabsinc/wendy/go/internal/shared/version.ReleaseChannel=${RELEASE_CHANNEL:-stable}"
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
     # Linux links the system libusb dynamically (dev builds; releases are static

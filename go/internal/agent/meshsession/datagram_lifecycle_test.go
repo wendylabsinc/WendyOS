@@ -306,3 +306,52 @@ func TestUDPReplyFailureClosesDedicatedConnection(t *testing.T) {
 	}
 	requireSessionClosed(t, flow.conn)
 }
+
+func TestPhysicalLANUDPAlternateEndpointsPreserveActiveFlows(t *testing.T) {
+	caller, target := fixtureCredentials(t)
+	registry := meshingress.NewRegistry()
+	port := udpLifecycleApp(t, registry, "camera")
+	auth := testUDPAuthorization{registry}
+	addr := lifecycleServer(t, target, auth, true)
+	client, err := newClient(caller, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	echo := func(f *DatagramFlow, want string) {
+		t.Helper()
+		if err := f.Send([]byte(want)); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readUDPMessage(f, ctx)
+		if err != nil || string(got) != want {
+			t.Fatalf("echo %q: %q, %v", want, got, err)
+		}
+	}
+	first, err := client.DialUDP(ctx, target.Device, addr, port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	echo(first, "first")
+	attempt, end := context.WithTimeout(ctx, 100*time.Millisecond)
+	dead := netip.AddrPortFrom(netip.MustParseAddr("127.0.0.2"), addr.Port())
+	_, err = client.DialUDP(attempt, target.Device, dead, port)
+	end()
+	if err == nil {
+		t.Fatal("unavailable endpoint accepted")
+	}
+	echo(first, "after failed alternative")
+	second, err := client.DialUDP(ctx, target.Device, lifecycleServer(t, target, auth, true), port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	echo(first, "after successful alternative")
+	echo(second, "second")
+	client.Invalidate(target.Device)
+	requireSessionClosed(t, first.conn)
+	requireSessionClosed(t, second.conn)
+}

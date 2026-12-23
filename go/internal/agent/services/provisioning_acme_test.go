@@ -26,7 +26,14 @@ func acmeProvisionRequest() *agentpbv2.StartACMEProvisioningRequest {
 func stubACMEEnroll(t *testing.T, fn func(context.Context, acmeenroll.Config, string, []byte) (string, string, error)) {
 	t.Helper()
 	old := acmeEnrollDevice
-	acmeEnrollDevice = fn
+	acmeEnrollDevice = func(ctx context.Context, cfg acmeenroll.Config, account string, key []byte) (string, string, error) {
+		if cfg.BeforeAccountRegistration != nil {
+			if _, err := cfg.BeforeAccountRegistration(ctx); err != nil {
+				return "", "", err
+			}
+		}
+		return fn(ctx, cfg, account, key)
+	}
 	t.Cleanup(func() { acmeEnrollDevice = old })
 }
 

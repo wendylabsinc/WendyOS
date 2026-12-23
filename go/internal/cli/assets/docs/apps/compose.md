@@ -133,7 +133,9 @@ Two services may share one build context and point at different build files. Eac
 
 Set `network_mode: host` for services that must share host ports, use multicast, pass CLI readiness probes, or be reached from the developer's browser.
 
-Omitting `network_mode` while declaring `ports` currently creates a legacy mode-less network entitlement, which maps to host networking with a deprecation warning; the mappings do not create an isolated bridge or DNAT rules. To request isolated outbound networking, declare `{ "type": "network", "mode": "bridge" }` in a companion `wendy.json`, without relying on Compose `ports:` for inbound access. Bridge mode supplies a private namespace, DNS, and outbound NAT only. `network.ports` mappings on mesh entitlements are for mesh-peer traffic, not host/LAN browser ingress.
+For private app networking, declare `{ "type": "network", "mode": "virtual" }` in the companion `wendy.json`. Add `"internet": true` for outbound internet and public DNS. Publish incoming Wendy peer ports in the same entitlement’s `ports` list. Compose `ports:` entries do not publish virtual ports.
+
+Without a companion network override, declaring Compose `ports:` and omitting `network_mode` selects host networking and produces a deprecation warning.
 
 ## Volumes
 
@@ -192,7 +194,7 @@ Hook commands may reference `${WENDY_HOSTNAME}` (the device host), `${WENDY_APP_
 
 For a compose file with more than one service, `WENDY_APP_ID` is the project directory name and `WENDY_SERVICE_NAME` is the service name. A **single-service** compose project without a companion `wendy.json` uses `<project>-<service>` as `WENDY_APP_ID` (for example, `myproj-web`) and leaves `WENDY_SERVICE_NAME` empty. When a companion file is present, its `appId` is used and grouped naming applies even when there is only one service.
 
-> Readiness probes and browser URLs dial the device host, not the container directly, so browser-reachable HTTP currently requires `network_mode: host`. Bridge mode provides outbound NAT only, and mesh port mappings serve mesh peers rather than the developer's browser.
+> Readiness probes and browser URLs dial the device host. Use `network_mode: host` for browser-reachable HTTP. The current agent publishes virtual port mappings to Wendy Net peers.
 
 ## Flags
 

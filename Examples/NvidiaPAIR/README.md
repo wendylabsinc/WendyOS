@@ -16,9 +16,8 @@ It does not combine GPU memory or split a model across nodes.
   support, enrolled in the same organization.
 - NVIDIA GPU access for the supplied manifest. The tested hardware is Jetson
   Orin Nano with JetPack 7.2. Other GPU/driver combinations need validation.
-- A CLI with `wendy net` and agents with the app mDNS bridge. Use matching,
-  current CLI and agent versions; merely accepting `mode: "mesh"` does not
-  establish that app service discovery is available.
+- A CLI and device agents that support `virtual` networking and Wendy Net app
+  service discovery.
 - Internet access on the build machine to fetch PAIR, the Ollama image, and the
   roughly 398 MB model. The running app needs no engine or model downloads.
 
@@ -98,7 +97,7 @@ PAIR still performs its own pairing and cluster authentication.
 
 ## Networking details
 
-`wendy.json` uses isolated networking with `mode: "mesh"` and
+`wendy.json` uses isolated networking with `mode: "virtual"` and
 `serviceCIDR: "10.99.0.0/16"`. It publishes these TCP ports without renumbering:
 
 | Ports | Purpose |
@@ -176,7 +175,7 @@ The image contains the engine under `/usr/bin` and model data under
 `/opt/ollama-models`. PAIR owns the Ollama process; the wrapper warms the model
 with a short generation before declaring readiness. The first CUDA warmup can
 take several minutes; its kernel cache persists under `/data/.nv` for later
-starts. Mesh mode has no Internet default route, and Wendy
+starts. This manifest leaves `internet` disabled, and Wendy
 persistent volumes are `noexec`, so runtime engine installation into `/data`
 would be unsuitable. To change the model, rebuild with matching `OLLAMA_MODEL`
 and `MODEL_SHA256` build arguments. The digest is for the manifest saved by the

@@ -146,7 +146,8 @@ func (k *DeviceEncryptionKey) register(ctx context.Context) error {
 	}
 	signer, err := devicesign.New(certPEM, keyPEM)
 	if errors.Is(err, devicesign.ErrNotMLDSA) {
-		// A P-256 device registers once its ML-DSA-65 renewal restarts the agent.
+		// A P-256 device keeps its key at renewal; it registers only after it is
+		// re-enrolled with an ML-DSA-65 key.
 		k.logger.Warn("Device encryption key cannot be registered until the device key is ML-DSA-65",
 			zap.String("event", "device_encryption_key_unsignable"), zap.Error(err))
 		return nil

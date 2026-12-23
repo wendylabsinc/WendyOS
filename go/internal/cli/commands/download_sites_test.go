@@ -314,55 +314,6 @@ func TestDownloadFirmwareStopsOnProgressExit(t *testing.T) {
 	}
 }
 
-// The size limit counts the bytes written before a resume: a body that passes
-// the limit only after the connection was cut is still refused.
-func TestLiteSimulatorDownloadLimitHoldsAcrossResume(t *testing.T) {
-	payload := testDownloadPayload(8 << 10)
-	for _, tc := range []struct {
-		name      string
-		limit     int64
-		wantError string
-	}{
-		{name: "fits exactly", limit: 8 << 10},
-		{name: "passes the limit after the resume", limit: 6000, wantError: "download limit"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			useTestDownloadPolicy(t, 200*time.Millisecond)
-			var cut atomic.Bool
-			// No Content-Length, so only the stream can show the size.
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				start := 0
-				if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-", &start); err == nil {
-					w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/*", start, len(payload)-1))
-					w.WriteHeader(http.StatusPartialContent)
-				}
-				if cut.CompareAndSwap(false, true) {
-					_, _ = w.Write(payload[:4096])
-					w.(http.Flusher).Flush()
-					panic(http.ErrAbortHandler) // closes the connection mid-body
-				}
-				_, _ = w.Write(payload[start:])
-			}))
-			defer srv.Close()
-			dir := t.TempDir()
-			path, err := downloadLiteSimulatorImage(context.Background(), dir, &imageInfo{DownloadURL: srv.URL + "/firmware.bin", ImageSize: tc.limit})
-			if tc.wantError != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
-					t.Fatalf("err = %v, want %q", err, tc.wantError)
-				}
-				assertNoDownloadLeftovers(t, dir)
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, payload) {
-				t.Fatalf("resumed download differs from the %d bytes served: %d bytes, %v", len(payload), len(got), err)
-			}
-		})
-	}
-}
-
 func TestFirmwareIntegrityAfterResume(t *testing.T) {
 	payload := testDownloadPayload(8 << 10)
 	sum := fmt.Sprintf("%x", sha256.Sum256(payload))

@@ -22,6 +22,8 @@ for f in "${tarballs[@]}"; do
   dest="agent/${VERSION}/${base}"
   echo "Uploading $f -> gs://${BUCKET}/${dest}"
   gcloud storage cp "$f" "gs://${BUCKET}/${dest}"
+  sigs=("$f".*.p7s)  # build.yml signs on main only; nullglob: none elsewhere
+  [ ${#sigs[@]} -eq 0 ] || gcloud storage cp "${sigs[@]}" "gs://${BUCKET}/agent/${VERSION}/"
   sum="$(sha256sum "$f" | cut -d' ' -f1)"
   size="$(stat -c%s "$f")"
   artifacts="$(echo "$artifacts" | jq --arg arch "$arch" --arg path "$dest" --arg sum "$sum" --argjson size "$size" \
@@ -43,6 +45,8 @@ else
     dest="agent/${VERSION}/${base}"
     echo "Uploading $f -> gs://${BUCKET}/${dest}"
     gcloud storage cp "$f" "gs://${BUCKET}/${dest}"
+    sigs=("$f".*.p7s)
+    [ ${#sigs[@]} -eq 0 ] || gcloud storage cp "${sigs[@]}" "gs://${BUCKET}/agent/${VERSION}/"
     sum="$(sha256sum "$f" | cut -d' ' -f1)"
     size="$(stat -c%s "$f")"
     artifacts="$(echo "$artifacts" | jq --arg arch "darwin-${arch}" --arg path "$dest" --arg sum "$sum" --argjson size "$size" \

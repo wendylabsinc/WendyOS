@@ -95,6 +95,10 @@ func dialAppQUIC(ctx context.Context, credentials *localmesh.Credentials, endpoi
 	if err != nil {
 		return nil, err
 	}
+	return dialPacketQUIC(ctx, packets, endpoint, tlsConfig, config)
+}
+
+func dialPacketQUIC(ctx context.Context, packets net.PacketConn, endpoint netip.AddrPort, tlsConfig *tls.Config, config *quic.Config) (*quic.Conn, error) {
 	transport := &quic.Transport{Conn: packets}
 	conn, err := transport.Dial(ctx, net.UDPAddrFromAddrPort(endpoint), tlsConfig, config)
 	if err != nil {

@@ -36,7 +36,8 @@ func TestProvisioningProcessCrash(t *testing.T) {
 	for _, mode := range []string{"enroll", "repair", "legacy", "renew"} {
 		phases := []string{"before:device-key.pem", "after:device-key.pem", "before:provisioning.json", "after:provisioning.json"}
 		if mode == "renew" {
-			phases = append(phases, "before:"+pendingDeviceKeyFile, "after:"+pendingDeviceKeyFile)
+			// Renewal keeps the device key, so it writes only the state.
+			phases = []string{"before:provisioning.json", "after:provisioning.json"}
 		}
 		for _, phase := range phases {
 			t.Run(mode+"/"+phase, func(t *testing.T) {
@@ -183,12 +184,8 @@ func runProvisioningCrashChild(t *testing.T, path, action string) {
 		}
 		key, _ := os.ReadFile(filepath.Join(config, "device-key.pem"))
 		if fixture.Mode == "renew" {
-			// Renewal replaces the key on purpose: the stored certificate's key
-			// must be on disk, as the device key or as the pending one.
-			pending, _ := os.ReadFile(filepath.Join(config, pendingDeviceKeyFile))
-			_, keyErr := certs.TLSKeyPair(state.CertPEM, "", string(key))
-			_, pendingErr := certs.TLSKeyPair(state.CertPEM, "", string(pending))
-			if keyErr != nil && pendingErr != nil {
+			// Renewal keeps the key: the stored certificate's key is the device key.
+			if _, err := certs.TLSKeyPair(state.CertPEM, "", string(key)); err != nil || !bytes.Equal(key, fixture.Key) {
 				t.Fatal("renewal left a certificate without its private key")
 			}
 		} else if !bytes.Equal(key, fixture.Key) && state.KeyPEM != string(fixture.Key) {
@@ -206,12 +203,12 @@ func runProvisioningCrashChild(t *testing.T, path, action string) {
 			t.Fatal(err)
 		}
 	}
-	if fixture.Mode == "renew" && (fixture.Phase == "after:provisioning.json" || strings.HasSuffix(fixture.Phase, ":device-key.pem")) {
-		// The certificate was committed, so the restart must finish the renewal.
-		if _, err := certs.TLSKeyPair(svc.certPEM, "", string(svc.keyPEM)); err != nil || svc.certPEM == fixture.State.CertPEM || !isMLDSA65Key(svc.keyPEM) {
-			t.Fatalf("restart did not finish the committed renewal: %v", err)
+	if fixture.Mode == "renew" && fixture.Phase == "after:provisioning.json" {
+		// The certificate was committed, so the restart loads it with the same key.
+		if _, err := certs.TLSKeyPair(svc.certPEM, "", string(svc.keyPEM)); err != nil || svc.certPEM == fixture.State.CertPEM {
+			t.Fatalf("restart did not load the committed renewal: %v", err)
 		}
-		fixture.State.CertPEM, fixture.Key = svc.certPEM, svc.keyPEM
+		fixture.State.CertPEM = svc.certPEM
 	}
 	if _, err := os.Lstat(filepath.Join(config, pendingDeviceKeyFile)); !os.IsNotExist(err) {
 		t.Fatalf("pending renewal key survived the restart: %v", err)

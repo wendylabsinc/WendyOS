@@ -227,7 +227,7 @@ func errThorNeedsRoot() error {
 // it does not return in that case. It returns nil when the caller may proceed
 // (already root, or Linux udev access), or errThorNeedsRoot when elevation is
 // needed but impossible here.
-func ensureThorRootAccess() error {
+func ensureThorRootAccess(mayChoosePrivate bool) error {
 	switch thorElevationDecision(
 		runtime.GOOS,
 		os.Geteuid(),
@@ -253,6 +253,11 @@ func ensureThorRootAccess() error {
 	fmt.Println(thorElevationReason(runtime.GOOS))
 	fmt.Println("Re-running under sudo (you may be prompted for your password)…")
 
+	if mayChoosePrivate {
+		// sudo can read the user's owner key but cannot create it for them.
+		// Only a private install needs the key; choosing it reports any error.
+		_, _ = localOperatorKeyFn()
+	}
 	createElevatedRunDirs()
 	argv := append([]string{"sudo"}, buildSudoReexecArgs(self, os.Args[1:])...)
 	// Pin XDG_CACHE_HOME to this (unprivileged) user's cache base so the elevated

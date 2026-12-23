@@ -379,7 +379,7 @@ func TestGossipUnverifiableManifestIsBenignOnlyBelowAdmittedRevision(t *testing.
 					// f.now, as pki-core stamps it. Sign with its own key so
 					// only the issuance-date check can refuse the envelope.
 					renewed = newManifestTestAuthority(t, f.now).issue(t, f.now.Add(time.Hour), nil, f.now.Add(2*time.Hour))
-					signer, issued = renewed, f.now.Add(-time.Minute)
+					signer, issued = renewed, f.now.Add(-90*time.Second) // beyond the clock allowance
 				}
 				rejected := func(err error) bool {
 					if predates {

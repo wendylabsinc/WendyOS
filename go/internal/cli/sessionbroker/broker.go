@@ -25,6 +25,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -62,6 +64,7 @@ const (
 var ErrUnavailable = errors.New("the local Wendy connection service is unavailable")
 
 type Spec struct {
+	ReplacementID   uuid.UUID           `json:"replacementId,omitzero"`
 	Operator        *OperatorSpec       `json:"operator,omitempty"`
 	Key             string              `json:"key"`
 	Host            string              `json:"host"`
@@ -75,8 +78,10 @@ type Spec struct {
 }
 
 type stateFile struct {
-	IPCVersion int  `json:"ipcVersion,omitempty"`
-	Spec       Spec `json:"spec"`
+	BuildID    string `json:"buildId,omitempty"`
+	Executable string `json:"executable,omitempty"`
+	IPCVersion int    `json:"ipcVersion,omitempty"`
+	Spec       Spec   `json:"spec"`
 }
 
 var (
@@ -235,26 +240,30 @@ func Connect(ctx context.Context, key string, expected certs.WendyIdentity) (*gr
 	if runtime.GOOS == "windows" || key == "" || expected.EntityType != "asset" || expected.EntityID == "" {
 		return nil, ErrUnavailable
 	}
-	dir, err := brokerDir()
+	spec := Spec{Key: key, Expected: expected}
+	client, err := connectBroker(ctx, spec, false, func(ctx context.Context, dir string) (*grpcclient.AgentConnection, error) {
+		return connectDirectProxy(ctx, spec, dir)
+	})
 	if err != nil {
 		return nil, errors.Join(ErrUnavailable, err)
 	}
-	if err := validatePrivateDir(dir); err != nil {
-		return nil, errors.Join(ErrUnavailable, err)
-	}
-	socketPath, statePath := paths(dir, key, expected)
+	return client, nil
+}
+
+func connectDirectProxy(ctx context.Context, spec Spec, dir string) (*grpcclient.AgentConnection, error) {
+	socketPath, statePath := spec.paths(dir)
 	if err := validatePrivateFile(socketPath, true); err != nil {
-		return nil, errors.Join(ErrUnavailable, err)
+		return nil, err
 	}
 	if err := validatePrivateFile(statePath, false); err != nil {
-		return nil, errors.Join(ErrUnavailable, err)
+		return nil, err
 	}
 	b, err := os.ReadFile(statePath)
 	if err != nil {
-		return nil, errors.Join(ErrUnavailable, err)
+		return nil, err
 	}
 	var state stateFile
-	if err := json.Unmarshal(b, &state); err != nil || state.Spec.Key != key || state.Spec.Expected != expected {
+	if err := json.Unmarshal(b, &state); err != nil || state.Spec.Operator != nil || state.Spec.Key != spec.Key || state.Spec.Expected != spec.Expected {
 		return nil, ErrUnavailable
 	}
 	// A dead socket is the common miss shape (a SIGKILLed helper leaves its
@@ -274,18 +283,25 @@ func Connect(ctx context.Context, key string, expected certs.WendyIdentity) (*gr
 	_ = probe.Close()
 	certInfo, err := findCertificate(state.Spec.CertFingerprint, state.Spec.Expected.OrgID)
 	if err != nil {
-		return nil, errors.Join(ErrUnavailable, err)
+		return nil, err
+	}
+	if err := state.checkBuild(); err != nil {
+		return nil, err
 	}
 	conn, err := grpcclient.ConnectSessionProxy(ctx, socketPath, state.Spec.Host, state.Spec.Addr, certInfo, state.Spec.Expected)
 	if err != nil {
-		return nil, errors.Join(ErrUnavailable, err)
+		return nil, err
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, healthTimeout)
-	resp, err := conn.AgentService.GetAgentVersion(probeCtx, &agentpb.GetAgentVersionRequest{})
+	var header metadata.MD
+	resp, err := conn.AgentService.GetAgentVersion(probeCtx, &agentpb.GetAgentVersionRequest{}, grpc.Header(&header))
 	cancel()
+	if err == nil {
+		err = state.checkResponse(header)
+	}
 	if err != nil {
 		_ = conn.Close()
-		return nil, errors.Join(ErrUnavailable, err)
+		return nil, err
 	}
 	conn.CacheAgentVersion(resp)
 	return conn, nil
@@ -325,18 +341,29 @@ func Run(ctx context.Context, encoded string, idleTTL time.Duration, parentLease
 	// work on constrained boards, imposed at exactly the moment the device is
 	// already busy — only to exit at the flock. The lock is local and
 	// microsecond-cheap; take it first so a doomed helper costs nothing.
-	socketPath, _ := spec.paths(dir)
-	lock, locked, err := acquireIdentityLock(socketPath)
+	socketPath, statePath := spec.paths(dir)
+	var lock *os.File
+	if spec.ReplacementID != uuid.Nil {
+		// Complete the handoff even if the initiating CLI exits during shutdown.
+		defer os.Remove(replacementPath(statePath, spec.ReplacementID))
+		lock, err = lockOperatorFile(ctx, socketPath)
+	} else {
+		var locked bool
+		lock, locked, err = acquireIdentityLock(socketPath)
+		if err == nil && !locked {
+			return nil
+		}
+	}
 	if err != nil {
 		return err
 	}
-	if !locked {
-		return nil // another healthy or starting broker owns this identity
+	defer func() { releaseLock(lock); _ = lock.Close() }()
+	if spec.ReplacementID != uuid.Nil {
+		// Logout and unpin can withdraw a pending replacement before it dials.
+		if err := validatePrivateFile(replacementPath(statePath, spec.ReplacementID), false); err != nil {
+			return err
+		}
 	}
-	defer func() {
-		releaseLock(lock)
-		_ = lock.Close()
-	}()
 	if spec.Operator != nil {
 		diagnostics := newOperatorDiagnostics(dir, spec)
 		if diagnostics == nil {
@@ -730,6 +757,7 @@ func proxyHandlerResolved(adjacent *grpc.ClientConn, activity *activity, resolve
 			err := upstreamStream.RecvMsg(&msg)
 			if !headersSent {
 				if header, headerErr := upstreamStream.Header(); headerErr == nil {
+					header.Delete(brokerBuildHeader)
 					_ = downstream.SetHeader(header)
 				}
 				headersSent = true
@@ -892,7 +920,12 @@ func serveResolvedLocal(ctx context.Context, dir string, spec Spec, upstream *gr
 	defer lis.Close()
 	defer os.Remove(socketPath)
 	defer os.Remove(statePath)
-	published := stateFile{Spec: spec}
+	buildID, err := runningBuildID()
+	if err != nil {
+		return err
+	}
+	published := stateFile{Spec: spec, BuildID: buildID, Executable: runningExecutablePath()}
+	published.Spec.ReplacementID = uuid.Nil
 	if spec.Operator != nil {
 		published.IPCVersion = operatorIPCVersion
 	}
@@ -902,6 +935,13 @@ func serveResolvedLocal(ctx context.Context, dir string, spec Spec, upstream *gr
 	}
 	if err := writePrivateFile(statePath, state); err != nil {
 		return err
+	}
+	if spec.ReplacementID != uuid.Nil {
+		// If trust was withdrawn during setup, discard this publication
+		// before admitting an RPC.
+		if err := os.Remove(replacementPath(statePath, spec.ReplacementID)); err != nil {
+			return err
+		}
 	}
 
 	activity := newActivity()
@@ -914,6 +954,12 @@ func serveResolvedLocal(ctx context.Context, dir string, spec Spec, upstream *gr
 	}
 	proxy := proxyHandlerResolved(proxyAdjacent, activity, resolve)
 	dispatch := func(service any, downstream grpc.ServerStream) error {
+		method, _ := grpc.MethodFromServerStream(downstream)
+		if method == operatorContextMethod || method == agentpb.WendyAgentService_GetAgentVersion_FullMethodName {
+			if err := downstream.SetHeader(metadata.Pairs(brokerBuildHeader, buildID)); err != nil {
+				return err
+			}
+		}
 		if local != nil {
 			if handled, err := local(downstream, activity); handled {
 				return err

@@ -56,7 +56,7 @@ func TestOperatorFailureRecordPrivateBoundedAndGenerationScoped(t *testing.T) {
 	}
 	err = operatorStartupError(spec, context.DeadlineExceeded)
 	var startup *operatorStartupFailure
-	if !errors.As(err, &startup) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "issuer chain") || strings.Contains(err.Error(), secret) {
+	if !errors.As(err, &startup) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "who issued") || strings.Contains(err.Error(), secret) {
 		t.Fatalf("concrete safe carrier cause was lost: %v", err)
 	}
 	if retry, steps := OperatorRecovery(err); retry || len(steps) == 0 {
@@ -161,17 +161,22 @@ func TestOperatorFailureChildStartupCauseSurvivesDetachedBoundary(t *testing.T) 
 		}
 		return nil, context.DeadlineExceeded
 	}
+	launches := 0
 	launchOperatorBroker = func(spec Spec) error {
+		launches++
 		data, _ := json.Marshal(spec)
 		// The actual child entrypoint loses its return value at the detached
 		// process boundary. Only its bounded private diagnostics can cross back.
 		_ = Run(context.Background(), base64.RawURLEncoding.EncodeToString(data), time.Minute, nil)
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_, err = connectOrStartOperator(ctx, spec, &credential)
-	if !strings.Contains(err.Error(), "issuer chain") || !strings.Contains(err.Error(), "ble") || strings.Contains(err.Error(), "sensitive original error") {
+	_, err = EnableOperatorAutomatic(ctx, credential, nil)
+	if ctx.Err() != nil || launches != 1 {
+		t.Fatalf("retried a terminal startup failure: launches=%d, deadline=%v, error=%v", launches, ctx.Err(), err)
+	}
+	if !strings.Contains(err.Error(), "who issued") || !strings.Contains(err.Error(), "Bluetooth") || strings.Contains(err.Error(), "sensitive original error") {
 		t.Fatalf("detached cause is still hidden: %v", err)
 	}
 	dir, dirErr := brokerDir()

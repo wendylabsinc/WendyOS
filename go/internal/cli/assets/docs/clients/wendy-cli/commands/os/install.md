@@ -4,12 +4,12 @@ Installs WendyOS onto an NVMe or SD card, fully recovers supported Jetsons over 
 
 > **Tip:** [`wendy install`](../install.md) is the recommended, surfaced entry point for this command. `wendy os install` remains available and behaves identically — it is kept for backward compatibility and for discoverability under the `wendy os` group.
 
-The command presents a device picker with Linux, Mac, and Microcontrollers tabs. Press Tab or Shift+Tab to switch categories, then use the arrow keys and Enter to select a device. Linux includes WendyOS targets and Linux Desktop, Mac offers Headless Mac, and Microcontrollers lists ESP32 targets with published firmware. Empty categories are hidden. When a Jetson in USB recovery mode, a Qualcomm board in EDL mode, or an ESP32-S31 in ROM download mode is connected, a Detected USB tab appears first; see [`wendy install`](../install.md). Select the device type to take the appropriate path:
+The command presents a device picker with Linux, Mac, and Microcontrollers tabs. Press Tab or Shift+Tab to switch categories, then use the arrow keys and Enter to select a device. Linux includes WendyOS targets and Linux Desktop, Mac offers Headless Mac, and Microcontrollers offers Wendy Lite for the ESP32 platform. Empty categories are hidden. When a Jetson in USB recovery mode, a Qualcomm board in EDL mode, or an ESP32-S31 in ROM download mode is connected, a Detected USB tab appears first; see [`wendy install`](../install.md). Select the device type to take the appropriate path:
 
 - **Jetson Orin Nano / AGX Orin** -> download a recovery flashpack -> verify the module/carrier -> update QSPI and NVMe/eMMC together
 - **Raspberry Pi and Orange Pi targets** -> download OS image -> write to SD/NVMe -> write config partition
 - **Jetson AGX Thor** -> download flashpack -> boot over USB recovery -> flash QSPI and internal NVMe
-- **ESP32 targets** → detect USB serial port → download firmware `.bin` → flash over serial
+- **ESP32 platform** (`--device-type esp32`) → download the Wendy Lite sources → answer the build questions → build with ESP-IDF → flash over serial
 
 ```sh
 # Interactive (recommended)
@@ -36,9 +36,13 @@ wendy install --device-type jetson-orin-nano --rootfs-only --drive /dev/disk4
 
 # Direct install from a local image (Linux only)
 wendy install path/to/image.img /dev/disk4 --force
+
+# ESP32: build Wendy Lite for the connected board and flash it
+wendy install --device-type esp32 --build-attr board=esp32c61_devkit_c_1 \
+  --build-attr cloud_tunnel=false --no-wifi
 ```
 
-> **Note:** `--device-type` is not supported for ESP32 targets. Use the interactive picker to flash an ESP32.
+> **Note:** `--device-type esp32` builds Wendy Lite for your board and flashes it to the connected ESP32. The install asks a few build questions, starting with the board. To answer one in advance, pass `--build-attr NAME=VALUE`, for example `--build-attr board=esp32c61_devkit_c_1`. You don't need to answer what the board already sets, such as its chip and flash size. Without a terminal, the install stops at the first unanswered question and lists its allowed values. For boards with an ESP32-P4, the install also builds the ESP-NOW companion firmware for the board's radio chip and installs it over native USB after flashing.
 
 > **Without a terminal**, also pass a Wi-Fi choice (`--wifi`, `--wifi-ssid` or `--no-wifi`) and `--force`. See [Running without a terminal](#running-without-a-terminal).
 
@@ -91,11 +95,11 @@ Make sure your ESP32 is connected via USB and in bootloader mode.
 To enter bootloader mode: hold the BOOT button, press RESET, then release BOOT.
 ```
 
-### 2. Firmware resolution
+### 2. Firmware build
 
-Firmware versions are served from the same manifest used for WendyOS images. With `--nightly`, the latest nightly build is used instead of the latest stable.
+The CLI builds Wendy Lite from the latest stable release by default. Use `--nightly` for the latest nightly tag or `--version` for a specific version, tag, branch or commit. The build questions choose the board and its options. The answers from the last run are the defaults. The sources and the build stay in the CLI cache, so the next build of the same version is incremental.
 
-Boards without published firmware are omitted from the picker. Immediately before any chip-specific initialization or flash erase, the ROM bootloader's detected chip model is checked against the selected board; a mismatch is rejected before firmware is written. Wendy Lite currently supports ESP32-C5, C6, C61, P4, and S3 targets.
+Immediately before any chip-specific initialization or flash erase, the ROM bootloader's detected chip model is checked against the chip of the selected board; a mismatch is rejected before firmware is written. Wendy Lite currently supports ESP32-C5, C6, C61, P4, S3 and S31 targets.
 
 ### 3. Serial flash protocol
 
@@ -121,7 +125,7 @@ For Raspberry Pi and Orange Pi devices—and Orin with `--rootfs-only`, the inte
 1. **Resolve version** — `--version` if provided, otherwise latest (or nightly with `--nightly`).
 2. **Resolve drive** — `--drive` if provided, otherwise an interactive picker of external drives. Without a terminal, `--drive` is required. Internal drives require `--yes-overwrite-internal` in non-interactive mode; in interactive mode the user must type the device path to confirm.
 3. **Choose the image and check the drive** — the SD or NVMe image is picked for the drive (asking only when a USB drive could be either), and a drive too small for it is refused before any first-boot question.
-4. **Settle first boot, then confirm** — Wi-Fi comes from the flags or is asked for, then pre-enrollment, then the device name. A summary of what first boot will apply is printed, with the Cloud line `will pre-enroll` or `not enrolled`. Only then is the erase confirmed (`--force` skips the question).
+4. **Settle first boot, then confirm** — Wi-Fi comes from the flags or is asked for, then device access, then the device name. A summary of what first boot will apply is printed, with the Cloud line `will pre-enroll` or `not enrolled`. Only then is the erase confirmed (`--force` skips the question).
 5. **Pre-enroll** — only after the confirmation does Wendy Cloud reserve the device name and issue the enrollment credential, so a declined or refused install leaves no name reserved. If this fails, a run without a terminal stops; in a terminal you can continue without enrollment.
 6. **Download and verify the image.** Downloads are cached for reuse. When a manifest checksum is available, a mismatched cached image is downloaded again; a mismatched download stops the install. See [image caching](/docs/advanced/wendyos/flashing#caching).
 7. **Write the image.** Writes with elevated privileges and a progress bar, after checking the [drive size](/docs/advanced/wendyos/flashing#drive-size-check). If a block-map write fails, the CLI rechecks the cached image before attempting a full write. A checksum mismatch removes the file and stops the install; run it again to download a replacement. A failed full write also stops the install. See [flashing details](/docs/advanced/wendyos/flashing).
@@ -260,7 +264,7 @@ The `--wifi` flag accepts `key=value` pairs separated by commas. Keys: `ssid` (r
 wendy install --pre-enroll
 ```
 
-Pre-enrollment configures the device to join Wendy Cloud on first boot. In a terminal, the installer offers enrollment and prompts you to log in if needed, including when your session has expired. Declining continues without enrollment; `--pre-enroll=false` skips the prompt. You can enroll later with `wendy device enroll`.
+In a terminal, choose **Cloud Enrolled** to enroll in your Wendy Cloud organization, **Privately Owned** to use this computer's local owner key on supported USB flashes, or **Unsecured / Open** to allow anyone who can reach the device to connect. Cloud enrollment prompts for login when needed. `--pre-enroll=false` skips the access prompt.
 
 Without a terminal, run `wendy auth login` before using `--pre-enroll`. WendyOS images also require `--device-name`; interactive installs ask for it. With `--cloud-grpc`, log in to that Cloud endpoint beforehand.
 
@@ -271,8 +275,10 @@ Without a terminal, run `wendy auth login` before using `--pre-enroll`. WendyOS 
 | `--binary` | — | Path to a local Linux ELF `wendy-agent` binary; skips the agent download and requires matching ARM64 or x86_64 architecture |
 | `--nightly` | false | Use nightly/pre-release builds |
 | `--pr` | — | Install from wendyos-builder PR #N (mutually exclusive with `--nightly`, `--version`, positional path; not supported for ESP32 targets) |
-| `--device-type` | — | Device type from manifest (Linux targets only, e.g. `raspberry-pi-5`; not supported for ESP32 targets: `esp32-c5`, `esp32-c6`, `esp32-c61`, `esp32-p4`, `esp32-s3`) |
-| `--version` | latest | WendyOS version to install (Linux only) |
+| `--device-type` | — | Device type from manifest (e.g. `raspberry-pi-5`), or `esp32` to build Wendy Lite for an ESP32 board and flash it |
+| `--build-attr` | — | Repeatable `NAME=VALUE`: a build attribute of Wendy Lite (`--device-type esp32`), which answers that build question |
+| `--verbose` | — | Show the full Wendy Lite build output. |
+| `--version` | latest | WendyOS or Wendy Lite version to install |
 | `--drive` | interactive | Target drive path (e.g. `/dev/disk4`) |
 | `--rootfs-only` | false | Explicitly write only an Orin SD/NVMe image; QSPI is not updated |
 | `--force` | false | Skip confirmation prompts; required without a terminal |
@@ -307,12 +313,13 @@ Without a terminal on the input (CI, an agent's shell), nothing is asked, and ev
 | Erase and ready confirmations | `--force` is required. |
 | Internal drive | `--yes-overwrite-internal` is required. |
 | Several boards in recovery or EDL mode | Connect only the one to flash. |
+| Wendy Lite build questions (`--device-type esp32`) | One `--build-attr NAME=VALUE` per question that earlier answers do not settle. The answers of the last run are not used. |
 
 Before anything is erased or flashed, the first-boot settings are on screen; passwords are never printed. Answered questions stay as one line each:
 
 ```text
 ? Wi-Fi: MyNetwork, Cafe (open)
-? Pre-enroll with Wendy Cloud: yes (Wendy Labs, Inc.)
+? Device access: Cloud Enrolled (Wendy Labs, Inc.)
 ? Device name: lab-pi
 ```
 

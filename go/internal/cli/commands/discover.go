@@ -41,7 +41,7 @@ func newDiscoverCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "discover",
 		Short: "Discover nearby, mesh, and Cloud Wendy devices",
-		Long:  "Continuously discover WendyOS devices in Nearby, Simulator, and Cloud tabs until Ctrl+C. Use --timeout to scan local devices once for a fixed duration.",
+		Long:  "Find WendyOS devices and Wendy Lite boards. Use --type usb to list USB-connected Lite boards and USB-connected WendyOS devices. A fresh scan identifies boards held by the mesh owner and shows a port reserved for flashing as busy. Use --timeout for a one-shot local scan, or Ctrl+C to leave continuous discovery.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			var opts discovery.DiscoveryOptions
 
@@ -67,6 +67,10 @@ func newDiscoverCmd() *cobra.Command {
 			// the scan below. No-op on other platforms / non-interactive runs.
 			if discoverType != "mesh" {
 				_ = maybeOfferUSBSetup(cmd.Context())
+			}
+
+			if err := prepareDiscoveryCertificate(cmd.Context(), opts); err != nil {
+				return err
 			}
 
 			timeoutSet := cmd.Flags().Changed("timeout")
@@ -100,6 +104,39 @@ func newDiscoverCmd() *cobra.Command {
 	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Second, "Scan once for this duration then exit")
 
 	return cmd
+}
+
+// Prepare once before the first LAN probe, mesh read or TUI auth snapshot.
+// Only the selected sign-in can authorize renewal, never a discovered device.
+func prepareDiscoveryCertificate(ctx context.Context, opts discovery.DiscoveryOptions) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !shouldProbeUSBDirect(opts) && !includeMeshDiscovery(opts) {
+		return nil
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return nil
+	}
+	auth, err := config.ResolveAuth(cfg, "", nil)
+	if err != nil || auth.OAuthIssuer == "" || auth.ServiceAccount != "" || auth.RefreshToken == "" {
+		return nil
+	}
+	if !authCertExpired(auth) || auth.Certificates[0].TenantUUID() == "" {
+		return nil
+	}
+
+	// Keep local discovery available offline. A failed save after token
+	// rotation must still stop the command, as must caller cancellation.
+	refresh, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	err = prepareDefaultCloudCertificate(refresh, auth)
+	var persistence certificatePersistenceError
+	if errors.As(err, &persistence) {
+		return err
+	}
+	return ctx.Err()
 }
 
 // externalProvidersFn is a seam over providers.AllProviders so tests can supply
@@ -417,7 +454,10 @@ func discoverContinuousWithCloudAuth(ctx context.Context, opts discovery.Discove
 // Each discovery type (USB, Ethernet, LAN, Bluetooth, External) runs as an
 // independent tea.Cmd so results stream in as soon as each completes.
 
-type usbScanMsg struct{ devices []models.USBDevice }
+type usbScanMsg struct {
+	devices []models.USBDevice
+	lite    []models.ExternalDevice
+}
 type ethScanMsg struct{ devices []models.EthernetInterface }
 type btScanMsg struct {
 	devices []models.BluetoothDevice
@@ -555,6 +595,7 @@ type discoverModel struct {
 	collection         *models.DevicesCollection
 	tableItems         []discoverTableItem  // cached by refreshTable; row order matches the table
 	bleSeen            map[string]time.Time // device ID -> time last seen in a BLE scan
+	liteUSB            *discovery.SerialDiscovery
 	usbInterval        increasingRefreshInterval
 	ethernetInterval   increasingRefreshInterval
 	table              tui.BubbleTable
@@ -605,6 +646,9 @@ func newDiscoverModel(ctx context.Context, opts discovery.DiscoveryOptions, incl
 		extStreaming: make(map[string]bool),
 		extIntervals: make(map[string]*increasingRefreshInterval),
 	}
+	if !m.includeExternal && m.shouldDiscover(models.InterfaceUSB) {
+		m.liteUSB = discovery.NewSerialDiscovery()
+	}
 	if m.includeExternal {
 		m.extProviders = externalDiscoveryProviders(includeLocal)
 		for _, p := range m.extProviders {
@@ -633,7 +677,11 @@ func (m discoverModel) shouldDiscover(t models.InterfaceType) bool {
 func (m discoverModel) scanUSB() tea.Cmd {
 	return func() tea.Msg {
 		devices, _ := discovery.DiscoverUSB(m.ctx)
-		return usbScanMsg{devices: devices}
+		msg := usbScanMsg{devices: devices}
+		if m.liteUSB != nil {
+			msg.lite = providers.DiscoverLiteUSB(m.ctx, m.liteUSB)
+		}
+		return msg
 	}
 }
 
@@ -799,6 +847,9 @@ func (m discoverModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case usbScanMsg:
+		if !m.includeExternal {
+			m.collection.ExternalDevices = msg.lite
+		}
 		m.collection.USBDevices = msg.devices
 		m.hasResults = true
 		m.refreshTable()

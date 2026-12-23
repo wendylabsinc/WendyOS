@@ -357,7 +357,7 @@ func downloadAndExtractDragonwingBundle(plan dragonwingPlan, detail func(string)
 
 // installDragonwing flashes a Dragonwing board over EDL.
 func installDragonwing(ctx context.Context, board dragonwingBoard, version string, nightly, force bool, prNumber int,
-	wifi wifiCLIOptions, deviceName string, preOpts preEnrollOptions, agent *localInstallAgent) error {
+	wifi wifiCLIOptions, deviceName string, preOpts *preEnrollOptions, agent *localInstallAgent) error {
 	if err := agent.checkArchitecture("arm64"); err != nil {
 		return err
 	}

@@ -140,6 +140,7 @@ func resolveESP32SerialPorts() ([]SerialPortInfo, error) {
 				Port:           path,
 				ConnectionTime: info.ModTime(),
 				Transport:      id.transport,
+				deviceNode:     info,
 			})
 		}
 		C.wendy_free_serial_list(list)

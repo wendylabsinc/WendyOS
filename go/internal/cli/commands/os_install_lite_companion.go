@@ -29,18 +29,40 @@ var errLiteCompanionOTA = errors.New("applying companion OTA")
 type liteCompanionDownload struct {
 	companion *firmwareCompanion
 	url       string
-	path      string
+	// data is the image of a local build (see buildLiteCompanion): it is
+	// written to the file instead of downloaded from url.
+	data []byte
+	path string
 }
 
 func (d *liteCompanionDownload) file(ctx context.Context) (string, error) {
 	if d.path == "" {
 		var err error
-		d.path, err = downloadLiteCompanion(ctx, d.url, d.companion)
+		if d.data != nil {
+			d.path, err = writeLiteCompanion(d.data)
+		} else {
+			d.path, err = downloadLiteCompanion(ctx, d.url, d.companion)
+		}
 		if err != nil {
 			return "", err
 		}
 	}
 	return d.path, nil
+}
+
+// writeLiteCompanion writes a companion image to a temporary file, the file
+// that PushHostedCompanion sends.
+func writeLiteCompanion(data []byte) (string, error) {
+	file, err := os.CreateTemp("", "wendy-companion-*.bin")
+	if err != nil {
+		return "", err
+	}
+	_, writeErr := file.Write(data)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		os.Remove(file.Name())
+		return "", fmt.Errorf("writing the companion firmware: %w", err)
+	}
+	return file.Name(), nil
 }
 
 func (d *liteCompanionDownload) close() {
@@ -49,7 +71,11 @@ func (d *liteCompanionDownload) close() {
 	}
 }
 
-func installLiteCompanion(ctx context.Context, port discovery.SerialPortInfo, interactive bool, companion *firmwareCompanion) (discovery.SerialPortInfo, error) {
+// installLiteCompanion updates the ESP-Hosted companion of the P4 at port to
+// the image of download (the catalog's, or a local build's), unless the
+// companion already runs that build.
+func installLiteCompanion(ctx context.Context, port discovery.SerialPortInfo, interactive bool, download *liteCompanionDownload) (discovery.SerialPortInfo, error) {
+	companion := download.companion
 	open := func(port discovery.SerialPortInfo) (discovery.SerialPortInfo, *liteclient.WendyLiteClient, error) {
 		ready, err := waitInstalledLiteUSB(ctx, port, interactive, "companion update", "update")
 		if err != nil {
@@ -79,12 +105,11 @@ func installLiteCompanion(ctx context.Context, port discovery.SerialPortInfo, in
 		return port, fmt.Errorf("companion host returned an empty device identity")
 	}
 
-	download := liteCompanionDownload{companion: companion, url: gcsBaseURL + "/" + companion.Path}
 	defer download.close()
 	const attempts = 2
 	for attempt := 1; attempt <= attempts; attempt++ {
 		updateCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		updated, updateErr := updateLiteCompanion(updateCtx, os.Stdout, client, &download)
+		updated, updateErr := updateLiteCompanion(updateCtx, os.Stdout, client, download)
 		cancel()
 		if !updated && !errors.Is(updateErr, errLiteCompanionOTA) {
 			return port, updateErr

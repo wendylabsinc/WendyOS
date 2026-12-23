@@ -4,12 +4,15 @@ package ros2camera
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
+	"math"
 	"strings"
+	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/rtps/cdr"
 )
@@ -40,6 +43,22 @@ type Frame struct {
 	Data          []byte
 	Width, Height int
 	Codec         Codec
+	// Captured is when the frame was taken, on this device's clock. Zero means
+	// its producer does not say, and the frame is timed by whoever takes it.
+	// SourceTimed says Captured is the time its source stamped it with, moved
+	// to this device's clock; otherwise it is when the frame arrived here.
+	Captured    time.Time
+	SourceTimed bool
+	// CaptureUncertainty is how well a SourceTimed Captured is known. It
+	// covers the link's transit time only when EchoPlaced, when a ping the
+	// source answered placed the frame; otherwise that time is unmeasured.
+	CaptureUncertainty time.Duration
+	EchoPlaced         bool
+	// Sequence is the frame's number at its source, when Sequenced.
+	Sequence  uint32
+	Sequenced bool
+	// FrameRate is the rate its source declared, zero when it declared none.
+	FrameRate uint32
 }
 
 // SupportsType reports whether typeName carries a video frame this package can
@@ -291,6 +310,14 @@ func decodeRawImage(payload []byte) ([]byte, int, int, error) {
 
 	var img image.Image
 	switch strings.ToLower(encoding) {
+	case "32fc1":
+		if step < width*4 {
+			return nil, 0, 0, errors.New("ROS 2 image step is smaller than one row")
+		}
+		img, err = floatImagePreview(data, int(width), int(height), int(step), bigEndian != 0)
+		if err != nil {
+			return nil, 0, 0, err
+		}
 	case "mono8", "8uc1":
 		if step < width {
 			return nil, 0, 0, errors.New("ROS 2 image step is smaller than one row")
@@ -345,6 +372,50 @@ func decodeRawImage(payload []byte) ([]byte, int, int, error) {
 		return nil, 0, 0, fmt.Errorf("%w: %s", ErrUnsupportedEncoding, encoding)
 	}
 	return encodeJPEG(img)
+}
+
+// floatImagePreview renders a scalar image for the ordinary video path. 32FC1
+// specifies storage, not units: it may contain temperature, depth, or another
+// measurement. Map finite values to relative grayscale without labelling them
+// as Celsius or modifying the original ROS sample. Consumers needing absolute
+// measurements must continue reading the source topic.
+//
+// Dimensions, row stride and data length are validated by decodeRawImage.
+func floatImagePreview(data []byte, width, height, step int, bigEndian bool) (*image.Gray, error) {
+	var order binary.ByteOrder = binary.LittleEndian
+	if bigEndian {
+		order = binary.BigEndian
+	}
+	valueAt := func(x, y int) float64 {
+		return float64(math.Float32frombits(order.Uint32(data[y*step+x*4:])))
+	}
+	low, high := math.Inf(1), math.Inf(-1)
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			v := valueAt(x, y)
+			if !math.IsNaN(v) && !math.IsInf(v, 0) {
+				low, high = min(low, v), max(high, v)
+			}
+		}
+	}
+	if math.IsInf(low, 1) {
+		return nil, errors.New("ROS 2 float image contains no finite pixels")
+	}
+	img := image.NewGray(image.Rect(0, 0, width, height))
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			v := valueAt(x, y)
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				continue // Invalid measurements are black, not part of the range.
+			}
+			intensity := uint8(128) // A valid constant image remains visible.
+			if high > low {
+				intensity = uint8(math.Round((v - low) / (high - low) * 255))
+			}
+			img.Pix[y*img.Stride+x] = intensity
+		}
+	}
+	return img, nil
 }
 
 func encodeJPEG(img image.Image) ([]byte, int, int, error) {

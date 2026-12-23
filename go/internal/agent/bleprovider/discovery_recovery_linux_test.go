@@ -207,3 +207,23 @@ func TestDiscoveryHealthIgnoresCancellationAndPeerAbsence(t *testing.T) {
 		t.Fatal("canceled recovery cleared the discovery failure")
 	}
 }
+
+func TestControllerHealthIndependentOfDiscovery(t *testing.T) {
+	var status localmesh.CarrierStatus
+	stall, scan := errors.New("unresponsive"), errors.New("scan failed")
+	r := runtime{controllerErr: stall}
+	r.cfg.Status = func(s localmesh.CarrierStatus) { status = s }
+	r.reportDiscoveryHealth(t.Context(), scan)
+	if !status.Ready || !errors.Is(status.Err, stall) || !errors.Is(status.Err, scan) {
+		t.Fatalf("lost failures or active provider: %+v", status)
+	}
+	r.reportDiscoveryHealth(t.Context(), nil)
+	if !errors.Is(status.Err, stall) || errors.Is(status.Err, scan) {
+		t.Fatalf("discovery masked stalled controller: %+v", status)
+	}
+	r.controllerErr = nil
+	r.publishDiscoveryHealth(t.Context())
+	if status.Err != nil || !status.Ready {
+		t.Fatalf("controller progress did not restore health: %+v", status)
+	}
+}

@@ -13,12 +13,15 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
-	"github.com/wendylabsinc/wendy/go/internal/agent/netwire"
+	"fmt"
 	"sort"
 	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/netwire"
+
 	"github.com/google/uuid"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
 
@@ -87,6 +90,11 @@ type SignedManifest struct {
 
 var ErrExpiredManifest = errors.New("expired wendy net manifest")
 var ErrStaleManifest = errors.New("stale wendy net manifest")
+
+// ErrConflictingManifest reports a validly signed body that differs from the
+// one already admitted at the same revision. The first body stays; callers drop
+// the second like a stale one, without failing the carrier that relayed it.
+var ErrConflictingManifest = errors.New("conflicting manifest revision")
 
 // ErrInvalidManifestSignature distinguishes a failed signature from malformed
 // or unauthorized manifests; certificate renewal may need an in-flight leaf.
@@ -374,11 +382,13 @@ func (d *Directory) Accept(w SignedManifest, now time.Time) (bool, error) {
 	// A revision below the admitted floor is refused whatever its date or
 	// signature. Only that outcome is renamed in the two checks below: a
 	// current or newer revision that fails either one is still rejected.
-	if time.UnixMilli(m.Issued).Before(leaf.NotBefore) {
+	// Issued is the peer's clock, NotBefore pki-core's.
+	if err := clockskew.NotBefore("certificate NotBefore", leaf.NotBefore, time.UnixMilli(m.Issued)); err != nil {
 		if d.superseded(owner, m.Revision, now) {
 			return false, ErrSupersededManifest
 		}
-		return false, errors.New("manifest predates authenticating certificate")
+		err.(*clockskew.Error).Ref = "the manifest's Issued time"
+		return false, fmt.Errorf("manifest predates authenticating certificate: %w", err)
 	}
 	if time.UnixMilli(m.Expires).After(leaf.NotAfter) || time.UnixMilli(m.Expires).After(id.NotAfter) {
 		return false, ErrManifestOutlivesCertificate
@@ -403,7 +413,7 @@ func (d *Directory) Accept(w SignedManifest, now time.Time) (bool, error) {
 		}
 		if m.Revision == receipt.Revision {
 			if hash != receipt.Hash {
-				return false, errors.New("conflicting manifest revision")
+				return false, ErrConflictingManifest
 			}
 			// Compact history survives payload expiry and reconnect. An
 			// already-expunged body cannot establish another local lease.
@@ -418,7 +428,7 @@ func (d *Directory) Accept(w SignedManifest, now time.Time) (bool, error) {
 		}
 		if m.Revision == old.manifest.Revision {
 			if hash != old.hash {
-				return false, errors.New("conflicting manifest revision")
+				return false, ErrConflictingManifest
 			}
 			// An identical body can be re-signed by a renewed key. Replace only
 			// an old signature that no longer verifies with the current leaf;

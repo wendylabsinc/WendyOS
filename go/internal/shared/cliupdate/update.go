@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/env"
@@ -106,10 +107,51 @@ func (b *boundedOutput) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// Keep the executing image's channel for the life of the process, even if a
+// package manager later relinks the executable while MCP is running.
+var executablePath = sync.OnceValue(func() string {
+	path, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return path
+	}
+	return real
+})
+
+func RunningChannel() string { return releaseChannel(executablePath()) }
+
+func brewFormula(real string) (prefix, formula string) {
+	path := strings.ReplaceAll(real, "\\", "/")
+	i := strings.LastIndex(path, "/Cellar/")
+	if i < 0 {
+		return "", ""
+	}
+	prefix, rest := path[:i], path[i+len("/Cellar/"):]
+	parts := strings.SplitN(rest, "/", 4)
+	if len(parts) == 4 && (parts[0] == "wendy" || parts[0] == "wendy-nightly") {
+		return prefix, parts[0]
+	}
+	return "", ""
+}
+
+func releaseChannel(real string) string {
+	_, formula := brewFormula(real)
+	switch formula {
+	case "wendy-nightly":
+		return "nightly"
+	case "wendy":
+		return "stable"
+	}
+	return version.ReleaseChannel
+}
+
 func Detect(ctx context.Context) (Plan, error) { return detect(ctx, defaults()) }
 
 func detect(ctx context.Context, d dependencies) (Plan, error) {
-	p := Plan{Method: "unknown", Channel: "stable"}
+	p := Plan{Method: "unknown", Channel: version.ReleaseChannel}
 	path, err := d.executable()
 	if err != nil {
 		return p, failure("update_installation_unknown", "cannot locate the running Wendy executable: %w", err)
@@ -119,52 +161,54 @@ func detect(ctx context.Context, d dependencies) (Plan, error) {
 		return p, failure("update_installation_unknown", "cannot resolve the running Wendy executable: %w", err)
 	}
 	p.Executable = real
+	p.Channel = releaseChannel(real)
 	pathCLI, pathErr := d.lookPath("wendy")
 	pathReal, resolveErr := d.resolve(pathCLI)
 	if pathErr != nil || resolveErr != nil || !samePath(real, pathReal, d.goos) {
 		p.Guidance = fmt.Sprintf("The running CLI (%s) differs from wendy on PATH (%s). Choose the installation you want, fix PATH, then run wendy update from that installation.", real, pathCLI)
 		return p, nil
 	}
-	normalized := strings.ReplaceAll(real, "\\", "/")
-	if i := strings.LastIndex(normalized, "/Cellar/"); i >= 0 {
-		parts := strings.Split(normalized[i+len("/Cellar/"):], "/")
-		if len(parts) >= 4 && (parts[0] == "wendy" || parts[0] == "wendy-nightly") {
-			p.Method = "brew"
-			if parts[0] == "wendy-nightly" {
-				p.Channel = "nightly"
-			}
-			brew := normalized[:i] + "/bin/brew"
-			if _, err := d.lookPath(brew); err != nil {
-				p.Guidance = "Restore the Homebrew installation that owns this executable, then run wendy update."
-				return p, nil
-			}
-			// A bare name reports the tap the installed keg came from. --installed
-			// ignores the name and lists every installed formula, and a
-			// tap-qualified name always reports the tap it names.
-			info, infoErr := d.output(ctx, brew, "info", "--json=v2", parts[0])
-			var metadata struct {
-				Formulae []struct{ Name, Tap string } `json:"formulae"`
-			}
-			if infoErr != nil || json.Unmarshal(info, &metadata) != nil || len(metadata.Formulae) != 1 || metadata.Formulae[0].Name != parts[0] || metadata.Formulae[0].Tap != "wendylabsinc/tap" {
-				p.Guidance = "The Homebrew formula's Wendy tap ownership could not be verified. Inspect brew info " + parts[0] + " and upgrade it through its existing tap."
-				return p, nil
-			}
-			p.Supported = true
-			p.Commands = [][]string{{brew, "update"}, {brew, "upgrade", "wendylabsinc/tap/" + parts[0]}}
-			p.Guidance = "If Homebrew reports an untrusted tap, run brew trust wendylabsinc/tap, then retry."
+	if prefix, formula := brewFormula(real); formula != "" {
+		p.Method = "brew"
+		brew := prefix + "/bin/brew"
+		if _, err := d.lookPath(brew); err != nil {
+			p.Guidance = "Restore the Homebrew installation that owns this executable, then run wendy update."
 			return p, nil
 		}
+		// A bare name reports the tap the installed keg came from. --installed
+		// ignores the name and lists every installed formula, and a
+		// tap-qualified name always reports the tap it names.
+		info, infoErr := d.output(ctx, brew, "info", "--json=v2", formula)
+		var metadata struct {
+			Formulae []struct{ Name, Tap string } `json:"formulae"`
+		}
+		if infoErr != nil || json.Unmarshal(info, &metadata) != nil || len(metadata.Formulae) != 1 || metadata.Formulae[0].Name != formula || metadata.Formulae[0].Tap != "wendylabsinc/tap" {
+			p.Guidance = "The Homebrew formula's Wendy tap ownership could not be verified. Inspect brew info " + formula + " and upgrade it through its existing tap."
+			return p, nil
+		}
+		p.Supported = true
+		p.Commands = [][]string{{brew, "update"}, {brew, "upgrade", "wendylabsinc/tap/" + formula}}
+		p.Guidance = "If Homebrew reports an untrusted tap, run brew trust wendylabsinc/tap, then retry."
+		return p, nil
 	}
 	if d.goos == "windows" {
 		// Wendy's published WinGet package is an MSI. Verify its registered
 		// executable component; an arbitrary path must not create a second copy.
 		if d.ownsMSIExecutable(real) {
 			p.Method = "winget"
+			if p.Channel == "nightly" {
+				p.Guidance = "Update this nightly MSI with a newer nightly MSI from Wendy releases."
+				return p, nil
+			}
 			if winget, err := d.lookPath("winget"); err == nil {
 				p.Supported = true
 				p.Commands = [][]string{{winget, "upgrade", "--id", "WendyLabs.Wendy", "--exact", "--source", "winget", "--accept-source-agreements", "--accept-package-agreements"}}
 				return p, nil
 			}
+		}
+		if p.Channel == "nightly" {
+			p.Guidance = "Update this installation with the matching Windows nightly from Wendy releases."
+			return p, nil
 		}
 		p.Guidance = "Update using the installer that owns this executable. For a WinGet installation: winget upgrade --id WendyLabs.Wendy --exact --source winget. Then verify wendy --version and check Get-Command wendy -All for older copies."
 		return p, nil
@@ -197,6 +241,12 @@ func detect(ctx context.Context, d dependencies) (Plan, error) {
 				continue
 			}
 			p.Method = owner.method
+			// Our APT and RPM repositories publish stable packages. A nightly
+			// installed from a package file must stay on its channel.
+			if p.Channel == "nightly" && owner.method != "pacman" {
+				p.Guidance = fmt.Sprintf("Update the %s package %s with the matching nightly package from Wendy releases.", p.Method, pkg)
+				return p, nil
+			}
 			switch owner.method {
 			case "apt":
 				p.Guidance = "This executable belongs to the apt package " + pkg + ". Run: sudo apt-get update && sudo apt-get install --only-upgrade " + pkg
@@ -275,6 +325,16 @@ func apply(ctx context.Context, d dependencies, p Plan, current, target string, 
 	path, err := d.lookPath("wendy")
 	if err != nil {
 		return Result{}, failure("update_verification_failed", "update finished but wendy is not on PATH: %w", err)
+	}
+	// An upgrade can relink PATH to a different Homebrew installation.
+	// Its version alone cannot establish that the expected formula advanced.
+	if p.Method == "brew" {
+		real, err := d.resolve(path)
+		oldPrefix, oldFormula := brewFormula(p.Executable)
+		prefix, formula := brewFormula(real)
+		if err != nil || formula == "" || formula != oldFormula || prefix != oldPrefix {
+			return Result{}, failure("update_verification_failed", "update finished but wendy on PATH (%s) no longer belongs to the original Homebrew formula", path)
+		}
 	}
 	output, err := d.output(ctx, path, "--version")
 	if err != nil {

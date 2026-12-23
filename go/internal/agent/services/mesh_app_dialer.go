@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -13,14 +15,25 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
 
-// MeshAppDialer prefers authenticated local mesh app sessions. Without a route
-// it uses the device-only Cloud app capability. Both paths admit the
-// destination's live application port.
-type MeshAppDialer struct{ mesh *MeshDialer }
+// MeshAppDialer prefers an authenticated on-link connection to the peer,
+// then a routed mesh session, then the authorized Cloud application relay.
+type MeshAppDialer struct {
+	mesh *MeshDialer
+	lan  atomic.Pointer[appLANRuntime]
+}
+
+type appLANRuntime struct {
+	client    *meshsession.Client
+	discovery appLANDiscovery
+	missMu    sync.Mutex
+	misses    map[lanMissKey]time.Time // when each remembered miss expires
+}
 
 var _ mesh.PeerDialer = (*MeshAppDialer)(nil)
 
-func NewMeshAppDialer(d *MeshDialer) *MeshAppDialer { return &MeshAppDialer{mesh: d} }
+func NewMeshAppDialer(d *MeshDialer) *MeshAppDialer {
+	return &MeshAppDialer{mesh: d}
+}
 
 func (a *MeshAppDialer) DialDevice(ctx context.Context, device meshid.Device, port uint16) (net.Conn, string, error) {
 	if a == nil || a.mesh == nil {
@@ -28,6 +41,9 @@ func (a *MeshAppDialer) DialDevice(ctx context.Context, device meshid.Device, po
 	}
 	if conn, mode, err, own := a.mesh.dialSelf(ctx, device, port); own {
 		return conn, mode, err
+	}
+	if conn, err := a.dialTCPOnLAN(ctx, device, port); !errors.Is(err, meshsession.ErrNoRoute) {
+		return conn, "lan-direct", err
 	}
 	a.mesh.mu.Lock()
 	dial := a.mesh.localDial

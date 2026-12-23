@@ -3,6 +3,7 @@
 package commands
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/seriallock"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"go.bug.st/serial"
 )
 
@@ -265,6 +267,7 @@ const (
 
 const (
 	espFlashBlockSize = 0x1000            // 4 KiB per flash data block
+	espFlashChunkSize = 0x80000           // 512 KiB per FLASH_BEGIN, see writeFlashChunks; a multiple of espFlashBlockSize
 	maxFlashSize      = 128 * 1024 * 1024 // 128 MiB, generous upper bound for NOR flash
 	espSyncTimeout    = 1 * time.Second
 	espCmdTimeout     = 10 * time.Second
@@ -1186,9 +1189,28 @@ var (
 // disappear as "no such file"), so that has to be retried rather than
 // treated as a hard failure.
 func openPortRetrying(portPath string, mode *serial.Mode, budget time.Duration) (serial.Port, error) {
+	return openPortRetryingContext(context.Background(), portPath, mode, budget)
+}
+func openPortRetryingContext(ctx context.Context, portPath string, mode *serial.Mode, budget time.Duration) (serial.Port, error) {
 	deadline := time.Now().Add(budget)
 	for {
-		port, err := serialOpenFn(portPath, mode)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var port serial.Port
+		var err error
+		current := portPath
+		lease := serialsession.Reserved(ctx)
+		if lease != nil {
+			current, err = lease.Board.CurrentPort()
+		}
+		if err == nil {
+			port, err = serialOpenFn(current, mode)
+		}
+		if err == nil && lease != nil && !lease.Board.MatchesPort(current) {
+			port.Close()
+			return nil, fmt.Errorf("selected USB board changed before flashing")
+		}
 		if err == nil {
 			return port, nil
 		}
@@ -1217,7 +1239,10 @@ var connectAttemptRetries = 5
 // while it resets the ESP32 behind it, so that transport retains the same
 // locked handle across reset attempts.
 func connectAttempt(portPath string, mode *serial.Mode, transport discovery.SerialTransport) (*espFlasher, error) {
-	port, err := openPortRetrying(portPath, mode, portOpenRetryBudget)
+	return connectAttemptContext(context.Background(), portPath, mode, transport)
+}
+func connectAttemptContext(ctx context.Context, portPath string, mode *serial.Mode, transport discovery.SerialTransport) (*espFlasher, error) {
+	port, err := openPortRetryingContext(ctx, portPath, mode, portOpenRetryBudget)
 	if err != nil {
 		if isPermissionDenied(err) {
 			if group := serialPortGroup(portPath); group != "" {
@@ -1253,7 +1278,7 @@ func connectAttempt(portPath string, mode *serial.Mode, transport discovery.Seri
 			f.port.Close()
 			time.Sleep(500 * time.Millisecond)
 
-			newPort, err := openPortRetrying(portPath, mode, portOpenRetryBudget)
+			newPort, err := openPortRetryingContext(ctx, portPath, mode, portOpenRetryBudget)
 			if err != nil {
 				if errors.Is(err, errPortBusy) {
 					return nil, err
@@ -1298,102 +1323,26 @@ func flashFirmware(portPath, firmwarePath string, transport discovery.SerialTran
 	return flashFirmwareBytes(portPath, firmware, transport, expectedChip, progressFn)
 }
 
-func flashFirmwareImage(portPath string, img *EspFlashImage, transport discovery.SerialTransport, expectedChip chipModel, progressFn func(pct float64)) error {
-	return flashFirmwareBytes(portPath, img.Bytes(), transport, expectedChip, progressFn)
-}
-
 func flashFirmwareBytes(portPath string, firmware []byte, transport discovery.SerialTransport, expectedChip chipModel, progressFn func(pct float64)) error {
+	return flashFirmwareBytesContext(context.Background(), portPath, firmware, transport, expectedChip, progressFn)
+}
+func flashFirmwareBytesContext(ctx context.Context, portPath string, firmware []byte, transport discovery.SerialTransport, expectedChip chipModel, progressFn func(pct float64)) error {
 	if len(firmware) > maxFlashSize {
 		return fmt.Errorf("firmware too large (%d bytes, max %d)", len(firmware), maxFlashSize)
 	}
 
-	mode := &serial.Mode{
-		BaudRate: initialBaudRate,
-		DataBits: 8,
-		Parity:   serial.NoParity,
-		StopBits: serial.OneStopBit,
-	}
-
-	// Step 1: Enter bootloader and verify that it responds.
-	f, err := connectAttempt(portPath, mode, transport)
+	f, detectedFlashSize, err := openFlasherContext(ctx, portPath, transport, expectedChip)
 	if err != nil {
 		return err
 	}
 	defer func() { f.port.Close() }()
 
-	// Step 2: Increase baud rate.
-	if err := f.changeBaudRate(flashBaudRate); err != nil {
-		return fmt.Errorf("change baud: %w", err)
-	}
-
-	// Step 3: Identify chip and disable watchdogs.
-	if err := f.detectChip(); err != nil {
-		return fmt.Errorf("detect chip: %w", err)
-	}
-	if err := validateDetectedChip(expectedChip, f.chip); err != nil {
-		return err
-	}
-	if err := f.initChip(); err != nil {
-		return fmt.Errorf("init chip: %w", err)
-	}
-
-	// Step 4: Attach SPI flash.
-	if err := f.spiAttach(); err != nil {
-		return fmt.Errorf("SPI attach: %w", err)
-	}
-
-	// Step 5: Reset flash chip and retrieve its JEDEC ID.
-	jedecId, err := f.initFlashChip()
-	if err != nil {
-		return fmt.Errorf("init flash chip: %w", err)
-	}
-
-	// Step 6: Set SPI params.
-	detectedFlashSize := flashSize(jedecId)
-	dbgf("flash: JEDEC manufacturer=0x%02x type=0x%02x capacity=0x%02x size=%dKiB",
-		jedecId.manufacturer, jedecId.memoryType, jedecId.capacity, detectedFlashSize/1024)
-	if err := f.spiSetParams(detectedFlashSize); err != nil {
-		return fmt.Errorf("SPI set params: %w", err)
-	}
-
-	// Step 7: Pre-flash eFuse/security checks.
-	// Again, something done just to stick to the classic bootloader sequence.
-	if err := f.preFlashChecks(); err != nil {
-		return fmt.Errorf("pre-flash checks: %w", err)
-	}
-
 	// Step 8: Flash the firmware.
-	totalSize := len(firmware)
-	if totalSize > int(detectedFlashSize) {
-		return fmt.Errorf("firmware too large (%d bytes, max %d)", totalSize, detectedFlashSize)
+	if len(firmware) > int(detectedFlashSize) {
+		return fmt.Errorf("firmware too large (%d bytes, max %d)", len(firmware), detectedFlashSize)
 	}
-	blockCount := (totalSize + espFlashBlockSize - 1) / espFlashBlockSize
-	dbgf("flash: totalSize=%d blockCount=%d", totalSize, blockCount)
-	if err := f.flashBegin(uint32(totalSize), uint32(blockCount), espFlashBlockSize, 0); err != nil {
-		return fmt.Errorf("flash begin: %w", err)
-	}
-
-	for seq := uint32(0); seq < uint32(blockCount); seq++ {
-		offset := int(seq) * espFlashBlockSize
-		end := offset + espFlashBlockSize
-		if end > len(firmware) {
-			end = len(firmware)
-		}
-
-		block := make([]byte, espFlashBlockSize)
-		// Fill with 0xFF (erased flash value) first, then copy actual data.
-		for i := range block {
-			block[i] = 0xFF
-		}
-		copy(block, firmware[offset:end])
-
-		if err := f.flashData(block, seq); err != nil {
-			return fmt.Errorf("flash block %d: %w", seq, err)
-		}
-
-		if progressFn != nil {
-			progressFn(float64(seq+1) / float64(blockCount))
-		}
+	if err := f.writeFlashChunksContext(ctx, firmware, progressFn); err != nil {
+		return err
 	}
 
 	// Mosaico uses USB OTG. Its ROM needs a watchdog reset to boot the app;
@@ -1409,6 +1358,143 @@ func flashFirmwareBytes(portPath string, firmware []byte, transport discovery.Se
 	}
 
 	return nil
+}
+
+// openFlasher puts the ESP32 into its ROM bootloader and prepares it for
+// flash commands (steps 1–7 of flashing). It returns the flasher, whose port
+// the caller must close, and the flash size read from the chip.
+func openFlasher(portPath string, transport discovery.SerialTransport, expectedChip chipModel) (*espFlasher, uint32, error) {
+	return openFlasherContext(context.Background(), portPath, transport, expectedChip)
+}
+func openFlasherContext(ctx context.Context, portPath string, transport discovery.SerialTransport, expectedChip chipModel) (*espFlasher, uint32, error) {
+	mode := &serial.Mode{
+		BaudRate: initialBaudRate,
+		DataBits: 8,
+		Parity:   serial.NoParity,
+		StopBits: serial.OneStopBit,
+	}
+
+	// Step 1: Enter bootloader and verify that it responds.
+	f, err := connectAttemptContext(ctx, portPath, mode, transport)
+	if err != nil {
+		return nil, 0, err
+	}
+	detectedFlashSize, err := f.prepareFlash(expectedChip)
+	if err != nil {
+		f.port.Close()
+		return nil, 0, err
+	}
+	return f, detectedFlashSize, nil
+}
+
+// prepareFlash runs steps 2–7 of flashing on a bootloader that answered SYNC
+// and returns the flash size read from the chip.
+func (f *espFlasher) prepareFlash(expectedChip chipModel) (uint32, error) {
+	// Step 2: Increase baud rate.
+	if err := f.changeBaudRate(flashBaudRate); err != nil {
+		return 0, fmt.Errorf("change baud: %w", err)
+	}
+
+	// Step 3: Identify chip and disable watchdogs.
+	if err := f.detectChip(); err != nil {
+		return 0, fmt.Errorf("detect chip: %w", err)
+	}
+	if err := validateDetectedChip(expectedChip, f.chip); err != nil {
+		return 0, err
+	}
+	if err := f.initChip(); err != nil {
+		return 0, fmt.Errorf("init chip: %w", err)
+	}
+
+	// Step 4: Attach SPI flash.
+	if err := f.spiAttach(); err != nil {
+		return 0, fmt.Errorf("SPI attach: %w", err)
+	}
+
+	// Step 5: Reset flash chip and retrieve its JEDEC ID.
+	jedecId, err := f.initFlashChip()
+	if err != nil {
+		return 0, fmt.Errorf("init flash chip: %w", err)
+	}
+
+	// Step 6: Set SPI params.
+	detectedFlashSize := flashSize(jedecId)
+	dbgf("flash: JEDEC manufacturer=0x%02x type=0x%02x capacity=0x%02x size=%dKiB",
+		jedecId.manufacturer, jedecId.memoryType, jedecId.capacity, detectedFlashSize/1024)
+	if err := f.spiSetParams(detectedFlashSize); err != nil {
+		return 0, fmt.Errorf("SPI set params: %w", err)
+	}
+
+	// Step 7: Pre-flash eFuse/security checks.
+	// Again, something done just to stick to the classic bootloader sequence.
+	if err := f.preFlashChecks(); err != nil {
+		return 0, fmt.Errorf("pre-flash checks: %w", err)
+	}
+	return detectedFlashSize, nil
+}
+
+// writeFlashChunks writes firmware to flash from offset 0 with one
+// FLASH_BEGIN per espFlashChunkSize chunk; the last chunk holds what remains.
+// The ROM erases a chunk's range before it acknowledges FLASH_BEGIN, so a
+// chunk that is all 0xFF (the erased value) gets only its FLASH_BEGIN and no
+// FLASH_DATA. That FLASH_BEGIN still announces the chunk's usual block count:
+// esptool's ROM-mode erase_region erases the same way.
+//
+// Chunking keeps progress moving while a large image is erased. Each extra
+// FLASH_BEGIN costs about 1 s of erase time (measured on ESP32-P4), so chunks
+// are 512 KiB rather than smaller.
+func (f *espFlasher) writeFlashChunks(firmware []byte, progressFn func(pct float64)) error {
+	return f.writeFlashChunksContext(context.Background(), firmware, progressFn)
+}
+func (f *espFlasher) writeFlashChunksContext(ctx context.Context, firmware []byte, progressFn func(pct float64)) error {
+	if espFlashChunkSize%espFlashBlockSize != 0 {
+		return fmt.Errorf("flash chunk size 0x%x is not a multiple of the block size 0x%x", espFlashChunkSize, espFlashBlockSize)
+	}
+	total := len(firmware)
+	block := make([]byte, espFlashBlockSize)
+	for start := 0; start < total; start += espFlashChunkSize {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		chunk := firmware[start:min(start+espFlashChunkSize, total)]
+		blockCount := (len(chunk) + espFlashBlockSize - 1) / espFlashBlockSize
+		eraseOnly := isErasedFlash(chunk)
+		dbgf("flash: chunk offset=0x%x size=%d blocks=%d eraseOnly=%v", start, len(chunk), blockCount, eraseOnly)
+		if err := f.flashBegin(uint32(len(chunk)), uint32(blockCount), espFlashBlockSize, uint32(start)); err != nil {
+			return fmt.Errorf("flash begin at 0x%x: %w", start, err)
+		}
+		if eraseOnly {
+			if progressFn != nil {
+				progressFn(float64(start+len(chunk)) / float64(total))
+			}
+			continue
+		}
+		for seq := 0; seq < blockCount; seq++ {
+			offset := seq * espFlashBlockSize
+			n := copy(block, chunk[offset:min(offset+espFlashBlockSize, len(chunk))])
+			// Pad a short final block with 0xFF, the erased flash value.
+			for i := n; i < len(block); i++ {
+				block[i] = 0xFF
+			}
+			if err := f.flashData(block, uint32(seq)); err != nil {
+				return fmt.Errorf("flash block at 0x%x: %w", start+offset, err)
+			}
+			if progressFn != nil {
+				progressFn(float64(start+offset+n) / float64(total))
+			}
+		}
+	}
+	return nil
+}
+
+// isErasedFlash reports whether data is all 0xFF, the value of erased flash.
+func isErasedFlash(data []byte) bool {
+	for _, b := range data {
+		if b != 0xFF {
+			return false
+		}
+	}
+	return true
 }
 
 // watchdogReset follows the S31 ROM reset sequence used by esptool.

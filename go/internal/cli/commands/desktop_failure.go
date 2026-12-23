@@ -21,7 +21,7 @@ func DesktopFailure(err error) failure.Info {
 	if errors.Is(err, discovery.ErrLocalNetworkDenied) {
 		return failure.Info{Code: failure.LocalNetworkDenied, Remedy: failure.OpenNetworkSettings}
 	}
-	if expiredLoginFrom(err) != nil {
+	if expiredLoginFrom(err) != nil || isOIDCSignInRefused(err) {
 		return failure.Info{Code: failure.CredentialsExpired, Remedy: failure.SignIn}
 	}
 	if errors.Is(err, config.ErrNotLoggedIn) {

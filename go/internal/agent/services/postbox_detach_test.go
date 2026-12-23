@@ -18,6 +18,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -144,7 +145,7 @@ func TestPostboxDetachRefusals(t *testing.T) {
 	f.detach(detachOp, f.detachRequest(dep, "web"), dep, "org/"+f.tenant+"/deployment/"+dep) // target
 	f.detach(detachOp, f.detachRequest(dep, "db"), dep, "")                                  // app
 	r = f.detachRequest(dep, "web")
-	r.ValidUntil = timestamppb.New(f.now.Add(-time.Second))
+	r.ValidUntil = timestamppb.New(f.now.Add(-clockskew.Allowance - time.Second))
 	f.detach(detachOp, r, dep, "") // stale
 	r = f.detachRequest(dep, "web")
 	r.ValidUntil = nil

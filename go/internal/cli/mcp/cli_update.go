@@ -38,8 +38,12 @@ func (s *mcpServer) cliUpdateStatus() cliUpdateInfo {
 	if cliupdate.BackgroundChecksDisabled() {
 		return info
 	}
-	cfg := s.currentConfig()
-	if cfg == nil {
+	current := s.currentConfig()
+	if current == nil {
+		return info
+	}
+	cfg, err := current.LoadCLIUpdates(cliupdate.RunningChannel())
+	if err != nil {
 		return info
 	}
 	info.LastCheckedAt = cfg.LastCLIUpdateCheck

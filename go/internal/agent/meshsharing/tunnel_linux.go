@@ -24,7 +24,7 @@ type internetTunnel struct {
 	link *netlink.Ip6tnl
 }
 
-func newInternetTunnel(name string, local, remote meshid.Device) (*internetTunnel, error) {
+func createInternetTunnelDown(name string, local, remote meshid.Device) (*internetTunnel, error) {
 	if !local.IsValid() || !remote.IsValid() || local == remote || local.Tenant() != remote.Tenant() {
 		return nil, errors.New("invalid Internet tunnel peer")
 	}
@@ -39,8 +39,15 @@ func newInternetTunnel(name string, local, remote meshid.Device) (*internetTunne
 	if err := netlink.LinkSetAlias(link, tunnelOwner); err != nil {
 		return nil, errors.Join(err, netlink.LinkDel(link))
 	}
-	t := &internetTunnel{link: link}
-	if err := netlink.LinkSetUp(link); err != nil {
+	return &internetTunnel{link: link}, nil
+}
+
+func newInternetTunnel(name string, local, remote meshid.Device) (*internetTunnel, error) {
+	t, err := createInternetTunnelDown(name, local, remote)
+	if err != nil {
+		return nil, err
+	}
+	if err := netlink.LinkSetUp(t.link); err != nil {
 		return nil, errors.Join(err, t.close())
 	}
 	return t, nil

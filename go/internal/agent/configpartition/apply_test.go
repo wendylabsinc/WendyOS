@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"go.uber.org/zap"
 )
@@ -471,6 +472,25 @@ func TestApplyPreProvisioningFlashReplacesResetRecovery(t *testing.T) {
 	}
 }
 
+func TestApplyPreProvisioning_TurnsTheBuildHostRoleOffOnce(t *testing.T) {
+	cfgDir, configPath := t.TempDir(), t.TempDir()
+	role := filepath.Join(configPath, "build-host-enabled")
+	state := []byte(`{"enrolled":true,"cloudHost":"cloud.wendy.dev","orgId":1,"assetId":42,"keyPem":"fake-key","certPem":"fake-cert"}`)
+	// The second import is a boot on which the first file could not be deleted.
+	for _, keepsRole := range []bool{false, true} {
+		if err := os.WriteFile(role, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cfgDir, "provisioning.json"), state, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		applyPreProvisioning(zap.NewNop(), cfgDir, configPath)
+		if _, err := os.Stat(role); (err == nil) != keepsRole {
+			t.Fatalf("role kept = %v, want %v", err == nil, keepsRole)
+		}
+	}
+}
+
 func TestApplyPreProvisioning_NoFile(t *testing.T) {
 	logger, _ := zap.NewDevelopment()
 	applyPreProvisioning(logger, t.TempDir(), t.TempDir()) // must not panic
@@ -639,6 +659,43 @@ func TestUpdateAvahiService_ProvisioningWritesPrincipalTXTRecord(t *testing.T) {
 	}
 	if !strings.Contains(string(got), "<port>50052</port>") {
 		t.Errorf("expected port updated to 50052:\n%s", got)
+	}
+}
+
+func TestUpdateAvahiService_UnchangedAdvertisementLeavesAvahiAlone(t *testing.T) {
+	dir := t.TempDir()
+	serviceFile := filepath.Join(dir, "wendyos-mdns.service")
+	provisioned := updateWendyOSServicePort(avahiServiceTemplate, 50052, true, testPrincipal, AccessEnrolled)
+	provisioned = strings.Replace(provisioned, "</service>",
+		"    <txt-record>cloud-name=bench-board</txt-record>\n  </service>", 1)
+	if err := os.WriteFile(serviceFile, []byte(provisioned), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Unix(1_700_000_000, 0)
+	if err := os.Chtimes(serviceFile, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	logger, _ := zap.NewDevelopment()
+	restarts := 0
+	updateAvahiService(logger, dir, 50052, true, testPrincipal, AccessEnrolled, func() bool { restarts++; return true })
+	if restarts != 0 {
+		t.Errorf("restarted avahi %d times for an unchanged advertisement, want 0", restarts)
+	}
+
+	info, err := os.Stat(serviceFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(old) {
+		t.Errorf("service file rewritten (mtime %v), want it untouched", info.ModTime())
+	}
+	got, err := os.ReadFile(serviceFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != provisioned {
+		t.Errorf("service file content changed:\n%s", got)
 	}
 }
 

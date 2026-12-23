@@ -1,12 +1,17 @@
 package commands
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
 // isStderrTerminalFn reports whether stderr is a terminal, including the
@@ -61,3 +66,31 @@ func explicitJSONFlag(args []string) (value, ok bool) {
 	}
 	return value, ok
 }
+
+func loadCLISettings() (*config.Config, error) {
+	cfg, err := config.Load()
+	if err == nil {
+		return cfg, nil
+	}
+	dir, dirErr := config.ConfigDir()
+	if dirErr != nil {
+		// ConfigDir already explains why the settings directory is unavailable.
+		return nil, err
+	}
+	file := filepath.Join(dir, "config.json")
+	var syntax *json.SyntaxError
+	var field *json.UnmarshalTypeError
+	if errors.As(err, &syntax) || errors.As(err, &field) {
+		return nil, cliDiagnostic{err, "Wendy couldn’t read your settings. Check " + file + " for editing mistakes, or restore it from a backup."}
+	}
+	return nil, cliDiagnostic{err, "Wendy couldn’t open your settings. Check that your account can read " + file + "."}
+}
+
+// Keep the underlying cause for exit status and --json diagnostics.
+type cliDiagnostic struct {
+	error
+	message string
+}
+
+func (e cliDiagnostic) Unwrap() error      { return e.error }
+func (e cliDiagnostic) CLIMessage() string { return tui.ErrorMessage(e.message) }

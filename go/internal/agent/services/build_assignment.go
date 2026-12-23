@@ -3,11 +3,13 @@ package services
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildassignment"
 	"github.com/wendylabsinc/wendy/go/internal/shared/builddelivery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc"
@@ -42,6 +44,9 @@ func (s *BuildService) verifyDeliveryAssignments(spec *agentpbv2.BuildSpec, targ
 			return status.Error(codes.FailedPrecondition, err.Error())
 		}
 		claims, err := builddelivery.VerifyBuildBinding(target.GetDeliveryAuthorizationJws(), target.GetDeliverySession(), input, snapshot.TrustAnchors, device, builder, time.Now())
+		if clock := new(clockskew.Error); errors.As(err, &clock) {
+			return status.Error(codes.PermissionDenied, "operator build delivery authorization: "+clock.Error())
+		}
 		if err != nil || claims.Reference != target.GetRepository() {
 			return status.Error(codes.PermissionDenied, "mismatched operator build delivery authorization")
 		}

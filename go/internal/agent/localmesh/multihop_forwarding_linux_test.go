@@ -41,7 +41,7 @@ func TestMultihopForwardingProcess(t *testing.T) {
 	go func() { done <- RunConfiguredTCP(ctx, cfg.Dir, cfg.Identity) }()
 	var listener net.Listener
 	for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); {
-		listener, err = net.Listen("tcp6", net.JoinHostPort(cfg.Address, "18082"))
+		listener, err = net.Listen("tcp6", net.JoinHostPort(cfg.Address, "43022"))
 		if err == nil {
 			break
 		}
@@ -142,7 +142,7 @@ func TestThreeNodeForwardingFromDisabledBaseline(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		write(filepath.Join(dir, tcpConfigName), TCPConfig{Listen: "0.0.0.0:43020", Peers: peers[i]})
+		write(filepath.Join(dir, CarrierConfigName), TCPConfig{Listen: "0.0.0.0:43020", Peers: peers[i]})
 		cfg := multihopProcessConfig{Identity: TCPIdentity{Name: "multihop", AgentPort: 50052, Certificate: cert, Chain: testPKI().chainPEM, Key: key}, Dir: dir, Address: device.MeshAddress().String(), Stop: filepath.Join(dir, "stop")}
 		path := filepath.Join(dir, "child.json")
 		write(path, cfg)
@@ -160,7 +160,7 @@ func TestThreeNodeForwardingFromDisabledBaseline(t *testing.T) {
 	target := testDevice(t, testPrincipal(testTenantUUID, ids[2])).MeshAddress().String()
 	reached := false
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
-		out, err := exec.CommandContext(ctx, "ip", "netns", "exec", names[0], "curl", "--noproxy", "*", "-g", "-6", "--fail", "--silent", "--max-time", "2", "http://["+target+"]:18082/").CombinedOutput()
+		out, err := exec.CommandContext(ctx, "ip", "netns", "exec", names[0], "curl", "--noproxy", "*", "-g", "-6", "--fail", "--silent", "--max-time", "2", "http://["+target+"]:43022/").CombinedOutput()
 		if err == nil && string(out) == target {
 			reached = true
 			break

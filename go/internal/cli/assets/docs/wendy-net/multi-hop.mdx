@@ -123,14 +123,10 @@ encrypted from end to end by Wendy Net. See
   Bluetooth speed, and setting up a chain of several Bluetooth hops the first
   time can take a while. Prefer Ethernet, Wi-Fi or Wi-Fi Aware for large
   transfers. See [Wendy Net over Bluetooth](/docs/wendy-net/bluetooth).
-- **Each radio has a few neighbor slots.** A WendyOS device keeps up to three
-  Bluetooth neighbors and four Wi-Fi Aware neighbors at once. It can still relay
-  for far more devices than that, because they don't all need to be its
-  neighbors.
-- **Not every pair on a network links directly.** On Ethernet and Wi-Fi, each
-  device starts links to at most two others and accepts links from the rest. On
-  a busy network, traffic between two devices can take two cheap hops through a
-  third device on the same network.
+- **Link limits apply to direct neighbors.** A device can relay traffic for many
+  more peers than it connects to directly. On a busy LAN, traffic may take two
+  hops through a third device on the same network. You can [set the link limits
+  for each connection type](/docs/guides/wendy-net#peer-connection-limits).
 - **There is no hop limit as such,** but a route can cost at most 65,535. That
   allows up to 15 Bluetooth hops in a row, and far more of the faster kinds.
 - **About a thousand devices.** Each device keeps track of up to 1,024 signed

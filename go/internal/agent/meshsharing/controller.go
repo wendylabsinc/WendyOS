@@ -211,6 +211,7 @@ func (c *Controller) Step(ctx context.Context, config Config) (Decision, error) 
 	} else if err != nil {
 		return decision, err
 	}
+	decision.RoamingReady = decision.Mode == "roaming"
 	return decision, errors.Join(config.Validate(), discoveryErr)
 }
 
@@ -273,9 +274,8 @@ func (c *Controller) reachableGateway(ctx context.Context) Gateway {
 	// Once a donor is carrying traffic, advertisement lease refreshes must not
 	// move borrowers to another equally healthy donor. Keep the current donor
 	// until it disappears, expires, or both its debounced probes and installed
-	// authenticated control lease cease to demonstrate reachability. Candidate
-	// expiry remains the deterministic preference when selecting initially or
-	// after the current donor is no longer usable.
+	// authenticated control lease cease to demonstrate reachability. Use the
+	// ordered route costs and expiry when selecting a replacement.
 	for _, candidate := range candidates {
 		if candidate.Device != c.gatewayDevice || !now.Before(candidate.Expires) {
 			continue
@@ -304,6 +304,7 @@ func (c *Controller) reachableGateway(ctx context.Context) Gateway {
 			if c.gatewayDevice != candidate.Device {
 				asyncdiag.Log(c.logger, zap.InfoLevel, "Wendy Net gateway selected", zap.String("gateway_principal", candidate.Device.Principal()),
 					zap.String("previous_gateway_principal", c.gatewayDevice.Principal()), zap.Uint64("link_id", uint64(candidate.Link)),
+					zap.Uint16("route_metric", candidate.routeMetric),
 					zap.Time("signed_expires_at", candidate.Expires))
 			}
 			c.gatewayDevice = candidate.Device

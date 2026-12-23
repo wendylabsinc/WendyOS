@@ -53,6 +53,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/mesh"
 	"github.com/wendylabsinc/wendy/go/internal/agent/meshingress"
 	"github.com/wendylabsinc/wendy/go/internal/agent/meshsession"
+	"github.com/wendylabsinc/wendy/go/internal/agent/meshsharing"
 	"github.com/wendylabsinc/wendy/go/internal/agent/mtls"
 	agentnet "github.com/wendylabsinc/wendy/go/internal/agent/network"
 	"github.com/wendylabsinc/wendy/go/internal/agent/networkaccess"
@@ -61,6 +62,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/registry"
 	"github.com/wendylabsinc/wendy/go/internal/agent/robotarm"
 	"github.com/wendylabsinc/wendy/go/internal/agent/ros2camera"
+	"github.com/wendylabsinc/wendy/go/internal/agent/ros2sensor"
 	"github.com/wendylabsinc/wendy/go/internal/agent/services"
 	"github.com/wendylabsinc/wendy/go/internal/agent/services/access"
 	"github.com/wendylabsinc/wendy/go/internal/agent/timesync"
@@ -258,7 +260,7 @@ func main() {
 	meshCatalog := newMeshCatalogManager(configPath, meshIngress, logger)
 	// One sharing manager per catalog: the Linux carrier runner drives it,
 	// and the admin service reports its live status on every platform.
-	meshSharing := newMeshSharingManager(configPath, meshCatalog, logger)
+	meshSharing := newMeshSharingManager(configPath, meshCatalog, logger, timesyncMgr.RequestDirectSyncOnce)
 	containerdAddr := os.Getenv("WENDY_CONTAINERD_ADDR")
 	if containerdAddr == "" {
 		containerdAddr = agentcontainerd.DefaultAddress
@@ -577,6 +579,12 @@ func main() {
 		videoROSRuntime = append(videoROSRuntime, ctrdClient)
 	}
 	videoSvc := services.NewVideoService(ctx, logger, discoveryPool, videoROSRuntime...)
+	// USB thermal cameras with no kernel driver: their pictures are cameras
+	// of the video service, their temperatures sensors of the sensor bridge.
+	// Closed after videoSvc.Shutdown, deferred below, has ended every capture.
+	usbThermal := services.NewUSBThermalDriver(ctx, logger)
+	defer usbThermal.Close()
+	videoSvc.SetUSBThermalDriver(usbThermal)
 	if err := videoSvc.LoadCameraDHCPAllowlist(filepath.Join(configPath, "camera-dhcp-interfaces")); err != nil {
 		logger.Warn("loading camera DHCP configuration failed", zap.Error(err))
 	}
@@ -697,8 +705,25 @@ func main() {
 	sensorFrames := services.NewSensorFrameFeed()
 	videoSvc.SetSensorFrameFeed(sensorFrames)
 	sensorSup := mcusource.NewSupervisor(logger, videoSvc.Loopback(), sensorTransportFor, sensorFrames.WrapWriters(ros2camera.NewFrameWriter), audioLoop)
+	sensorSup.SetCameraLensMount(calibratedFrameSvc.MountSensorLens)
+	// A camera frame is timed by its board's clock, moved to this device's by
+	// the mapping a sensor reading is placed with.
+	sensorSup.SetFrameClocks(func(opened time.Time) mcusource.FrameClock { return ros2sensor.NewFrameClock(opened) })
 	genericSensorFeed := services.NewGenericSensorFeed(logger, filepath.Join(supervisor.RemoteSeenDir, "sensor-channel-ids"))
-	sensorSup.SetGenericSink(genericSensorFeed)
+	// A generic sensor channel (a temperature, an IMU) has no device to appear
+	// as. Apps read it from the sensor-read socket, and it is also published
+	// as a ROS 2 topic inside the running ROS 2 apps.
+	genericSensorSinks := []mcusource.GenericSink{genericSensorFeed}
+	if rosGraphs := videoSvc.ROS2Graphs(); rosGraphs != nil {
+		sensorBridge := ros2sensor.New(logger, discoveryPool, rosGraphs)
+		go sensorBridge.Run(ctx)
+		genericSensorSinks = append(genericSensorSinks, sensorBridge)
+		// A campaign records the bridge's topics from the bridge itself, so
+		// a sensor is recordable with no ROS 2 app running.
+		dataSvc.SetSensorBridge(sensorBridge)
+		go services.NewUSBThermalSensors(logger, usbThermal, sensorBridge).Run(ctx)
+	}
+	sensorSup.SetGenericSink(mcusource.GenericSinks(genericSensorSinks...))
 	videoSvc.SetSensorCameraIdentities(sensorSup.CameraIdentities)
 	resolveSensorSource := mcusource.NewSourceResolver(meshCatalog.SensorSources)
 	sensorSup.SetSourceResolver(resolveSensorSource)
@@ -750,7 +775,7 @@ func main() {
 	)
 
 	// When tlsConfig is non-nil serves HTTPS; nil means plain HTTP (pre-provisioning only).
-	startRegistry := func(tlsConfig *tls.Config) {
+	startRegistry := func(tlsConfig *tls.Config, keys *trustedkeys.Store) {
 		registrySrvMu.Lock()
 		defer registrySrvMu.Unlock()
 
@@ -770,8 +795,8 @@ func main() {
 		}
 
 		options := []registry.Option{registry.WithDeliveryAuthorization(deliverySource, orgMode)}
-		if closedAccess {
-			options = append(options, registry.WithTrustedKeys(accessKeys))
+		if keys != nil {
+			options = append(options, registry.WithTrustedKeys(keys))
 		}
 		srv, err := registry.Start(ctx, containerdAddr, registryAddr, logger, tlsConfig, options...)
 		if err != nil {
@@ -949,6 +974,12 @@ func main() {
 	// app and replace its source tree while buildctl is reading it.
 	buildContextLocks := services.NewBuildContextLockSet()
 
+	if tenant, device := deviceIdentity(provisioningSvc); tenant.IsValid() {
+		if err := meshsharing.ApplyRollbackEdits(filepath.Join(configPath, localmesh.CarrierConfigName), device); err != nil {
+			logger.Warn("Could not checkpoint rolled-back carrier settings", zap.Error(err))
+		}
+	}
+
 	// Share the read-modify-write lock across listener creation and replacement.
 	// Local mesh administration is authorized against this device's own
 	// tenant, so the identity is re-read per call: enrollment can replace
@@ -966,6 +997,16 @@ func main() {
 		}
 		return snapshot()
 	})
+
+	syncBuildkit := func() error { return services.SyncBuildkit(configPath) }
+	syncBuildkitInBackground := func() {
+		go func() {
+			if err := syncBuildkit(); err != nil {
+				logger.Warn("BuildKit does not match the builder role", zap.Error(err))
+			}
+		}()
+	}
+	syncBuildkitInBackground()
 
 	registerAllServices := func(srv *grpc.Server) {
 		// Each authenticated listener is created with the device's current tenant.
@@ -985,6 +1026,7 @@ func main() {
 			// Reported with the build capabilities, so a device reachable only
 			// over USB says it has no internet before a build fails on it.
 			CheckInternet: services.CheckRegistryReachable,
+			SyncBuildkit:  syncBuildkit,
 			// The Cloud asset UUID is the device UUID. Still require membership
 			// in this tenant's roster before delivery. Read fresh per build:
 			// roster sync and enrollment can change membership while running.
@@ -1211,7 +1253,7 @@ func main() {
 		if !accessPolicy.AllowsNetwork {
 			return
 		}
-		tlsConfig, err := mtls.NewOperatorTLSConfig(certPEM, chainPEM, keyPEM, logger, certNotBeforeFloor(certPEM), orgMode)
+		tlsConfig, err := mtls.NewBLEManagementTLSConfig(certPEM, chainPEM, keyPEM, logger, certNotBeforeFloor(certPEM), orgMode)
 		if err != nil {
 			logger.Error("Failed to build BLE TLS config", zap.Error(err))
 			return
@@ -1231,6 +1273,7 @@ func main() {
 	if closedAccess {
 		accessShape = configpartition.AccessClosed
 	}
+
 	appUDPMessages := udpmessage.NewManager()
 	defer appUDPMessages.Close()
 	wg.Add(1)
@@ -1285,12 +1328,18 @@ func main() {
 		defer cancel()
 		return meshNativeListener.DialContext(dialCtx)
 	})
-	startConfiguredLocalMesh := func(certPEM, chainPEM, keyPEM string) {
+	var appDialer *services.MeshAppDialer
+	// Enrollment starts authenticated app sessions and the mesh supervisor.
+	// The supervisor starts peer links only when participation is enabled.
+	startEnrolledNetworkServices := func(certPEM, chainPEM, keyPEM string) {
 		if runtime.GOOS != "linux" {
 			return
 		}
-		// Enrollment starts the supervisor even before the first wendy net configure.
-		// The participation policy keeps its carrier runner inert until opt-in.
+		// Bind before installing ingress so a failed or local-only registry
+		// never opens a port for another process.
+		if ctrdErr == nil {
+			startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM), nil)
+		}
 		if meshBootClock == nil {
 			logger.Error("wendy net identity unavailable: local certificate clock unavailable")
 			return
@@ -1307,6 +1356,9 @@ func main() {
 			logger.Error("wendy net identity unavailable", zap.Error(err))
 			return
 		}
+		registrySrvMu.Lock()
+		registryPort := registrySrv.MeshPort(credentials.Device.MeshAddress())
+		registrySrvMu.Unlock()
 		updateIssuers := func() {
 			if bundle := provisioningSvc.LitePeerIssuers(); bundle != "" {
 				if err := credentials.SetLiteIssuerChain(bundle, chainPEM, meshTimePolicy.BaseTime(meshTimePolicy.WallTime())); err != nil {
@@ -1323,6 +1375,9 @@ func main() {
 			return
 		}
 		localMeshLife.Start(ctx, func(identityCtx context.Context, launch func(func())) {
+			if accessPolicy.AllowsNetwork {
+				launch(func() { appDialer.RunPhysicalLAN(identityCtx, credentials, meshIngress, appUDPMessages, configPath) })
+			}
 			applicationListener, retireEndpoint := startCloudApplicationEndpoint(identityCtx, credentials, meshIngress, appUDPMessages, logger, launch)
 			applicationRelayMu.Lock()
 			applicationRelayListener = applicationListener
@@ -1406,7 +1461,7 @@ func main() {
 				runMeshSupervisor(meshCtx, 5*time.Second, func(ctx context.Context) error {
 					cloudName := func() string { return meshRoster.LocalCloudName(credentials.Device) }
 					return runConfiguredNetCarriers(ctx, configPath, localmesh.TCPIdentity{
-						Name: cloudName(), NameSource: cloudName, AgentPort: uint16(mtlsPortNum), TimePolicy: &meshTimePolicy,
+						Name: cloudName(), NameSource: cloudName, AgentPort: uint16(mtlsPortNum), RegistryPort: registryPort, TimePolicy: &meshTimePolicy,
 						Agent:               services.MeshAgentMetadata(),
 						AppEndpoints:        []localmesh.AppEndpoint{{Transport: localmesh.AppQUIC, Port: meshsession.Port}, {Transport: localmesh.AppTLS, Port: meshsession.TLSPort}},
 						PreparedCredentials: credentials,
@@ -1436,7 +1491,6 @@ func main() {
 	var activeProvisioningIdentity provisioningIdentityTracker
 	if alreadyProvisioned {
 		activeProvisioningIdentity.Changed(certPEM, chainPEM, keyPEM, orgID, assetID)
-		startConfiguredLocalMesh(certPEM, chainPEM, keyPEM)
 	}
 	meshMetrics := services.NewMeshMetrics(telemetryBuf, logger)
 	wg.Add(1)
@@ -1490,12 +1544,15 @@ func main() {
 		}
 		return (&net.Dialer{}).DialContext(dialCtx, "tcp6", net.JoinHostPort(peer.MeshAddress().String(), strconv.Itoa(int(port))))
 	})
-	// VIP dialing prefers the local mesh. Without a route, the app-only Cloud
-	// path verifies the same device identity and published application port.
+	// Remote VIP dialing prefers the physical LAN, then the routed mesh.
+	// The Cloud application relay is the last fallback.
 	// Keep the dialer attached across first enrollment/configuration. Its local
 	// callback resolves the current runtime on every dial and fails closed while
 	// no admitted route exists; a boot-time file check would disable it forever.
-	appDialer := services.NewMeshAppDialer(meshDialer)
+	appDialer = services.NewMeshAppDialer(meshDialer)
+	if alreadyProvisioned {
+		startEnrolledNetworkServices(certPEM, chainPEM, keyPEM)
+	}
 	meshProxy := mesh.NewProxy(logger, appDialer, meshMetrics, meshVIPs)
 	// The proxy listens on bridge addresses because container REDIRECT traffic
 	// cannot reach a loopback-only listener. It accepts only mesh VIP targets;
@@ -1508,6 +1565,9 @@ func main() {
 		options := meshsession.UDPOptions{Manager: appUDPMessages, Endpoint: request.Endpoint, Done: request.Done, Source: &request.Source}
 		if meshDialer.IsSelf(peer) {
 			return meshsession.DialLocalUDP(dialCtx, meshIngress, port, options)
+		}
+		if flow, err := appDialer.DialUDPOnLAN(dialCtx, peer, port, options); !errors.Is(err, meshsession.ErrNoRoute) {
+			return flow, err
 		}
 		localMeshMu.RLock()
 		snapshot := localMeshSnapshot
@@ -1652,7 +1712,7 @@ func main() {
 			defer wg.Done()
 			logger.Info("closed device: trusted-key TLS server listening",
 				zap.Int("port", mtlsPortNum), zap.Int("keys", len(accessKeys.List())), zap.Bool("keyless_apps", accessKeys.KeylessApps()))
-			if err := srv.Serve(lis); err != nil {
+			if err := srv.Serve(usbgadget.ObserveIngress(lis)); err != nil {
 				logger.Error("closed-device TLS server error", zap.Error(err))
 			}
 		}()
@@ -1677,22 +1737,23 @@ func main() {
 		services.RunWiredAdvertisement(ctx, logger)
 	}()
 
-	// Start the embedded dev container registry (Linux only, best-effort).
-	// If already provisioned, start immediately with HTTPS; otherwise HTTP until provisioned.
-	if runtime.GOOS == "linux" && ctrdErr == nil {
+	// Enrolled devices start their registry with the mesh services above.
+	if runtime.GOOS == "linux" && ctrdErr == nil && !alreadyProvisioned {
 		switch {
-		case alreadyProvisioned:
-			startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM))
-		case closedAccess && !accessKeys.KeylessApps():
-			// Pushes need a trusted key with the operator role.
-			if cfg, err := mtls.NewTrustedKeyTLSConfig(closedCertPEM, closedKeyPEM, accessKeys, trustedkeys.RoleOperator); err != nil {
+		case closedAccess:
+			// Trusted uploads keep their role even when keyless HTTP is enabled.
+			cfg, err := mtls.NewTrustedKeyTLSConfig(closedCertPEM, closedKeyPEM, accessKeys, trustedkeys.RoleOperator)
+			if err != nil {
 				logger.Error("Failed to build the closed-device registry TLS config", zap.Error(err))
-			} else {
-				startRegistry(cfg)
+				if !accessKeys.KeylessApps() {
+					break
+				}
+				cfg = nil // keyless pushes still work over plain HTTP
 			}
+			startRegistry(cfg, accessKeys)
 		default:
-			// Open, or Closed with the keyless apps set on.
-			startRegistry(nil)
+			// Open device.
+			startRegistry(nil, nil)
 		}
 	}
 
@@ -1746,7 +1807,7 @@ func main() {
 		go func() {
 			defer wg.Done()
 			logger.Info("Agent gRPC server listening", zap.String("port", agentPort))
-			if err := agentServer.Serve(agentLis); err != nil {
+			if err := agentServer.Serve(usbgadget.ObserveIngress(agentLis)); err != nil {
 				logger.Error("Agent gRPC server error", zap.Error(err))
 			}
 		}()
@@ -1870,6 +1931,7 @@ func main() {
 			time.AfterFunc(5*time.Second, cancel)
 			return
 		}
+		syncBuildkitInBackground()
 		startMTLSServer(certPEM, chainPEM, keyPEM)
 		startTunnelBroker()
 		// Refresh the mesh dialer with the fresh identity — like the mTLS
@@ -1884,7 +1946,7 @@ func main() {
 		// identity here.
 		meshRoster.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
 		encryptionKey.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
-		startConfiguredLocalMesh(certPEM, chainPEM, keyPEM)
+		startEnrolledNetworkServices(certPEM, chainPEM, keyPEM)
 		if reportedState != nil {
 			reportedState.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
 			postbox.UpdateIdentity(cloudGRPCURLForCloudHost(cloudHost), certPEM, keyPEM, chainPEM)
@@ -1912,9 +1974,6 @@ func main() {
 			// inside the drain. Streams opened before enrollment are then
 			// cancelled rather than left running without authentication.
 			go stopGRPCServer(agentServer, grpcDrainTimeout)
-		}
-		if runtime.GOOS == "linux" && ctrdErr == nil {
-			go startRegistry(registryTLSConfig(certPEM, chainPEM, keyPEM))
 		}
 	}
 
@@ -1978,8 +2037,8 @@ func main() {
 		os.Exit(0)
 	}
 
-	// Renew the device certificate before it expires, with a fresh ML-DSA-65
-	// key. The renewed identity loads through the restart an update uses,
+	// Renew the device certificate before it expires, for the key the device
+	// already holds. The renewed identity loads through the restart an update uses,
 	// which stops Wendy Net before the agent exits.
 	// ponytail: restart per renewal (once per lifetime/3); swap in place if
 	// restarts start to hurt.
@@ -2005,7 +2064,7 @@ func main() {
 	// A baked ACME credential must not fall through to legacy enrollment when
 	// invalid or already attempted. Conflicting handoffs require operator recovery.
 	go func() {
-		const bakedACMEPath = "/config/acme-enrollment.json"
+		const bakedACMEPath = services.StagedACMEEnrollmentPath
 		if _, err := os.Stat(bakedACMEPath); err == nil {
 			pending := configpartition.EnrollmentPending(configPath)
 			provisioningSvcV2.ApplyACMEEnrollmentFile(ctx, bakedACMEPath)
@@ -2111,15 +2170,19 @@ func main() {
 	// and gating on it would silently leave every sealed episode unuploaded
 	// until the quota evicted it.
 	dataTransferWorker := services.NewDataTransferWorker(logger, dataManager, provisioningSvc)
-	// WENDY_DATA_INGEST_URL names the DataIngestService endpoint episode uploads
-	// dial (ingest.data.wendy.sh in dev). There is no fallback: the enrolled
-	// cloud host does not serve DataIngestService. Unset disables uploads, the
-	// worker says so once, and sealed episodes stay queued on the device.
-	// Identity is the enrolled device certificate presented in the TLS
-	// handshake; no request header carries it.
+	// By default a device uploads NOTHING: an episode leaves the device only
+	// when its campaign names a destination (upload.destination), so data is not
+	// sent to the cloud without intent. A campaign opts in to Wendy Cloud with
+	// the alias `upload.destination: wendy`, or names a host for a staging or
+	// self-hosted platform. WENDY_DATA_INGEST_URL sets a device-wide DEFAULT
+	// destination for dev and test (a host or the `wendy` alias) that applies to
+	// campaigns that name none; a campaign destination still wins per episode.
+	// There is no fallback to the enrolled cloud host: it does not serve
+	// DataIngestService. Identity is the enrolled device certificate presented in
+	// the TLS handshake; no request header carries it.
 	if v := os.Getenv("WENDY_DATA_INGEST_URL"); v != "" {
 		dataTransferWorker.SetIngestEndpoint(v)
-		logger.Info("data transfer worker: ingest endpoint", zap.String("url", v))
+		logger.Info("data transfer worker: device-wide default upload destination set", zap.String("url", v))
 	}
 	wg.Add(1)
 	go func() {

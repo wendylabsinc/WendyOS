@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,9 +14,12 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 )
 
-// DefaultVersion is the ESP-IDF version used to build Wendy Lite native apps,
+// DefaultVersion is the ESP-IDF version used to build Wendy Lite native apps
+// when the device gives no Wendy Lite version (see ProjectToolchain.UseIDF),
 // named as eim (the ESP-IDF Installation Manager) names it.
 const DefaultVersion = "v6.0.3"
 
@@ -26,7 +28,7 @@ const DefaultVersion = "v6.0.3"
 // cannot stand in for it.
 const EIMFormula = "espressif/eim/eim"
 
-// ErrEIMNotInstalled reports that eim is not on PATH, so EnsureVersion cannot
+// ErrEIMNotInstalled reports that eim is not on PATH, so EnsureEIMToolchain cannot
 // check or install the toolchain. The CLI offers to install eim when it sees it.
 var ErrEIMNotInstalled = errors.New("eim (ESP-IDF Installation Manager) is not installed")
 
@@ -102,6 +104,61 @@ func ProjectTarget(dir string) string {
 		return ""
 	}
 	return config.IdfTarget
+}
+
+// BuildIDFVersion returns the ESP-IDF version that configured the build
+// folder of the project in dir: the git_revision of
+// build/project_description.json, such as "v6.0.3". It returns "" when the
+// project has not been configured.
+func BuildIDFVersion(dir string) string {
+	data, err := os.ReadFile(filepath.Join(dir, "build", "project_description.json"))
+	if err != nil {
+		return ""
+	}
+	var description struct {
+		GitRevision string `json:"git_revision"`
+	}
+	if json.Unmarshal(data, &description) != nil {
+		return ""
+	}
+	return description.GitRevision
+}
+
+// SameIDFVersion reports whether the ESP-IDF version that configured a
+// build folder (BuildIDFVersion) is want, an eim name such as "v6.1". A
+// development suffix ("v6.1-dirty") counts as the same version.
+func SameIDFVersion(configured, want string) bool {
+	return configured == want || strings.HasPrefix(configured, want+"-")
+}
+
+// CachedBuildPython reads the interpreter path that ESP-IDF saved in the CMake
+// cache. An existing cache without a PYTHON value returns an empty string.
+func CachedBuildPython(dir string) (string, error) {
+	cache, err := os.ReadFile(filepath.Join(dir, "build", "CMakeCache.txt"))
+	if err != nil {
+		return "", fmt.Errorf("reading ESP-IDF build configuration: %w", err)
+	}
+	for line := range strings.Lines(string(cache)) {
+		key, python, found := strings.Cut(strings.TrimRight(line, "\r\n"), "=")
+		name, _, _ := strings.Cut(key, ":")
+		if found && name == "PYTHON" && python != "" {
+			return python, nil
+		}
+	}
+	return "", nil
+}
+
+// EIMBuildPythonChanged compares the cached interpreter path with the active
+// one. Different paths to the same executable can invalidate the cache.
+func EIMBuildPythonChanged(ctx context.Context, version, cachedPython string) (bool, error) {
+	if cachedPython == "" {
+		return false, nil
+	}
+	activePython, err := EIMPythonPath(ctx, version)
+	if err != nil {
+		return false, err
+	}
+	return cachedPython != activePython, nil
 }
 
 // ReadSdkconfig reads the sdkconfig of the ESP-IDF project in dir and returns
@@ -202,56 +259,51 @@ func parseSdkconfigValue(value string) any {
 	return value
 }
 
-// EnsureVersion verifies that eim is installed and that the DefaultVersion
-// ESP-IDF toolchain is available, installing the toolchain via eim when it
-// is missing. Without eim it returns an error wrapping ErrEIMNotInstalled.
-func EnsureVersion(ctx context.Context) error {
+const minimumEIMVersion = "0.19.0"
+
+// CheckEIM requires a stable EIM release at or above the minimum version.
+// A missing executable returns an error wrapping ErrEIMNotInstalled.
+func CheckEIM(ctx context.Context) error {
+	_, err := checkEIMVersion(ctx)
+	return err
+}
+
+func checkEIMVersion(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return "", err
 	}
-
-	checkCmd := execCommandContext(ctx, "eim", "--version")
-	checkCmd.Stdout = io.Discard
-	checkCmd.Stderr = io.Discard
-	if err := checkCmd.Run(); err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
-			return fmt.Errorf("%w; %s", ErrEIMNotInstalled, eimInstallHint(runtime.GOOS))
-		}
-		return fmt.Errorf("running 'eim --version': %w", err)
+	out, err := execCommandContext(ctx, "eim", "--version").Output()
+	if errors.Is(err, exec.ErrNotFound) {
+		return "", fmt.Errorf("%w. EIM %s or newer is required. %s", ErrEIMNotInstalled, minimumEIMVersion, eimInstallHint(runtime.GOOS))
 	}
-
-	listCmd := execCommandContext(ctx, "eim", "list")
-	out, err := listCmd.Output()
 	if err != nil {
-		details := strings.TrimSpace(string(out))
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			if stderr := strings.TrimSpace(string(exitErr.Stderr)); stderr != "" {
-				if details != "" {
-					details += "\n"
-				}
-				details += stderr
-			}
-		}
-		if details != "" {
-			return fmt.Errorf("running 'eim list': %w: %s", err, details)
-		}
-		return fmt.Errorf("running 'eim list': %w", err)
+		return "", fmt.Errorf("running 'eim --version': %w", err)
 	}
-	for _, v := range parseInstalledVersions(string(out)) {
-		if v == DefaultVersion {
-			return nil
-		}
+	installed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(out)), "eim "))
+	number := strings.TrimPrefix(installed, "v")
+	baseVersion := strings.SplitN(number, "+", 2)[0]
+	if !stableVersion.MatchString(number) || version.CompareVersions(baseVersion, minimumEIMVersion) < 0 {
+		return "", fmt.Errorf("EIM %q does not meet the minimum supported stable version %s. %s", installed, minimumEIMVersion, eimUpgradeHint(runtime.GOOS))
 	}
+	return baseVersion, nil
+}
 
-	fmt.Fprintf(os.Stdout, "Installing ESP-IDF %s (this may take a while)...\n", DefaultVersion)
-	installCmd := execCommandContext(ctx, "eim", "install", "-i", DefaultVersion, "-n", "true")
-	installCmd.Stdout = os.Stdout
-	installCmd.Stderr = os.Stderr
-	if err := installCmd.Run(); err != nil {
-		return fmt.Errorf("installing ESP-IDF %s via eim: %w", DefaultVersion, err)
+func eimUpgradeHint(goos string) string {
+	const releases = "https://github.com/espressif/idf-im-ui/releases"
+	if goos == "windows" {
+		return "Upgrade with 'winget upgrade --id Espressif.EIM-CLI --exact' or install a newer release from " + releases
 	}
-	return nil
+	return "Upgrade with 'brew update && brew upgrade " + EIMFormula + "' if installed with Homebrew, or install a newer release from " + releases
+}
+
+// EIMVersion returns the eim name of an ESP-IDF version: the ESP-IDF tag,
+// "v6.0.3" for "6.0.3" and "v6.1" for "6.1". A name that already starts with
+// "v" is returned as is.
+func EIMVersion(idfVersion string) string {
+	if strings.HasPrefix(idfVersion, "v") {
+		return idfVersion
+	}
+	return "v" + idfVersion
 }
 
 // eimInstallHint names the package-manager command that installs eim on goos.
@@ -262,24 +314,6 @@ func eimInstallHint(goos string) string {
 	return "install it via 'brew install " + EIMFormula + "' or see https://dl.espressif.com/dl/eim/"
 }
 
-// parseInstalledVersions extracts the version names from 'eim list' output,
-// which reports installed versions as lines like:
-//
-//   - v5.5.4 (selected) [/Users/me/.espressif/v5.5.4/esp-idf]
-func parseInstalledVersions(output string) []string {
-	var versions []string
-	for _, line := range strings.Split(output, "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "- ") {
-			continue
-		}
-		if fields := strings.Fields(line[2:]); len(fields) > 0 {
-			versions = append(versions, fields[0])
-		}
-	}
-	return versions
-}
-
 // IdfCommandContext returns a command that runs idf.py with the given
 // arguments inside the DefaultVersion ESP-IDF environment. 'eim run' performs
 // the activation (including the toolchain's Python venv) itself, runs the
@@ -288,12 +322,34 @@ func parseInstalledVersions(output string) []string {
 // shell, so each argument is quoted to survive spaces and other shell
 // metacharacters.
 func IdfCommandContext(ctx context.Context, args ...string) *exec.Cmd {
+	return EIMCommandContext(ctx, DefaultVersion, "idf.py", args...)
+}
+
+// EIMCommandContext returns a command that runs name with the given arguments
+// inside the environment of the ESP-IDF version (an eim name such as "v6.1"),
+// with 'eim run', in the caller's working directory. Each argument is quoted
+// for the POSIX shell that eim runs the command with.
+func EIMCommandContext(ctx context.Context, version, name string, args ...string) *exec.Cmd {
+	return execCommandContext(ctx, "eim", "run", shellCommand(name, args), version)
+}
+
+// EIMScriptCommandContext is EIMCommandContext for a script that runs idf.py
+// itself. eim's activation defines idf.py as a shell alias, which the script
+// does not get, so the command puts the ESP-IDF tools folder, which holds
+// idf.py, first on PATH, as ESP-IDF's export.sh does.
+func EIMScriptCommandContext(ctx context.Context, version, name string, args ...string) *exec.Cmd {
+	return execCommandContext(ctx, "eim", "run", `PATH="$IDF_PATH/tools:$PATH" `+shellCommand(name, args), version)
+}
+
+// shellCommand returns name and args as a POSIX shell command, each word
+// quoted with shellQuote.
+func shellCommand(name string, args []string) string {
 	parts := make([]string, 0, len(args)+1)
-	parts = append(parts, "idf.py")
+	parts = append(parts, shellQuote(name))
 	for _, arg := range args {
 		parts = append(parts, shellQuote(arg))
 	}
-	return execCommandContext(ctx, "eim", "run", strings.Join(parts, " "), DefaultVersion)
+	return strings.Join(parts, " ")
 }
 
 // shellSafePattern matches arguments that need no quoting in a POSIX shell.

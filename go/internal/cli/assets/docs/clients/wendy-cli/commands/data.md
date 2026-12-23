@@ -106,6 +106,13 @@ Record some: wendy data record --source <ID> [--source <ID> ...]
 More:        wendy data sources --json
 ```
 
+A USB thermal camera the agent drives itself, such as the TOPDON TC001 Max,
+is two sources: a camera for its picture, with an ID such as
+`v4l2:/dev/video88` although no such device node exists, and under ROS 2 the
+topic of its temperatures,
+`ros2:sensorlink:domain-0:/wendy_device/tc001_max/temperature`. Both are
+listed while the camera is plugged in.
+
 The status says what the agent actually checked, which differs by kind:
 
 | Status | Source | What was checked |
@@ -378,7 +385,7 @@ and are ignored when `notify.on` is `episode_committed`. The immediate modes
 | `fleet` | no | Fleet selector retained with the plan. A direct device deployment applies to the connected device, and so do `campaign disarm` and `campaign remove`. |
 | `sources` | yes | One or more source entries. |
 | `capture` | yes | Buffer, post-trigger duration, and triggers. |
-| `upload` | yes | Upload condition, optional logical destination, and optional rate cap. |
+| `upload` | yes | Upload condition, optional destination (empty uploads nothing; `wendy` is Wendy Cloud), and optional rate cap. |
 | `retention` | no | Optional on-device storage bounds. |
 | `export` | yes | Annotation integration lifecycle intent. |
 | `models` | no | Map of model name to deployed version, copied into Episodes. |
@@ -413,6 +420,53 @@ Fields belonging to a different mode than the declared one are rejected.
 | `trigger` | `threshold` | Required expression `<field> <op> <number>`, for example `model.uncertainty > 0.9` or `level_db > -20`. Only `model.uncertainty` is bounded to 0 through 1; other fields carry their own units. |
 | `fragment` | `threshold` | Optional captured duration per threshold crossing. |
 | `max_resolution` | any | Camera sources only: `WxH` cap such as `1280x720`. |
+| `store` | not `snapshot` | Camera sources only: what the episode stores of the camera's continuous recording. `video` (default) stores video, `frames` stores single frames, each with its frame number and capture time, and `both` stores video and frames. |
+| `preset` | not `snapshot` | Camera sources that store video only: how fast the software H.264 encoder works, one of `ultrafast`, `superfast`, `veryfast`, `faster`, `fast`, `medium`, fastest first. Without it the source states no preset. |
+
+Any other `store` value, `store` on a source that is not a camera, or `store`
+with `mode: snapshot` is rejected; snapshot mode always stores single frames.
+Each snapshot still is one of the camera's own frames. A webcam the agent
+captures natively as JPEG stores that JPEG frame, unchanged, in a
+`snapshot-NNNNNN.jpg` file, and the source asks for no encoding. A camera
+whose own frames are H.264 stores a key frame with its parameter sets in a
+`snapshot-NNNNNN.h264` file. `index.jsonl` gives each still's sample ID,
+capture time, file, and codec. A source that holds only JPEG stills has no
+`playable.mp4`.
+Use `store: both` instead of listing a camera twice: a camera is
+recorded once per episode, only its last `capture` block applies, and
+deployment warns when the same camera selector is listed more than once. An
+agent older than the release that added `store` rejects a campaign that uses
+the key, because campaign parsing rejects unknown fields; leave it out to get
+`video` on those agents. `wendy data campaign deploy` warns when a camera's
+video would be encoded as H.264 in software and the device's GStreamer
+elements could be listed: the encoder runs while the campaign records or
+buffers, and for as long as the campaign's inference runs when it has
+`inference`. Without inference, `store: frames` keeps the own frames of a
+webcam captured as JPEG without encoding; a camera that hands on no frames of
+its own is recorded as video whatever `store` says.
+
+`preset` applies only where the device encodes the camera's video in
+software with an encoder that takes one; a slower preset spends more CPU on
+each frame for fewer bits. A camera has one encoder for all its consumers:
+recordings, apps and viewers. It runs at the fastest preset any of them
+states, so the encoder never costs more than the cheapest request on that
+camera allows, and at `ultrafast` when none states one. The encoder restarts
+to change preset: at once to a faster one, and to a slower one after 30
+seconds in which no consumer called for the faster one. A recording goes on
+in a new segment file from the new encoder's first key frame, and the camera
+frames that became no stored video meanwhile count as drops. The deployment
+warning names the preset, and the source's detail in the episode manifest
+says how many video frames were encoded at another one.
+
+A preset is not applied where no encoder takes it: the device encodes with a
+hardware encoder or another element without presets, the camera produces
+H.264 itself (a network camera, a webcam with H.264 output), or the camera's
+pipeline always runs at the default preset (a Jetson CSI sensor).
+`wendy data campaign deploy` warns of each such camera with the
+reason, and the source's detail in the episode manifest gives the same
+reason. Any other `preset` value, `preset` on a source that is not a camera,
+with `store: frames` or with `mode: snapshot` is rejected, and an agent older
+than the release that added `preset` rejects a campaign that uses the key.
 
 What each adapter honors today: cameras implement `continuous` and `snapshot`,
 audio implements `continuous` and `threshold`, and the ROS 2 and telemetry
@@ -421,10 +475,12 @@ deploys, and deployment prints a warning naming each source whose requested
 mode is not implemented for its kind; those sources record continuously for
 now.
 
-Camera snapshots and the continuous capture-rate cap require a stream that
-delivers whole encoded frames, currently local V4L2 cameras with native H.264.
+Camera snapshots and the continuous capture-rate cap require a camera that
+delivers whole frames, currently local V4L2 cameras the agent captures
+natively: those with H.264 output and webcams whose JPEG it captures whole.
 IP cameras and GStreamer-encoded streams record continuously at their stream
-rate instead; the episode's source detail reports the unapplied policy.
+rate instead; the episode's source detail reports the unapplied policy and,
+for a snapshot source, why the camera's own frames were not used.
 Snapshot cameras do not maintain a video pre-buffer. Audio threshold capture
 uses `level_db`, for example `trigger: "level_db > -20"`, to retain WAV
 fragments during an active episode. It does not itself start a campaign.
@@ -504,7 +560,7 @@ condition:
 | Trigger | Description |
 |---|---|
 | `event: <name>` | Matches an entitled application's event name. |
-| `model.uncertainty: "> 0.65"` | Compares prediction uncertainty with `<`, `<=`, `==`, `>=`, or `>` and a value in `[0, 1]`. |
+| `model.uncertainty: "> 0.65"` | Compares prediction uncertainty with `<`, `<=`, `==`, `>=`, or `>` and a value in `[0, 1]`. A range joins a lower bound (`>` or `>=`) and an upper bound (`<` or `<=`) with `and`, for example `">= 0.45 and <= 0.65"`; both must hold, and the lower value must not exceed the upper. |
 
 Prediction uncertainty is read from the structured `uncertainty` attribute
 when present, otherwise from the prediction value.
@@ -514,7 +570,7 @@ The `upload` and `retention` blocks:
 | Field | Required | Description |
 |---|---|---|
 | `upload.when` | yes | One of `always`, `wifi`, or `manual`. |
-| `upload.destination` | no | Logical dataset name the fleet backend maps to storage. Not a URL; devices never receive bucket layouts or credentials through campaign plans. |
+| `upload.destination` | no | Where this campaign's episodes upload. **Empty (the default) means they do NOT upload** — they stay on the device, so a campaign never sends data to the cloud without asking. `wendy` (or `default`) uploads to the production Wendy Data Platform; any other value is a host or `host:port` of a staging or self-hosted platform (any URL scheme and path are stripped). Never a credential or a bucket layout: the device's tenant and bucket are resolved from its certificate identity, so a plan carries no storage secret even when it names where episodes go. |
 | `upload.max_rate` | no | Upload bandwidth cap in bytes per second; plain integers and rates such as `5MB/s` are accepted. |
 | `retention.local_quota` | no | Declared on-device episode storage bound in bytes; plain integers and sizes such as `10GiB` are accepted. Stored with the plan; this release enforces only the device-wide quota and deployment prints a warning. |
 
@@ -750,7 +806,8 @@ capture:
 
 upload:
   when: wifi
-  destination: forklift-episodes
+  destination: wendy   # upload to Wendy Cloud; omit to keep episodes on the
+                       # device, or name a host for a staging/self-hosted ingest.
   max_rate: 5MB/s
 
 retention:
@@ -871,9 +928,14 @@ keyframe-aligned encoded frames, so the episode can include footage before the
 trigger. The camera source's manifest entry reports the achieved offset, which
 may be shorter than requested when the campaign was recently armed or the
 ring's byte cap was reached. Snapshot cameras do not maintain this video ring.
-Audio, ROS 2, and telemetry start at the trigger. Every source's manifest entry
+SensorLink sensor topics (`ros2: /sensorlink/...`) and the topics of sensors
+attached to the device (`ros2: /wendy_device/...`), which the agent records
+itself, keep pre-roll in memory, up to 16 MiB per campaign, which is about six
+seconds of the 256x192 temperatures of a TOPDON TC001 Max; a picture of such a
+topic (`store: picture` or `both`) starts at the trigger. Audio, other ROS 2
+topics, and telemetry start at the trigger. Every source's manifest entry
 preserves both the requested offset and the achieved offset; campaign deployment prints a warning
-when audio or ROS 2 pre-roll was requested. Unknown drop counts are displayed
+naming the sources that keep no pre-roll when a buffer was requested. Unknown drop counts are displayed
 as unknown, never as zero.
 
 A record the ring replays into an Episode is written with
@@ -973,9 +1035,14 @@ Wendy Data can't record: the disk holding /var/lib/wendy-agent/data/episodes has
 - Upload policy: `upload.when` and `upload.max_rate` are applied by the agent's
   episode transfer worker, which uploads sealed episodes to the cloud ingest
   service. `wifi` is currently treated as `always` because no device
-  network-type signal is plumbed to the worker yet. `upload.destination` is a
-  logical dataset name stored with the plan; the device never receives bucket
-  layouts or credentials.
+  network-type signal is plumbed to the worker yet. `upload.destination` names
+  where this campaign's episodes upload; when it is empty they do NOT upload and
+  stay on the device, so a campaign never sends data to the cloud without asking.
+  `wendy` (or `default`) uploads to the production Wendy Data Platform; any other
+  value is a host of a staging or self-hosted platform. It is only a host, never
+  a credential or a bucket layout: the device's tenant and bucket come from its
+  certificate identity, so a plan carries no storage secret even when it names
+  where episodes go.
 - Per-source capture modes other than `continuous` are validated and stored,
   with camera `snapshot` and audio `threshold` implemented. Other combinations
   record continuously and deployment warns per source. Camera snapshot and

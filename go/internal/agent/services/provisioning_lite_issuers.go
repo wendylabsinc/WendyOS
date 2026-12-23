@@ -7,35 +7,20 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/estcacerts"
 	"go.uber.org/zap"
 )
 
-func liteIssuerEndpoint(directory string) (tenant string, endpoint *url.URL) {
-	u, err := url.Parse(directory)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
-		return "", nil
-	}
-	host, ok := strings.CutPrefix(u.Hostname(), "acme.")
-	tenant, okPath := strings.CutSuffix(strings.TrimPrefix(u.Path, "/"), "/acme/directory")
-	parsedTenant, err := uuid.Parse(tenant)
-	if !ok || !okPath || host == "" || err != nil || parsedTenant.String() != tenant {
-		return "", nil
-	}
-	return tenant, &url.URL{Scheme: "https", Host: "est." + host,
-		Path:     "/.well-known/est/" + tenant + "/cacerts",
-		RawQuery: "chain_algorithm=ECDSA_P256&full_chain=true"}
-}
-
 // Fetch only the public candidates. The enrolled identity establishes the
 // platform trust used to validate them before committing provisioning state.
-var fetchLiteIssuers = func(ctx context.Context, endpoint *url.URL) (string, error) {
-	bundle, algorithm, err := estcacerts.Fetch(ctx, http.DefaultClient, endpoint)
+var fetchLiteIssuers = func(ctx context.Context, endpoint *url.URL, client *http.Client) (string, error) {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	bundle, algorithm, err := estcacerts.Fetch(ctx, client, endpoint)
 	if err != nil {
 		return "", err
 	}
@@ -89,7 +74,7 @@ func (s *ProvisioningService) refreshLiteIssuers(ctx context.Context) (bool, err
 	enrolled, directory, ownCert, chain := s.enrolled && s.resetRecoveryErr == nil,
 		s.acmeDirectoryURL, s.certPEM, s.chainPEM
 	s.mu.Unlock()
-	tenant, endpoint := liteIssuerEndpoint(directory)
+	tenant, endpoint := estcacerts.LiteIssuerEndpoint(directory)
 	if !enrolled || endpoint == nil || chain == "" {
 		return false, nil
 	}
@@ -97,7 +82,7 @@ func (s *ProvisioningService) refreshLiteIssuers(ctx context.Context) (bool, err
 	if !ok || provisioned.TenantUUID != tenant {
 		return false, fmt.Errorf("Lite issuer endpoint does not match the enrolled tenant")
 	}
-	bundle, err := fetchLiteIssuers(ctx, endpoint)
+	bundle, err := fetchLiteIssuers(ctx, endpoint, nil)
 	if err != nil {
 		return false, err
 	}

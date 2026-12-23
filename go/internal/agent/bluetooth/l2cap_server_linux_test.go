@@ -136,6 +136,32 @@ func TestL2CAPDeadlineCanBeCleared(t *testing.T) {
 	}
 }
 
+func TestManagementPeerKeyIdentifiesTheAcceptedLink(t *testing.T) {
+	address := [6]byte{1, 2, 3, 4, 5, 6}
+	link := managementPeerKey(&unix.SockaddrL2{Addr: address, AddrType: unix.BDADDR_LE_PUBLIC})
+	if link == "" {
+		t.Fatal("accepted link has no key")
+	}
+	// Another channel on the same link: only the channel fields differ.
+	if again := managementPeerKey(&unix.SockaddrL2{Addr: address, AddrType: unix.BDADDR_LE_PUBLIC, PSM: wendyL2CAPPSM, CID: 65}); again != link {
+		t.Fatalf("same link keyed %q, then %q", link, again)
+	}
+	for name, other := range map[string]*unix.SockaddrL2{
+		"address":      {Addr: [6]byte{6, 5, 4, 3, 2, 1}, AddrType: unix.BDADDR_LE_PUBLIC},
+		"address type": {Addr: address, AddrType: unix.BDADDR_LE_RANDOM},
+	} {
+		if managementPeerKey(other) == link {
+			t.Fatalf("link with another %s shares key %q", name, link)
+		}
+	}
+	// Without a usable address a channel gets no key, so it matches no other.
+	for name, unknown := range map[string]unix.Sockaddr{"no address": nil, "zero address": &unix.SockaddrL2{}, "not L2CAP": &unix.SockaddrUnix{Name: "x"}} {
+		if key := managementPeerKey(unknown); key != "" {
+			t.Fatalf("%s keyed %q", name, key)
+		}
+	}
+}
+
 func TestL2CAPDoesNotRetryDisconnectOrTimeout(t *testing.T) {
 	for _, failure := range []error{unix.ECONNABORTED, unix.ECONNRESET, unix.EAGAIN} {
 		calls := 0

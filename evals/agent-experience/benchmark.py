@@ -74,6 +74,23 @@ def expand(value, variables):
     return value
 
 
+def signal_process_group(pgid, sig):
+    try:
+        os.killpg(pgid, sig)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        if sys.platform != "darwin":
+            raise
+        # macOS can return EPERM when the only remaining group members are zombies.
+        listing = subprocess.run(["/bin/ps", "-axo", "pgid=,stat="], capture_output=True,
+                                 text=True, check=True, timeout=2)
+        for line in listing.stdout.splitlines():
+            group, state = line.split()
+            if int(group) == pgid and not state.startswith("Z"):
+                raise
+
+
 def run_process(argv, cwd, prefix, timeout, env=None, state_guard=None, progress_guard=None):
     """Keep raw logs, bound wall time, and stop the process group on exit."""
     start = time.monotonic()
@@ -115,18 +132,12 @@ def run_process(argv, cwd, prefix, timeout, env=None, state_guard=None, progress
             result["error"] = str(exc)
         finally:
             if process is not None:
-                try:
-                    os.killpg(process.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
+                signal_process_group(process.pid, signal.SIGTERM)
                 try:
                     process.wait(timeout=2)
                 except subprocess.TimeoutExpired:
                     pass
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                signal_process_group(process.pid, signal.SIGKILL)
                 process.wait()
     result["finished_at"] = time.time()
     result["seconds"] = round(time.monotonic() - start, 3)

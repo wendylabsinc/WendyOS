@@ -803,6 +803,11 @@ func updateAvahiService(logger *zap.Logger, serviceDir string, port int, tls boo
 		}
 
 		content := updateWendyOSServicePort(string(data), port, tls, principal, access)
+		if content == string(data) {
+			// Runs on every agent start: a needless restart drops the
+			// advertisement, and a stop while avahi still probes can abort it.
+			return
+		}
 		if err := os.WriteFile(serviceFile, []byte(content), 0o644); err != nil {
 			logger.Warn("Could not write avahi service file",
 				zap.String("path", serviceFile), zap.Error(err))
@@ -1055,6 +1060,16 @@ func applyPreProvisioning(logger *zap.Logger, cfgDir, configPath string) {
 			zap.String("path", srcPath))
 		os.Remove(srcPath) //nolint:errcheck
 		return
+	}
+
+	// An import repeats at every boot while its file cannot be deleted. Only the
+	// first one is a new enrollment.
+	key, err := os.ReadFile(filepath.Join(configPath, "device-key.pem"))
+	if err != nil || string(key) != state.KeyPEM {
+		if err := services.ResetBuildHost(configPath); err != nil {
+			logger.Error("Failed to reset the build host", zap.Error(err))
+			return
+		}
 	}
 
 	// Flashing is an explicit local reset. Valid first-boot provisioning may
@@ -1337,7 +1352,7 @@ func linkNotReady(err error) bool {
 // PersistDeviceUUID writes the enrolled certificate's device UUID to
 // /etc/wendyos/device-uuid and into the _wendyos._udp id= TXT record, so mDNS
 // advertises the same id the certificate proves (WDY-3919). It does not
-// restart avahi: call it before UpdateAvahiForProvisioning, which does. A
+// restart avahi, which reloads a changed service file on its own. A
 // legacy asset certificate carries no device UUID and leaves both untouched.
 func PersistDeviceUUID(logger *zap.Logger, certPEM string) {
 	if err := persistDeviceUUID("/", defaultAvahiServiceDir, certPEM); err != nil {
@@ -1386,7 +1401,11 @@ func persistDeviceUUID(root, serviceDir, certPEM string) error {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".service") || err != nil || !strings.Contains(string(data), "_wendyos._udp") {
 			continue
 		}
-		return writeDeviceIdentityFile(serviceFile, []byte(replaceTXTRecord(string(data), "id", id)))
+		content := replaceTXTRecord(string(data), "id", id)
+		if content == string(data) {
+			return nil
+		}
+		return writeDeviceIdentityFile(serviceFile, []byte(content))
 	}
 	return nil
 }

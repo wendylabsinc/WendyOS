@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -202,6 +203,14 @@ func TestSharingNamespaceDonorProcess(t *testing.T) {
 	}
 }
 
+// The last target in each list shares an uplink subnet with the donor.
+// Public IPv4 peers stay reachable. Global IPv6 peers on the LAN do not.
+var allowedSharingTargets = []string{"198.51.100.7", "2001:db8:feed::7", "203.0.113.7"}
+var blockedSharingTargets = []string{
+	"10.99.1.1", "fd99::1", "10.123.1.1", "172.31.1.1", "192.168.1.1", "100.127.1.1",
+	"2001:db8:201::7",
+}
+
 func TestSharingNamespaceBorrowerProcess(t *testing.T) {
 	if os.Getenv("WENDY_SHARING_ROLE") != "borrower" {
 		t.Skip("namespace subprocess")
@@ -222,7 +231,7 @@ func TestSharingNamespaceBorrowerProcess(t *testing.T) {
 		cancel() // reconciliation's context must not kill the established lease.
 	}
 	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}
-	for _, upstream := range []string{"198.51.100.7", "2001:db8:feed::7"} {
+	for _, upstream := range allowedSharingTargets {
 		response, err := client.Get("http://" + net.JoinHostPort(upstream, "18081"))
 		if err != nil {
 			t.Fatal(err)
@@ -233,20 +242,37 @@ func TestSharingNamespaceBorrowerProcess(t *testing.T) {
 			t.Fatalf("dual-stack NAT failed at %s: status=%d body=%q err=%v", upstream, response.StatusCode, body, err)
 		}
 	}
+	// dnsmasq also filters documentation ranges such as 198.51.100.0/24.
+	// Use a public address only as DNS answer data, never as a dial target.
+	resolver := net.JoinHostPort(donor.MeshAddress().String(), "53")
+	dnsClient := &dns.Client{Timeout: 3 * time.Second}
 	query := new(dns.Msg)
 	query.SetQuestion("mesh-sharing.test.", dns.TypeA)
-	answer, _, err := (&dns.Client{Timeout: 3 * time.Second}).Exchange(query, net.JoinHostPort(donor.MeshAddress().String(), "53"))
-	if err != nil || len(answer.Answer) != 1 || answer.Answer[0].String() != "mesh-sharing.test.\t30\tIN\tA\t198.51.100.7" {
+	answer, _, err := dnsClient.Exchange(query, resolver)
+	if err != nil || len(answer.Answer) != 1 || answer.Answer[0].String() != "mesh-sharing.test.\t30\tIN\tA\t1.1.1.1" {
 		t.Fatalf("donor ULA DNS proxy: %+v %v", answer, err)
 	}
-	// These addresses are reachable through the donor's uplink, but Internet
-	// sharing must not expose application VIPs or another ULA network.
-	for _, forbidden := range []string{"10.99.1.1", "fd99::1"} {
-		if response, err := client.Get("http://" + net.JoinHostPort(forbidden, "18081")); err == nil {
-			response.Body.Close()
-			t.Fatalf("reserved destination %s escaped the Internet tunnel", forbidden)
+	for _, q := range []struct {
+		name string
+		typ  uint16
+	}{{"internal.test.", dns.TypeA}, {"1.1.168.192.in-addr.arpa.", dns.TypePTR}} {
+		query.SetQuestion(q.name, q.typ)
+		answer, _, err := dnsClient.Exchange(query, resolver)
+		if err != nil || len(answer.Answer) != 0 {
+			t.Errorf("expected a DNS response without private records for %s: %+v %v", q.name, answer, err)
 		}
 	}
+	// REJECT replies can be rate limited. Bound the group by one client timeout.
+	var checks sync.WaitGroup
+	for _, forbidden := range blockedSharingTargets {
+		checks.Go(func() {
+			if response, err := client.Get("http://" + net.JoinHostPort(forbidden, "18081")); err == nil {
+				response.Body.Close()
+				t.Errorf("reserved destination %s escaped the Internet tunnel", forbidden)
+			}
+		})
+	}
+	checks.Wait()
 	namespaceReady(t, "borrower.ready")
 	namespaceWait(t, "app.denied.checked")
 	if err := hostnetwork.EnsureBridgeInternetAccess("namespace-internet-app", "app0", []net.IP{net.ParseIP("10.42.0.2")}); err != nil {
@@ -331,6 +357,16 @@ func TestSharingPolicyDualStackAcrossIPv6Namespaces(t *testing.T) {
 		ns          string
 		credentials *localmesh.Credentials
 	}{{borrower, borrowerCredentials}, {donor, donorCredentials}} {
+		// Model the host's peer default deny. The veth fixture also needs
+		// neighbor discovery, unlike the production point-to-point TUN.
+		for _, rule := range [][]string{
+			{"-p", "ipv6-icmp", "-j", "ACCEPT"},
+			{"-p", "tcp", "-m", "conntrack", "--ctstate", "ESTABLISHED", "--ctdir", "REPLY", "-j", "ACCEPT"},
+			{"-p", "udp", "-m", "conntrack", "--ctstate", "ESTABLISHED", "--ctdir", "REPLY", "-j", "ACCEPT"},
+			{"-j", "DROP"},
+		} {
+			run(append([]string{"netns", "exec", endpoint.ns, "ip6tables", "-A", "INPUT", "-i", "wlmp+"}, rule...)...)
+		}
 		run("-n", endpoint.ns, "-6", "addr", "add", endpoint.credentials.Device.MeshAddress().String()+"/128", "dev", "lo", "nodad")
 		run("-n", endpoint.ns, "-6", "route", "add", "fd45:b891:567f::/48", "via", fmt.Sprintf("fd00:%d::2", i+1), "dev", fmt.Sprintf("wlmp%d", i), "src", endpoint.credentials.Device.MeshAddress().String())
 		run("-n", transit, "-6", "route", "add", endpoint.credentials.Device.MeshAddress().String()+"/128", "via", fmt.Sprintf("fd00:%d::1", i+1), "dev", fmt.Sprintf("hop%d", i))
@@ -342,17 +378,22 @@ func TestSharingPolicyDualStackAcrossIPv6Namespaces(t *testing.T) {
 	run("link", "set", rootIface, "up")
 	run("addr", "add", "10.201.0.1/30", "dev", rootIface)
 	run("-6", "addr", "add", "2001:db8:201::1/64", "dev", rootIface, "nodad")
-	run("addr", "add", "198.51.100.7/32", "dev", rootIface)
-	run("-6", "addr", "add", "2001:db8:feed::7/128", "dev", rootIface, "nodad")
-	run("addr", "add", "10.99.1.1/32", "dev", rootIface)
-	run("-6", "addr", "add", "fd99::1/128", "dev", rootIface, "nodad")
+	targets := slices.Concat(allowedSharingTargets, blockedSharingTargets)
+	for _, target := range targets {
+		if netip.MustParseAddr(target).Is4() {
+			run("addr", "add", target+"/32", "dev", rootIface)
+		} else {
+			run("-6", "addr", "add", target+"/128", "dev", rootIface, "nodad")
+		}
+	}
 	run("-n", donor, "link", "set", "uplink1", "up")
 	run("-n", donor, "addr", "add", "10.201.0.2/30", "dev", "uplink1")
+	run("-n", donor, "addr", "add", "203.0.113.2/24", "dev", "uplink1")
 	run("-n", donor, "-6", "addr", "add", "2001:db8:201::2/64", "dev", "uplink1", "nodad")
 	run("-n", donor, "route", "add", "default", "via", "10.201.0.1", "metric", "100")
 	run("-n", donor, "-6", "route", "add", "default", "via", "2001:db8:201::1", "metric", "100")
 	// A healthy selected Wi-Fi uplink must win for leases even when the host's
-	// native defaults prefer another interface. The public targets are off-link,
+	// native defaults prefer another interface. The first two targets are off-link,
 	// so connected routes cannot accidentally make this regression pass.
 	run("-n", donor, "link", "add", "uplink0", "type", "dummy")
 	run("-n", donor, "link", "set", "uplink0", "up")
@@ -367,14 +408,18 @@ func TestSharingPolicyDualStackAcrossIPv6Namespaces(t *testing.T) {
 	if out, err := exec.Command("ip", "-n", transit, "-4", "route", "show").CombinedOutput(); err != nil || len(bytes.TrimSpace(out)) != 0 {
 		t.Fatalf("unexpected IPv4 transit route: %v %s", err, out)
 	}
-	for _, endpoint := range []struct{ address, source string }{{"198.51.100.7", "10.201.0.2"}, {"2001:db8:feed::7", "2001:db8:201::2"}, {"10.99.1.1", "10.201.0.2"}, {"fd99::1", "2001:db8:201::2"}} {
-		listener, err := net.Listen("tcp", net.JoinHostPort(endpoint.address, "18081"))
+	for _, target := range targets {
+		expectedSource := "10.201.0.2"
+		if netip.MustParseAddr(target).Is6() {
+			expectedSource = "2001:db8:201::2"
+		}
+		listener, err := net.Listen("tcp", net.JoinHostPort(target, "18081"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			source, _, _ := net.SplitHostPort(r.RemoteAddr)
-			if source != endpoint.source {
+			if source != expectedSource {
 				http.Error(w, "missing donor source NAT: "+source, http.StatusForbidden)
 				return
 			}
@@ -391,7 +436,19 @@ func TestSharingPolicyDualStackAcrossIPv6Namespaces(t *testing.T) {
 		reply := new(dns.Msg)
 		reply.SetReply(request)
 		if len(request.Question) > 0 {
-			reply.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: request.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 30}, A: net.ParseIP("198.51.100.7")}}
+			q := request.Question[0]
+			hdr := dns.RR_Header{Name: q.Name, Rrtype: q.Qtype, Class: dns.ClassINET, Ttl: 30}
+			switch q.Qtype {
+			case dns.TypePTR:
+				t.Errorf("private reverse lookup reached upstream: %s", q.Name)
+				reply.Answer = []dns.RR{&dns.PTR{Hdr: hdr, Ptr: "internal.test."}}
+			case dns.TypeA:
+				address := "1.1.1.1"
+				if q.Name == "internal.test." {
+					address = "192.168.1.1"
+				}
+				reply.Answer = []dns.RR{&dns.A{Hdr: hdr, A: net.ParseIP(address)}}
+			}
 		}
 		_ = w.WriteMsg(reply)
 	})}
@@ -508,4 +565,36 @@ func TestSharingPolicyDualStackAcrossIPv6Namespaces(t *testing.T) {
 	}
 	out, _ := os.ReadFile(borrowerProcess.log)
 	t.Log(strings.TrimSpace(string(out)))
+}
+
+func TestSharingCleanupPreservesLiveIngress(t *testing.T) {
+	if os.Getenv("WENDY_MESH_NAMESPACE_TEST") != "1" {
+		t.Skip("requires disposable network namespace")
+	}
+	ctx := context.Background()
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := command(ctx, "ip6tables", args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	chain := hostnetwork.MeshIngressChain
+	run("-N", chain)
+	defer run("-X", chain)
+	jump := []string{"INPUT", "-i", "wlmp+", "-m", "comment", "--comment", internetMarker, "-j", chain}
+	run(append([]string{"-I"}, jump...)...)
+	defer run(append([]string{"-D"}, jump...)...)
+	var rules []internetRule
+	if err := addInternetRule(ctx, &rules, "ip6tables", "filter", "INPUT", "-i", "wlmp+", "-p", "tcp", "--dport", "53", "-j", "ACCEPT"); err != nil {
+		t.Fatal(err)
+	}
+	if err := reclaimInternetRules(ctx); err != nil {
+		t.Fatal(err)
+	}
+	run(append([]string{"-C"}, jump...)...)
+	if strings.Contains(run("-S", "INPUT"), "--dport 53") {
+		t.Fatal("stale grant retained")
+	}
 }

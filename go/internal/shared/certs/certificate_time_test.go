@@ -15,7 +15,8 @@ func TestCertificateTimePolicyUsesOnlyExplicitLocalUncertainty(t *testing.T) {
 		{"boot", floor.Add(-598 * time.Second), floor.Add(12 * time.Hour), true, true},
 		{"at-floor", floor, floor.Add(12 * time.Hour), true, true},
 		{"past-cap", floor.Add(-598 * time.Second), floor.Add(24*time.Hour + time.Nanosecond), true, false},
-		{"known-utc", floor.Add(-598 * time.Second), floor.Add(time.Minute), false, false},
+		{"known-utc, issuer 30s ahead", floor.Add(-598 * time.Second), floor.Add(30 * time.Second), false, true},
+		{"known-utc, issuer 90s ahead", floor.Add(-598 * time.Second), floor.Add(90 * time.Second), false, false},
 		{"wall-above-anchor", floor.Add(time.Second), floor.Add(time.Minute), true, true},
 		{"known-base", floor.Add(-598 * time.Second), floor.Add(-time.Second), false, true},
 	} {

@@ -2,10 +2,6 @@ import ArgumentParser
 import Foundation
 import WendyE2ETesting
 
-#if canImport(FoundationXML)
-    import FoundationXML
-#endif
-
 struct ReportCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "report",
@@ -66,10 +62,10 @@ struct ReportCommand: ParsableCommand {
         let outputURL = runURL.appendingPathComponent("index.html")
         let records = try loadRecords(in: runURL)
         let aiReviews = try loadRunAIReviews(in: runURL)
-        let testResults = try loadRunTestResults(in: runURL)
+        let testResults = try loadRunTestAttempts(in: runURL)
         // Validate saved Go comparison provenance; spec annotations are not rendered.
         let hasComparison = try E2ERunComparison.load(in: runURL) != nil
-        let files = parseTests(
+        let files = try parseTests(
             sources: sources,
             packageURL: sourcePackageURL,
             runURL: runURL,
@@ -102,11 +98,6 @@ private struct CommandRun {
     var duration = ""
     var stdout = ""
     var stderr = ""
-}
-
-private struct TestResultKey: Hashable {
-    var suite: String
-    var name: String
 }
 
 private struct RunPathKey: Hashable {
@@ -176,32 +167,16 @@ private struct ReportTestDurationRange {
     }
 }
 
-private struct ReportRunTestResult {
-    var targetOutcomes: ReportTargetOutcomeCounts
-    var durationRange: ReportTestDurationRange?
-    var observations: [ReportTestObservation]
-}
-
 private struct ReportTestObservation {
     var target: String
     var route: TargetRoute
-    var attempt: String
-    var status: ReportTestStatus
-    var recordingPath: String?
-    var shellPath: String?
-
-    var duration: ReportTestDuration? {
-        status.duration
-    }
+    var attempt: String { result.attempt }
+    var result: E2ERunOverviewIssueAttempt
+    var duration: ReportTestDuration?
 }
 
-private enum ReportTestStatus {
-    case passed(duration: ReportTestDuration?)
-    case failed(String?, duration: ReportTestDuration?)
-    case skipped(String?, duration: ReportTestDuration?)
-    case unknown
-
-    var statusClass: String {
+extension E2ERunOverviewStatus {
+    fileprivate var statusClass: String {
         switch self {
         case .passed:
             return "pass"
@@ -214,7 +189,7 @@ private enum ReportTestStatus {
         }
     }
 
-    var statusText: String {
+    fileprivate var statusText: String {
         switch self {
         case .passed:
             return "Passed"
@@ -227,31 +202,6 @@ private enum ReportTestStatus {
         }
     }
 
-    var detail: String? {
-        switch self {
-        case .failed(let message, _):
-            return message
-        case .skipped(let reason, _):
-            return reason
-        case .unknown:
-            return "No Swift Testing result was found for this test in the recording."
-        case .passed:
-            return nil
-        }
-    }
-
-    var duration: ReportTestDuration? {
-        switch self {
-        case .passed(let duration):
-            return duration
-        case .failed(_, let duration):
-            return duration
-        case .skipped(_, let duration):
-            return duration
-        case .unknown:
-            return nil
-        }
-    }
 }
 
 private struct ReportTargetOutcomeCounts {
@@ -283,7 +233,7 @@ private struct ReportTargetOutcomeCounts {
         return classes.isEmpty ? ["unknown"] : classes
     }
 
-    mutating func add(_ outcome: ReportTargetOutcome) {
+    mutating func add(_ outcome: E2ERunOverviewOutcome) {
         switch outcome {
         case .passed:
             passed += 1
@@ -298,30 +248,10 @@ private struct ReportTargetOutcomeCounts {
         }
     }
 
-    static func fallback(for status: ReportTestStatus) -> ReportTargetOutcomeCounts {
-        var counts = ReportTargetOutcomeCounts()
-        switch status {
-        case .passed:
-            counts.passed = 1
-        case .failed:
-            counts.failed = 1
-        case .skipped:
-            counts.skipped = 1
-        case .unknown:
-            counts.unknown = 1
-        }
-        return counts
-    }
 }
 
-private enum ReportTargetOutcome {
-    case passed
-    case flaked
-    case skipped
-    case failed
-    case unknown
-
-    var statusClass: String {
+extension E2ERunOverviewOutcome {
+    fileprivate var statusClass: String {
         switch self {
         case .passed:
             return "pass"
@@ -336,7 +266,7 @@ private enum ReportTargetOutcome {
         }
     }
 
-    var statusText: String {
+    fileprivate var statusText: String {
         switch self {
         case .passed:
             return "Passed"
@@ -359,7 +289,7 @@ private struct ReportTargetOverviewRow {
     var tests: Int
     var counts: ReportTargetOutcomeCounts
 
-    var outcome: ReportTargetOutcome {
+    var outcome: E2ERunOverviewOutcome {
         targetOverviewOutcome(for: counts)
     }
 }
@@ -376,8 +306,6 @@ private struct ReportTestCase {
     var suite: String
     var name: String
     var funcLine: Int
-    var disabled: String?
-    var status: ReportTestStatus
     var targetOutcomes = ReportTargetOutcomeCounts()
     var durationRange: ReportTestDurationRange?
     var observations: [ReportTestObservation] = []
@@ -416,13 +344,22 @@ private func defaultTestsDir(packageURL: URL) -> URL {
 }
 
 private func loadRecords(in runURL: URL) throws -> [E2ETestIdentityKey: [CommandRun]] {
-    let recordURLs = try commandRecordURLs(in: runURL)
+    let recordURLs = try runObservationDirectories(in: runURL)
+        .map { $0.appendingPathComponent("recording.md") }
+        .filter { FileManager.default.fileExists(atPath: $0.path) }
 
     var records: [E2ETestIdentityKey: [CommandRun]] = [:]
     for recordURL in recordURLs {
         let observationURL = recordURL.deletingLastPathComponent()
-        let metadata = try loadE2ETestMetadata(in: observationURL)
-        records[metadata.identityKey, default: []] +=
+        guard let identity = try loadRunObservationIdentity(in: observationURL),
+            let source = identity.sourceFilePath
+        else { continue }
+        let key = E2ETestIdentityKey(
+            sourceFilePath: source,
+            suiteName: identity.key.suite,
+            testName: identity.key.name
+        )
+        records[key, default: []] +=
             try parseRecord(
                 at: recordURL,
                 relativeTo: runURL
@@ -468,15 +405,7 @@ private func loadRunAIReviews(in runURL: URL) throws -> RunAIReviews {
     return reviews
 }
 
-private func commandRecordURLs(in runURL: URL) throws -> [URL] {
-    guard FileManager.default.fileExists(atPath: runURL.path) else {
-        return []
-    }
-
-    return try runObservationFileURLs(in: runURL, fileName: "recording.md")
-}
-
-private func relativePath(from baseURL: URL, to url: URL) -> String {
+func relativePath(from baseURL: URL, to url: URL) -> String {
     let basePath = baseURL.standardizedFileURL.path
     let path = url.standardizedFileURL.path
     let prefix = basePath.hasSuffix("/") ? basePath : basePath + "/"
@@ -529,117 +458,6 @@ private func isRunDirectory(_ runURL: URL) throws -> Bool {
     )
 }
 
-private func parseXUnitResults(at resultURL: URL) throws -> [TestResultKey: ReportTestStatus] {
-    let data = try Data(contentsOf: resultURL)
-    let parser = XUnitResultParser()
-    let xmlParser = XMLParser(data: data)
-    xmlParser.delegate = parser
-    guard xmlParser.parse() else {
-        throw ValidationError(
-            "Could not parse Swift Testing xUnit results: \(resultURL.path)"
-        )
-    }
-    return parser.results
-}
-
-private func loadRunTestResults(
-    in runURL: URL
-) throws -> [E2ETestIdentityKey: ReportRunTestResult] {
-    var observed: [E2ETestIdentityKey: [String: [ReportTestStatus]]] = [:]
-    var durations: [E2ETestIdentityKey: [Double]] = [:]
-    var observations: [E2ETestIdentityKey: [ReportTestObservation]] = [:]
-
-    for suiteURL in try directoryChildren(of: e2eObservationsRootURL(in: runURL)) {
-        let suiteKey = suiteURL.lastPathComponent
-        guard !isE2EReviewDirectoryName(suiteKey) else { continue }
-        for testURL in try directoryChildren(of: suiteURL) {
-            for targetURL in try directoryChildren(of: testURL) {
-                let targetName = targetURL.lastPathComponent
-                for attemptURL in try directoryChildren(of: targetURL) {
-                    let attemptName = attemptURL.lastPathComponent
-                    let attemptArtifactsURL = e2eAttemptArtifactsURL(
-                        in: runURL,
-                        targetName: targetName,
-                        attempt: attemptName
-                    )
-                    if e2eAttemptInfrastructureFailureDetail(at: attemptArtifactsURL) != nil {
-                        continue
-                    }
-                    let metadata = try loadE2ETestMetadata(in: attemptURL)
-                    let identityKey = metadata.identityKey
-                    let status = try runObservationStatus(
-                        metadata: metadata,
-                        attemptURL: attemptArtifactsURL
-                    )
-                    observed[identityKey, default: [:]][targetName, default: []].append(status)
-                    observations[identityKey, default: []].append(
-                        ReportTestObservation(
-                            target: targetName,
-                            route: try targetRoute(
-                                for: targetName,
-                                attemptURL: attemptArtifactsURL
-                            ),
-                            attempt: attemptName,
-                            status: status,
-                            recordingPath: observationFilePath(
-                                fileName: "recording.md",
-                                attemptURL: attemptURL,
-                                runURL: runURL
-                            ),
-                            shellPath: observationFilePath(
-                                fileName: "recording.sh.txt",
-                                attemptURL: attemptURL,
-                                runURL: runURL
-                            )
-                        )
-                    )
-                    if let duration = status.duration {
-                        durations[identityKey, default: []].append(duration.seconds)
-                    }
-                }
-            }
-        }
-    }
-
-    let keys = Set(observed.keys).union(durations.keys).union(observations.keys)
-    return Dictionary(
-        uniqueKeysWithValues: keys.map { key in
-            var counts = ReportTargetOutcomeCounts()
-            for statuses in observed[key, default: [:]].values {
-                counts.add(targetOutcome(for: statuses))
-            }
-            return (
-                key,
-                ReportRunTestResult(
-                    targetOutcomes: counts,
-                    durationRange: ReportTestDurationRange(durations[key, default: []]),
-                    observations: observations[key, default: []].sorted(by: observationSort)
-                )
-            )
-        }
-    )
-}
-
-private func observationFilePath(fileName: String, attemptURL: URL, runURL: URL) -> String? {
-    let fileURL = attemptURL.appendingPathComponent(fileName)
-    guard FileManager.default.fileExists(atPath: fileURL.path) else {
-        return nil
-    }
-    return relativePath(from: runURL, to: fileURL)
-}
-
-private func runObservationStatus(
-    metadata: E2ETestMetadata,
-    attemptURL: URL
-) throws -> ReportTestStatus {
-    guard let resultURL = e2eAttemptXUnitURL(at: attemptURL) else {
-        return .unknown
-    }
-
-    let results = try parseXUnitResults(at: resultURL)
-    return results[TestResultKey(suite: metadata.suiteName, name: metadata.testName)] ?? .unknown
-}
-
 private func observationSort(_ lhs: ReportTestObservation, _ rhs: ReportTestObservation) -> Bool {
     if lhs.target != rhs.target {
         return lhs.target < rhs.target
@@ -647,28 +465,7 @@ private func observationSort(_ lhs: ReportTestObservation, _ rhs: ReportTestObse
     return lhs.attempt < rhs.attempt
 }
 
-private func runObservationFileURLs(in runURL: URL, fileName: String) throws -> [URL] {
-    guard FileManager.default.fileExists(atPath: runURL.path) else {
-        return []
-    }
-
-    var urls: [URL] = []
-    for suiteURL in try directoryChildren(of: e2eObservationsRootURL(in: runURL)) {
-        for testURL in try directoryChildren(of: suiteURL) {
-            for targetURL in try directoryChildren(of: testURL) {
-                for attemptURL in try directoryChildren(of: targetURL) {
-                    let candidate = attemptURL.appendingPathComponent(fileName)
-                    if FileManager.default.fileExists(atPath: candidate.path) {
-                        urls.append(candidate)
-                    }
-                }
-            }
-        }
-    }
-    return urls.sorted { $0.path < $1.path }
-}
-
-private func directoryChildren(of url: URL) throws -> [URL] {
+func directoryChildren(of url: URL) throws -> [URL] {
     guard FileManager.default.fileExists(atPath: url.path) else {
         return []
     }
@@ -685,32 +482,7 @@ private func isDirectory(_ url: URL) -> Bool {
     (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
 }
 
-private func targetOutcome(for statuses: [ReportTestStatus]) -> ReportTargetOutcome {
-    guard !statuses.isEmpty else {
-        return .unknown
-    }
-
-    let passed = statuses.contains { $0.statusClass == "pass" }
-    let failed = statuses.contains { $0.statusClass == "fail" }
-    let skipped = statuses.contains { $0.statusClass == "skipped" }
-    let unknown = statuses.contains { $0.statusClass == "unknown" }
-
-    if skipped && !passed && !failed && !unknown {
-        return .skipped
-    }
-    if passed && failed {
-        return .flaked
-    }
-    if passed && !failed && !skipped && !unknown {
-        return .passed
-    }
-    if failed && !passed && !skipped && !unknown {
-        return .failed
-    }
-    return .unknown
-}
-
-private func targetOverviewOutcome(for counts: ReportTargetOutcomeCounts) -> ReportTargetOutcome {
+private func targetOverviewOutcome(for counts: ReportTargetOutcomeCounts) -> E2ERunOverviewOutcome {
     if counts.failed > 0 { return .failed }
     if counts.unknown > 0 { return .unknown }
     if counts.flaked > 0 { return .flaked }
@@ -719,104 +491,8 @@ private func targetOverviewOutcome(for counts: ReportTargetOutcomeCounts) -> Rep
     return .unknown
 }
 
-private final class XUnitResultParser: NSObject, XMLParserDelegate {
-    var results: [TestResultKey: ReportTestStatus] = [:]
-
-    private var current:
-        (key: TestResultKey, duration: ReportTestDuration?, failure: String?, skipped: String?)?
-    private var currentElement: String?
-    private var currentText = ""
-
-    func parser(
-        _ parser: XMLParser,
-        didStartElement elementName: String,
-        namespaceURI: String?,
-        qualifiedName qName: String?,
-        attributes attributeDict: [String: String]
-    ) {
-        switch elementName {
-        case "testcase":
-            guard let classname = attributeDict["classname"], let name = attributeDict["name"],
-                let key = testResultKey(classname: classname, name: name)
-            else {
-                current = nil
-                return
-            }
-            current = (
-                key: key,
-                duration: parsedTestDuration(attributeDict["time"]),
-                failure: nil,
-                skipped: nil
-            )
-        case "failure", "skipped":
-            currentElement = elementName
-            currentText = ""
-            guard var current else {
-                return
-            }
-            if elementName == "failure" {
-                current.failure = attributeDict["message"] ?? ""
-            } else {
-                current.skipped = attributeDict["message"] ?? ""
-            }
-            self.current = current
-        default:
-            break
-        }
-    }
-
-    func parser(_ parser: XMLParser, foundCharacters string: String) {
-        if currentElement == "failure" || currentElement == "skipped" {
-            currentText.append(string)
-        }
-    }
-
-    func parser(
-        _ parser: XMLParser,
-        didEndElement elementName: String,
-        namespaceURI: String?,
-        qualifiedName qName: String?
-    ) {
-        switch elementName {
-        case "failure", "skipped":
-            guard var current else {
-                return
-            }
-            let text = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
-            if elementName == "failure", current.failure?.isEmpty != false, !text.isEmpty {
-                current.failure = text
-            } else if elementName == "skipped", current.skipped?.isEmpty != false, !text.isEmpty {
-                current.skipped = text
-            }
-            self.current = current
-            currentElement = nil
-            currentText = ""
-        case "testcase":
-            guard let current else {
-                return
-            }
-            if let skipped = current.skipped {
-                results[current.key] = .skipped(
-                    skipped.isEmpty ? nil : skipped,
-                    duration: current.duration
-                )
-            } else if let failure = current.failure {
-                results[current.key] = .failed(
-                    failure.isEmpty ? nil : failure,
-                    duration: current.duration
-                )
-            } else {
-                results[current.key] = .passed(duration: current.duration)
-            }
-            self.current = nil
-        default:
-            break
-        }
-    }
-}
-
-private func parsedTestDuration(_ value: String?) -> ReportTestDuration? {
-    guard let value, let seconds = Double(value), seconds >= 0 else {
+private func parsedTestDuration(_ seconds: Double?) -> ReportTestDuration? {
+    guard let seconds, seconds.isFinite, seconds >= 0, seconds < Double(Int.max) else {
         return nil
     }
 
@@ -898,15 +574,6 @@ private func interpolateRGB(from start: RGB, to end: RGB, t: Double) -> RGB {
     )
 }
 
-private func testResultKey(classname: String, name: String) -> TestResultKey? {
-    let suite = normalizedClassname(classname)
-    let testName = normalizedTestName(name)
-    guard !suite.isEmpty, !testName.isEmpty else {
-        return nil
-    }
-    return TestResultKey(suite: suite, name: testName)
-}
-
 func normalizedClassname(_ classname: String) -> String {
     if classname.last == "`", let start = classname.dropLast().lastIndex(of: "`") {
         let suiteStart = classname.index(after: start)
@@ -924,7 +591,7 @@ func normalizedTestName(_ name: String) -> String {
     return stripBackticks(value)
 }
 
-private func stripBackticks(_ value: String) -> String {
+func stripBackticks(_ value: String) -> String {
     if value.first == "`", value.last == "`" {
         return String(value.dropFirst().dropLast())
     }
@@ -937,13 +604,18 @@ private func parseTests(
     runURL: URL,
     records: [E2ETestIdentityKey: [CommandRun]],
     aiReviews: RunAIReviews,
-    testResults: [E2ETestIdentityKey: ReportRunTestResult]
-) -> [ReportTestFile] {
+    testResults: [RunTestKey: [RunTestAttempt]]
+) throws -> [ReportTestFile] {
     var files: [ReportTestFile] = []
+    let nativeKeys = Dictionary(grouping: testResults.keys.filter { !$0.isRecordingPath }) {
+        RunTestKey(suite: $0.suite, name: $0.name)
+    }
+    var matchedKeys = Set<RunTestKey>()
+    var routes: [URL: TargetRoute] = [:]
     for (sourceURL, source) in sources {
         let lines = source.components(separatedBy: .newlines)
         var suite = sourceURL.deletingPathExtension().lastPathComponent
-        var pendingTest: (line: Int, disabled: String?)?
+        var pendingTest = false
         var tests: [ReportTestCase] = []
 
         for (offset, line) in lines.enumerated() {
@@ -955,27 +627,22 @@ private func parseTests(
             }
 
             if line.contains("@Test") {
-                pendingTest = (
-                    line: lineNumber,
-                    disabled: firstMatch(#"\.disabled\(\"([^\"]*)\"\)"#, in: line)
-                )
+                pendingTest = true
             }
 
             if let functionName = firstMatch(#"\bfunc\s+`([^`]+)`\s*\("#, in: line)
                 ?? firstMatch(#"\bfunc\s+([A-Za-z_][A-Za-z0-9_]*)\s*\("#, in: line),
-                let test = pendingTest
+                pendingTest
             {
                 tests.append(
                     ReportTestCase(
                         fileName: sourceURL.lastPathComponent,
                         suite: suite,
                         name: functionName,
-                        funcLine: lineNumber,
-                        disabled: test.disabled,
-                        status: test.disabled.map { .skipped($0, duration: nil) } ?? .unknown
+                        funcLine: lineNumber
                     )
                 )
-                pendingTest = nil
+                pendingTest = false
             }
         }
 
@@ -1015,11 +682,42 @@ private func parseTests(
                     && tests[testIndex].funcLine <= command.sourceLine
                     && command.sourceLine < nextLine
             }
-            if let result = testResults[identityKey] {
-                tests[testIndex].targetOutcomes = result.targetOutcomes
-                tests[testIndex].durationRange = result.durationRange
-                tests[testIndex].observations = result.observations
+            let nativeKey = RunTestKey(suite: identityKey.suiteName, name: identityKey.testName)
+            let keys = nativeKeys[nativeKey, default: []]
+            let rows = keys.flatMap { testResults[$0, default: []] }.filter {
+                $0.sourceFilePath == nil || $0.sourceFilePath == identityKey.sourceFilePath
             }
+            if !rows.isEmpty, keys.count > 1 || !matchedKeys.insert(nativeKey).inserted {
+                throw ValidationError(
+                    "Ambiguous source declaration for \(nativeKey.suite) › \(nativeKey.name)"
+                )
+            }
+            let observations = try rows.map { row in
+                let attemptURL = e2eAttemptArtifactsURL(
+                    in: runURL,
+                    targetName: row.target,
+                    attempt: row.result.attempt
+                )
+                let route =
+                    try routes[attemptURL] ?? targetRoute(for: row.target, attemptURL: attemptURL)
+                routes[attemptURL] = route
+                return ReportTestObservation(
+                    target: row.target,
+                    route: route,
+                    result: row.result,
+                    duration: parsedTestDuration(row.result.durationSeconds)
+                )
+            }
+            tests[testIndex].observations = observations
+            tests[testIndex].durationRange = ReportTestDurationRange(
+                observations.compactMap { $0.duration?.seconds }
+            )
+            for group in Dictionary(grouping: observations, by: \.target).values {
+                tests[testIndex].targetOutcomes.add(
+                    overviewOutcome(for: group.map(\.result.status))
+                )
+            }
+
         }
 
         if !tests.isEmpty {
@@ -1152,7 +850,7 @@ private func buildTargetOverview(
     files: [ReportTestFile]
 ) throws -> [ReportTargetOverviewRow] {
     var rowsByTarget: [String: ReportTargetOverviewAccumulator] = [:]
-    var observedAttemptsByTarget: [String: Set<String>] = [:]
+    var failedAttemptsByTarget: [String: Set<String>] = [:]
     let attemptURLsByTarget = try runAttemptArtifactURLsByTarget(in: runURL)
 
     for (target, attemptURLs) in attemptURLsByTarget {
@@ -1170,19 +868,19 @@ private func buildTargetOverview(
             var row = rowsByTarget[target] ?? ReportTargetOverviewAccumulator()
             row.route = row.route ?? observations.first?.route
             row.attempts.formUnion(observations.map(\.attempt))
-            observedAttemptsByTarget[target, default: []].formUnion(
-                observations.map(\.attempt)
+            failedAttemptsByTarget[target, default: []].formUnion(
+                observations.filter { $0.result.status == .failed }.map(\.attempt)
             )
             row.tests += 1
-            row.counts.add(targetOutcome(for: observations.map(\.status)))
+            row.counts.add(overviewOutcome(for: observations.map(\.result.status)))
             rowsByTarget[target] = row
         }
     }
 
     for (target, attemptURLs) in attemptURLsByTarget {
-        let observedAttempts = observedAttemptsByTarget[target, default: []]
+        let failedAttempts = failedAttemptsByTarget[target, default: []]
         for attemptURL in attemptURLs
-        where !observedAttempts.contains(attemptURL.lastPathComponent) {
+        where !failedAttempts.contains(attemptURL.lastPathComponent) {
             let infrastructureFailure = e2eAttemptInfrastructureFailureDetail(at: attemptURL)
             let exitStatus = e2eAttemptExitStatus(at: attemptURL)
             guard infrastructureFailure != nil || (exitStatus != nil && exitStatus != 0) else {
@@ -1636,7 +1334,7 @@ private func renderCards(files: [ReportTestFile]) -> String {
 }
 
 private func displayOutcomeCounts(for test: ReportTestCase) -> ReportTargetOutcomeCounts {
-    test.targetOutcomes.isEmpty ? .fallback(for: test.status) : test.targetOutcomes
+    test.targetOutcomes.isEmpty ? ReportTargetOutcomeCounts(unknown: 1) : test.targetOutcomes
 }
 
 private func outcomePill(_ counts: ReportTargetOutcomeCounts, labeled: Bool) -> String {
@@ -1755,8 +1453,11 @@ private func renderObservations(
             ? renderTargetRoute(observation.route, escapedTitle: escapedTarget) : ""
         let rowClass = isFirstTargetRow ? "observation-row" : "observation-row same-target"
         chunks.append(
-            "<div class=\"\(rowClass)\"><span class=\"observation-route-cell\">\(route)</span><span class=\"observation-target\">\(target)</span><span class=\"observation-spacer\" aria-hidden=\"true\"></span>\(renderObservationLinks(observation))<span class=\"observation-attempt\">\(escapeHTML(observation.attempt))</span><span class=\"badge \(observation.status.statusClass)\">\(observation.status.statusText)</span>\(observationDurationBadge(observation.duration))</div>"
+            "<div class=\"\(rowClass)\"><span class=\"observation-route-cell\">\(route)</span><span class=\"observation-target\">\(target)</span><span class=\"observation-spacer\" aria-hidden=\"true\"></span>\(renderObservationLinks(observation))<span class=\"observation-attempt\">\(escapeHTML(observation.attempt))</span><span class=\"badge \(observation.result.status.statusClass)\">\(observation.result.status.statusText)</span>\(observationDurationBadge(observation.duration))</div>"
         )
+        if let detail = observation.result.detail, !detail.isEmpty {
+            chunks.append("<p class=\"note\">\(escapeHTML(detail))</p>")
+        }
     }
     chunks.append("</section>")
     chunks.append("</div>")
@@ -1765,12 +1466,12 @@ private func renderObservations(
 
 private func renderObservationLinks(_ observation: ReportTestObservation) -> String {
     var links: [String] = []
-    if let shellPath = observation.shellPath {
+    if let shellPath = observation.result.artifacts.shell {
         links.append(
             "<a class=\"observation-button\" href=\"\(escapeHTML(shellPath))\">Shell</a>"
         )
     }
-    if let recordingPath = observation.recordingPath {
+    if let recordingPath = observation.result.artifacts.recording {
         links.append(
             "<a class=\"observation-button\" href=\"\(escapeHTML(recordingPath))\">Record</a>"
         )
@@ -2300,7 +2001,7 @@ private func recordFileStem(_ sourceURL: URL) -> String {
     return slug(fileName)
 }
 
-private func slug(_ value: String) -> String {
+func slug(_ value: String) -> String {
     var result = ""
     var needsSeparator = false
     var previousKind: SlugCharacterKind?

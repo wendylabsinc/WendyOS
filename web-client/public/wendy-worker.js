@@ -42,6 +42,13 @@ if (sessions)
   };
 let queue = Promise.resolve();
 self.onmessage = ({ data }) => {
+  // Waits for the certificate: queued, it would hold up the reads behind it.
+  if (data.method === "auth-certificate") {
+    invoke(data).then(reply, (error) =>
+      reply({ id: data.id, error: String(error) }),
+    );
+    return;
+  }
   queue = queue
     .catch(() => {})
     .then(async () => {

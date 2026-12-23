@@ -182,7 +182,7 @@ func noSavedIdentityNotice(name string, mTLS bool) string {
 	if mTLS {
 		return fmt.Sprintf("First contact with %s: its identity was not verified against a saved device binding.", name)
 	}
-	return fmt.Sprintf("%s is not enrolled: its identity was not verified against a saved device binding, and this connection is not encrypted.", name)
+	return fmt.Sprintf("The connection to %s is unencrypted and Wendy could not verify the identity of the device.", name)
 }
 
 // enforceDeviceIdentity compares what a connection proved about a device

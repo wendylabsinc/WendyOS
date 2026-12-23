@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/operatormesh"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"google.golang.org/grpc"
@@ -63,6 +64,13 @@ func (a *operatorAttachment) open(ctx context.Context) (*operatorAttachmentState
 	// Open reloads the profile trust/pin state and persists a new revision before
 	// dialing. Neither an older key snapshot nor an old proof is reused.
 	options := operatormesh.Options{StateDirectory: a.directory, Certificate: certificate}
+	options.USBConnectAttempt = func() string {
+		latest, err := readEnabledOperatorRecipe(operatorRecipePath(a.directory, a.spec.Operator.Principal))
+		if err != nil {
+			return a.spec.Operator.Attempt
+		}
+		return latest.Attempt
+	}
 	if pkiEndpoint != "" {
 		discovery, cancel := context.WithTimeout(ctx, 2*time.Second)
 		options.LiteIssuerChain, _ = operatormesh.LiteIssuers(discovery, a.directory, pkiEndpoint, certificate)
@@ -80,7 +88,10 @@ func (a *operatorAttachment) open(ctx context.Context) (*operatorAttachmentState
 	}
 	joining, joined := context.WithTimeout(ctx, operatormesh.JoinSetupTimeout)
 	defer joined()
-	err = session.WaitForPeer(joining)
+	err = session.WaitForStartup(joining)
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = ErrCarrierStartupTimeout
+	}
 	if err != nil {
 		session.Close()
 		return nil, err
@@ -116,7 +127,7 @@ func (a *operatorAttachment) adjacent() (*grpc.ClientConn, meshid.Device, error)
 	}
 	for _, manifest := range current.session.Snapshot().Devices {
 		owner, parseErr := manifest.Peer(peer.Tenant())
-		if parseErr == nil && owner == peer && manifest.Platform == "Lite" && manifest.Expires > time.Now().UnixMilli() {
+		if parseErr == nil && owner == peer && manifest.Platform == "Lite" && !clockskew.Passed(time.UnixMilli(manifest.Expires), time.Now()) {
 			return nil, peer, nil
 		}
 	}

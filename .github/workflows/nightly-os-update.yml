@@ -24,8 +24,8 @@ concurrency:
   cancel-in-progress: false
   queue: max
 
-# All wendy CLI invocations in this workflow run via "ssh localhost" rather than
-# directly. The self-hosted runner runs as a macOS LaunchAgent which does not
+# The device jobs invoke wendy via "ssh localhost". The self-hosted runner runs
+# as a macOS LaunchAgent which does not
 # hold the Local Network TCC permission that macOS requires for mDNS (.local)
 # resolution and link-local connections. SSHing to localhost spawns a shell
 # under the logged-in user session, which does have that permission.
@@ -109,10 +109,7 @@ jobs:
           $SSH "$SSH_ENV && cd '$WORKDIR' && ./go/bin/wendy os cache clear"
 
           RESULT=$($SSH "$SSH_ENV && cd '$WORKDIR' && ./go/bin/wendy discover --json --type lan --timeout 10s")
-          echo "$RESULT" | jq '[.lanDevices[] | select(.isWendyDevice) | {name: .displayName, address: (.hostname // .ipAddress)}]'
-
-          MATRIX=$(echo "$RESULT" | jq -c \
-            '[.lanDevices[] | select(.isWendyDevice and (.hostname // .ipAddress)) | .hostname // .ipAddress]')
+          MATRIX=$(python3 .github/scripts/ci_devices.py <<< "$RESULT")
           if [ -n "$RETRY_DEVICES" ]; then
             echo "Retrying deferred devices: $RETRY_DEVICES"
             MATRIX=$(echo "$MATRIX" | jq -c --argjson retry "$RETRY_DEVICES" \
@@ -121,8 +118,8 @@ jobs:
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
 
           COUNT=$(echo "$MATRIX" | jq 'length')
-          echo "Found $COUNT device(s)."
-          [ "$COUNT" -gt 0 ] || { echo "No WendyOS devices found — nothing to update."; }
+          echo "Selected $COUNT device(s): $MATRIX"
+          [ "$COUNT" -gt 0 ] || { echo "No matching ci- devices found — nothing to update."; }
 
   update:
     name: ${{ matrix.hostname }}
@@ -201,6 +198,47 @@ jobs:
             echo "No device type reported — skipping OS update."
           fi
 
+      - name: Prune cache on low-space devices
+        if: steps.priority.outputs.allowed == 'true' && steps.version.outputs.device_type != ''
+        timeout-minutes: 5
+        continue-on-error: true
+        run: |
+          printf -v remote_command 'bash -s -- %q %q' "$PWD" "$DEVICE_HOSTNAME"
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=no localhost "$remote_command" <<'REMOTE'
+          set -euo pipefail
+          cd "$1"
+          device="$2"
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+          # The device deploy preflight uses the same 512 MiB free-space floor.
+          min_free_bytes=$((512 * 1024 * 1024))
+          data_free_bytes() {
+            ./go/bin/wendy device info --read-only --json --device "$device" |
+              jq -r '.containerStorage
+                | select(.mountpoint == "/data")
+                | select((.totalBytes | type) == "number" and (.usedBytes | type) == "number")
+                | select(.totalBytes > 0 and .usedBytes >= 0 and .usedBytes <= .totalBytes)
+                | .totalBytes - .usedBytes'
+          }
+
+          before=$(data_free_bytes)
+          if [[ -z "$before" ]]; then
+            echo "No /data container storage figure reported. Skipping cache prune."
+          elif (( before >= min_free_bytes )); then
+            echo "/data meets the deploy preflight floor with $before reported free bytes. Skipping cache prune."
+          else
+            echo "Pruning eligible cache with $before bytes free on /data."
+            ./go/bin/wendy device cache prune --json --device "$device"
+            after=$(data_free_bytes)
+            echo "/data free bytes after cache prune: ${after:-unknown}"
+            if [[ -z "$after" ]]; then
+              echo "::warning::Could not verify /data against the 512 MiB deploy preflight floor after cache prune."
+            elif (( after < min_free_bytes )); then
+              echo "::warning::/data remains below the 512 MiB deploy preflight floor after cache prune."
+            fi
+          fi
+          REMOTE
+
       - name: Flash OS update, confirm online, and run template tests
         if: steps.priority.outputs.allowed == 'true' && steps.version.outputs.device_type != ''
         run: |
@@ -217,4 +255,5 @@ jobs:
           $SSH "$SSH_ENV && cd '$WORKDIR' && ./go/bin/wendy device info --json --device '$DEVICE_HOSTNAME'" \
             | jq '{osVersion, agentVersion: .version}'
 
-          $SSH "$SSH_ENV && cd '$WORKDIR' && go/scripts/test-templates.sh -w ./go/bin/wendy -h '$DEVICE_HOSTNAME'"
+          # Nightly Build-Only Examples covers Pipecat, which needs a real key and audio hardware to run.
+          $SSH "$SSH_ENV && cd '$WORKDIR' && go/scripts/test-templates.sh -w ./go/bin/wendy -h '$DEVICE_HOSTNAME' --exclude-template voice-ai-pipecat"

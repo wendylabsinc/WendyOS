@@ -3,6 +3,7 @@ package espidftoolchain
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -296,91 +297,18 @@ func stubExecCommandContext(t *testing.T, fake func(ctx context.Context, name st
 	return &calls
 }
 
-func TestParseInstalledVersions(t *testing.T) {
-	tests := []struct {
-		name   string
-		output string
-		want   []string
-	}{
-		{
-			name: "typical eim list output",
-			output: "2026-07-08 17:15:30 -  5 - 07 - INFO - Listing installed versions...\n" +
-				"Installed versions:\n" +
-				"- v6.0.1 [/Users/me/.espressif/v6.0.1/esp-idf]\n" +
-				"- v5.5.4 (selected) [/Users/me/.espressif/v5.5.4/esp-idf]\n",
-			want: []string{"v6.0.1", "v5.5.4"},
-		},
-		{
-			name:   "no installed versions",
-			output: "Installed versions:\n",
-			want:   nil,
-		},
-		{
-			name:   "empty output",
-			output: "",
-			want:   nil,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := parseInstalledVersions(tt.output); !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("parseInstalledVersions() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestEnsureVersion_AlreadyInstalled(t *testing.T) {
-	calls := stubExecCommandContext(t, func(ctx context.Context, name string, args ...string) *exec.Cmd {
-		if len(args) > 0 && args[0] == "list" {
-			return exec.CommandContext(ctx, "echo", "- "+DefaultVersion+" (selected) [/x]")
-		}
-		return exec.CommandContext(ctx, "true")
-	})
-
-	if err := EnsureVersion(context.Background()); err != nil {
-		t.Fatalf("EnsureVersion() unexpected error: %v", err)
-	}
-
-	want := [][]string{{"eim", "--version"}, {"eim", "list"}}
-	if !reflect.DeepEqual(*calls, want) {
-		t.Errorf("calls = %v, want %v", *calls, want)
-	}
-}
-
-func TestEnsureVersion_InstallsWhenMissing(t *testing.T) {
-	calls := stubExecCommandContext(t, func(ctx context.Context, name string, args ...string) *exec.Cmd {
-		if len(args) > 0 && args[0] == "list" {
-			return exec.CommandContext(ctx, "echo", "- v6.0.1 [/x]")
-		}
-		return exec.CommandContext(ctx, "true")
-	})
-
-	if err := EnsureVersion(context.Background()); err != nil {
-		t.Fatalf("EnsureVersion() unexpected error: %v", err)
-	}
-
-	if len(*calls) != 3 {
-		t.Fatalf("expected 3 calls (--version, list, install), got %d: %v", len(*calls), *calls)
-	}
-	wantInstall := []string{"eim", "install", "-i", DefaultVersion, "-n", "true"}
-	if !reflect.DeepEqual((*calls)[2], wantInstall) {
-		t.Errorf("install call = %v, want %v", (*calls)[2], wantInstall)
-	}
-}
-
-func TestEnsureVersion_EimNotFound(t *testing.T) {
+func TestEnsureEIMToolchainEIMNotFound(t *testing.T) {
 	stubExecCommandContext(t, func(ctx context.Context, name string, args ...string) *exec.Cmd {
 		return exec.CommandContext(ctx, "nonexistent-binary-that-does-not-exist")
 	})
 
-	err := EnsureVersion(context.Background())
+	err := EnsureEIMToolchain(context.Background(), EIMToolchain{Version: DefaultVersion, Target: "esp32p4"}, io.Discard)
 	if err == nil {
-		t.Fatal("EnsureVersion() expected error when eim is not installed, got nil")
+		t.Fatal("EnsureEIMToolchain() expected error when eim is not installed, got nil")
 	}
 	// The CLI recognizes this to offer the install.
 	if !errors.Is(err, ErrEIMNotInstalled) {
-		t.Errorf("EnsureVersion() = %v, want ErrEIMNotInstalled", err)
+		t.Errorf("EnsureEIMToolchain() = %v, want ErrEIMNotInstalled", err)
 	}
 	if !strings.Contains(err.Error(), "eim (ESP-IDF Installation Manager) is not installed") ||
 		!strings.Contains(err.Error(), eimInstallHint(runtime.GOOS)) {
@@ -414,5 +342,39 @@ func TestIdfCommandContext(t *testing.T) {
 	}
 	if !reflect.DeepEqual(*calls, want) {
 		t.Errorf("calls = %v, want %v", *calls, want)
+	}
+}
+
+func TestEIMCommandContext(t *testing.T) {
+	calls := stubExecCommandContext(t, func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		return exec.CommandContext(ctx, "true")
+	})
+
+	EIMCommandContext(context.Background(), "v6.1", "python", "tools/configure.py", "board=seeed_xiao", "name=a b")
+
+	want := [][]string{{"eim", "run", `python tools/configure.py board=seeed_xiao 'name=a b'`, "v6.1"}}
+	if !reflect.DeepEqual(*calls, want) {
+		t.Errorf("calls = %v, want %v", *calls, want)
+	}
+}
+
+func TestEIMScriptCommandContext(t *testing.T) {
+	calls := stubExecCommandContext(t, func(ctx context.Context, name string, args ...string) *exec.Cmd {
+		return exec.CommandContext(ctx, "true")
+	})
+
+	EIMScriptCommandContext(context.Background(), "v6.0.3", "tools/espnow-companion/build.sh", "a", "b c")
+
+	want := [][]string{{"eim", "run", `PATH="$IDF_PATH/tools:$PATH" tools/espnow-companion/build.sh a 'b c'`, "v6.0.3"}}
+	if !reflect.DeepEqual(*calls, want) {
+		t.Errorf("calls = %v, want %v", *calls, want)
+	}
+}
+
+func TestEIMVersion(t *testing.T) {
+	for in, want := range map[string]string{"6.0.3": "v6.0.3", "6.1": "v6.1", "v6.1": "v6.1"} {
+		if got := EIMVersion(in); got != want {
+			t.Errorf("EIMVersion(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

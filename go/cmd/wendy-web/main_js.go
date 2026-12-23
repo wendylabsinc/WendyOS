@@ -28,6 +28,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/browserauth"
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/headack"
@@ -166,25 +167,7 @@ func (b *bridge) handle(r request) (any, error) {
 			sig, err := key.Sign(rand.Reader, r.bytes, &mldsa.Options{})
 			return signature(sig), err
 		}
-		saved, key, err := b.operator(ctx, p, true)
-		if err != nil {
-			return nil, err
-		}
-		jwk, alg, err := cloudrequest.OperatorPublicJWK(key)
-		if err != nil {
-			return nil, err
-		}
-		chain := [][]byte{}
-		for _, raw := range []string{saved.Certificate.PemCertificate, saved.Certificate.PemCertificateChain} {
-			for rest := []byte(raw); ; {
-				var block *pem.Block
-				if block, rest = pem.Decode(rest); block == nil {
-					break
-				}
-				chain = append(chain, block.Bytes)
-			}
-		}
-		return map[string]any{"profile": saved.Profile, "algorithm": alg, "chainDER": chain, "accessToken": saved.Tokens.Access, "publicJWK": jwk}, nil
+		return b.credential(ctx, p)
 	}
 	if strings.HasPrefix(r.Method, "registry-") {
 		return b.registry(r)
@@ -229,10 +212,10 @@ func (b *bridge) handle(r request) (any, error) {
 		if js.Global().Get("location").Get("origin").String() != "http://localhost:5173" {
 			return nil, errors.New("Local observations require the local browser relay")
 		}
-		return b.auth.MeshTopology(context.Background(), p.ID, browserCloudDial, &http.Client{Transport: authProxyTransport{}, Timeout: 12 * time.Second}), nil
+		return b.auth.MeshTopology(context.Background(), p.ID, localBrowserCloudDial, &http.Client{Transport: authProxyTransport{}, Timeout: 12 * time.Second}), nil
 	}
 	if r.Method == "cloud-connect" {
-		if js.Global().Get("location").Get("origin").String() != "http://localhost:5173" {
+		if b.auth.Settings == nil && js.Global().Get("location").Get("origin").String() != "http://localhost:5173" {
 			return nil, errors.New("Cloud sessions require the local browser relay")
 		}
 		var p struct {
@@ -253,7 +236,11 @@ func (b *bridge) handle(r request) (any, error) {
 		life, stop := context.WithCancel(context.Background())
 		ctx, cancel := context.WithTimeout(life, 35*time.Second)
 		defer cancel()
-		conn, err := b.auth.ConnectDevice(ctx, p.ID, browserCloudDial, &http.Client{Transport: authProxyTransport{}, Timeout: 15 * time.Second})
+		httpClient := &http.Client{Timeout: 15 * time.Second}
+		if b.auth.Settings == nil {
+			httpClient.Transport = authProxyTransport{}
+		}
+		conn, err := b.auth.ConnectDevice(ctx, p.ID, b.browserCloudDial, httpClient)
 		if err != nil {
 			stop()
 			return nil, err
@@ -270,18 +257,12 @@ func (b *bridge) handle(r request) (any, error) {
 	if r.Method == "cloud-discover" || r.Method == "mesh-discover" {
 		// The local relay has a fixed TLS-verified upstream. Never send the session
 		// token to a caller-supplied relay URL.
-		if js.Global().Get("location").Get("origin").String() != "http://localhost:5173" {
+		if b.auth.Settings == nil && js.Global().Get("location").Get("origin").String() != "http://localhost:5173" {
 			return nil, errors.New("Cloud discovery currently requires the local browser relay")
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		assets, err := b.auth.DiscoverFiltered(ctx, func(ctx context.Context, _ string) (net.Conn, error) {
-			ws, _, err := websocket.Dial(ctx, "ws://127.0.0.1:8788/cloud", nil)
-			if err != nil {
-				return nil, fmt.Errorf("Browser relay connection failed; check the npm run dev terminal: %w", err)
-			}
-			return websocket.NetConn(ctx, ws, websocket.MessageBinary), nil
-		}, r.Method == "cloud-discover")
+		assets, err := b.auth.DiscoverFiltered(ctx, b.browserCloudDial, r.Method == "cloud-discover")
 		profile := b.auth.Profile()
 		if profile.Subject != "" {
 			event("auth-profile", profile)
@@ -305,6 +286,13 @@ func (b *bridge) handle(r request) (any, error) {
 			Refresh  bool   `json:"refresh"`
 			Pending  string `json:"pending"`
 			Error    string `json:"error"`
+			// DeferCertificate makes auth-redirect-complete answer with the
+			// credential before the certificate exists; auth-certificate waits for it.
+			DeferCertificate bool `json:"deferCertificate"`
+			Retry            bool `json:"retry"`
+			// PrepareKey makes auth-redirect-begin generate the operator key and
+			// keep it with the pending sign-in.
+			PrepareKey bool `json:"prepareKey"`
 			org
 		}
 		if err := json.Unmarshal(r.Params, &p); err != nil {
@@ -326,7 +314,7 @@ func (b *bridge) handle(r request) (any, error) {
 		case "auth-signout":
 			// With no tenant, every organization signs out.
 			if p.Tenant == "" || p.Tenant == b.auth.Profile().Tenant {
-				if err := b.auth.SignOut(); err != nil {
+				if err := b.auth.SignOut(ctx); err != nil {
 					return nil, err
 				}
 			}
@@ -334,10 +322,31 @@ func (b *bridge) handle(r request) (any, error) {
 				return nil, fmt.Errorf("Could not remove saved sign-in: %w", err)
 			}
 			return true, nil
+		case "auth-id-token-hint":
+			// For the issuer's logout: read it before auth-signout forgets it.
+			return b.auth.IDTokenHint(), nil
 		case "auth-redirect-begin":
+			if p.PrepareKey {
+				return b.auth.BeginRedirectWithKey(ctx, p.Email, p.Issuer, p.Redirect)
+			}
 			return b.auth.BeginRedirect(ctx, p.Email, p.Issuer, p.Redirect)
 		case "auth-redirect-complete":
-			return b.auth.CompleteRedirect(ctx, browserauth.RedirectCallback{Pending: p.Pending, Redirect: p.Redirect, Code: p.Code, State: p.State, Issuer: p.Issuer, Error: p.Error})
+			callback := browserauth.RedirectCallback{Pending: p.Pending, Redirect: p.Redirect, Code: p.Code, State: p.State, Issuer: p.Issuer, Error: p.Error}
+			if !p.DeferCertificate {
+				return b.auth.CompleteRedirect(ctx, callback)
+			}
+			profile, err := b.auth.CompleteRedirectBeforeCertificate(ctx, callback)
+			if err != nil {
+				return nil, err
+			}
+			return b.credential(ctx, org{Tenant: profile.Tenant, Subject: profile.Subject})
+		case "auth-certificate":
+			// Answers with the full credential once the certificate is stored.
+			profile, err := b.auth.Certificate(ctx, p.Retry)
+			if err != nil {
+				return nil, err
+			}
+			return b.credential(ctx, org{Tenant: profile.Tenant, Subject: profile.Subject})
 		case "auth-redirect-cancel":
 			return true, b.auth.CancelRedirect(p.Pending)
 		case "auth-begin":
@@ -785,6 +794,17 @@ type savedRecord struct {
 // is set) a cloud token with under a minute left all go through Restore, which
 // validates the record and refreshes the token. The seed is never returned.
 func (b *bridge) operator(ctx context.Context, o org, fresh bool) (savedRecord, *mldsa.PrivateKey, error) {
+	// A sign-in whose certificate is pending is not saved yet: it signs with its
+	// in-memory key and has no chain, so only reads and DPoP proofs work.
+	if profile, access, signer, ok := b.auth.Unsaved(o.Tenant, o.Subject); ok {
+		key, ok := signer.(*mldsa.PrivateKey)
+		if !ok {
+			return savedRecord{}, nil, errors.New("Operator key is not ML-DSA-65")
+		}
+		saved := savedRecord{Profile: profile}
+		saved.Tokens.Access = access
+		return saved, key, nil
+	}
 	current := b.auth.Profile()
 	if o.Tenant != "" && (o.Tenant != current.Tenant || o.Subject != "" && o.Subject != current.Subject) {
 		if err := selectOrg(o); err != nil {
@@ -840,10 +860,34 @@ func (b *bridge) operator(ctx context.Context, o org, fresh bool) (savedRecord, 
 	if err != nil || string(want) != string(got) {
 		return savedRecord{}, nil, errors.New("Saved certificate does not match the operator. Sign in again")
 	}
-	if now := time.Now(); now.After(leaf.NotAfter) || now.Before(leaf.NotBefore) {
-		return savedRecord{}, nil, errors.New("Saved certificate has expired or is not yet valid. Sign in again")
+	if err := clockskew.Window("saved certificate", leaf.NotBefore, leaf.NotAfter, time.Now()); err != nil {
+		return savedRecord{}, nil, fmt.Errorf("%w. If this computer's clock is right, sign in again", err)
 	}
 	return saved, key, nil
+}
+
+// credential is the selected organization's public sign-in for the page: the
+// profile, Cloud token, public key and certificate chain (empty while pending).
+func (b *bridge) credential(ctx context.Context, o org) (any, error) {
+	saved, key, err := b.operator(ctx, o, true)
+	if err != nil {
+		return nil, err
+	}
+	jwk, alg, err := cloudrequest.OperatorPublicJWK(key)
+	if err != nil {
+		return nil, err
+	}
+	chain := [][]byte{}
+	for _, raw := range []string{saved.Certificate.PemCertificate, saved.Certificate.PemCertificateChain} {
+		for rest := []byte(raw); ; {
+			var block *pem.Block
+			if block, rest = pem.Decode(rest); block == nil {
+				break
+			}
+			chain = append(chain, block.Bytes)
+		}
+	}
+	return map[string]any{"profile": saved.Profile, "algorithm": alg, "chainDER": chain, "accessToken": saved.Tokens.Access, "publicJWK": jwk}, nil
 }
 
 // registry runs the encrypted-registry operations for the console (T8) with
@@ -942,7 +986,22 @@ func browserRegistryKey(p browserauth.Profile, create, rotate bool) (hpke.Privat
 }
 
 // Only Wendy public HTTPS endpoints are eligible for the broker relay.
-func browserCloudDial(ctx context.Context, endpoint string) (net.Conn, error) {
+func (b *bridge) browserCloudDial(ctx context.Context, endpoint string) (net.Conn, error) {
+	if b.auth.Settings != nil {
+		target, err := b.auth.Settings.WebSocketURL(endpoint)
+		if err != nil {
+			return nil, err
+		}
+		ws, _, err := websocket.Dial(ctx, target, nil)
+		if err != nil {
+			return nil, err
+		}
+		return &browserTransportConn{Conn: websocket.NetConn(ctx, ws, websocket.MessageBinary)}, nil
+	}
+	return localBrowserCloudDial(ctx, endpoint)
+}
+
+func localBrowserCloudDial(ctx context.Context, endpoint string) (net.Conn, error) {
 	path := "/cloud"
 	if endpoint != "api.dev.wendy.sh:443" {
 		target, err := cloudrelay.BrowserBrokerTarget(endpoint)
@@ -956,4 +1015,30 @@ func browserCloudDial(ctx context.Context, endpoint string) (net.Conn, error) {
 		return nil, err
 	}
 	return websocket.NetConn(ctx, ws, websocket.MessageBinary), nil
+}
+
+// The hosted relay caps each binary message at 1 MiB. Preserve the byte stream
+// while bounding individual WebSocket writes, including large gRPC messages.
+type browserTransportConn struct {
+	net.Conn
+	writeMu sync.Mutex
+}
+
+func (c *browserTransportConn) Write(p []byte) (int, error) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	total := 0
+	for len(p) > 0 {
+		chunk := p[:min(len(p), 1<<20)]
+		n, err := c.Conn.Write(chunk)
+		total += n
+		if err != nil {
+			return total, err
+		}
+		if n != len(chunk) {
+			return total, io.ErrShortWrite
+		}
+		p = p[n:]
+	}
+	return total, nil
 }

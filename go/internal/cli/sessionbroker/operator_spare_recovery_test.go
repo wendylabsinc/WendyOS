@@ -119,7 +119,7 @@ func spareWait(t *testing.T, ctx context.Context, label string, check func() boo
 func (f *operatorSpareFixture) run(t *testing.T, ctx context.Context, certificate config.CertificateInfo, network *netmesh.Network, service *operatorBrokerAgent, admitted, withdrawn *atomic.Int32) {
 	t.Helper()
 	cold, cancel := context.WithTimeout(ctx, 4*time.Second)
-	ready, err := EnableOperatorAutomatic(cold, certificate)
+	ready, err := EnableOperatorAutomatic(cold, certificate, nil)
 	cancel()
 	if ready != nil {
 		_ = ready.Close()
@@ -127,6 +127,15 @@ func (f *operatorSpareFixture) run(t *testing.T, ctx context.Context, certificat
 	var failure *operatorStartupFailure
 	if !errors.As(err, &failure) || failure.failure.Kind != "connection_closed" || failure.failure.Transport != carriers.TCP || f.failed.Load() == 0 || admitted.Load() != 0 || service.calls.Load() != 0 {
 		t.Fatalf("cold real TLS failure lost bounded broker diagnostic: %v attempts=%d admissions=%d", err, f.failed.Load(), admitted.Load())
+	}
+	if !errors.Is(err, ErrCarrierStartupTimeout) {
+		t.Fatalf("cold failure lost its startup timeout: %v", err)
+	}
+	if passive, err := PrepareOperatorAutomatic(ctx, certificate); !errors.Is(err, errOperatorDisconnected) {
+		if passive != nil {
+			passive.Close()
+		}
+		t.Fatalf("cold timeout did not persist stopped intent: %v", err)
 	}
 	var spec Spec
 	select {
@@ -171,7 +180,7 @@ func (f *operatorSpareFixture) run(t *testing.T, ctx context.Context, certificat
 		t.Fatal(ctx.Err())
 	}
 	f.phase.Store(1)
-	ready, err = EnableOperatorAutomatic(ctx, certificate)
+	ready, err = EnableOperatorAutomatic(ctx, certificate, nil)
 	if err != nil {
 		t.Fatal("healthy carrier did not recover cold broker", err)
 	}

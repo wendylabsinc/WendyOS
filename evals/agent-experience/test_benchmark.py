@@ -201,6 +201,17 @@ class MetricsTests(unittest.TestCase):
                     self.assertIn("expect", task)
                     grading.validate_expect(task["expect"])
 
+    def test_macos_group_cleanup_checks_for_live_members_on_permission_error(self):
+        for members, live in [("42 Z\n43 S\n", False), ("43 R\n", False), ("42 Z\n42 S+\n", True)]:
+            with self.subTest(members=members), mock.patch.object(sys, "platform", "darwin"), \
+                    mock.patch.object(b.os, "killpg", side_effect=PermissionError), \
+                    mock.patch.object(b.subprocess, "run", return_value=SimpleNamespace(stdout=members)):
+                if live:
+                    with self.assertRaises(PermissionError):
+                        b.signal_process_group(42, b.signal.SIGKILL)
+                else:
+                    b.signal_process_group(42, b.signal.SIGKILL)
+
     def test_timeout_retains_partial_logs(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)

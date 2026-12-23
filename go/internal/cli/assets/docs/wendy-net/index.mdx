@@ -16,8 +16,11 @@ To turn off Wendy Net on a WendyOS device, replace `DEVICE` with its hostname
 or address and run this command.
 
 ```sh
-wendy --device DEVICE net configure --participate=false --roam=false --share-uplink=false
+wendy net configure --device DEVICE --participate=false --roam=false --share-uplink=false
 ```
+
+To control how many peers connect over Wi-Fi, Bluetooth or another carrier,
+see [Peer connection limits](/docs/guides/wendy-net#peer-connection-limits).
 
 <YouTubeVideo id="zAoJwEpEK1Q" title="Wendy Net overview" />
 
@@ -59,8 +62,8 @@ The agent manages the radio connections. Apps opt in through
 [their `wendy.json`](/docs/guides/wendy-net-services).
 
 Your computer can join too. `wendy net connect` starts a router in the Wendy CLI
-that uses your organization's sign-in, so you can find and manage devices that
-are only reachable through other devices. See
+that uses your organization's sign-in. It can reach a camera over an attached
+Lite USB relay, even when the camera is only reachable over ESP-NOW. See
 [Connect to Wendy Net from your computer](/docs/advanced/development/local-mesh-radio).
 
 ## What your apps get

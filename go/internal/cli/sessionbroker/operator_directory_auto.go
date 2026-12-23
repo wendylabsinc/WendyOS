@@ -2,14 +2,13 @@ package sessionbroker
 
 import (
 	"context"
-	"os"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 )
 
 // prepareOperatorDirectory is used only by requested device/mesh discovery.
-// It uses the selected cached primary credential and a bounded LAN browse;
-// discovering nearby devices never starts a Cloud login or credential renewal.
+// It uses the selected cached primary credential and a bounded LAN browse.
+// Callers such as wendy discover handle renewal before opening the directory.
 func prepareOperatorDirectory(ctx context.Context) (*grpcclient.AgentConnection, error) {
 	certificate, operator, err := configuredOperator()
 	if err != nil {
@@ -19,10 +18,7 @@ func prepareOperatorDirectory(ctx context.Context) (*grpcclient.AgentConnection,
 	if err != nil {
 		return nil, err
 	}
-	recipe, err := readOperatorRecipe(operatorRecipePath(directory, operator.Principal()))
-	if os.IsNotExist(err) {
-		return PrepareOperatorAutomatic(ctx, certificate)
-	}
+	recipe, err := readEnabledOperatorRecipe(operatorRecipePath(directory, operator.Principal()))
 	if err != nil {
 		return nil, err
 	}
@@ -33,7 +29,7 @@ func prepareOperatorDirectory(ctx context.Context) (*grpcclient.AgentConnection,
 	return connectOrStartOperator(ctx, spec, &certificate)
 }
 
-// ReadOperatorDirectoryAutomatic may prepare a cold context as part of an
+// ReadOperatorDirectoryAutomatic may resume an enabled context as part of an
 // explicitly requested Nearby scan. ReadOperatorDirectory remains available
 // to callers that require a strictly observational, already-connected read.
 func ReadOperatorDirectoryAutomatic(ctx context.Context) (OperatorDirectory, error) {

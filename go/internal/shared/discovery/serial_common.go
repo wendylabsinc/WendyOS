@@ -2,6 +2,7 @@ package discovery
 
 import (
 	"fmt"
+	"os"
 	"time"
 )
 
@@ -10,6 +11,22 @@ type SerialPortInfo struct {
 	Port           string
 	ConnectionTime time.Time
 	Transport      SerialTransport
+
+	// Observe OS attachment identity without opening the port.
+	deviceNode  os.FileInfo
+	instanceID  string
+	lastArrival uint64 // Windows PnP arrival timestamp for this device instance
+}
+
+// SameAttachment compares the port and the attachment identity exposed by the OS.
+func (p SerialPortInfo) SameAttachment(other SerialPortInfo) bool {
+	if p.Port != other.Port || p.instanceID != other.instanceID || p.lastArrival != other.lastArrival {
+		return false
+	}
+	if p.deviceNode == nil || other.deviceNode == nil {
+		return p.deviceNode == nil && other.deviceNode == nil
+	}
+	return os.SameFile(p.deviceNode, other.deviceNode)
 }
 
 // SerialTransport identifies how a host serial device reaches the ESP32.

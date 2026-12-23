@@ -40,29 +40,66 @@ func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConn
 	if err := cloudenroll.CheckAgentEnrollment(ctx, conn.Conn); err != nil {
 		return nil, "", err
 	}
-	org := cachedCloudOrganizationName(auth)
-	name, err := enrollmentDeviceName(conn, name, newNameChecker(ctx, auth), org)
-	if err != nil {
-		return nil, "", err
-	}
-	// The identity is minted here and never derived from the name. device_id is
-	// irreversible -- it becomes the SPIFFE SAN for the life of the device --
-	// while the name is a renameable, organization-unique discovery key, so
-	// deriving one from the other would make a relabelling rewrite an identity
-	// that pki-core has already stamped into certificates.
-	deviceID := uuid.NewString()
-	cfg, err := cloudenroll.EnrollmentConfig(auth, deviceID, directoryURL)
+	cfg, err := cloudenroll.EnrollmentConfig(auth, uuid.NewString(), directoryURL)
 	if err != nil {
 		return nil, "", err
 	}
 	if auth.CloudGRPC == "" {
 		return nil, "", fmt.Errorf("OIDC session has no Cloud gRPC endpoint")
 	}
-
-	if err := cloudenroll.CheckDeviceInternet(ctx, conn.Conn, cfg.DirectoryURL); err != nil {
+	route, err := resolveEnrollmentNetwork(ctx, conn, cfg.DirectoryURL)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
 	agent := agentpbv2.NewWendyProvisioningServiceClient(conn.Conn)
+	var org string
+	if route == nil || route.staged == "" {
+		org = cachedCloudOrganizationName(auth)
+		name, err = enrollmentDeviceName(conn, name, newNameChecker(ctx, auth), org)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+
+	rpcCtx := ctx
+	if route != nil {
+		// The proxy serves until the command returns. Only the agent calls
+		// have deadlines, so time at a name prompt does not shorten ACME.
+		proxyCtx, stopProxy := context.WithCancel(ctx)
+		defer stopProxy()
+		rpcCtx, err = prepareOfflineEnrollment(proxyCtx, agent, route.peer, route.staged, cfg.DirectoryURL)
+		if err != nil {
+			return nil, "", err
+		}
+		if route.staged != "" {
+			// Keep the identity reserved by the installer, and its name.
+			if name != "" {
+				fmt.Fprintf(os.Stderr, "Completing the identity staged during installation, which keeps its name; --name %q is not used.\n", name)
+			}
+			cfg, err = cloudenroll.EnrollmentConfig(auth, route.staged, cfg.DirectoryURL)
+			if err != nil {
+				return nil, "", err
+			}
+			stagedCtx, cancel := context.WithTimeout(rpcCtx, usbEnrollmentTimeout)
+			defer cancel()
+			resp, err := agent.StartACMEProvisioning(stagedCtx, &agentpbv2.StartACMEProvisioningRequest{
+				CloudHost: auth.CloudGRPC, DirectoryUrl: cfg.DirectoryURL, DeviceId: cfg.DeviceID,
+			})
+			if err != nil {
+				return nil, "", fmt.Errorf("completing staged enrollment: %w", err)
+			}
+			expected, _ := cfg.PrincipalURI()
+			if resp.GetPrincipalUri() != expected {
+				return nil, "", fmt.Errorf("agent returned an unexpected enrollment identity")
+			}
+			identity, err := certs.ParseDevicePrincipal(expected)
+			return &identity, "", err
+		}
+	}
+
 	hw, err := cloudenroll.ReadHardware(ctx, conn.Conn)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: %v; enrolling without hardware details.\n", err)
@@ -92,7 +129,13 @@ func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConn
 		return nil, "", err
 	}
 
-	resp, err := agent.StartACMEProvisioning(ctx, &agentpbv2.StartACMEProvisioningRequest{
+	acmeCtx := rpcCtx
+	if route != nil {
+		var cancel context.CancelFunc
+		acmeCtx, cancel = context.WithTimeout(rpcCtx, usbEnrollmentTimeout)
+		defer cancel()
+	}
+	resp, err := agent.StartACMEProvisioning(acmeCtx, &agentpbv2.StartACMEProvisioningRequest{
 		CloudHost: auth.CloudGRPC, DirectoryUrl: cfg.DirectoryURL, DeviceId: cfg.DeviceID,
 		EabKeyId: cfg.EABKeyID, EabHmacKey: cfg.EABHMACKey,
 	})
@@ -106,7 +149,11 @@ func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConn
 	if resp.GetPrincipalUri() != expected {
 		return nil, "", fmt.Errorf("agent returned an unexpected enrollment identity")
 	}
-	fmt.Printf("Device enrolled (name: %s, identity: %s, asset: %s).\n", name, resp.GetPrincipalUri(), assetID)
+	if route == nil {
+		fmt.Printf("Device enrolled (name: %s, identity: %s, asset: %s).\n", name, resp.GetPrincipalUri(), assetID)
+	} else {
+		enrollmentNetworkFrom(ctx).assetID = assetID
+	}
 	identity, err := certs.ParseDevicePrincipal(expected)
 	return &identity, name, err
 }
