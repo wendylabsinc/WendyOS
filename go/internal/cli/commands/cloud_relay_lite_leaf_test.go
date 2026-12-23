@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
@@ -267,6 +269,23 @@ func TestRequestLiteLeafUsesP256CSROverMLDSASession(t *testing.T) {
 // whose pki-core issues a marked Lite leaf for a P-256 CSR (or refuses, 403).
 func liteIssuingSession(t *testing.T, refuse bool) (*config.AuthConfig, func() *config.Config, *int) {
 	t.Helper()
+	auth, reload, pki := liteIssuingPKI(t, refuse)
+	return auth, reload, &pki.liteIssued
+}
+
+// fakeLitePKI is liteIssuingPKI's pki-core. Like the real one (lite-relay-v1,
+// Operator dual-key) it issues a Lite leaf only while the session key is the
+// key of an active primary; activePrimaryKeys holds their thumbprints.
+type fakeLitePKI struct {
+	liteIssued        int
+	primariesIssued   int
+	activePrimaryKeys map[string]bool
+}
+
+// liteIssuingPKI is liteIssuingSession with its pki-core exposed. The session
+// starts as a sign-in leaves it: one active primary, over the session key.
+func liteIssuingPKI(t *testing.T, refuse bool) (*config.AuthConfig, func() *config.Config, *fakeLitePKI) {
+	t.Helper()
 	t.Setenv("WENDY_SECRET_STORE", "file")
 	keyPEM, err := certs.GenerateMLDSAKeyPair()
 	if err != nil {
@@ -285,7 +304,7 @@ func liteIssuingSession(t *testing.T, refuse bool) (*config.AuthConfig, func() *
 		t.Fatal(err)
 	}
 	principal := "spiffe://wendy.sh/tenant/" + testOperatorTenant + "/operator/" + testOperatorSubject
-	issued := new(int)
+	pki := &fakeLitePKI{activePrimaryKeys: map[string]bool{thumbprint: true}}
 	var issuer string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -295,7 +314,7 @@ func liteIssuingSession(t *testing.T, refuse bool) (*config.AuthConfig, func() *
 			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []oidcJWK{testES256JWK(authority, "authority")}})
 		case "/token":
 			_ = r.ParseForm()
-			next := map[string]string{"refresh-1": "refresh-2", "refresh-2": "refresh-3"}[r.Form.Get("refresh_token")]
+			next := map[string]string{"refresh-1": "refresh-2", "refresh-2": "refresh-3", "refresh-3": "refresh-4", "refresh-4": "refresh-5", "refresh-5": "refresh-6", "refresh-6": "refresh-7"}[r.Form.Get("refresh_token")]
 			claims := map[string]any{"iss": issuer, "aud": r.Form.Get("resource"), "sub": testOperatorSubject, "exp": time.Now().Add(time.Hour).Unix(), "cnf": map[string]string{"jkt": thumbprint}}
 			_ = json.NewEncoder(w).Encode(oidcTokenResponse{AccessToken: testES256Token(t, authority, "authority", claims), RefreshToken: next, ExpiresIn: 3600, TokenType: "DPoP"})
 		case "/v1/identity/certificate":
@@ -309,14 +328,36 @@ func liteIssuingSession(t *testing.T, refuse bool) (*config.AuthConfig, func() *
 			if err != nil {
 				t.Fatal(err)
 			}
+			u, _ := url.Parse(principal)
 			leafKey, ok := csr.PublicKey.(*ecdsa.PublicKey)
 			if !ok {
-				t.Fatal("Lite CSR is not P-256")
+				// A primary: issued for the CSR's key, which becomes an active primary key.
+				signer, ok := csr.PublicKey.(crypto.PublicKey)
+				if !ok {
+					t.Fatal("unreadable primary CSR key")
+				}
+				jkt, err := cloudrequest.OperatorJWKThumbprint(publicOnlySigner{signer})
+				if err != nil {
+					t.Fatal(err)
+				}
+				pki.primariesIssued++
+				pki.activePrimaryKeys[jkt] = true
+				tmpl := &x509.Certificate{SerialNumber: big.NewInt(10), NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, URIs: []*url.URL{u}}
+				der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, csr.PublicKey, authority)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = pem.Encode(w, &pem.Block{Type: "CERTIFICATE", Bytes: der})
+				return
 			}
-			*issued++
+			if !pki.activePrimaryKeys[thumbprint] {
+				// ErrLiteSessionRequired: no active primary has the session key.
+				http.Error(w, "permission denied", http.StatusForbidden)
+				return
+			}
+			pki.liteIssued++
 			// Self-signed by the CA stand-in, for the CSR's key.
 			tmpl := &x509.Certificate{SerialNumber: big.NewInt(9), NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, UnknownExtKeyUsage: []asn1.ObjectIdentifier{oidLiteOperator}}
-			u, _ := url.Parse(principal)
 			tmpl.URIs = []*url.URL{u}
 			der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, leafKey, authority)
 			if err != nil {
@@ -338,7 +379,72 @@ func liteIssuingSession(t *testing.T, refuse bool) (*config.AuthConfig, func() *
 		APIKey:         "api-token", RefreshToken: "refresh-1", DPoPPrivateKey: keyPEM,
 		Certificates: []config.CertificateInfo{primary},
 	}
-	return auth, seedConfig(t, &config.Config{Auth: []config.AuthConfig{*auth}}), issued
+	return auth, seedConfig(t, &config.Config{Auth: []config.AuthConfig{*auth}}), pki
+}
+
+// publicOnlySigner lets a bare public key stand where only Public() is read.
+type publicOnlySigner struct{ pub crypto.PublicKey }
+
+func (s publicOnlySigner) Public() crypto.PublicKey { return s.pub }
+func (publicOnlySigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return nil, errors.New("public key only")
+}
+
+// WDY-4630 B05: the pre-flight renewal re-keys the primary, while pki-core
+// issues a Lite leaf only over a session whose key is an active primary's.
+// Once the primary from the sign-in has expired, no active primary has the
+// session key and every Lite request is refused until the user signs in again.
+// The Lite request must first put a primary back on the session key.
+func TestLiteOperatorCertificateAfterPrimaryWasRenewedOntoAnotherKey(t *testing.T) {
+	auth, reload, pki := liteIssuingPKI(t, false)
+	sessionPrimary := auth.Certificates[0]
+
+	// The renewal: a new key, and the sign-in's primary has since expired.
+	renewedKeyPEM, err := certs.GenerateMLDSAKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewedKey, err := certs.ParseSigningPrivateKeyPEM([]byte(renewedKeyPEM))
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewedJKT, err := operatorJWKThumbprint(renewedKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth.Certificates[0].PemCertificate = testLeafPEM(t, renewedKey)
+	auth.Certificates[0].PemPrivateKey = renewedKeyPEM
+	pki.activePrimaryKeys = map[string]bool{renewedJKT: true}
+	if err := config.Save(&config.Config{Auth: []config.AuthConfig{*auth}}); err != nil {
+		t.Fatal(err)
+	}
+
+	cert, err := liteOperatorCertificate(context.Background(), auth, false)
+	if err != nil {
+		t.Fatalf("Lite leaf refused after the primary was renewed onto another key: %v", err)
+	}
+	if err := checkLiteOperatorLeaf(cert.PemCertificate); err != nil {
+		t.Fatal(err)
+	}
+	if pki.primariesIssued != 1 || pki.liteIssued != 1 {
+		t.Fatalf("issued %d primaries and %d Lite leaves, want one of each", pki.primariesIssued, pki.liteIssued)
+	}
+	saved := reload().Auth[0]
+	savedKey, err := saved.Certificates[0].PrivateKeyPEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if savedKey != sessionPrimary.PemPrivateKey {
+		t.Fatal("the saved primary is not over the session key")
+	}
+	if saved.LiteCertificate == "" || saved.RefreshToken != "refresh-5" {
+		t.Fatalf("Lite leaf or the last rotated refresh token not persisted: lite=%v token=%q", saved.LiteCertificate != "", saved.RefreshToken)
+	}
+
+	// A primary already over the session key is left alone.
+	if _, err := liteOperatorCertificate(context.Background(), auth, true); err != nil || pki.primariesIssued != 1 {
+		t.Fatalf("re-issued the primary although it is over the session key: primaries=%d err=%v", pki.primariesIssued, err)
+	}
 }
 
 func TestLiteOperatorCertificateIssuesAndPersists(t *testing.T) {

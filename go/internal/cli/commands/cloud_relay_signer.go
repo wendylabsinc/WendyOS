@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/x509"
@@ -160,7 +161,16 @@ func liteOperatorCertificate(ctx context.Context, auth *config.AuthConfig, renew
 	if cert, ok := sessionLiteCertificate(auth, liteRenewMargin); ok && (!renew || auth.LiteCertificate != refused) {
 		return cert, nil
 	}
-	err = refreshOIDCCertificate(ctx, auth, true)
+	// pki-core issues a Lite leaf only while an active primary holds the
+	// sign-in key, and the pre-flight renewal moves the primary to a new one.
+	if !primaryOnSessionKey(auth) {
+		if err = refreshOIDCCertificate(ctx, auth, false); err != nil {
+			err = fmt.Errorf("re-issuing the operator certificate on the sign-in key: %w", err)
+		}
+	}
+	if err == nil {
+		err = refreshOIDCCertificate(ctx, auth, true)
+	}
 	// The refresh token rotated even if issuance failed; keep it.
 	if saveErr := persistOAuthSession(auth); err == nil {
 		err = saveErr
@@ -174,6 +184,30 @@ func liteOperatorCertificate(ctx context.Context, auth *config.AuthConfig, renew
 		return config.CertificateInfo{}, fmt.Errorf("pki-core issued an unusable Lite operator certificate")
 	}
 	return cert, nil
+}
+
+// primaryOnSessionKey reports whether the session's primary certificate is
+// over the sign-in (DPoP) key. Keys that cannot be read count as a match, so
+// pki-core's answer decides rather than a guess.
+func primaryOnSessionKey(auth *config.AuthConfig) bool {
+	sessionPEM, err := auth.OAuthDPoPKey()
+	if err != nil || len(auth.Certificates) == 0 {
+		return true
+	}
+	primaryPEM, err := auth.Certificates[0].PrivateKeyPEM()
+	if err != nil {
+		return true
+	}
+	session, err := certs.ParseSigningPrivateKeyPEM([]byte(sessionPEM))
+	if err != nil {
+		return true
+	}
+	primary, err := certs.ParseSigningPrivateKeyPEM([]byte(primaryPEM))
+	if err != nil {
+		return true
+	}
+	sessionPublic, ok := session.Public().(interface{ Equal(crypto.PublicKey) bool })
+	return !ok || sessionPublic.Equal(primary.Public())
 }
 
 // sessionLiteCertificate returns the stored Lite leaf when it belongs to the
