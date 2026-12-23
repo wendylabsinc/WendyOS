@@ -33,25 +33,28 @@ var defaultHuffmanTables = sync.OnceValue(func() []byte {
 
 const maxProbeBytes = 64 << 20 // Match the RTPS fragment budget.
 
+// Each subscription owns one check. Closing the slot cancels queued
+// work. An already running decoder releases its own byte reservation
+// on return, but its result cannot enter a newer subscription.
+type validationSlot chan struct{}
+
+func (slot *validationSlot) cancel() {
+	if *slot != nil {
+		close(*slot)
+		*slot = nil
+	}
+}
+
 // A complete header is no guarantee of a picture. Check one compressed
 // replacement at a time off the DDS reader. A damaged picture on one
 // H.264 trial must not discard the only keyframe on the other one.
 func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publisherTrial, path string, frame Frame, now time.Time, sampleBytes int) {
 	m.mu.Lock()
-	// Only H.264 can have multiple independent keyframes to check.
-	// Each writer holds its own following samples behind stream.pending.
-	// Count the selected writer too when it has to regain sync on reopen.
-	// All checks share the byte limit and the serial decoder.
-	limit := 1
-	if r := cam.recovery; frame.Codec == CodecH264 && r != nil && r.candidate != nil {
-		if cam.recoveredH264 != nil {
-			limit++
-		}
-		if r.overlap != nil {
-			limit++
-		}
+	slot := &cam.check
+	if probe != nil {
+		slot = &probe.check
 	}
-	if cam.pendingChecks >= limit || sampleBytes > maxProbeBytes-m.probeBytes || m.ctx.Err() != nil {
+	if *slot != nil || sampleBytes > maxProbeBytes-m.probeBytes || m.ctx.Err() != nil {
 		m.mu.Unlock()
 		return
 	}
@@ -63,11 +66,8 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 		}
 		stream.pending = &h264Pending{}
 	}
-	if cam.checksDone == nil {
-		cam.checksDone = make(chan struct{})
-	}
-	done := cam.checksDone
-	cam.pendingChecks++
+	done := make(validationSlot)
+	*slot = done
 	m.probeBytes += sampleBytes
 	m.mu.Unlock()
 	m.wg.Go(func() {
@@ -86,9 +86,9 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 		cam.pumpMu.Lock()
 		defer cam.pumpMu.Unlock()
 		m.mu.Lock()
-		subscribed := cam.checksDone == done
+		subscribed := *slot == done
 		if subscribed {
-			cam.pendingChecks--
+			*slot = nil
 		}
 		m.probeBytes -= sampleBytes
 		var pending *h264Pending

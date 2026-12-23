@@ -43,6 +43,8 @@ type publisherTrial struct {
 	rtps.Endpoint
 	lastFrame          time.Time
 	waitingForKeyframe bool
+	check              validationSlot
+	finishing          bool
 	failures           int
 	h264               h264Probe
 }
@@ -133,6 +135,7 @@ func (r *writerRecovery) detach(probe *publisherTrial) {
 }
 
 func (m *Manager) unsubscribeTrialLocked(cam *cameraState, probe *publisherTrial) {
+	probe.check.cancel()
 	delete(m.byWriter, writerKey{cam.participant, probe.GUID})
 	cam.participant.Unsubscribe(probe.GUID)
 	cam.recovery.detach(probe)
@@ -149,7 +152,7 @@ func (m *Manager) rejectProbeFrame(cam *cameraState, key writerKey, err error) {
 		return
 	}
 	probe.failures++
-	if probe.failures < maxProbeFailures {
+	if !probe.finishing && probe.failures < maxProbeFailures {
 		return
 	}
 	m.logger.Debug("pausing malformed ROS 2 camera publisher", zap.String("topic", cam.Topic),
@@ -236,7 +239,7 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 		if checkLate && r.candidate != nil {
 			active, ok := activeBackup(cam, r.checkedAt)
 			r.checkedAt = time.Now()
-			if ok && active == r.hint && cam.pendingChecks == 0 {
+			if ok && active == r.hint && r.candidate.check == nil {
 				// Two H.264 sources can send identical dependent pictures
 				// until the only keyframe before the deadline. Keep the
 				// current reader for the rest of its turn and listen to at
@@ -273,9 +276,39 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 
 func (m *Manager) startNextProbeLocked(cam *cameraState, late rtps.GUID) {
 	r := cam.recovery
+	// A picture received before rotation may still be in the decoder.
+	// Keep it eligible while the next reader starts on time. Never hold
+	// more than two trials, even with a slow or backlogged decoder.
+	var pending *publisherTrial
+	if r.candidate != nil && r.candidate.check != nil {
+		pending = r.candidate
+	}
+	if r.overlap != nil && r.overlap.check != nil {
+		if pending != nil {
+			m.scheduleProbeLocked(cam, minProbeWindow)
+			return
+		}
+		pending = r.overlap
+	}
+	if pending != nil {
+		r.detach(pending)
+	}
 	m.stopProbeLocked(cam)
 	guid, window := r.nextProbe(cam, late)
-	r.candidate = m.subscribeTrialLocked(cam, guid)
+	if pending != nil && pending.GUID == guid {
+		r.candidate = pending
+		pending.finishing = false
+	} else {
+		r.candidate = m.subscribeTrialLocked(cam, guid)
+		if pending != nil {
+			pending.finishing = true
+			if r.candidate == nil {
+				r.candidate = pending
+			} else {
+				r.overlap = pending
+			}
+		}
+	}
 	if r.candidate == nil || len(r.writers) > 2 {
 		if late == (rtps.GUID{}) {
 			r.attempts++

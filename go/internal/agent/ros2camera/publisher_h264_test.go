@@ -853,3 +853,59 @@ func TestManagerCancelledH264CheckDoesNotBlockImmediateRejoin(t *testing.T) {
 		}
 	})
 }
+
+func TestManagerKeyframeAcrossTrialRotation(t *testing.T) {
+	requireH264Decoder(t)
+	sps, pps, idr, _ := probeH264Stream(t)
+	full := bytes.Join([][]byte{sps, pps, idr}, nil)
+	bad := bytes.Join([][]byte{sps, pps, idr[:30]}, nil)
+	for _, tc := range []struct {
+		name              string
+		running, outgoing bool
+	}{
+		{"first wins", false, true},
+		{"next wins", false, false},
+		{"first wins during playback", true, true},
+		{"next wins during playback", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, first, next := imagePublisher(1), imagePublisher(2), imagePublisher(3)
+				old.Type, first.Type, next.Type = TypeGo2FrontVideo, TypeGo2FrontVideo, TypeGo2FrontVideo
+				f := newPublisherFixture(t, old)
+				f.announce(old, first, next)
+				f.frame = go2video.Payload(full, 1)
+				f.manager.h264Decoder = func() h264Decoder {
+					return func(frame []byte) bool {
+						time.Sleep(5 * time.Millisecond)
+						return systemH264Decoder()(frame)
+					}
+				}
+				view := f.open(t.Context())
+				rotate := 9 * time.Second
+				if tc.running {
+					defer f.streamBeforeSilence(t, old, view)()
+					rotate = 6500 * time.Millisecond
+				}
+				before := f.writer.frames
+				a, b, winner := bad, full, next
+				if tc.outgoing {
+					a, b, winner = full, bad, first
+				}
+				time.Sleep(rotate - time.Millisecond)
+				f.checkSubscriptions(t, old, first)
+				f.publish(first, go2video.Payload(a, 1))
+				time.Sleep(2 * time.Millisecond)
+				f.publish(next, go2video.Payload(b, 1))
+				time.Sleep(20 * time.Millisecond)
+				f.checkSubscriptions(t, winner)
+				if !tc.running {
+					defer f.requireView(t, view)()
+				}
+				if f.writer.frames != before+1 || !bytes.Equal(f.writer.data, full) || f.manager.probeBytes != 0 {
+					t.Fatalf("new frames=%d reserved=%d", f.writer.frames-before, f.manager.probeBytes)
+				}
+			})
+		})
+	}
+}
