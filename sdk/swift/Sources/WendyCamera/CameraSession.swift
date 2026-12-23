@@ -63,6 +63,9 @@ public final class CameraSession {
         public fileprivate(set) var activity: Activity?
         /// The last operation failure. Starting a request clears this value.
         public fileprivate(set) var error: CameraError?
+        /// Local deletion has not been confirmed. Keep private content hidden
+        /// and offer another call to ``CameraSession/signOut()``.
+        public fileprivate(set) var signOutPending = false
     }
 
     /// The latest state. SwiftUI observes this property directly.
@@ -102,6 +105,8 @@ public final class CameraSession {
     @ObservationIgnored private var subject: CurrentValueSubject<Snapshot, Never>?
     @ObservationIgnored private var protection: ForegroundUnlock?
     @ObservationIgnored private var account: Account?
+    // Never expose an account awaiting deletion to device or inventory calls.
+    @ObservationIgnored private var pendingDeletion: Account?
     @ObservationIgnored private var cancelWork: (@Sendable () -> Void)?
     @ObservationIgnored private var generation = 0
 
@@ -120,6 +125,7 @@ public final class CameraSession {
         // Sendable stored properties, bypassing Observation and Combine.
         cancelWork?()
         protection?.end()
+        pendingDeletion?.close()
         _snapshot.connection?.device.close()
         account?.close()
     }
@@ -173,6 +179,10 @@ public final class CameraSession {
                 protection = access
                 try await access.start { [weak self, weak access] in
                     guard let self, let access, protection === access else { return }
+                    if snapshot.activity == .signingOut {
+                        close()
+                        return
+                    }
                     reset()
                     snapshot = Snapshot(error: .locked)
                 }
@@ -217,7 +227,7 @@ public final class CameraSession {
     /// - Throws: ``CameraError/invalid`` if busy, signed in or connected, or a
     ///   credential, connection or inventory error.
     public func connect(tenant: String, asset: String, login: Data) async throws {
-        guard account == nil else { throw CameraError.invalid }
+        guard account == nil, pendingDeletion == nil else { throw CameraError.invalid }
         try await connect(assetID: asset) {
             try await Device.connect(tenant: tenant, asset: asset, login: login)
         }
@@ -261,23 +271,31 @@ public final class CameraSession {
         snapshot = state
     }
 
-    /// Drops the account and device and deletes saved credentials.
+    /// Removes private content immediately and attempts to delete the saved login.
     /// Server revocation is best effort. Success confirms local sign-out only.
     ///
-    /// - Throws: ``CameraError/signIn`` if no account exists, or a sign-out error.
-    ///   If interrupted or unsuccessful, stored credentials may remain.
+    /// If deletion fails or is interrupted, the login may remain on disk.
+    /// Retry while ``Snapshot/signOutPending`` is true. Closing the session,
+    /// replacing the account or losing foreground access discards the retry handle.
+    ///
+    /// - Throws: ``CameraError/signIn`` without an account, ``CameraError/invalid``
+    ///   during another sign-out, or the underlying deletion error.
     public func signOut() async throws {
         try Task.checkCancellation()
-        guard let account else { throw CameraError.signIn }
-        self.account = nil
-        // Sign-out still needs its noninteractive context to remove the record.
-        let access = protection
-        protection = nil
-        reset()
-        defer { account.close(); access?.end() }
+        guard snapshot.activity != .signingOut else { throw CameraError.invalid }
+        guard let target = account ?? pendingDeletion else { throw CameraError.signIn }
+        invalidate()
+        snapshot.connection?.device.close()
+        account = nil
+        pendingDeletion = target
+        defer { if pendingDeletion !== target { target.close() } }
         try await perform(.signingOut, starting: Snapshot()) {
-            try await account.signOut()
-        } commit: { _, _ in }
+            try await target.signOut()
+        } commit: { _, _ in
+            pendingDeletion = nil
+            protection?.end()
+            protection = nil
+        }
     }
 
     /// Cancels work and releases the account and device without deleting saved credentials.
@@ -288,11 +306,14 @@ public final class CameraSession {
         if snapshot.activity == .signingOut {
             // An in-flight store deletion can outlive cancellation. Keep the
             // session busy until it returns so it cannot erase the next login.
+            pendingDeletion = nil
+            protection?.end()
+            protection = nil
             cancel()
             return
         }
         // A Combine observer may call close in response to an empty snapshot.
-        guard account != nil || snapshot.connection != nil || snapshot.activity != nil || snapshot.error != nil else {
+        guard account != nil || pendingDeletion != nil || snapshot.connection != nil || snapshot.activity != nil || snapshot.error != nil else {
             return
         }
         reset()
@@ -304,6 +325,8 @@ public final class CameraSession {
         protection?.end()
         protection = nil
         snapshot.connection?.device.close()
+        pendingDeletion?.close()
+        pendingDeletion = nil
         account?.close()
         account = nil
     }
@@ -344,7 +367,10 @@ public final class CameraSession {
         cancelWork = nil
         var next = snapshot
         next.activity = nil
-        defer { snapshot = next }
+        defer {
+            next.signOutPending = pendingDeletion != nil
+            snapshot = next
+        }
         guard !task.isCancelled, !Task.isCancelled else { throw CancellationError() }
         switch result {
         case .success(let value):

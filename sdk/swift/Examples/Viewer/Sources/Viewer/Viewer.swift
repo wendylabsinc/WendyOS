@@ -35,7 +35,7 @@ struct Viewer: View {
     }()
 
     private enum Action: Equatable {
-        case restore, signIn, signOut, refreshAssets, refreshCameras
+        case restore, signIn, signOut, clearLogin, refreshAssets, refreshCameras
         case connect(Asset)
         case imported(URL)
     }
@@ -44,7 +44,9 @@ struct Viewer: View {
     @State private var action: Action?
     @State private var tenant = ""
     @State private var assetID = ""
-    @State private var cameraID = ""
+    @State private var pickedDevice: String?
+    @State private var selection = CameraSelection()
+    @State private var confirmClear = false
     @State private var retryRestore = false
     @State private var importing = false
     @State private var message = ""
@@ -59,8 +61,12 @@ struct Viewer: View {
                     if let warning = profile.profileWarning { Text(warning) }
                     devicePicker(state.assets)
                     Button("Sign out") { action = .signOut }
+                } else if state.signOutPending {
+                    Text("Sign-out was incomplete. Credentials may still be saved.")
+                    Button("Retry sign out") { action = .signOut }
                 } else if retryRestore {
                     Button("Retry restore") { action = .restore }
+                    clearButton
                 } else {
                     signInOptions
                 }
@@ -77,7 +83,7 @@ struct Viewer: View {
         }
         .padding()
         .onAppear {
-            if Self.deployment != nil { action = .restore }
+            if Self.deployment != nil, !session.snapshot.signOutPending { action = .restore }
         }
         .task(id: action) {
             guard let action else { return }
@@ -102,43 +108,71 @@ struct Viewer: View {
 
     @ViewBuilder private func cameraPicker(_ connection: CameraSession.Connection) -> some View {
         let cameras = connection.cameras
-        if let selected = cameras.first(where: { $0.id == cameraID }) ?? cameras.first {
-            Picker("Camera", selection: Binding(get: { selected.id }, set: { cameraID = $0 })) {
-                ForEach(cameras) { Text($0.name).tag($0.id) }
+        let selected = selection.selected(in: cameras)
+        Picker("Camera", selection: $selection.id) {
+            if selected == nil {
+                Text("Choose a camera").tag(selection.id)
             }
+            ForEach(cameras) { camera in
+                Text(camera.name.isEmpty ? camera.id : "\(camera.name) (\(camera.id))")
+                    .tag(Optional(camera.id))
+            }
+        }
+        .onChange(of: cameras, initial: true) { _, inventory in selection.update(inventory) }
+        if let selected {
             CameraView(device: connection.device, camera: selected) { error in
                 guard session.snapshot.connection?.device === connection.device, error == .signIn else { return }
                 session.close()
                 message = error.localizedDescription
             }
-        } else {
+            .id(selected.id)
+        } else if selection.id != nil {
+            Text("Camera unavailable. Refresh or choose another camera.")
+        } else if cameras.isEmpty {
             Text("No compatible cameras.")
         }
         Button("Refresh cameras") { action = .refreshCameras }
         Button("Disconnect") {
             session.disconnect()
             message = ""
-            cameraID = ""
+            selection = CameraSelection()
         }
     }
 
     @ViewBuilder private func devicePicker(_ inventory: [Asset]?) -> some View {
         if let assets = inventory {
-            if let selected = assets.first(where: { $0.id == assetID }) ?? assets.first {
-                Picker("Device", selection: Binding(get: { selected.id }, set: { assetID = $0 })) {
-                    ForEach(assets) { Text($0.name.isEmpty ? $0.id : $0.name).tag($0.id) }
-                }
+            let selected = assets.first { $0.id == pickedDevice }
+            Picker("Device", selection: $pickedDevice) {
+                if selected == nil { Text("Choose a device").tag(pickedDevice) }
+                ForEach(assets) { Text($0.name.isEmpty ? $0.id : $0.name).tag(Optional($0.id)) }
+            }
+            .onChange(of: assets, initial: true) { _, inventory in
+                if pickedDevice == nil { pickedDevice = inventory.first?.id }
+            }
+            if let selected {
                 Button("Connect") { action = .connect(selected) }
-            } else {
+            } else if pickedDevice != nil {
+                Text("Device unavailable. Refresh or choose another device.")
+            } else if assets.isEmpty {
                 Text("No devices available.")
             }
         }
         Button("Refresh devices") { action = .refreshAssets }
     }
 
+    private var clearButton: some View {
+        Button("Clear saved login", role: .destructive) { confirmClear = true }
+            .confirmationDialog("Remove the saved login from this device?", isPresented: $confirmClear) {
+                Button("Clear saved login", role: .destructive) { action = .clearLogin }
+            } message: {
+                Text("You will need to sign in again.")
+            }
+    }
+
     @ViewBuilder private var signInOptions: some View {
         if Self.deployment != nil {
             Button("Sign in with browser") { action = .signIn }
+            clearButton
         }
         TextField("Tenant ID for exported login", text: $tenant)
         TextField("Asset ID", text: $assetID)
@@ -156,6 +190,7 @@ struct Viewer: View {
         do {
             switch request {
             case .restore, .signIn:
+                pickedDevice = nil
                 guard let deployment = Self.deployment else { return }
                 let store = try KeychainStore(settings: deployment.settings, slot: "primary")
                 try await session.authenticate(settings: deployment.settings, store: store) { account in
@@ -163,15 +198,23 @@ struct Viewer: View {
                     return try await account.signIn(redirect: deployment.redirect, using: browser)
                 }
                 try await session.refreshAssets()
+            case .clearLogin:
+                guard let deployment = Self.deployment else { return }
+                let store = try KeychainStore(settings: deployment.settings, slot: "primary")
+                let owner = try await Account(settings: deployment.settings, store: store)
+                defer { owner.close() }
+                try await owner.signOut()
             case .signOut:
                 try await session.signOut()
             case .refreshAssets:
                 try await session.refreshAssets()
             case .connect(let asset):
+                selection = CameraSelection()
                 try await session.connect(to: asset)
             case .refreshCameras:
                 try await session.refreshCameras()
             case .imported(let url):
+                selection = CameraSelection()
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 try await session.connect(tenant: tenant, asset: assetID, login: Data(contentsOf: url))
@@ -181,6 +224,11 @@ struct Viewer: View {
         } catch {
             guard !Task.isCancelled else { return }
             // Keep the saved session when the keychain or network is unavailable.
+            if request == .clearLogin {
+                retryRestore = true
+                message = "Could not clear the saved login. Credentials may still be saved."
+                return
+            }
             retryRestore = request == .restore && session.snapshot.profile == nil
             message = (error as? CameraError)?.localizedDescription ?? "Could not complete the request."
         }
