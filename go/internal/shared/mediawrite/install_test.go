@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/diskfs/go-diskfs/partition/gpt"
 	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 )
 
@@ -150,5 +151,34 @@ func TestInstallSingleVerifiedRetry(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// staleGPTDrive acknowledges writes but keeps returning the original header.
+type staleGPTDrive struct{ *os.File }
+
+func (staleGPTDrive) WriteAt(p []byte, _ int64) (int, error) { return len(p), nil }
+
+func TestInstallStopsAfterGPTReadbackFailure(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "drive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	table := gpt.Table{Partitions: []*gpt.Partition{{Index: 1, Start: 2048, End: 4095, Type: gpt.LinuxFilesystem}}}
+	if err := table.Write(f, 4<<20); err != nil {
+		t.Fatal(err)
+	}
+	writes := 0
+	i := Installer{Capacity: 8 << 20, Prepare: func() error { return nil },
+		Write: func(a Attempt) error {
+			writes++
+			return RelocateGPT(staleGPTDrive{f}, 8<<20)
+		},
+		Reopen: func(context.Context) (*diskimage.Stream, error) { t.Fatal("unsafe fallback"); return nil, nil }}
+	_, err = i.Install(t.Context(), testSource())
+	var stop *StopError
+	if writes != 1 || !errors.As(err, &stop) || !strings.Contains(err.Error(), "does not read back") {
+		t.Fatalf("writes = %d, err = %v", writes, err)
 	}
 }

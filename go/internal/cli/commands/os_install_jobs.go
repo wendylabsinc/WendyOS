@@ -251,7 +251,7 @@ func executeInstallJob(ctx context.Context, j *onboarding.Job, fb installJobFirs
 		Verifying: func() { activationStep(ctx, "verify_image", nil) },
 		Drives:    listAllDrives,
 		Write: func(stream *diskimage.Stream, target drive) error {
-			return writeImageToDisk(stream, stream.UncompressedSize, target, imageFit{}, nil)
+			return writeJobImage(ctx, stream, target, j)
 		},
 		Provision: func(target drive) error {
 			return provisionInstallJobMedia(ctx, target, fb, checkpoint)

@@ -6,6 +6,7 @@ on:
     paths:
       - 'apps/android/**'
       - 'sdk/kotlin/**'
+      - 'sdk/bridge/**'
       - 'sdk/testdata/**'
       - 'go/**'
       - '!go/apps/**'
@@ -25,6 +26,7 @@ on:
     paths:
       - 'apps/android/**'
       - 'sdk/kotlin/**'
+      - 'sdk/bridge/**'
       - 'sdk/testdata/**'
       - 'go/**'
       - '!go/apps/**'

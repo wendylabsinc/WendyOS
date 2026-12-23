@@ -96,7 +96,7 @@ func TestHandleWriterAtConcurrentWrites(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
-	writeErr := writer.ApplySeekable(si, handleWriterAt(h), b, func(int64) {})
+	writeErr := writer.ApplySeekable(si, handleWriterAt(t.Context(), h), b, func(int64) {})
 	if err := syscall.CloseHandle(h); err != nil {
 		t.Fatalf("CloseHandle: %v", err)
 	}

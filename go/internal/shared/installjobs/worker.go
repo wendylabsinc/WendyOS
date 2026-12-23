@@ -16,7 +16,9 @@ import (
 // Worker binds the operations of a trusted installer for one authorized job.
 // Download must return a temporary file owned by the worker. Verifying is an
 // optional progress notification. Write and Provision receive the freshly
-// identified drive. Provision may be nil for an image-only installation.
+// identified drive. Write must recheck the authorized target after opening
+// it and use that handle for the copy. Provision may be nil for an image-only
+// installation.
 //
 // The recovery adapters own their hardware-specific write boundaries. Each
 // must call RecheckTarget after preparing its workspace and before recovery
@@ -79,7 +81,7 @@ func recheckTarget(ctx context.Context, j *onboarding.Job, probe probeTarget) er
 	if err != nil {
 		return err
 	}
-	if j.Target == nil || t == nil || t.Fingerprint != j.Target.Fingerprint {
+	if j.Target == nil || j.Target.Fingerprint == "" || t == nil || t.Fingerprint != j.Target.Fingerprint {
 		return fmt.Errorf("target identity changed since erase authorization; no write was started")
 	}
 	return nil
@@ -122,7 +124,23 @@ func (w Worker) media(ctx context.Context, j *onboarding.Job, checkpoint onboard
 		if target.SizeBytes <= 0 || stream.UncompressedSize <= 0 || stream.UncompressedSize > target.SizeBytes {
 			return fmt.Errorf("image size is unknown or exceeds the target capacity")
 		}
+		observed := onboarding.Drive{ID: target.DevicePath, Name: target.Name, Capacity: target.SizeBytes, Removable: target.IsRemovable}
+		if observed != *j.Plan.Target {
+			return fmt.Errorf("target identity changed during drive enumeration; no write was started")
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := recheckTarget(ctx, j, probe); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := checkpoint("writing_media", true); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if err := w.Write(stream, target); err != nil {

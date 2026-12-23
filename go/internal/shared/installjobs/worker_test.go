@@ -22,12 +22,16 @@ func TestWorkerMediaWriteBoundary(t *testing.T) {
 	const payload = "test image"
 	const checked = "download_and_verify download verify"
 	const inspected = checked + " probe drives"
-	const approved = inspected + " writing_media"
+	const approved = inspected + " probe writing_media"
 	for _, tc := range []struct{ name, calls, wantErr string }{
 		{"wrong checksum", checked, "checksum mismatch"},
 		{"small plan", checked, "exceeds the target capacity"},
 		{"replacement", checked + " probe", "identity changed"},
 		{"missing", inspected, "disappeared"},
+		{"larger replacement", inspected, "identity changed"},
+		{"same model replacement", inspected + " probe", "identity changed"},
+		{"cancel enumeration", inspected, "context canceled"},
+		{"cancel checkpoint", approved, "context canceled"},
 		{"small drive", inspected, "exceeds the target capacity"},
 		{"checkpoint", approved, "checkpoint failed"},
 		{"write", approved + " write", "write failed"},
@@ -35,6 +39,8 @@ func TestWorkerMediaWriteBoundary(t *testing.T) {
 		{"first boot", approved + " write provision", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			var calls []string
 			record := func(name string) { calls = append(calls, name) }
 			path := filepath.Join(t.TempDir(), "image.raw")
@@ -51,20 +57,27 @@ func TestWorkerMediaWriteBoundary(t *testing.T) {
 				j.Plan.ArtifactSHA256 = "wrong"
 			case "small plan":
 				j.Plan.Target.Capacity--
+			case "larger replacement":
+				current.SizeBytes++
 			case "small drive":
 				current.SizeBytes--
 			case "missing":
 				current.DevicePath = "other"
 			}
+			probes := 0
 			probe := func(context.Context, *onboarding.Job) (*onboarding.Target, error) {
 				record("probe")
-				if tc.name == "replacement" {
+				probes++
+				if tc.name == "replacement" || (tc.name == "same model replacement" && probes > 1) {
 					return &onboarding.Target{ID: "selected", Fingerprint: "changed"}, nil
 				}
 				return j.Target, nil
 			}
 			checkpoint := func(phase string, beginsWrite bool) error {
 				record(phase)
+				if tc.name == "cancel checkpoint" && beginsWrite {
+					cancel()
+				}
 				if beginsWrite != (phase == "writing_media") {
 					t.Fatalf("unexpected write marker at %s", phase)
 				}
@@ -84,6 +97,9 @@ func TestWorkerMediaWriteBoundary(t *testing.T) {
 				Verifying: func() { record("verify") },
 				Drives: func() ([]hostmedia.Drive, error) {
 					record("drives")
+					if tc.name == "cancel enumeration" {
+						cancel()
+					}
 					return []hostmedia.Drive{{DevicePath: "unrelated"}, current}, nil
 				},
 				Write: func(s *diskimage.Stream, d hostmedia.Drive) error {
@@ -107,7 +123,7 @@ func TestWorkerMediaWriteBoundary(t *testing.T) {
 					return nil
 				}
 			}
-			err := worker.execute(context.Background(), j, checkpoint, nil, probe)
+			err := worker.execute(ctx, j, checkpoint, nil, probe)
 			if (err == nil) != (tc.wantErr == "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("got %v, want error containing %q", err, tc.wantErr)
 			}

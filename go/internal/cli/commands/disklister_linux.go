@@ -4,6 +4,7 @@ package commands
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -122,7 +123,7 @@ func unmountLsblkDevice(dev hostmedia.LSBLKDevice) error {
 // this binary as `sudo wendy __bmap-write`, streaming the decompressed image to
 // the helper's stdin; the helper seeks and writes only mapped ranges as root.
 // progressFn receives cumulative uncompressed bytes fed to the helper.
-func writeImageWithBmap(r io.Reader, totalSize int64, d drive, bmapPath string, fit imageFit, progressFn func(written int64)) error {
+func writeImageWithBmap(ctx context.Context, r io.Reader, totalSize int64, d drive, bmapPath string, fit imageFit, progressFn func(written int64)) error {
 	if err := unmountDisk(d.DevicePath); err != nil {
 		return err
 	}
@@ -130,7 +131,7 @@ func writeImageWithBmap(r io.Reader, totalSize int64, d drive, bmapPath string, 
 	if err != nil {
 		return fmt.Errorf("locating wendy binary: %w", err)
 	}
-	cmd := exec.Command("sudo", append([]string{self, "__bmap-write", "--device", d.DevicePath, "--bmap", bmapPath}, bmapWriteArgs(fit)...)...)
+	cmd := mediaCommand(ctx, append([]string{self, "__bmap-write", "--device", d.DevicePath, "--bmap", bmapPath}, bmapWriteArgs(fit)...)...)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -166,6 +167,9 @@ func writeImageWithBmap(r io.Reader, totalSize int64, d drive, bmapPath string, 
 		return fmt.Errorf("bmap write failed: %w", waitErr)
 	}
 	_ = totalSize
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return finishImageWrite(d, fit)
 }
 
@@ -173,7 +177,7 @@ func writeImageWithBmap(r io.Reader, totalSize int64, d drive, bmapPath string, 
 // `sudo wendy __bmap-write --source <zst> --bmap <bmap> --device <dev>`; the
 // helper reads the source itself and writes mapped ranges as root. progressFn
 // receives cumulative mapped bytes (scanned from the helper's stdout).
-func writeImageWithBmapSeekable(sourcePath, bmapPath string, d drive, fit imageFit, progressFn func(int64)) error {
+func writeImageWithBmapSeekable(ctx context.Context, sourcePath, bmapPath string, d drive, fit imageFit, progressFn func(int64)) error {
 	if err := unmountDisk(d.DevicePath); err != nil {
 		return err
 	}
@@ -181,7 +185,7 @@ func writeImageWithBmapSeekable(sourcePath, bmapPath string, d drive, fit imageF
 	if err != nil {
 		return fmt.Errorf("locating wendy binary: %w", err)
 	}
-	cmd := exec.Command("sudo", append([]string{self, "__bmap-write",
+	cmd := mediaCommand(ctx, append([]string{self, "__bmap-write",
 		"--device", d.DevicePath, "--bmap", bmapPath, "--source", sourcePath,
 		"--writers", strconv.Itoa(writersForStorage(d.StorageType))}, bmapWriteArgs(fit)...)...)
 	stdout, err := cmd.StdoutPipe()
@@ -201,10 +205,13 @@ func writeImageWithBmapSeekable(sourcePath, bmapPath string, d drive, fit imageF
 		return fmt.Errorf("bmap write failed: %w", err)
 	}
 	exec.Command("sync").Run() //nolint:errcheck
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return finishImageWrite(d, fit)
 }
 
-func writeImageToDisk(r io.Reader, totalSize int64, d drive, fit imageFit, progressFn func(written int64)) error {
+func writeImageToDisk(ctx context.Context, r io.Reader, totalSize int64, d drive, fit imageFit, progressFn func(written int64)) error {
 	if err := unmountDisk(d.DevicePath); err != nil {
 		return err
 	}
@@ -218,7 +225,7 @@ func writeImageToDisk(r io.Reader, totalSize int64, d drive, fit imageFit, progr
 		ddArgs = append(ddArgs, "oflag=direct")
 	}
 
-	cmd := exec.Command("sudo", ddArgs...)
+	cmd := mediaCommand(ctx, ddArgs...)
 	cmd.Stdin = fit.LimitReader(r)
 
 	stderr, err := cmd.StderrPipe()
@@ -247,6 +254,9 @@ func writeImageToDisk(r io.Reader, totalSize int64, d drive, fit imageFit, progr
 		return fmt.Errorf("writing image: %w", waitErr)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return finishImageWrite(d, fit)
 }
 

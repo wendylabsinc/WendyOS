@@ -351,7 +351,7 @@ func runOSInstallDirect(ctx context.Context, imagePath string, driveID string, f
 	defer stream.Close()
 
 	if stream.UncompressedSize == 0 && stream.SourcePath != "" {
-		if err := measureImageWithProgress(stream); err != nil {
+		if err := measureImageWithProgress(ctx, stream); err != nil {
 			if errors.Is(err, context.Canceled) {
 				return err
 			}
@@ -372,7 +372,7 @@ func runOSInstallDirect(ctx context.Context, imagePath string, driveID string, f
 		Write: func(a mediawrite.Attempt) error {
 			installNote(os.Stdout, "Writing image to %s...", targetDrive.DevicePath)
 			writeStart = time.Now()
-			if err := writeImageToDisk(a.Reader, a.Size, *targetDrive, a.Fit, nil); err != nil {
+			if err := writeImageToDisk(ctx, a.Reader, a.Size, *targetDrive, a.Fit, nil); err != nil {
 				return fmt.Errorf("writing image: %w", err)
 			}
 			return nil
@@ -1130,7 +1130,7 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 	if src.Stream != nil {
 		defer src.Stream.Close()
 		if src.MapPath == "" && src.Stream.UncompressedSize == 0 && src.Stream.SourcePath != "" {
-			if err := measureImageWithProgress(src.Stream); err != nil {
+			if err := measureImageWithProgress(ctx, src.Stream); err != nil {
 				if errors.Is(err, context.Canceled) {
 					return err
 				}
@@ -1150,7 +1150,7 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 			writeStart = time.Now()
 			return nil
 		},
-		Write:  func(a mediawrite.Attempt) error { return writeWithProgress(targetDrive, src.Stream, a) },
+		Write:  func(a mediawrite.Attempt) error { return writeWithProgress(ctx, targetDrive, src.Stream, a) },
 		Reopen: func(ctx context.Context) (*imageStream, error) { return reopenFlashImage(src, deviceKey, imgInfo) },
 	}
 	writeTotal, err := writer.Install(ctx, *src)
@@ -1247,7 +1247,7 @@ func reopenFlashImage(src *mediawrite.Source, deviceKey string, img *imageInfo) 
 	return diskimage.Open(path)
 }
 
-func writeWithProgress(d drive, stream *imageStream, a mediawrite.Attempt) error {
+func writeWithProgress(ctx context.Context, d drive, stream *imageStream, a mediawrite.Attempt) error {
 	title := "Writing to " + d.DevicePath
 	prog := tui.NewProgress(title).Transient()
 	if a.MapPath != "" {
@@ -1258,7 +1258,7 @@ func writeWithProgress(d drive, stream *imageStream, a mediawrite.Attempt) error
 	}
 	var last atomic.Int64
 	label := "image write"
-	workErr, uiErr := runProgress(title, prog, func(send func(tui.ProgressUpdateMsg)) error {
+	workErr, uiErr := runProgress(ctx, title, prog, func(ctx context.Context, send func(tui.ProgressUpdateMsg)) error {
 		progress := func(n int64) {
 			last.Store(n)
 			if a.Total > 0 {
@@ -1272,12 +1272,12 @@ func writeWithProgress(d drive, stream *imageStream, a mediawrite.Attempt) error
 		switch {
 		case a.SeekablePath != "":
 			label = "seekable block-map write"
-			return writeImageWithBmapSeekable(a.SeekablePath, a.MapPath, d, a.Fit, progress)
+			return writeImageWithBmapSeekable(ctx, a.SeekablePath, a.MapPath, d, a.Fit, progress)
 		case a.MapPath != "":
 			label = "block-map write"
-			return writeImageWithBmap(a.Reader, a.Size, d, a.MapPath, a.Fit, progress)
+			return writeImageWithBmap(ctx, a.Reader, a.Size, d, a.MapPath, a.Fit, progress)
 		default:
-			return writeImageToDisk(a.Reader, a.Size, d, a.Fit, progress)
+			return writeImageToDisk(ctx, a.Reader, a.Size, d, a.Fit, progress)
 		}
 	})
 	if uiErr != nil {
@@ -1896,11 +1896,11 @@ func resolveOSImage(deviceKey string, img *imageInfo) (string, error) {
 // measureImageWithProgress runs stream.measureUncompressedSize behind a
 // progress bar tracking compressed bytes read. Returns context.Canceled when
 // the user quits the bar.
-func measureImageWithProgress(stream *imageStream) error {
+func measureImageWithProgress(ctx context.Context, stream *imageStream) error {
 	const title = "Determining image size (one-time per image)"
-	measureErr, uiErr := runProgress(title, tui.NewProgress(title+"..."), func(send func(tui.ProgressUpdateMsg)) error {
+	measureErr, uiErr := runProgress(ctx, title, tui.NewProgress(title+"..."), func(ctx context.Context, send func(tui.ProgressUpdateMsg)) error {
 		last := time.Time{}
-		return stream.MeasureUncompressedSize(func(read, total int64) {
+		return stream.MeasureUncompressedSizeContext(ctx, func(read, total int64) {
 			if time.Since(last) < 33*time.Millisecond && read < total {
 				return
 			}

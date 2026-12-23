@@ -241,7 +241,15 @@ func (c clipWriterAt) WriteAt(p []byte, off int64) (int, error) {
 // there, every CRC is recomputed, and the protective MBR is resized. The
 // partitions themselves are not changed. It refuses, writing nothing, when a
 // partition would not fit, and does nothing when the GPT already fits.
+// Every failure is terminal because the image has already been written.
 func RelocateGPT(dev backend.WritableFile, size int64) error {
+	if err := relocateGPT(dev, size); err != nil {
+		return &StopError{Err: err}
+	}
+	return nil
+}
+
+func relocateGPT(dev backend.WritableFile, size int64) error {
 	g := ReadGPT(dev)
 	if g == nil {
 		return errors.New("no GPT found at the start of the drive")
