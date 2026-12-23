@@ -10,7 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
+
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -497,60 +497,25 @@ func (op *registryOp) verified(keys []*cloudpb.RecipientKey, principal string) (
 	return nil, fmt.Errorf("found %d verified registry keys and cannot tell which one is in use", len(found))
 }
 
-// recipientKeyBatch is how many principals one GetRecipientKeys call asks
-// for. Cloud takes at most 500, and the reply must fit gRPC's 4 MiB receive
-// limit. A real ML-DSA-65 device key is about 27.7 kB (a 16.5 kB signed
-// registration and two 5.5 kB CA certificates), so one call broke at about
-// 150 devices. The largest key the CLI accepts is about 50 kB (the 32 KiB
-// registration cap and two ML-DSA-87 CAs): 64 of those are 3.2 MB.
-const recipientKeyBatch = 64
-
 var errNoRegisteredKey = errors.New("no registry key registered")
 
-type deviceRecipients struct {
-	verified map[string][]byte
-	blocked  map[string]error
+func (op *registryOp) lookupDevices(ctx context.Context, devices []string) (deployment.Recipients, error) {
+	return op.deviceKeys(ctx, devices, nil)
 }
 
-func (r deviceRecipients) problems() error {
-	var errs []error
-	for _, uri := range slices.Sorted(maps.Keys(r.blocked)) {
-		errs = append(errs, r.blocked[uri])
-	}
-	return errors.Join(errs...)
-}
-
-// A directory failure affects the lookup as a whole. A missing or invalid
-// registration blocks only that device's assignment.
-func (op *registryOp) deviceKeys(ctx context.Context, devices []string, assets []*cloudpb.Asset) (deviceRecipients, error) {
-	principals := make([]string, len(devices))
-	for i, d := range devices {
-		principals[i] = certs.DeviceSPIFFEURI(op.org, d)
-	}
-	var served []*cloudpb.RecipientKey
-	for batch := range slices.Chunk(principals, recipientKeyBatch) {
-		resp, err := cloudpb.NewKeyDirectoryServiceClient(op.conn).GetRecipientKeys(ctx, &cloudpb.GetRecipientKeysRequest{OrganizationId: op.org, Principals: batch})
-		if err != nil {
-			return deviceRecipients{}, fmt.Errorf("fetching device keys: %w", err)
-		}
-		served = append(served, resp.GetKeys()...)
-	}
-	keys := deviceRecipients{verified: map[string][]byte{}, blocked: map[string]error{}}
-	for i, uri := range principals {
+func (op *registryOp) deviceKeys(ctx context.Context, devices []string, assets []*cloudpb.Asset) (deployment.Recipients, error) {
+	return op.deployments().LookupRecipients(ctx, cloudpb.NewKeyDirectoryServiceClient(op.conn), devices, func(id, uri string, served []*cloudpb.RecipientKey) ([]byte, error) {
 		pub, err := op.verified(served, uri)
 		if err == nil {
-			keys.verified[uri] = pub
-			continue
+			return pub, nil
 		}
-		name := deviceNames(assets, []string{devices[i]})
+		name := deviceNames(assets, []string{id})
 		if errors.Is(err, errNoRegisteredKey) {
-			selector := cloudDeviceSelector{Endpoint: op.auth.CloudGRPC, TenantUUID: op.org, AssetUUID: devices[i]}
-			keys.blocked[uri] = fmt.Errorf("Cloud has no registry key for %s. Check that the device is connected to Cloud. If its agent is out of date, run wendy device update --device %s", name, selector)
-		} else {
-			keys.blocked[uri] = fmt.Errorf("%s: %w. Check the device's registry key registration", name, err)
+			selector := cloudDeviceSelector{Endpoint: op.auth.CloudGRPC, TenantUUID: op.org, AssetUUID: id}
+			return nil, fmt.Errorf("Cloud has no registry key for %s. Check that the device is connected to Cloud. If its agent is out of date, run wendy device update --device %s", name, selector)
 		}
-	}
-	return keys, nil
+		return nil, fmt.Errorf("%s: %w. Check the device's registry key registration", name, err)
+	})
 }
 
 // wrap seals key (named keyID) for one recipient public key in scope.
@@ -741,12 +706,12 @@ type deployPlan struct {
 	secrets                              []deploySecret
 }
 
-func (op *registryOp) deploy(ctx context.Context, p deployPlan, m *cloudpb.ArtifactManifest, contentKey []byte, keys deviceRecipients) (*cloudpb.Deployment, error) {
+func (op *registryOp) deploy(ctx context.Context, p deployPlan, m *cloudpb.ArtifactManifest, contentKey []byte, keys deployment.Recipients) (*cloudpb.Deployment, error) {
 	req := &cloudpb.CreateDeploymentRequest{
 		OrganizationId: op.org, AppReleaseId: p.releaseID, Running: p.desired, TargetDeviceIds: p.deviceIDs, TargetTags: p.tags, TargetSiteIds: p.siteIDs,
 		Name: p.name, ConfigJson: p.config, Note: p.note, MoveDevices: len(p.moves) > 0, Validity: durationpb.New(p.validity),
 	}
-	plan := deployment.Plan{AppID: p.appID, Request: req, Devices: p.devices, Moves: p.moves, Verified: keys.verified, Blocked: keys.blocked}
+	plan := deployment.Plan{AppID: p.appID, Request: req, Devices: p.devices, Moves: p.moves, Verified: keys.Verified, Blocked: keys.Blocked}
 	return op.deployments().Create(ctx, plan, func(ctx context.Context, d *cloudpb.Deployment) (*deployment.Grant, error) {
 		kd, err := op.newDeploymentKey(ctx, d, m, contentKey)
 		if err != nil {
@@ -898,48 +863,33 @@ func (op *registryOp) rotate(ctx context.Context, deploymentID, appID string, de
 	if d.GetAppId() != appID {
 		return fmt.Errorf("deployment %s is of app %s, not %s (wendy.json)", deploymentID, d.GetAppId(), appID)
 	}
-	if d.GetRevision() < 1 || d.GetRemovedAt() != nil {
-		return fmt.Errorf("deployment %s cannot be changed: it has no current revision", deploymentID)
-	}
-	keys, err := op.deviceKeys(ctx, devices, nil)
-	if err != nil {
-		return err
-	}
-	if err := keys.problems(); err != nil {
-		return err
-	}
-	secrets, err := op.openSecrets(ctx, appID, d.GetConfigJson(), d.GetSecrets())
-	if err != nil {
-		return err
-	}
+	return op.deployments().Rotate(ctx, d, deployment.Rotation{
+		DeploymentID: deploymentID, AppID: appID, Devices: devices, Recipients: op.lookupDevices,
+		Failed:  func(device string, err error) { cliLogln("Not sent to %s: %v", device, err) },
+		Replace: func(ctx context.Context) (*deployment.Grant, error) { return op.replaceGrant(ctx, old) },
+	})
+}
+
+func (op *registryOp) replaceGrant(ctx context.Context, old *keyedDeployment) (*deployment.Grant, error) {
+	d := old.deployment
+	deploymentID := d.GetId()
 	s := old.sealed
 	contentKey, err := registrycrypto.SealedKey{
 		OrganizationID: op.org, DeploymentID: deploymentID, ManifestDigest: s.GetManifestDigest(),
 		ContentKeyID: s.GetContentKeyId(), DeploymentKeyID: s.GetDeploymentKeyId(),
 	}.Open(old.key, s.GetNonce(), s.GetCiphertext())
 	if err != nil {
-		return fmt.Errorf("deployment %s: opening its sealed release key: %w", deploymentID, err)
+		return nil, fmt.Errorf("deployment %s: opening its sealed release key: %w", deploymentID, err)
 	}
 	defer clear(contentKey)
 	m := &cloudpb.ArtifactManifest{ManifestDigest: s.GetManifestDigest(), ContentKeyId: s.GetContentKeyId()}
 	kd, err := op.newDeploymentKey(ctx, d, m, contentKey)
 	if err != nil {
-		return fmt.Errorf("deployment %s: %w", deploymentID, err)
+		return nil, fmt.Errorf("deployment %s: %w", deploymentID, err)
 	}
 	kd.validity, kd.secrets = d.GetValidity().AsDuration(), secrets
 	cliLogln("Deployment %s now uses key %s; offline devices keep trying for %s", deploymentID, registrycrypto.KeyID(kd.key), keepTryingFor(kd.validity))
-	var errs []error
-	client, grant := op.deployments(), op.grant(d, kd)
-	for _, device := range slices.Sorted(maps.Keys(keys.verified)) {
-		if err := client.Assign(ctx, d, grant, appID, device, keys.verified[device], "", 0); err != nil {
-			cliLogln("Not sent to %s: %v", device, err)
-			errs = append(errs, fmt.Errorf("%s: %w", device, err))
-		}
-	}
-	if err := errors.Join(errs...); err != nil {
-		return fmt.Errorf("deployment %s: %d of %d devices not re-assigned: %w", deploymentID, len(errs), len(keys.verified), err)
-	}
-	return nil
+	return op.grant(d, kd), nil
 }
 
 func canonicalUUID(id string) bool {
