@@ -85,6 +85,11 @@ func TestFirstJPEGOptionalSegments(t *testing.T) {
 	if first < 0 || second <= first+1 {
 		t.Fatal("missing component scans")
 	}
+	// Conditioning table IDs use the full low nibble, including 4–15.
+	allTables := []byte{0xff, 0xcc, 0, 66}
+	for id := range byte(16) {
+		allTables = append(allTables, id, 0x10, 0x10|id, 5)
+	}
 	lines := []byte{0xff, 0xdc, 0, 4, 0x0b, 0x40} // 2880 lines
 	for _, tc := range []struct {
 		name    string
@@ -93,6 +98,7 @@ func TestFirstJPEGOptionalSegments(t *testing.T) {
 		want    bool
 	}{
 		{"matching line count", second, lines, true},
+		{"all conditioning table IDs", second, allTables, true},
 		{"unused conditioning tables", second, []byte{0xff, 0xcc, 0, 6, 0, 0x10, 0x10, 5}, true},
 		{"different line count", second, []byte{0xff, 0xdc, 0, 4, 0, 1}, false},
 		{"premature line count", first, lines, false},

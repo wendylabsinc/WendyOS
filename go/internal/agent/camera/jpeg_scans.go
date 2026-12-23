@@ -97,13 +97,14 @@ func validConditioning(data []byte) bool {
 		return false
 	}
 	for len(data) > 0 {
-		id, value := data[0], data[1]
-		switch {
-		case id <= 3: // DC table, lower and upper bounds
+		// The low four bits select one of sixteen tables.
+		class, value := data[0]>>4, data[1]
+		switch class {
+		case 0: // DC table, lower and upper bounds
 			if value&15 > value>>4 {
 				return false
 			}
-		case id >= 0x10 && id <= 0x13: // AC table, spectral split
+		case 1: // AC table, spectral split
 			if value == 0 || value > 63 {
 				return false
 			}
