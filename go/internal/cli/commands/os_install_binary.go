@@ -105,7 +105,7 @@ func installDeviceArchitecture(device string) string {
 func installImageArchitecture(layout *imageGPT, device string) (string, error) {
 	arch := ""
 	if layout != nil {
-		for _, p := range layout.table.Partitions {
+		for _, p := range layout.Table.Partitions {
 			var next string
 			switch p.Type {
 			case gpt.LinuxRootArm64:

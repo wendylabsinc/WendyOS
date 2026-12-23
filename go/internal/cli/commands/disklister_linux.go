@@ -130,7 +130,7 @@ func writeImageWithBmap(r io.Reader, totalSize int64, d drive, bmapPath string, 
 	if err != nil {
 		return fmt.Errorf("locating wendy binary: %w", err)
 	}
-	cmd := exec.Command("sudo", append([]string{self, "__bmap-write", "--device", d.DevicePath, "--bmap", bmapPath}, fit.bmapWriteArgs()...)...)
+	cmd := exec.Command("sudo", append([]string{self, "__bmap-write", "--device", d.DevicePath, "--bmap", bmapPath}, bmapWriteArgs(fit)...)...)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -183,7 +183,7 @@ func writeImageWithBmapSeekable(sourcePath, bmapPath string, d drive, fit imageF
 	}
 	cmd := exec.Command("sudo", append([]string{self, "__bmap-write",
 		"--device", d.DevicePath, "--bmap", bmapPath, "--source", sourcePath,
-		"--writers", strconv.Itoa(writersForStorage(d.StorageType))}, fit.bmapWriteArgs()...)...)
+		"--writers", strconv.Itoa(writersForStorage(d.StorageType))}, bmapWriteArgs(fit)...)...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return fmt.Errorf("stdout pipe: %w", err)
@@ -219,7 +219,7 @@ func writeImageToDisk(r io.Reader, totalSize int64, d drive, fit imageFit, progr
 	}
 
 	cmd := exec.Command("sudo", ddArgs...)
-	cmd.Stdin = fit.limitReader(r)
+	cmd.Stdin = fit.LimitReader(r)
 
 	stderr, err := cmd.StderrPipe()
 	if err != nil {

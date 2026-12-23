@@ -1,4 +1,4 @@
-package commands
+package mediawrite
 
 import (
 	"io"
@@ -25,15 +25,15 @@ import (
 // the drive as the image was written to it, already clipped to the drive's
 // end. An image without a GPT the writer can read (an MBR image) is left as
 // written.
-func clearStalePartitions(dst io.WriterAt, layout *imageGPT, b *Bmap) error {
+func clearStalePartitions(dst io.WriterAt, layout *GPT, b *Bmap) error {
 	if layout == nil {
 		return nil
 	}
 	var parts, mapped []t234.Extent
-	for _, p := range layout.table.Partitions {
+	for _, p := range layout.Table.Partitions {
 		parts = append(parts, t234.Extent{
-			Start: int64(p.Start) * layout.sectorSize,
-			End:   min((int64(p.End)+1)*layout.sectorSize, b.ImageSize),
+			Start: int64(p.Start) * layout.SectorSize,
+			End:   min((int64(p.End)+1)*layout.SectorSize, b.ImageSize),
 		})
 	}
 	for _, r := range b.Ranges {
@@ -42,7 +42,7 @@ func clearStalePartitions(dst io.WriterAt, layout *imageGPT, b *Bmap) error {
 			End:   min((r.Last+1)*b.BlockSize, b.ImageSize),
 		})
 	}
-	return t234.ZeroExtents(dst, t234.StaleExtents(parts, mapped), layout.sectorSize)
+	return t234.ZeroExtents(dst, t234.StaleExtents(parts, mapped), layout.SectorSize)
 }
 
 // headCapture keeps the first imageHeadBytes written to it, so a streamed

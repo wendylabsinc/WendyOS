@@ -14,6 +14,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 	"github.com/wendylabsinc/wendy/go/internal/shared/env"
+	"github.com/wendylabsinc/wendy/go/internal/shared/mediawrite"
 )
 
 // Windows IOCTL codes for volume management.
@@ -320,7 +321,7 @@ func writeImageWithBmap(r io.Reader, totalSize int64, d drive, bmapPath string, 
 	if err != nil {
 		return fmt.Errorf("reading bmap: %w", err)
 	}
-	b, err := parseBmap(data)
+	b, err := mediawrite.ParseBmap(data)
 	if err != nil {
 		return err
 	}
@@ -331,7 +332,7 @@ func writeImageWithBmap(r io.Reader, totalSize int64, d drive, bmapPath string, 
 	}
 	defer ld.close()
 
-	if err := applyBmap(r, clipWrites(handleWriterAt(ld.handle), fit.writeLimit), b, progressFn); err != nil {
+	if err := (mediawrite.BmapWriter{}).Apply(r, mediawrite.ClipWrites(handleWriterAt(ld.handle), fit.WriteLimit), b, progressFn); err != nil {
 		return err
 	}
 	_ = totalSize
@@ -345,7 +346,7 @@ func writeImageWithBmapSeekable(sourcePath, bmapPath string, d drive, fit imageF
 	if err != nil {
 		return fmt.Errorf("reading bmap: %w", err)
 	}
-	b, err := parseBmap(data)
+	b, err := mediawrite.ParseBmap(data)
 	if err != nil {
 		return err
 	}
@@ -365,8 +366,8 @@ func writeImageWithBmapSeekable(sourcePath, bmapPath string, d drive, fit imageF
 	// In-process on Windows (no helper subprocess), so set the writer
 	// concurrency directly from the storage type: parallel for NVMe, sequential
 	// for SD/USB media whose FTL is hurt by scattered concurrent writes.
-	bmapWriteConcurrency = writersForStorage(d.StorageType)
-	if err := applyBmapSeekable(si, clipWrites(handleWriterAt(ld.handle), fit.writeLimit), b, progressFn); err != nil {
+	writer := mediawrite.BmapWriter{Writers: writersForStorage(d.StorageType)}
+	if err := writer.ApplySeekable(si, mediawrite.ClipWrites(handleWriterAt(ld.handle), fit.WriteLimit), b, progressFn); err != nil {
 		return err
 	}
 	return finishLockedImageWrite(ld, d, fit)
@@ -379,7 +380,7 @@ func writeImageToDisk(r io.Reader, totalSize int64, d drive, fit imageFit, progr
 	}
 	defer ld.close()
 
-	r = fit.limitReader(r)
+	r = fit.LimitReader(r)
 
 	buf := make([]byte, 4*1024*1024) // 4 MiB
 	var totalWritten int64

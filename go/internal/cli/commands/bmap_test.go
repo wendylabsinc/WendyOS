@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
+	"github.com/wendylabsinc/wendy/go/internal/shared/mediawrite"
 )
 
 func TestParseBmap(t *testing.T) {
@@ -15,7 +16,7 @@ func TestParseBmap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read fixture: %v", err)
 	}
-	b, err := parseBmap(data)
+	b, err := mediawrite.ParseBmap(data)
 	if err != nil {
 		t.Fatalf("parseBmap: %v", err)
 	}
@@ -39,7 +40,7 @@ func TestParseBmap(t *testing.T) {
 func TestParseBmapSingleBlockRange(t *testing.T) {
 	const x = `<bmap version="2.0"><ImageSize>4096</ImageSize><BlockSize>4096</BlockSize>` +
 		`<ChecksumType>sha256</ChecksumType><BlockMap><Range chksum="ab">3</Range></BlockMap></bmap>`
-	b, err := parseBmap([]byte(x))
+	b, err := mediawrite.ParseBmap([]byte(x))
 	if err != nil {
 		t.Fatalf("parseBmap: %v", err)
 	}
@@ -51,13 +52,13 @@ func TestParseBmapSingleBlockRange(t *testing.T) {
 func TestParseBmapRejectsNonSHA256(t *testing.T) {
 	const x = `<bmap version="2.0"><ImageSize>1</ImageSize><BlockSize>1</BlockSize>` +
 		`<ChecksumType>crc32</ChecksumType><BlockMap></BlockMap></bmap>`
-	if _, err := parseBmap([]byte(x)); err == nil {
+	if _, err := mediawrite.ParseBmap([]byte(x)); err == nil {
 		t.Fatal("expected error for non-sha256 checksum type")
 	}
 }
 
 func TestParseBmapRejectsGarbage(t *testing.T) {
-	if _, err := parseBmap([]byte("not xml")); err == nil {
+	if _, err := mediawrite.ParseBmap([]byte("not xml")); err == nil {
 		t.Fatal("expected error for invalid XML")
 	}
 }
@@ -110,7 +111,7 @@ func TestApplyBmapWritesOnlyMappedRanges(t *testing.T) {
 	img, b := buildSparseImage()
 	dst := newMemWriterAt(b.ImageSize)
 	var progress int64
-	if err := applyBmap(bytes.NewReader(img), dst, b, func(n int64) { progress = n }); err != nil {
+	if err := (mediawrite.BmapWriter{}).Apply(bytes.NewReader(img), dst, b, func(n int64) { progress = n }); err != nil {
 		t.Fatalf("applyBmap: %v", err)
 	}
 	const bs = 4096
@@ -131,20 +132,17 @@ func TestApplyBmapDetectsCorruption(t *testing.T) {
 	img, b := buildSparseImage()
 	img[10] = 0xff // corrupt a byte inside mapped block 0
 	dst := newMemWriterAt(b.ImageSize)
-	err := applyBmap(bytes.NewReader(img), dst, b, func(int64) {})
+	err := (mediawrite.BmapWriter{}).Apply(bytes.NewReader(img), dst, b, func(int64) {})
 	if err == nil {
 		t.Fatal("expected checksum mismatch error, got nil")
 	}
 }
 
 func TestApplyBmapMultiChunkRange(t *testing.T) {
-	old := bmapChunkSize
-	bmapChunkSize = 7 // tiny, to force many inner-loop iterations per range
-	defer func() { bmapChunkSize = old }()
-
+	writer := mediawrite.BmapWriter{ChunkSize: 7}
 	img, b := buildSparseImage() // blocks 0-1 and 4-5 mapped, bs=4096
 	dst := newMemWriterAt(b.ImageSize)
-	if err := applyBmap(bytes.NewReader(img), dst, b, func(int64) {}); err != nil {
+	if err := writer.Apply(bytes.NewReader(img), dst, b, func(int64) {}); err != nil {
 		t.Fatalf("applyBmap: %v", err)
 	}
 	const bs = 4096
@@ -166,7 +164,7 @@ func TestApplyBmapPartialFinalBlock(t *testing.T) {
 		Ranges:    []BmapRange{{First: 0, Last: 1, Checksum: blockChecksum(img[:size])}},
 	}
 	dst := newMemWriterAt(size)
-	if err := applyBmap(bytes.NewReader(img), dst, b, func(int64) {}); err != nil {
+	if err := (mediawrite.BmapWriter{}).Apply(bytes.NewReader(img), dst, b, func(int64) {}); err != nil {
 		t.Fatalf("applyBmap: %v", err)
 	}
 	if !bytes.Equal(dst.buf, img) {
@@ -183,7 +181,7 @@ func TestApplyBmapEmptyChecksumSkipsVerify(t *testing.T) {
 	b.Ranges[0].Checksum = "" // but disable its verification
 	b.Ranges[1].Checksum = "" // and the other, so neither aborts
 	dst := newMemWriterAt(b.ImageSize)
-	if err := applyBmap(bytes.NewReader(img), dst, b, func(int64) {}); err != nil {
+	if err := (mediawrite.BmapWriter{}).Apply(bytes.NewReader(img), dst, b, func(int64) {}); err != nil {
 		t.Fatalf("applyBmap with empty checksums should not verify: %v", err)
 	}
 }
@@ -193,7 +191,7 @@ func TestParseBmapRejectsZeroSizes(t *testing.T) {
 		`<bmap version="2.0"><ImageSize>0</ImageSize><BlockSize>4096</BlockSize><ChecksumType>sha256</ChecksumType><BlockMap></BlockMap></bmap>`,
 		`<bmap version="2.0"><ImageSize>4096</ImageSize><BlockSize>0</BlockSize><ChecksumType>sha256</ChecksumType><BlockMap></BlockMap></bmap>`,
 	} {
-		if _, err := parseBmap([]byte(x)); err == nil {
+		if _, err := mediawrite.ParseBmap([]byte(x)); err == nil {
 			t.Fatalf("expected error for zero size in %q", x)
 		}
 	}
@@ -210,8 +208,8 @@ func TestApplyBmapSeekableWritesOnlyMappedRanges(t *testing.T) {
 
 	dst := newMemWriterAt(b.ImageSize)
 	var progress int64
-	mapped := mappedBytes(b)
-	if err := applyBmapSeekable(si, dst, b, func(n int64) { progress = n }); err != nil {
+	mapped := mediawrite.MappedBytes(b)
+	if err := (mediawrite.BmapWriter{}).ApplySeekable(si, dst, b, func(n int64) { progress = n }); err != nil {
 		t.Fatalf("applyBmapSeekable: %v", err)
 	}
 	const bs = 4096
@@ -234,10 +232,7 @@ func TestApplyBmapSeekableWritesOnlyMappedRanges(t *testing.T) {
 // overwriting a buffer still queued for write) would corrupt the output, and a
 // non-monotonic/racy progress counter would surface here under -race.
 func TestApplyBmapSeekableConcurrentWriters(t *testing.T) {
-	oldChunk, oldWorkers := bmapChunkSize, bmapWriteConcurrency
-	bmapChunkSize = 13       // tiny: many chunks per range, forces pool cycling
-	bmapWriteConcurrency = 4 // exercise multiple writer goroutines
-	defer func() { bmapChunkSize, bmapWriteConcurrency = oldChunk, oldWorkers }()
+	writer := mediawrite.BmapWriter{ChunkSize: 13, Writers: 4}
 
 	const bs = 4096
 	const blocks = 64
@@ -264,7 +259,7 @@ func TestApplyBmapSeekableConcurrentWriters(t *testing.T) {
 
 	dst := newMemWriterAt(b.ImageSize)
 	var progress int64 // safe: applyBmapSeekable serializes progressFn calls
-	if err := applyBmapSeekable(si, dst, b, func(n int64) { progress = n }); err != nil {
+	if err := writer.ApplySeekable(si, dst, b, func(n int64) { progress = n }); err != nil {
 		t.Fatalf("applyBmapSeekable: %v", err)
 	}
 	for _, r := range b.Ranges {
@@ -278,8 +273,8 @@ func TestApplyBmapSeekableConcurrentWriters(t *testing.T) {
 			t.Fatalf("hole byte at offset %d was written", off)
 		}
 	}
-	if progress != mappedBytes(b) {
-		t.Fatalf("progress = %d, want %d", progress, mappedBytes(b))
+	if progress != mediawrite.MappedBytes(b) {
+		t.Fatalf("progress = %d, want %d", progress, mediawrite.MappedBytes(b))
 	}
 }
 
@@ -305,7 +300,7 @@ func TestApplyBmapSeekableDetectsCorruption(t *testing.T) {
 	}
 	defer si.Close()
 	dst := newMemWriterAt(b.ImageSize)
-	if err := applyBmapSeekable(si, dst, b, func(int64) {}); err == nil {
+	if err := (mediawrite.BmapWriter{}).ApplySeekable(si, dst, b, func(int64) {}); err == nil {
 		t.Fatal("expected checksum mismatch error, got nil")
 	}
 }

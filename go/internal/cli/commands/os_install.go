@@ -22,6 +22,7 @@ import (
 	"unicode"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+	"github.com/wendylabsinc/wendy/go/internal/shared/mediawrite"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
@@ -356,7 +357,7 @@ func runOSInstallDirect(ctx context.Context, imagePath string, driveID string, f
 			fmt.Printf("Could not determine image size: %v\n", err)
 		}
 	}
-	layout := peekGPT(stream)
+	layout := mediawrite.PeekGPT(stream)
 	if err := agent.checkImage(layout, ""); err != nil {
 		return err
 	}
@@ -378,7 +379,7 @@ func runOSInstallDirect(ctx context.Context, imagePath string, driveID string, f
 	if err := writeImageToDisk(stream, stream.UncompressedSize, *targetDrive, fit, nil); err != nil {
 		return fmt.Errorf("writing image: %w", err)
 	}
-	installDone(os.Stdout, "Image written", writtenDetail(fit.sequentialTotal(stream.UncompressedSize), time.Since(writeStart)))
+	installDone(os.Stdout, "Image written", writtenDetail(fit.SequentialTotal(stream.UncompressedSize), time.Since(writeStart)))
 	if agent != nil {
 		updated, attached, err := provisionConfigWithRetry(ctx, *targetDrive, nil, "", nil, true, agentSeed{local: agent})
 		var ejectErr error
@@ -1149,9 +1150,9 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 	// header declares, and may then go onto a smaller drive (WDY-3974).
 	var layout *imageGPT
 	if seekableZst != "" {
-		layout = readImageGPTFrom(func() (io.ReadCloser, error) { return diskimage.OpenSeekableZstd(seekableZst) })
+		layout = mediawrite.ReadGPTFrom(func() (io.ReadCloser, error) { return diskimage.OpenSeekableZstd(seekableZst) })
 	} else {
-		layout = peekGPT(stream)
+		layout = mediawrite.PeekGPT(stream)
 	}
 	if err := agent.checkImage(layout, deviceKey); err != nil {
 		return err
@@ -1185,7 +1186,7 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 	case bmapPath != "":
 		writeTotal, fastPathLabel = imageSize, "block-map write"
 	default:
-		writeTotal, fastPathLabel = fit.sequentialTotal(stream.UncompressedSize), "image write"
+		writeTotal, fastPathLabel = fit.SequentialTotal(stream.UncompressedSize), "image write"
 	}
 
 	primaryErr, uiErr := runProgress("Writing to "+targetDrive.DevicePath, writeProg, func(send func(tui.ProgressUpdateMsg)) error {
@@ -1298,7 +1299,7 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 			return fmt.Errorf("%w; full-image fallback skipped: %v", primary, err)
 		}
 		announceFastWriteFallback(os.Stdout, primary)
-		fallbackTotal := fallbackFit.sequentialTotal(fallbackSize)
+		fallbackTotal := fallbackFit.SequentialTotal(fallbackSize)
 		writeTotal = fallbackTotal
 		fallbackProg := tui.NewProgress("Writing to " + targetDrive.DevicePath).Transient()
 		fallbackErr, uiErr := runProgress("Writing to "+targetDrive.DevicePath, fallbackProg, func(send func(tui.ProgressUpdateMsg)) error {
@@ -1443,13 +1444,13 @@ func resolveFlashSource(deviceKey, version, storage string, img *imageInfo, noBm
 				} else {
 					installNote(os.Stdout, "could not fetch block map (%v); flashing the full image.", derr)
 				}
-			} else if b, perr := parseBmap(readFileOrNil(bmapCandidate)); perr != nil {
+			} else if b, perr := mediawrite.ParseBmap(readFileOrNil(bmapCandidate)); perr != nil {
 				installNote(os.Stdout, "block map unusable (%v); flashing the full image.", perr)
 			} else {
 				parsed = b
 			}
 			if parsed != nil {
-				src.seekableZst, src.seekableBmap, src.seekableTotal = zstPath, bmapCandidate, mappedBytes(parsed)
+				src.seekableZst, src.seekableBmap, src.seekableTotal = zstPath, bmapCandidate, mediawrite.MappedBytes(parsed)
 				src.imageSize = parsed.ImageSize
 			}
 		}
@@ -1486,7 +1487,7 @@ func resolveFlashSource(deviceKey, version, storage string, img *imageInfo, noBm
 			installNote(os.Stdout, "cannot resolve block-map cache path (%v); flashing the full image.", derr)
 		} else if derr := downloadBmap(img.BmapURL, candidate); derr != nil {
 			installNote(os.Stdout, "could not fetch block map (%v); flashing the full image.", derr)
-		} else if parsed, perr := parseBmap(readFileOrNil(candidate)); perr != nil {
+		} else if parsed, perr := mediawrite.ParseBmap(readFileOrNil(candidate)); perr != nil {
 			installNote(os.Stdout, "block map unusable (%v); flashing the full image.", perr)
 		} else if stream.UncompressedSize > 0 && parsed.ImageSize != stream.UncompressedSize {
 			installNote(os.Stdout, "block map is for a %d-byte image but this image is %d bytes; flashing the full image.", parsed.ImageSize, stream.UncompressedSize)
@@ -1501,7 +1502,7 @@ func resolveFlashSource(deviceKey, version, storage string, img *imageInfo, noBm
 // cachedBmapFor returns the block map cached at bmapPath when it parses and is
 // for an image the size of the seekable image at zstPath, else nil.
 func cachedBmapFor(bmapPath, zstPath string) *Bmap {
-	b, err := parseBmap(readFileOrNil(bmapPath))
+	b, err := mediawrite.ParseBmap(readFileOrNil(bmapPath))
 	if err != nil {
 		return nil
 	}
@@ -2943,10 +2944,8 @@ func confirmDiskInstall(ctx context.Context, d drive, wifi wifiCLIOptions, devic
 // are only known to end within it, so a truncated copy may never boot.
 // An unknown size on either side skips the check.
 func checkImageFitsDrive(imageSize int64, d drive) error {
-	if imageSize <= 0 || d.SizeBytes <= 0 || imageSize <= d.SizeBytes {
-		return nil
-	}
-	return driveTooSmallError(d, formatBytes(imageSize))
+	_, err := fitImageToDrive(imageSize, nil, d)
+	return err
 }
 
 func driveTooSmallError(d drive, need string) error {
@@ -2966,39 +2965,17 @@ func preflightImageFits(deviceKey, version, storage string, img *imageInfo, d dr
 	if err != nil || downloadBmap(img.BmapURL, path) != nil {
 		return nil
 	}
-	parsed, err := parseBmap(readFileOrNil(path))
+	parsed, err := mediawrite.ParseBmap(readFileOrNil(path))
 	if err != nil {
 		return nil
 	}
-	if dataEnd, ok := bmapDataEndBeforeBackupGPT(parsed); ok {
+	if dataEnd, ok := mediawrite.DataEndBeforeBackupGPT(parsed); ok {
 		if dataEnd > d.SizeBytes {
 			return driveTooSmallError(d, "at least "+formatBytes(dataEnd))
 		}
 		return nil
 	}
 	return checkImageFitsDrive(parsed.ImageSize, d)
-}
-
-// gptBackupMaxBytes bounds a backup GPT: 32 sectors of entries plus the
-// header, at 4096-byte sectors.
-const gptBackupMaxBytes = 33 * 4096
-
-// bmapDataEndBeforeBackupGPT reports where an image's mapped data ends when
-// its last mapped range looks like a backup GPT: a short range that ends the
-// image. The drive need not reach that range (fitImageToDrive rewrites it at
-// the drive's end), so this is a lower bound for what the drive must hold;
-// the partition table, read once the image is local, gives the exact size.
-func bmapDataEndBeforeBackupGPT(b *Bmap) (int64, bool) {
-	n := len(b.Ranges)
-	if n < 2 {
-		return 0, false
-	}
-	last := b.Ranges[n-1]
-	start := last.First * b.BlockSize
-	if (last.Last+1)*b.BlockSize < b.ImageSize || b.ImageSize-start > gptBackupMaxBytes {
-		return 0, false
-	}
-	return min((b.Ranges[n-2].Last+1)*b.BlockSize, b.ImageSize), true
 }
 
 // provisionConfigPartitionFn is the provisioning entry point used by

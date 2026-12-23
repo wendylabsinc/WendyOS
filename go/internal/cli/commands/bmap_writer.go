@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
+	"github.com/wendylabsinc/wendy/go/internal/shared/mediawrite"
 )
 
 // downloadBmap fetches a (small) .bmap XML file to dst. The bmap is tiny, so a
@@ -140,9 +141,6 @@ func validateDeviceTarget(path string) error {
 // when positive, is the end of a drive smaller than the image (see imageFit):
 // mapped bytes past it are read and verified but not written.
 func runBmapWriteSeekable(devicePath, bmapPath, sourcePath string, writers int, writeLimit int64, stdout io.Writer) (retErr error) {
-	if writers > 0 {
-		bmapWriteConcurrency = writers
-	}
 	if err := validateDeviceTarget(devicePath); err != nil {
 		return err
 	}
@@ -150,7 +148,7 @@ func runBmapWriteSeekable(devicePath, bmapPath, sourcePath string, writers int, 
 	if err != nil {
 		return fmt.Errorf("reading bmap: %w", err)
 	}
-	b, err := parseBmap(data)
+	b, err := mediawrite.ParseBmap(data)
 	if err != nil {
 		return err
 	}
@@ -176,7 +174,7 @@ func runBmapWriteSeekable(devicePath, bmapPath, sourcePath string, writers int, 
 		}
 	}()
 	emit := func(n int64) { fmt.Fprintf(stdout, "%d\n", n) }
-	if err := applyBmapSeekable(si, clipWrites(dev, writeLimit), b, emit); err != nil {
+	if err := (mediawrite.BmapWriter{Writers: writers}).ApplySeekable(si, mediawrite.ClipWrites(dev, writeLimit), b, emit); err != nil {
 		return err
 	}
 	if err := dev.Sync(); err != nil && !errors.Is(err, syscall.ENOTTY) {
@@ -212,7 +210,7 @@ func runBmapWrite(devicePath, bmapPath string, image io.Reader, writeLimit int64
 	if err != nil {
 		return fmt.Errorf("reading bmap: %w", err)
 	}
-	b, err := parseBmap(data)
+	b, err := mediawrite.ParseBmap(data)
 	if err != nil {
 		return err
 	}
@@ -225,7 +223,7 @@ func runBmapWrite(devicePath, bmapPath string, image io.Reader, writeLimit int64
 			retErr = fmt.Errorf("closing device %s: %w", devicePath, closeErr)
 		}
 	}()
-	if err := applyBmap(image, clipWrites(dev, writeLimit), b, func(int64) {}); err != nil {
+	if err := (mediawrite.BmapWriter{}).Apply(image, mediawrite.ClipWrites(dev, writeLimit), b, func(int64) {}); err != nil {
 		return err
 	}
 	// Flush to media. fsync works on Linux block devices, but macOS raw
