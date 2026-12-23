@@ -10,13 +10,13 @@ func TestLocalMeshFlagsPreservePresenceAndIndependentCarriers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := localMeshRequest(cmd); err == nil {
+	if _, err := meshUpdate(cmd).AgentRequest(); err == nil {
 		t.Fatal("accepted empty partial update")
 	}
 	if err := cmd.ParseFlags([]string{"--participate=true", "--share-uplink=false", "--nan=false", "--ble=true", "--ethernet=false", "--infrastructure-wifi=true"}); err != nil {
 		t.Fatal(err)
 	}
-	req, err := localMeshRequest(cmd)
+	req, err := meshUpdate(cmd).AgentRequest()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestLocalMeshNANBandFlagsPreserveOmittedFields(t *testing.T) {
 	if err := cmd.ParseFlags([]string{"--nan-2ghz=false", "--nan-5ghz-channel=48", "--nan-5ghz-slots=20"}); err != nil {
 		t.Fatal(err)
 	}
-	req, err := localMeshRequest(cmd)
+	req, err := meshUpdate(cmd).AgentRequest()
 	if err != nil {
 		t.Fatal(err)
 	}
