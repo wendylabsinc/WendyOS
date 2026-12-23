@@ -86,6 +86,7 @@ self.onmessage = ({ data }) => {
           "credential",
           "sign",
           "registry-key",
+          "registry-key-prepare",
           "registry-unwrap",
           "registry-recipients",
           "registry-approve",

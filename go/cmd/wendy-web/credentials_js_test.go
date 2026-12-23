@@ -100,6 +100,30 @@ func TestCredentialStoreReplacesAPlaintextRecord(t *testing.T) {
 	}
 }
 
+func TestBrowserRegistrationRequiresExplicitApprovalPreparation(t *testing.T) {
+	loadCredentialScript(t)
+	profile := browserauth.Profile{Issuer: "https://issuer.example", Tenant: "tenant", Subject: "operator"}
+	key, err := browserRegistryKey(profile, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := browserRegistryRegistration(profile, key, false, false, "Laptop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plain.GetApprovalPublicKey()) != 0 || plain.GetMachineName() != "" {
+		t.Fatal("plain registration contains approval fields")
+	}
+	prepared, err := browserRegistryRegistration(profile, key, true, false, "Laptop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prepared.GetApprovalPublicKey()) == 0 || prepared.GetMachineName() != "Laptop" ||
+		!bytes.Equal(plain.GetPublicKey(), prepared.GetPublicKey()) {
+		t.Fatal("preparation must add approval fields to the same registry key")
+	}
+}
+
 // This browser's session keys (registry and approval) survive sign-out and a
 // later sign-in of the same account (WDY-4375, "Also ruled"), and are kept
 // per auth issuer, tenant and subject: no other account gets them.

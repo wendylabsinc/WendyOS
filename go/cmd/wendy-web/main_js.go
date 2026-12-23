@@ -945,7 +945,7 @@ func (b *bridge) registry(r request) (any, error) {
 	case "registry-open":
 		key, err := p.Sealed.Open(p.DeploymentKey, p.Nonce, p.Ciphertext)
 		return map[string]any{"key": key}, err
-	case "registry-key", "registry-unwrap", "registry-recipients", "registry-approve", "lte-intent", "lte-report-open", "secret-set", "secret-verify", "secret-grant":
+	case "registry-key", "registry-key-prepare", "registry-unwrap", "registry-recipients", "registry-approve", "lte-intent", "lte-report-open", "secret-set", "secret-verify", "secret-grant":
 	default:
 		return nil, fmt.Errorf("Unknown operation %q", r.Method)
 	}
@@ -955,15 +955,17 @@ func (b *bridge) registry(r request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	tenant := saved.Profile.Tenant
 	if r.Method == "registry-recipients" || r.Method == "registry-approve" || r.Method == "lte-intent" {
 		return sessionOp(r.Method, saved, p.KeyID, p.Response, p.Recipients, p.KeptRoots, lteIntentParams{
 			Device: p.Device, IntentID: p.IntentID, Revision: p.Revision, ReaderKeyIDs: p.ReaderKeyIDs,
 			FactoryPassword: p.FactoryPassword, ReplaceModem: p.ReplaceModem, ValidUntil: p.ValidUntil,
 		})
 	}
-	// Only registry-key creates or rotates: the others need the registered key.
-	create := r.Method == "registry-key"
+	prepare := r.Method == "registry-key-prepare"
+	if prepare && (len(p.MachineName) > registrycrypto.MaxMachineName || !utf8.ValidString(p.MachineName)) {
+		return nil, errors.New("Machine name must be at most 64 bytes of text")
+	}
+	create := r.Method == "registry-key" || prepare
 	priv, err := browserRegistryKey(saved.Profile, create, create && p.Rotate)
 	if err != nil {
 		return nil, err
@@ -981,19 +983,25 @@ func (b *bridge) registry(r request) (any, error) {
 		}
 		return secretOp(r.Method, saved, priv, audience, p.Response, p.Recipients, p.ReaderKeyIDs, p.secretParams)
 	}
-	// registry-key: the session's approval key goes with its registry key; a
-	// key registered before WDY-4375 gets one once (registry.proto).
-	approval, err := browserApprovalKey(saved.Profile, true, create && p.Rotate)
+	reg, err := browserRegistryRegistration(saved.Profile, priv, prepare, p.Rotate, p.MachineName)
 	if err != nil {
 		return nil, err
 	}
-	if len(p.MachineName) > registrycrypto.MaxMachineName || !utf8.ValidString(p.MachineName) {
-		return nil, errors.New("Machine name must be at most 64 bytes of text")
-	}
-	reg := registrycrypto.Registration(tenant, priv.PublicKey())
-	reg.ApprovalPublicKey, reg.MachineName = approval.PublicKey().Bytes(), p.MachineName
 	payload, err := proto.Marshal(reg)
 	return map[string]any{"keyId": registrycrypto.KeyID(priv.PublicKey().Bytes()), "payload": payload}, err
+}
+
+// Approval preparation is opt-in because it changes how recipients recognize the key.
+func browserRegistryRegistration(p browserauth.Profile, priv hpke.PrivateKey, prepare, rotate bool, machineName string) (*cloudpbv2.RegisterEncryptionKeyRequest, error) {
+	reg := registrycrypto.Registration(p.Tenant, priv.PublicKey())
+	if prepare {
+		approval, err := browserApprovalKey(p, true, rotate)
+		if err != nil {
+			return nil, err
+		}
+		reg.ApprovalPublicKey, reg.MachineName = approval.PublicKey().Bytes(), machineName
+	}
+	return reg, nil
 }
 
 // browserRegistryKey loads this browser's registry key for the signed-in
