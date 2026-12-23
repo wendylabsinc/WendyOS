@@ -21,6 +21,7 @@ import (
 // while its own tenant's login had expired. The rejection was then reported as
 // a possible device clock error and answered with time proofs.
 type ExpiredLogin struct {
+	Identity config.LoginIdentity
 	Tenant   string
 	Context  string // auth context holding the login; "" when it is not stored
 	Label    string // organization name, or the tenant when no name is cached
@@ -109,6 +110,7 @@ func ExpiredLoginForTenant(tenant string, credentials []config.CertificateInfo, 
 }
 
 func (l *ExpiredLogin) describe(auth *config.AuthConfig) {
+	l.Identity = *auth.ConnectionCertificate().LoginIdentity
 	l.Context = auth.Name
 	if name := CachedCloudOrganizationName(auth); name != "" {
 		l.Label = name
