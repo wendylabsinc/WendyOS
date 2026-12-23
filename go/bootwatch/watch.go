@@ -57,17 +57,46 @@ func (w Watcher) observe(ctx context.Context, start time.Time, timeout time.Dura
 		}
 	}
 	lost := false
+	// Use durations so an injected clock need not share the system clock's epoch.
+	end := start.Add(timeout)
+	check := func(now time.Time, attempt context.Context, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// Preserve probe failures (in particular identity refusals), even
+		// when the probe finishes at the deadline.
+		if err != nil && (attempt.Err() == nil || !errors.Is(err, attempt.Err())) {
+			return err
+		}
+		if attempt.Err() != nil || !now.Before(end) {
+			if lost {
+				return ErrOffline
+			}
+			return ErrSameBoot
+		}
+		return nil
+	}
 	for {
-		if err := w.Wait(ctx, w.Interval); err != nil {
+		now := w.Now()
+		if err := check(now, ctx, nil); err != nil {
 			return nil, err
 		}
-		// Measure elapsed before the probe so a slow reply cannot establish a new boot.
-		elapsed := w.Now().Sub(start)
-		up, online, err := w.Probe(ctx)
+		remaining := end.Sub(now)
+		waitCtx, cancel := context.WithTimeout(ctx, remaining)
+		err := w.Wait(waitCtx, min(w.Interval, remaining))
+		now = w.Now()
+		err = check(now, waitCtx, err)
+		cancel()
 		if err != nil {
 			return nil, err
 		}
-		if err := ctx.Err(); err != nil {
+		// Measure elapsed before the probe so a slow reply cannot establish a new boot.
+		elapsed := now.Sub(start)
+		probeCtx, cancel := context.WithTimeout(ctx, end.Sub(now))
+		up, online, err := w.Probe(probeCtx)
+		err = check(w.Now(), probeCtx, err)
+		cancel()
+		if err != nil {
 			return nil, err
 		}
 		switch {
@@ -83,12 +112,6 @@ func (w Watcher) observe(ctx context.Context, start time.Time, timeout time.Dura
 			return up, nil
 		case up == nil && lost:
 			return nil, nil
-		}
-		if elapsed >= timeout {
-			if lost {
-				return nil, ErrOffline
-			}
-			return nil, ErrSameBoot
 		}
 	}
 }

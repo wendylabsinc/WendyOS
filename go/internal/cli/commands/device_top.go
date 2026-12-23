@@ -64,17 +64,10 @@ func topDisplayName(r telemetry.Row) string {
 }
 
 // errResourceStatsUnimplemented marks an agent too old to support device top.
-var errResourceStatsUnimplemented = fmt.Errorf("the device's agent does not support resource stats; update it with 'wendy device update'")
+var errResourceStatsUnimplemented = telemetry.ErrResourceStatsUnimplemented
 
 func sampleResourceStats(ctx context.Context, conn *grpcclient.AgentConnection) (*agentpb.GetResourceStatsResponse, error) {
-	resp, err := telemetry.Resources(ctx, conn.ContainerService)
-	if err != nil {
-		if status.Code(err) == codes.Unimplemented {
-			return nil, errResourceStatsUnimplemented
-		}
-		return nil, err
-	}
-	return resp, nil
+	return telemetry.Resources(ctx, conn.ContainerService)
 }
 
 type topJSONStorage struct {

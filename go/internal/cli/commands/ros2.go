@@ -746,7 +746,7 @@ func newROS2ActionCmd() *cobra.Command {
 			if err != nil {
 				return ros2RPCError(err)
 			}
-			return ros2.DrainExec(ctx, stream, []string{"action", "send_goal", args[0]}, os.Stdout, os.Stderr)
+			return drainROS2Exec(ctx, stream, []string{"action", "send_goal", args[0]})
 		},
 	}
 	ros2DomainFlag(sendGoal, &sendDomain)
@@ -788,13 +788,17 @@ goal interactively, ctrl-c its "send_goal" instead.`,
 			if err != nil {
 				return ros2RPCError(err)
 			}
-			return ros2RPCError(ros2.DrainExec(ctx, stream, fwdArgs, os.Stdout, os.Stderr))
+			return drainROS2Exec(ctx, stream, fwdArgs)
 		},
 	}
 	ros2DomainFlag(cancel, &cancelDomain)
 
 	cmd.AddCommand(list, info, sendGoal, cancel)
 	return cmd
+}
+
+func drainROS2Exec(ctx context.Context, stream ros2.ExecStream, args []string) error {
+	return ros2RPCError(ros2.DrainExec(ctx, stream, args, os.Stdout, os.Stderr))
 }
 
 func newROS2LifecycleCmd() *cobra.Command {
@@ -1328,6 +1332,9 @@ func recordROS2Bag(ctx context.Context, client agentpbv2.ROS2ServiceClient, doma
 		},
 	})
 	if err != nil {
+		if result.StopRequested && (errors.Is(err, context.DeadlineExceeded) || status.Code(err) == codes.DeadlineExceeded) {
+			return errors.New("timed out waiting for recording to stop. Check the bag on the device with `wendy device ros2 bag list`")
+		}
 		return ros2RPCError(err)
 	}
 	if result.Confirmed {
@@ -1569,7 +1576,7 @@ the ros2 command; use -- to force the rest of the line through unparsed.`,
 			if err != nil {
 				return ros2RPCError(err)
 			}
-			return ros2RPCError(ros2.DrainExec(ctx, stream, fwdArgs, os.Stdout, os.Stderr))
+			return drainROS2Exec(ctx, stream, fwdArgs)
 		},
 	}
 	ros2DomainFlag(cmd, &domain)

@@ -29,12 +29,16 @@ type recordingStream struct {
 	interrupt   context.CancelFunc
 	closed      chan struct{}
 	started     bool
+	startErr    error
 	terminalErr error
 }
 
 func (s *recordingStream) Send(*pb.RecordROS2BagRequest) error { return nil }
 func (s *recordingStream) CloseSend() error                    { close(s.closed); return nil }
 func (s *recordingStream) Recv() (*pb.RecordROS2BagResponse, error) {
+	if s.startErr != nil {
+		return nil, s.startErr
+	}
 	if !s.started {
 		s.started = true
 		return &pb.RecordROS2BagResponse{State: pb.RecordROS2BagResponse_STATE_RECORDING, BagName: "example", Message: "one graph"}, nil
@@ -64,6 +68,7 @@ func TestROS2BagRecordingOutput(t *testing.T) {
 		{"finished", nil, false, nil, "all topics", "Recording finished: example", ""},
 		{"stopped", []string{"/alpha", "/beta"}, true, nil, "/alpha, /beta", "Recording stopped. Download it with: wendy device ros2 bag download example", ""},
 		{"unconfirmed", nil, true, io.EOF, "all topics", "", ""},
+		{"stop timeout", nil, true, context.DeadlineExceeded, "all topics", "", "timed out waiting for recording to stop. Check the bag on the device with `wendy device ros2 bag list`"},
 		{"transport failure", nil, false, status.Error(codes.FailedPrecondition, "missing graph"), "all topics", "", "missing graph"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -87,5 +92,12 @@ func TestROS2BagRecordingOutput(t *testing.T) {
 				t.Errorf("unexpected success in %q", stderr)
 			}
 		})
+	}
+}
+
+func TestROS2BagStartupTimeout(t *testing.T) {
+	stream := &recordingStream{startErr: status.Error(codes.DeadlineExceeded, "startup timed out")}
+	if err := recordROS2Bag(t.Context(), recordingClient{stream: stream}, nil, nil, ""); err != errROS2Timeout {
+		t.Fatalf("expected preparation advice, got %v", err)
 	}
 }
