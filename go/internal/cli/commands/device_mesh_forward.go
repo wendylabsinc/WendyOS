@@ -60,7 +60,7 @@ func newDeviceMeshForwardCmd() *cobra.Command {
 }
 
 func meshAppForwardDialer(target *SelectedDevice, port uint16) (func(context.Context) (net.Conn, error), string, error) {
-	if target.External != nil && target.External.ProviderKey == "wendy-lite" {
+	if isLiteTarget(target) {
 		selector := target.External.ConnectionInfo["selector"]
 		if _, matched, err := sessionbroker.ParseMeshSelector(selector); err != nil || !matched {
 			return nil, "", fmt.Errorf("Lite app forwarding requires a routed mesh://tenant/device selector")

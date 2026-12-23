@@ -18,6 +18,9 @@ type pipelineShape struct {
 	// pixels adds a branch of decoded pictures. Only a derived layer's pipeline
 	// reads it: a camera pipeline tees its tap whenever it has one.
 	pixels bool
+	// fromJPEG describes the input to the encoder, set on the planner's
+	// local copy only. It never changes subscriber demand.
+	fromJPEG bool
 	// preset is what the encode branch's encoder runs at. Unset without that
 	// branch and for an encoder that takes none, so that a preset never tells
 	// two shapes apart unless both run an encoder it changes.
@@ -26,17 +29,24 @@ type pipelineShape struct {
 	// it encodes them. Unset without that branch and for an encoder that runs
 	// at the size the camera is captured at, as a preset is.
 	encodeSize appconfig.CameraSize
+	// A shared node fixes the encoded dimensions even at the capture size,
+	// where encodeSize is unset. Only a flexible V4L2 preview may negotiate.
+	v4l2Size appconfig.CameraSize
 	// scaled lists the sizes below the capture's that pictures are scaled down
 	// to, one branch each. Only a derived layer's pipeline has any.
 	scaled pictureSizes
 }
 
 func (s pipelineShape) lacksBranchOf(wanted pipelineShape) bool {
+	// A node at another size cannot use the old encoder during idle grace.
+	if wanted.encode && wanted.v4l2Size != noSize && s.v4l2Size != wanted.v4l2Size {
+		return true
+	}
 	return (wanted.encode && !s.encode) || (wanted.pixels && !s.pixels) || !s.scaled.holds(wanted.scaled)
 }
 
 func (s pipelineShape) hasBranchNotIn(wanted pipelineShape) bool {
-	return (s.encode && !wanted.encode) || (s.pixels && !wanted.pixels) || !wanted.scaled.holds(s.scaled)
+	return (s.encode && (!wanted.encode || s.v4l2Size != noSize && wanted.v4l2Size == noSize)) || (s.pixels && !wanted.pixels) || !wanted.scaled.holds(s.scaled)
 }
 
 // A size joins the preset in both rules: an encoder that runs below the size
@@ -68,10 +78,6 @@ const (
 var errPipelineEndedRestartable = errors.New("pipeline ended and can be restarted")
 
 type shapeNeeds func(demand encodeDemand) pipelineShape
-
-func encoderOnDemand(demand encodeDemand) pipelineShape {
-	return pipelineShape{encode: demand.wantEncoded()}
-}
 
 // A pipeline that encodes keeps its pictures, as a camera pipeline keeps its
 // tap, so a pixel subscriber joining or leaving never restarts it under a
@@ -169,7 +175,15 @@ const defaultEncoderIdleGrace = 30 * time.Second
 // With no demand to read (a producer whose sink is not a hub), launch runs once
 // with the encoder, at the default preset.
 func runShapedPipelines(ctx context.Context, demand encodeDemand, grace time.Duration, encoder string, launch func(ctx context.Context, shape pipelineShape) error) error {
-	return runPipelinesShapedBy(ctx, demand, grace, encoderOnDemand, encoder, launch)
+	// Direct capture has no derived layer to resolve subscriber sizes.
+	needs := func(d encodeDemand) pipelineShape {
+		shape := pipelineShape{encode: d.wantEncoded()}
+		if sized, ok := d.(sizeDemand); ok && encoder == "v4l2h264enc" {
+			shape.v4l2Size = sized.statedEncodeSize()
+		}
+		return shape
+	}
+	return runPipelinesShapedBy(ctx, demand, grace, needs, encoder, launch)
 }
 
 func runPipelinesShapedBy(ctx context.Context, demand encodeDemand, grace time.Duration, needs shapeNeeds, encoder string, launch func(ctx context.Context, shape pipelineShape) error) error {
@@ -203,7 +217,11 @@ func runPipelinesShapedBy(ctx context.Context, demand encodeDemand, grace time.D
 		demand.setPipelineEncodes(shape.encode)
 		demand.setEncoderPreset(shape.preset)
 		if sized, ok := demand.(sizeDemand); ok {
-			sized.setEncoderSize(shape.encodeSize)
+			if encoder == "v4l2h264enc" && shape.encode {
+				sized.setEncoderSize(shape.v4l2Size, true)
+			} else {
+				sized.setEncoderSize(shape.encodeSize, false)
+			}
 		}
 		switched, err := superviseShape(ctx, demand, grace, shape, wanted, launch)
 		if switched {

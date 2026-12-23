@@ -150,7 +150,7 @@ func TestAppSessionsRetireIdleAfterPolicyChange(t *testing.T) {
 					static := certs.CertificateTimePolicy{Now: time.Now, Floor: func() time.Time { return base }, Uncertain: func() bool { return true }}
 					nb := base.Add(-time.Hour)
 					if change == "certainty" {
-						nb = base.Add(time.Minute)
+						nb = base.Add(90 * time.Second) // beyond the clock allowance
 					}
 					a, b, chain := appClockFixture(t, base, nb, base.Add(30*time.Minute), base.Add(time.Hour), dynamic)
 					// Recreate just the unobserved endpoint under a static equivalent
@@ -203,7 +203,7 @@ func TestAppSessionsRetireIdleAfterPolicyChange(t *testing.T) {
 					}
 					if pooled != nil {
 						pooled.mu.Lock()
-						entry := pooled.peers[b.Device]
+						entry := pooled.peers[sessionPoolKey{peer: b.Device}]
 						pooled.mu.Unlock()
 						if entry != nil {
 							select {

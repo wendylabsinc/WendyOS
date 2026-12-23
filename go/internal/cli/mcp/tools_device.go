@@ -13,6 +13,7 @@ import (
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -134,7 +135,7 @@ func (s *mcpServer) handleDeviceList(ctx context.Context, req mcpgo.CallToolRequ
 		meshState = map[string]any{"sourceResponseBytes": mesh.SourceResponseBytes, "pollIntervalMillis": mesh.PollIntervalMillis, "heartbeatMillis": mesh.HeartbeatMillis, "state": mesh.State, "source": mesh.Source, "capturedAtUnixMs": mesh.Captured, "truncated": mesh.Truncated}
 		if mesh.State == "ready" && time.Now().UnixMilli()-mesh.Captured <= 10000 && mesh.Captured <= time.Now().Add(time.Second).UnixMilli() {
 			for _, d := range mesh.Devices {
-				if d.Expires <= time.Now().UnixMilli() {
+				if clockskew.Passed(time.UnixMilli(d.Expires), time.Now()) {
 					continue
 				}
 				devices = append(devices, map[string]any{"device": d.Selector, "address": d.Selector, "type": "mesh", "source": "authenticated-router-observation", "name": d.Name, "principal": d.Principal, "tenant": d.Tenant, "platform": d.Platform, "transport": d.Transport, "caps": d.Caps, "metric": d.Metric, "nextHopPrincipal": d.NextHop, "expiresAtUnixMs": d.Expires})

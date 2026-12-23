@@ -35,6 +35,24 @@ attributes:
 	}
 }
 
+// TestBoardLine checks the CONFIG_WENDY_BOARD line, as board_line of the
+// wendy-lite configurator gives it: the board value, or "" when undefined.
+func TestBoardLine(t *testing.T) {
+	for _, c := range []struct {
+		values map[string]any
+		want   string
+	}{
+		{map[string]any{Board: "seeed_xiao"}, `CONFIG_WENDY_BOARD="seeed_xiao"`},
+		{map[string]any{Board: "custom"}, `CONFIG_WENDY_BOARD="custom"`},
+		{map[string]any{Board: nil}, `CONFIG_WENDY_BOARD=""`},
+		{map[string]any{}, `CONFIG_WENDY_BOARD=""`},
+	} {
+		if got := BoardLine(c.values); got != c.want {
+			t.Errorf("BoardLine(%v) = %s, want %s", c.values, got, c.want)
+		}
+	}
+}
+
 // TestJSONString checks the output of json.dumps(s, ensure_ascii=False)
 // with Python 3 for each string.
 func TestJSONString(t *testing.T) {

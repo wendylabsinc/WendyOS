@@ -24,6 +24,7 @@ Options:
   --skip-gpu                  Force skip GPU samples even on Jetson
   --samples-dir PATH          Run all wendy apps found in PATH (recursive)
   --samples-branch BRANCH     Git branch (default: main)
+  --persistent-app APP_ID     Check startup for this app in --samples-dir (repeatable)
   --help                      Show this help message
 
 Examples:
@@ -45,6 +46,7 @@ SKIP_GPU=false
 SAMPLES_DIR=""
 SAMPLES_DIR_PROVIDED=false
 SAMPLES_BRANCH="main"
+PERSISTENT_APPS=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -54,6 +56,7 @@ while [[ $# -gt 0 ]]; do
         --skip-gpu)         SKIP_GPU=true; shift ;;
         --samples-dir)      SAMPLES_DIR="$2"; SAMPLES_DIR_PROVIDED=true; shift 2 ;;
         --samples-branch)   SAMPLES_BRANCH="$2"; shift 2 ;;
+        --persistent-app)   PERSISTENT_APPS+=("$2"); shift 2 ;;
         --help)             usage ;;
         *)                  echo "Unknown option: $1"; usage ;;
     esac
@@ -71,6 +74,15 @@ echo -e "${BOLD}==> Phase 1: Setup${RESET}"
 
 validate_wendy_binary || exit 1
 echo -e "${BOLD}==> Using wendy: ${WENDY}${RESET}"
+
+if require_tool timeout; then
+    APP_TIMEOUT_CMD=timeout
+elif require_tool gtimeout; then
+    APP_TIMEOUT_CMD=gtimeout
+else
+    echo -e "${RED}ERROR: timeout or gtimeout is required${RESET}"
+    exit 1
+fi
 echo ""
 
 # ── Phase 2: Clone WendySamples ─────────────────────────────────────
@@ -130,6 +142,60 @@ echo ""
 
 TESTED_APPS=()
 
+is_persistent_app() {
+    local id
+    for id in ${PERSISTENT_APPS[@]+"${PERSISTENT_APPS[@]}"}; do
+        [[ "$id" == "$1" ]] && return 0
+    done
+    return 1
+}
+
+check_app_running() {
+    local app_id="$1" expected_services state sample
+    expected_services=$(jq -c '(.services // {}) | keys' wendy.json) || return 1
+
+    # A group can report RUNNING while one member is stopped. Check every
+    # declared service across the same 10-second window as wendy run --wait-ready.
+    for sample in 1 2 3; do
+        state=$("$APP_TIMEOUT_CMD" -k 1s 5s "$WENDY" apps list --json --device "$HOSTNAME" |
+            jq -c --arg app "$app_id" '.[] | select(.name == $app)') || {
+            echo "Could not read running state for $app_id." >&2
+            return 1
+        }
+        if ! jq -e -s --argjson expected "$expected_services" '
+                length == 1 and (.[0] |
+                    .runningState == "RUNNING" and (.failureCount // 0) == 0 and
+                    ($expected - [.services[]? | select(.runningState == "RUNNING") | .name] == []))
+            ' <<< "$state" >/dev/null; then
+            echo "$app_id did not stay running with all expected services ($expected_services): ${state:-app missing}." >&2
+            return 1
+        fi
+        if [[ "$sample" != 3 ]]; then
+            sleep 5
+        fi
+    done
+}
+
+run_app_command() (
+    local dir="$1" app_id="$2"
+    shift 2
+    cd "$dir" || exit
+    "$APP_TIMEOUT_CMD" -k 15s 15m "$WENDY" run --device "$HOSTNAME" "$@" || exit $?
+    if [[ "${1:-}" == --detach ]]; then
+        check_app_running "$app_id"
+    fi
+)
+
+run_app() {
+    local test_name="$1"
+    shift
+    run_test "$test_name" run_app_command "$@" </dev/null
+}
+
+app_cleanup() {
+    "$APP_TIMEOUT_CMD" -k 5s 1m "$WENDY" apps "$@" --device "$HOSTNAME" </dev/null &>/dev/null || true
+}
+
 if [[ "$SAMPLES_DIR_PROVIDED" == true ]]; then
     echo -e "${BOLD}==> Phase 5: Run all apps in ${SAMPLES_DIR}${RESET}"
 
@@ -150,25 +216,26 @@ if [[ "$SAMPLES_DIR_PROVIDED" == true ]]; then
             continue
         fi
 
-        # Determine run mode: detach if readiness config exists
-        detach_flag=""
-        if jq -e '.readiness' "$wendy_json" >/dev/null 2>&1; then
-            detach_flag="--detach"
+        # Apps expected to persist get a startup check. Other apps run to completion.
+        run_flags=()
+        if is_persistent_app "$app_id" ||
+            jq -e '.readiness or any(.services[]?; .readiness)' "$wendy_json" >/dev/null 2>&1; then
+            run_flags+=(--detach)
         fi
 
         # Pre-cleanup: remove leftover container and image from previous runs
-        "$WENDY" apps remove "$app_id" --device "$HOSTNAME" --force --cleanup &>/dev/null || true
+        echo "  Starting $test_name"
+        app_cleanup remove "$app_id" --force --cleanup
 
         # Run the app
-        run_test "$test_name" \
-            bash -c "cd '$dir' && '$WENDY' run --device '$HOSTNAME' $detach_flag"
+        run_app "$test_name" "$dir" "$app_id" ${run_flags[@]+"${run_flags[@]}"}
 
         # Track tested apps for GPU dedup
         TESTED_APPS+=("$dir")
 
         # Post-cleanup: stop and remove container + image
-        "$WENDY" apps stop "$app_id" --device "$HOSTNAME" &>/dev/null || true
-        "$WENDY" apps remove "$app_id" --device "$HOSTNAME" --force --cleanup &>/dev/null || true
+        app_cleanup stop "$app_id"
+        app_cleanup remove "$app_id" --force --cleanup
 
     done < <(find "$SAMPLES_DIR" -name wendy.json -type f 2>/dev/null | sort)
     echo ""
@@ -214,23 +281,22 @@ else
             fi
 
             # Pre-cleanup: remove leftover container and image from previous runs
-            "$WENDY" apps remove "$app_id" --device "$HOSTNAME" --force --cleanup &>/dev/null || true
+            echo "  Starting $test_name"
+            app_cleanup remove "$app_id" --force --cleanup
 
             # Run the example
             if is_server "$example"; then
-                run_test "$test_name" \
-                    bash -c "cd '$dir' && '$WENDY' run --device '$HOSTNAME' --detach"
+                run_app "$test_name" "$dir" "$app_id" --detach
             else
-                run_test "$test_name" \
-                    bash -c "cd '$dir' && '$WENDY' run --device '$HOSTNAME'"
+                run_app "$test_name" "$dir" "$app_id"
             fi
 
             # Track tested apps for GPU dedup
             TESTED_APPS+=("$dir")
 
             # Post-cleanup: stop and remove container + image
-            "$WENDY" apps stop "$app_id" --device "$HOSTNAME" &>/dev/null || true
-            "$WENDY" apps remove "$app_id" --device "$HOSTNAME" --force --cleanup &>/dev/null || true
+            app_cleanup stop "$app_id"
+            app_cleanup remove "$app_id" --force --cleanup
 
             # Clean up generated wendy.json
             cleanup_generated_wendy_json "$dir"
@@ -286,15 +352,15 @@ else
         ((GPU_FOUND++))
 
         # Pre-cleanup: remove leftover container and image from previous runs
-        "$WENDY" apps remove "$app_id" --device "$HOSTNAME" --force --cleanup &>/dev/null || true
+        echo "  Starting $test_name"
+        app_cleanup remove "$app_id" --force --cleanup
 
         # All GPU samples run detached (they're long-running)
-        run_test "$test_name" \
-            bash -c "cd '$gpu_dir' && '$WENDY' run --device '$HOSTNAME' --detach"
+        run_app "$test_name" "$gpu_dir" "$app_id" --detach
 
         # Post-cleanup: stop and remove container + image
-        "$WENDY" apps stop "$app_id" --device "$HOSTNAME" &>/dev/null || true
-        "$WENDY" apps remove "$app_id" --device "$HOSTNAME" --force --cleanup &>/dev/null || true
+        app_cleanup stop "$app_id"
+        app_cleanup remove "$app_id" --force --cleanup
 
     done < <(find "$SAMPLES_DIR" -name wendy.json -type f 2>/dev/null)
 

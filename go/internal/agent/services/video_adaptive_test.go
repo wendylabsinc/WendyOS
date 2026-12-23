@@ -70,7 +70,7 @@ func TestAdaptiveRawDeliveryKeepsNewestFrameWithoutChangingOtherSubscribers(t *t
 			}
 			defer h.unsubscribe(otherID)
 			for i := 0; i < 4; i++ {
-				h.broadcast(&videoFrame{data: []byte{byte(i)}, codec: codec})
+				h.broadcast(&videoFrame{data: []byte{byte(i)}, codec: codec, auAligned: true})
 			}
 			close(ch)
 			stream := newFakeVideoStream(context.Background())

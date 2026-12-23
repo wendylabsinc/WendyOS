@@ -1,6 +1,11 @@
 package certs
 
-import "time"
+import (
+	"crypto/x509"
+	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
+)
 
 // CertificateWindow is the intersection of validity windows on one verified
 // path. Unused peer issuers or alternate anchors do not change it.
@@ -47,10 +52,7 @@ func (p CertificateTimePolicy) LeafTime(wall, notBefore time.Time) time.Time {
 
 // LeafTimeAtBase keeps one sampled local base consistent across every check.
 func (p CertificateTimePolicy) LeafTimeAtBase(base, notBefore time.Time) time.Time {
-	if p.Uncertain == nil || !p.Uncertain() {
-		return base
-	}
-	return CertificateLeafTime(base, base, notBefore, true)
+	return CertificateLeafTime(base, base, notBefore, p.Uncertain != nil && p.Uncertain())
 }
 
 const MaxCertificateClockSkew = 24 * time.Hour
@@ -58,9 +60,14 @@ const MaxPeerCertificateLifetime = (2*365 + 2) * 24 * time.Hour
 
 // CertificateLeafTime is shared with the legacy agent floor wrapper, whose
 // strictly-before-floor trigger remains unchanged. The caller chooses whether
-// its own local floor policy is active; no peer chooses that condition.
+// its own local floor policy is active; no peer chooses that condition. When
+// it is not, the issuer's clock may still be clockskew.Allowance ahead of
+// wall: a NotBefore that close is reached, one further is not.
 func CertificateLeafTime(wall, floor, notBefore time.Time, active bool) time.Time {
 	if !active {
+		if notBefore.After(wall) && !notBefore.After(wall.Add(clockskew.Allowance)) {
+			return notBefore
+		}
 		return wall
 	}
 	effective := wall
@@ -88,3 +95,13 @@ func (w CertificateWindow) Intersect(other CertificateWindow) CertificateWindow 
 }
 
 func (w CertificateWindow) Valid() bool { return w.NotAfter.After(w.NotBefore) }
+
+// LeafTimeError refuses a leaf whose NotBefore is more than
+// clockskew.Allowance ahead of leafNow or whose NotAfter passed more than that
+// before now. The refusal names the clock and both times.
+func LeafTimeError(leaf *x509.Certificate, now, leafNow time.Time) error {
+	if err := clockskew.NotBefore("certificate NotBefore", leaf.NotBefore, leafNow); err != nil {
+		return err
+	}
+	return clockskew.NotAfter("certificate NotAfter", leaf.NotAfter, now)
+}

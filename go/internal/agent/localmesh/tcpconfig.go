@@ -53,6 +53,7 @@ type TCPIdentity struct {
 	NameSource              func() string                `json:"-"`
 	Name                    string
 	AgentPort               uint16
+	RegistryPort            uint16        // local ingress only, never advertised
 	AppEndpoints            []AppEndpoint // supplied only for ready local listeners
 	Certificate, Chain, Key string
 	Agent                   *AgentMetadata

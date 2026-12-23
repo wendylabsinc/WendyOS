@@ -141,7 +141,7 @@ func TestPooledAppFlowsReauthorizeAndRouteCut(t *testing.T) {
 			coldSetup = setup
 			coldBytes = packets.written.Load()
 			client.mu.Lock()
-			first := client.peers[b.Device].conn
+			first := client.peers[sessionPoolKey{peer: b.Device}].conn
 			client.mu.Unlock()
 			if first == nil {
 				t.Fatal("no reusable authenticated session")
@@ -154,7 +154,7 @@ func TestPooledAppFlowsReauthorizeAndRouteCut(t *testing.T) {
 				t.Fatalf("warm flow did not save handshake bytes: cold=%d warm=%d", coldBytes, warmBytes)
 			}
 			client.mu.Lock()
-			second := client.peers[b.Device].conn
+			second := client.peers[sessionPoolKey{peer: b.Device}].conn
 			client.mu.Unlock()
 			if firstSession != second {
 				t.Fatal("warm flow repeated the QUIC handshake")
@@ -179,7 +179,7 @@ func TestPooledAppFlowsReauthorizeAndRouteCut(t *testing.T) {
 	cutAt := time.Now()
 	client.PruneRoutes(snapshot)
 	client.mu.Lock()
-	entry := client.peers[b.Device]
+	entry := client.peers[sessionPoolKey{peer: b.Device}]
 	client.mu.Unlock()
 	old := firstSession.(*quic.Conn)
 	if entry == nil || entry.conn != old || old.Context().Err() != nil {
@@ -196,7 +196,7 @@ func TestPooledAppFlowsReauthorizeAndRouteCut(t *testing.T) {
 		t.Fatalf("recovery waited for session idle timeout: %s", elapsed)
 	}
 	client.mu.Lock()
-	replacement := client.peers[b.Device]
+	replacement := client.peers[sessionPoolKey{peer: b.Device}]
 	client.mu.Unlock()
 	if replacement == nil || replacement.conn != old {
 		t.Fatal("healed route repeated the authenticated handshake")
@@ -313,7 +313,7 @@ func testPooledPortACKTimeout(t *testing.T, routeAware bool) {
 	}
 	defer warm.Close()
 	client.mu.Lock()
-	old := client.peers[b.Device].conn
+	old := client.peers[sessionPoolKey{peer: b.Device}].conn
 	client.mu.Unlock()
 	baseDial := client.dial
 	client.dial = func(ctx context.Context, address netip.AddrPort, cfg *tls.Config, qc *quic.Config) (*quic.Conn, error) {
@@ -344,7 +344,7 @@ func testPooledPortACKTimeout(t *testing.T, routeAware bool) {
 		t.Fatal("recovery waited for QUIC idle timeout")
 	}
 	client.mu.Lock()
-	replacement := client.peers[b.Device].conn
+	replacement := client.peers[sessionPoolKey{peer: b.Device}].conn
 	client.mu.Unlock()
 	// The caller's retry callback runs exactly once per stale-session retry. A
 	// route-aware dial must reread the route before reconnecting; how many

@@ -1253,7 +1253,7 @@ func TestResolveBareTemplatePick_NonInteractivePrintsListAndErrors(t *testing.T)
 		},
 	}
 
-	_, err := resolveBareTemplatePick(targetWendyOS, meta)
+	_, err := resolveBareTemplatePick(targetWendyOS, meta, &initOptions{})
 	if err == nil {
 		t.Fatal("expected non-interactive bare --template to fail")
 	}
@@ -1265,7 +1265,7 @@ func TestResolveBareTemplatePick_NonInteractivePrintsListAndErrors(t *testing.T)
 func TestResolveBareTemplatePick_SingleTemplateAutoSelected(t *testing.T) {
 	stubNonInteractive(t)
 	meta := &repoMeta{Templates: []repoMetaTemplate{{Name: "go2-rc", Description: "Go2 remote control"}}}
-	name, err := resolveBareTemplatePick(targetWendyOS, meta)
+	name, err := resolveBareTemplatePick(targetWendyOS, meta, &initOptions{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1288,7 +1288,7 @@ func TestResolveBareTemplatePick_NonInteractiveWithNoTemplatesReportsNoTemplates
 		},
 	}
 
-	_, err := resolveBareTemplatePick(targetWendyOS, meta)
+	_, err := resolveBareTemplatePick(targetWendyOS, meta, &initOptions{})
 	if err == nil {
 		t.Fatal("expected non-interactive bare --template with no templates to fail")
 	}
@@ -1876,7 +1876,7 @@ func TestResolveInitTargetAndTemplate_SingleTargetTemplateInfersTarget(t *testin
 	}
 	stubFetchRepoMeta(t, meta, nil)
 
-	target, tmpl, gotMeta, err := resolveInitTargetAndTemplate(initOptions{template: "go2-rc", templateSet: true})
+	target, tmpl, gotMeta, err := resolveInitTargetAndTemplate(&initOptions{template: "go2-rc", templateSet: true})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1888,7 +1888,7 @@ func TestResolveInitTargetAndTemplate_SingleTargetTemplateInfersTarget(t *testin
 func TestResolveInitTargetAndTemplate_MetaFetchErrorFails(t *testing.T) {
 	stubNonInteractive(t)
 	stubFetchRepoMeta(t, nil, fmt.Errorf("registry unreachable"))
-	_, _, _, err := resolveInitTargetAndTemplate(initOptions{template: "go2-rc", templateSet: true})
+	_, _, _, err := resolveInitTargetAndTemplate(&initOptions{template: "go2-rc", templateSet: true})
 	if err == nil || !strings.Contains(err.Error(), "registry unreachable") {
 		t.Fatalf("expected fetch error to propagate, got: %v", err)
 	}
@@ -1899,7 +1899,7 @@ func TestResolveInitTargetAndTemplate_UnknownTemplateFailsBeforeTargetPrompt(t *
 	stubFetchRepoMeta(t, &repoMeta{
 		Templates: []repoMetaTemplate{{Name: "go2-rc"}},
 	}, nil)
-	_, _, _, err := resolveInitTargetAndTemplate(initOptions{template: "nope", templateSet: true})
+	_, _, _, err := resolveInitTargetAndTemplate(&initOptions{template: "nope", templateSet: true})
 	if err == nil || !strings.Contains(err.Error(), `unknown template "nope"`) {
 		t.Fatalf("expected unknown-template error, got: %v", err)
 	}
@@ -1910,7 +1910,7 @@ func TestResolveInitTargetAndTemplate_UnknownTemplateFailsBeforeTargetPrompt(t *
 
 func TestResolveInitTargetAndTemplate_BareTemplateStillResolvesTargetFirst(t *testing.T) {
 	stubNonInteractive(t)
-	_, _, _, err := resolveInitTargetAndTemplate(initOptions{template: bareTemplatePickSentinel, templateSet: true})
+	_, _, _, err := resolveInitTargetAndTemplate(&initOptions{template: bareTemplatePickSentinel, templateSet: true})
 	if err == nil || !strings.Contains(err.Error(), "--target is required when running non-interactively") {
 		t.Fatalf("bare --template must fall through to target resolution, got: %v", err)
 	}
@@ -1921,7 +1921,7 @@ func TestResolveInitTargetAndTemplate_TargetFlagKeepsExistingValidation(t *testi
 	stubFetchRepoMeta(t, &repoMeta{
 		Templates: []repoMetaTemplate{{Name: "go2-rc"}}, // WendyOS-only
 	}, nil)
-	_, _, _, err := resolveInitTargetAndTemplate(initOptions{
+	_, _, _, err := resolveInitTargetAndTemplate(&initOptions{
 		template: "go2-rc", templateSet: true,
 		target: targetDarwin, targetSet: true,
 	})

@@ -14,6 +14,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -274,10 +275,20 @@ func (c *WendyLiteClient) ConnectToSerialProbe(ctx context.Context, device strin
 	return c.connectSerialSession(ctx, device, true)
 }
 
+func wendySerialMode() *serial.Mode {
+	mode := &serial.Mode{BaudRate: 115200, DataBits: 8, Parity: serial.NoParity, StopBits: serial.OneStopBit}
+	if runtime.GOOS == "windows" {
+		// The Windows driver asserts both lines by default. Opening an ESP32
+		// native USB serial port that way can reset the chip.
+		mode.InitialStatusBits = &serial.ModemOutputBits{}
+	}
+	return mode
+}
+
 func (c *WendyLiteClient) connectSerialSession(ctx context.Context, device string, probe bool) error {
 	return c.connectPhysicalSession(ctx, device, probe, func() error {
 		return c.connectToSerial(ctx, device, func(device string) (io.ReadWriteCloser, error) {
-			return serial.Open(device, &serial.Mode{BaudRate: 115200, DataBits: 8, Parity: serial.NoParity, StopBits: serial.OneStopBit})
+			return serial.Open(device, wendySerialMode())
 		})
 	})
 }
@@ -777,7 +788,12 @@ func (c *WendyLiteClient) GetDeviceIdentity(timeout time.Duration) (*DeviceIdent
 }
 
 func (c *WendyLiteClient) GetDeviceInfo(timeout time.Duration) (*DeviceInfo, error) {
-	resp, err := c.sendCommand(&wendypb.WendyComCommand{
+	return c.GetDeviceInfoContext(context.Background(), timeout)
+}
+
+// GetDeviceInfoContext allows cancellation while waiting for the device info response.
+func (c *WendyLiteClient) GetDeviceInfoContext(ctx context.Context, timeout time.Duration) (*DeviceInfo, error) {
+	resp, err := c.sendCommandContext(ctx, &wendypb.WendyComCommand{
 		RequestId: c.requestIdGen.Add(1),
 		Params: &wendypb.WendyComCommand_GetDeviceInfo{
 			GetDeviceInfo: &wendypb.WendyComGetDeviceInfoParams{},
@@ -808,7 +824,12 @@ func (c *WendyLiteClient) GetDeviceInfo(timeout time.Duration) (*DeviceInfo, err
 // returned as the device gives them. A firmware older than the command gives
 // ErrBuildInfoUnsupported.
 func (c *WendyLiteClient) GetBuildInfo(timeout time.Duration) (*BuildInfo, error) {
-	resp, err := c.sendCommand(&wendypb.WendyComCommand{
+	return c.GetBuildInfoContext(context.Background(), timeout)
+}
+
+// GetBuildInfoContext allows cancellation while waiting for the build info response.
+func (c *WendyLiteClient) GetBuildInfoContext(ctx context.Context, timeout time.Duration) (*BuildInfo, error) {
+	resp, err := c.sendCommandContext(ctx, &wendypb.WendyComCommand{
 		RequestId: c.requestIdGen.Add(1),
 		Params: &wendypb.WendyComCommand_GetBuildInfo{
 			GetBuildInfo: &wendypb.WendyComGetBuildInfoParams{},
@@ -840,7 +861,12 @@ func (c *WendyLiteClient) GetBuildInfo(timeout time.Duration) (*BuildInfo, error
 // modules beyond this console, so there's no reason to hide it behind a
 // second type.
 func (c *WendyLiteClient) GetSensorManifest(timeout time.Duration) (*sensorlinkpb.SensorManifest, error) {
-	resp, err := c.sendCommand(&wendypb.WendyComCommand{
+	return c.GetSensorManifestContext(context.Background(), timeout)
+}
+
+// GetSensorManifestContext allows cancellation while waiting for the SensorLink manifest response.
+func (c *WendyLiteClient) GetSensorManifestContext(ctx context.Context, timeout time.Duration) (*sensorlinkpb.SensorManifest, error) {
+	resp, err := c.sendCommandContext(ctx, &wendypb.WendyComCommand{
 		RequestId: c.requestIdGen.Add(1),
 		Params: &wendypb.WendyComCommand_SensorLinkGetManifest{
 			SensorLinkGetManifest: &sensorlinkpb.GetSensorManifest{},

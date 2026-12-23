@@ -57,6 +57,13 @@ set; `camera view` then rejoins the new stream by itself and prints one line
 saying so. Naming stream parameters yourself makes the view a holder that no
 campaign can take over.
 
+The Agent forwards complete H.264 pictures immediately. For fragmented video,
+it waits for the next picture boundary, typically one frame interval. After a queue
+drop, playback resumes on the same connection at the next decodable IDR
+keyframe. A source that never sends another IDR can leave playback waiting
+indefinitely. A fragmented picture larger than 32 MiB can end the viewer's
+stream with `ResourceExhausted`.
+
 For broad hardware inspection, filter the device capability list:
 
 ```bash

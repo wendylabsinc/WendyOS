@@ -41,10 +41,15 @@ esac
 (cd "$root/go" && CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" go test -c -o "$work/ros2sensor.test" ./internal/agent/ros2sensor)
 cp "$root/go/internal/rtps/testdata/ros2_interop_subscriber.py" "$root/go/internal/rtps/testdata/ros2_interop_publisher.py" "$work/"
 
-docker build --quiet --tag "$image" - <<EOF
+# apt retries a dropped mirror fetch itself; the build log is printed only when
+# the build fails, so the reason shows up in the job log.
+if ! docker build --progress=plain --tag "$image" - >"$work/image-build.log" 2>&1 <<EOF; then
 FROM $base
-RUN apt-get update && apt-get install -y --no-install-recommends ros-humble-rmw-cyclonedds-cpp && rm -rf /var/lib/apt/lists/*
+RUN apt-get -o Acquire::Retries=5 update && apt-get -o Acquire::Retries=5 install -y --no-install-recommends ros-humble-rmw-cyclonedds-cpp && rm -rf /var/lib/apt/lists/*
 EOF
+  cat "$work/image-build.log" >&2
+  exit 1
+fi
 
 # run_pass NAME PATTERN REQUIRED DOCKER_ARGS... runs the tests matching PATTERN
 # in one container. Each test named in REQUIRED must have passed.
@@ -114,7 +119,7 @@ if [[ $# -gt 0 ]]; then
   exit 0
 fi
 
-shared='TestROS2NodesReceiveTemperatureSamples TestROS2NodesReceiveRawByteSamples TestROS2NodePublishersAreDiscoveredByALateParticipant TestROS2NodeReceivesAPairedTemperatureSensor'
+shared='TestROS2NodesReceiveTemperatureSamples TestROS2NodesReceiveRawByteSamples TestROS2NodePublishersAreDiscoveredByALateParticipant TestROS2NodeImagesResumeAfterPublisherRestart TestROS2NodeReceivesAPairedTemperatureSensor'
 loopback_only '^TestROS2Node' "$shared"
 wider_discovery '^TestROS2Node' "$shared"
 isolated_app '^TestIsolatedROS2App' 'TestIsolatedROS2AppReceivesAPairedTemperatureSensor'

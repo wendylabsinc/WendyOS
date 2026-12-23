@@ -130,8 +130,8 @@ func SolveProfile(m *Model, profile, target string) (*ProfileSolution, error) {
 //
 // The text is the solution of the build profile (SolveProfile), as
 // SdkconfigText gives it, with the VersionOption line after the build
-// profile line, as configure.py writes it, and without the partition table
-// lines.
+// profile and board lines, as configure.py writes it, and without the
+// partition table lines.
 func AppDefaultsText(m *Model, version, profile, target string) (string, error) {
 	ps, err := SolveProfile(m, profile, target)
 	if err != nil {
@@ -183,6 +183,7 @@ type AppDefaultsStatus struct {
 	// Version and Profile are the values in the file, "" when it has none.
 	Version string
 	Profile string
+	Board   string // Empty for defaults generated before board reporting.
 }
 
 // CheckAppDefaults tells whether the AppDefaultsFile of the project in
@@ -202,6 +203,7 @@ func CheckAppDefaults(projectPath, version, profile string) (AppDefaultsStatus, 
 		State:   AppDefaultsOutdated,
 		Version: values[VersionOption],
 		Profile: storedProfile(values),
+		Board:   values[BoardOption],
 	}
 	if status.Version == version && sameProfile(status.Profile, profile) {
 		status.State = AppDefaultsOK

@@ -4,6 +4,7 @@ package container
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -157,6 +158,11 @@ type ContainerMonitor struct {
 	// A stale NAN socket restart briefly stops a healthy task. Keep the normal
 	// crash monitor from launching a second restart during that interval.
 	nanRestarting map[string]bool
+	// strandedSeen counts, per service, the consecutive checks that found it
+	// outside its owner's namespace with no operation in flight on its group.
+	// rejoining marks the services being restarted for it, like nanRestarting.
+	strandedSeen map[string]int
+	rejoining    map[string]bool
 	// suppressed counts in-flight Suppress handles per container name (see
 	// Suppress). While a name's count is > 0, planRestarts will not schedule a
 	// restart for it. A counter rather than a bool so two independent
@@ -188,6 +194,8 @@ func NewContainerMonitor(logger *zap.Logger, client services.ContainerdClient, l
 		states:          make(map[string]*containerState),
 		groupRestarting: make(map[string]bool),
 		nanRestarting:   make(map[string]bool),
+		strandedSeen:    make(map[string]int),
+		rejoining:       make(map[string]bool),
 		suppressed:      make(map[string]int),
 		gpuEntitled:     make(map[string]bool),
 		interval:        interval,
@@ -457,6 +465,12 @@ func (m *ContainerMonitor) checkContainers(ctx context.Context) {
 		}
 	}
 
+	if detector, ok := m.containerd.(services.StrandedNamespaceDetector); ok {
+		for _, name := range m.planNamespaceRejoins(ctx, detector) {
+			go m.rejoinNamespaceOwner(ctx, detector, name)
+		}
+	}
+
 	for _, act := range m.planRestartActions(ctx, toRestart) {
 		if act.groupAppID != "" {
 			go m.restartGroup(ctx, act.groupAppID)
@@ -464,6 +478,126 @@ func (m *ContainerMonitor) checkContainers(ctx context.Context) {
 			go m.restartSingle(ctx, act.single)
 		}
 	}
+}
+
+// strandedChecksBeforeRejoin is how many consecutive checks must find a
+// service outside its owner's namespace before the monitor restarts it. A
+// deployment of the whole group replaces the owner and then each other
+// service; the wait leaves those replacements to the deployment.
+const strandedChecksBeforeRejoin = 2
+
+// planNamespaceRejoins returns the services to restart because they run
+// outside their owner's namespace. A check during a replace, stop or restart
+// of any service in the group starts the count again.
+func (m *ContainerMonitor) planNamespaceRejoins(ctx context.Context, detector services.StrandedNamespaceDetector) []string {
+	stranded, err := detector.StrandedNamespaceMembers(ctx)
+	if err != nil {
+		m.logger.Warn("Failed to inspect shared network namespaces", zap.Error(err))
+		return nil
+	}
+	gr, _ := m.containerd.(services.GroupRestarter)
+	seen := make(map[string]int, len(stranded))
+	var due []string
+	for _, name := range stranded {
+		if m.namespaceRejoinBlocked(ctx, gr, name) {
+			continue
+		}
+		m.mu.Lock()
+		seen[name] = m.strandedSeen[name] + 1
+		m.mu.Unlock()
+		if seen[name] >= strandedChecksBeforeRejoin {
+			due = append(due, name)
+		}
+	}
+	m.mu.Lock()
+	m.strandedSeen = seen
+	m.mu.Unlock()
+	return due
+}
+
+// namespaceRejoinBlocked reports whether a stop, replace or restart is in
+// flight on name or on another service of its group, or name was stopped by
+// the user. Unlike groupHasBlockedMember, a stopped sibling does not count:
+// only name is restarted.
+func (m *ContainerMonitor) namespaceRejoinBlocked(ctx context.Context, gr services.GroupRestarter, name string) bool {
+	m.mu.Lock()
+	state := m.states[name]
+	blocked := m.rejoining[name] || m.suppressed[name] > 0 || (state != nil && state.ExplicitStop)
+	inFlight := make([]string, 0, len(m.suppressed))
+	for other := range m.suppressed {
+		inFlight = append(inFlight, other)
+	}
+	m.mu.Unlock()
+	if blocked || gr == nil {
+		return blocked
+	}
+	appID, grouped := gr.GroupRestartAppID(ctx, name)
+	if !grouped {
+		return false
+	}
+	m.mu.Lock()
+	restarting := m.groupRestarting[appID]
+	m.mu.Unlock()
+	if restarting {
+		return true
+	}
+	for _, other := range inFlight {
+		if otherAppID, grouped := gr.GroupRestartAppID(ctx, other); grouped && otherAppID == appID {
+			return true
+		}
+	}
+	return false
+}
+
+// rejoinNamespaceOwner restarts a service that runs outside its owner's
+// namespace, with the ordinary stop and start: the start joins the running
+// owner. It does not mark the service stopped or change its restart policy.
+func (m *ContainerMonitor) rejoinNamespaceOwner(ctx context.Context, detector services.StrandedNamespaceDetector, name string) {
+	gr, _ := m.containerd.(services.GroupRestarter)
+	if m.namespaceRejoinBlocked(ctx, gr, name) {
+		return
+	}
+	m.mu.Lock()
+	if m.rejoining[name] {
+		m.mu.Unlock()
+		return
+	}
+	m.rejoining[name] = true
+	delete(m.strandedSeen, name)
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.rejoining, name)
+		m.mu.Unlock()
+	}()
+	// A deployment may have replaced the service since the check.
+	stranded, err := detector.StrandedNamespaceMembers(ctx)
+	if err != nil {
+		m.logger.Warn("Could not recheck shared network namespace before restart", zap.String("app_name", name), zap.Error(err))
+		return
+	}
+	if !slices.Contains(stranded, name) {
+		return
+	}
+	m.logger.Info("Restarting service to join its owner's network namespace", zap.String("app_name", name))
+	if err := m.containerd.StopContainer(ctx, name); err != nil {
+		m.logger.Error("Failed to stop service outside its owner's network namespace", zap.String("app_name", name), zap.Error(err))
+		return
+	}
+	m.mu.Lock()
+	state := m.states[name]
+	claimed := m.suppressed[name] > 0 || (state != nil && state.ExplicitStop)
+	m.mu.Unlock()
+	if claimed {
+		return // A user stop or replace won the race while the old task exited.
+	}
+	outputCh, err := m.containerd.StartContainer(ctx, name, "", nil)
+	if err != nil {
+		m.logger.Error("Failed to restart service into its owner's network namespace", zap.String("app_name", name), zap.Error(err))
+		return
+	}
+	// Output lasts for the whole new task lifetime; do not hold the guard for it.
+	go m.drainOutput(name, outputCh)
 }
 
 // restartStaleNAN uses the ordinary containerd stop/start lifecycle so an app
@@ -734,7 +868,7 @@ func (m *ContainerMonitor) planRestarts(containers []*agentpb.AppContainer) []st
 	now := m.now()
 	var toRestart []string
 	for appName, state := range m.states {
-		if m.nanRestarting[appName] {
+		if m.nanRestarting[appName] || m.rejoining[appName] {
 			continue
 		}
 		if running[appName] {

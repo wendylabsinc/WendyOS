@@ -119,7 +119,8 @@ type hubDemand struct {
 	encoderOff bool
 	preset     appconfig.EncodePreset
 	// encodeSize mirrors setEncoderSize.
-	encodeSize appconfig.CameraSize
+	encodeSize  appconfig.CameraSize
+	v4l2Encoder bool
 }
 
 // subscribePixels adds an in-agent consumer of the tap's uncompressed frames.
@@ -301,14 +302,18 @@ func (h *deviceHub) pixelsNotOfferedLocked(reason func() string) bool {
 	return closed
 }
 
-// encodedStreamRestarted forgets the encoded stream's WebM state. A restarted
-// pipeline begins a new WebM stream with its own initialization, and a viewer
-// joining after the restart must be handed that one, not the previous stream's.
+// encodedStreamRestarted forgets settings from a replaced encoder.
 func (h *deviceHub) encodedStreamRestarted() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.webmInit = webmInitialization{}
 	h.webmJoins = webmJoins{}
+	// A native H.264 camera keeps sending the same stream when its
+	// pixel decoder relaunches. It may never repeat the settings.
+	if layer := h.derived.Load(); layer == nil || layer.format != agentpb.VideoCodec_VIDEO_CODEC_H264 {
+		h.h264Generation++
+		h.h264Settings = h264StreamSettings{}
+	}
 }
 
 // setPipelineEncodes records whether the producer's current pipeline runs the

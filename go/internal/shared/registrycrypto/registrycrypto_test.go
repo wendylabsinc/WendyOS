@@ -444,8 +444,12 @@ func TestDeviceRegistrationVector(t *testing.T) {
 		if err := json.Unmarshal(raw, &claims); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := verifyRegistration(&reg, chain, root, dv.SAN, dv.Tenant, time.Unix(claims.Iat-3600, 0)); err == nil {
-			t.Fatal("registration signed an hour in the future accepted")
+		// The signer's clock 30 s ahead passes, 90 s ahead is refused (WDY-4643).
+		if _, err := verifyRegistration(&reg, chain, root, dv.SAN, dv.Tenant, time.Unix(claims.Iat-30, 0)); err != nil {
+			t.Fatalf("registration signed 30s in the future refused: %v", err)
+		}
+		if _, err := verifyRegistration(&reg, chain, root, dv.SAN, dv.Tenant, time.Unix(claims.Iat-90, 0)); err == nil || !strings.Contains(err.Error(), "clock") {
+			t.Fatalf("registration signed 90s in the future: %v", err)
 		}
 		// The signed payload, not the caller, binds organization and key.
 		publicKey, err := registeredKey(reg.GetPayload(), dv.Tenant)

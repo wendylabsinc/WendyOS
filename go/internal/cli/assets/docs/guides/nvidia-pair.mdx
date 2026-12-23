@@ -97,7 +97,7 @@ traffic between peers; published ports do not provide a public client API.
 
 ## Why this configuration works
 
-The app uses `isolation: "isolated"`, network mode `mesh`, and
+The app uses `isolation: "isolated"`, network mode `virtual`, and
 `serviceCIDR: "10.99.0.0/16"`. Its TCP port mappings include PAIR's proxy
 facades and peer services. It does not publish UDP 5353 or request host
 networking. PAIR owns its mDNS sockets, so private Avahi is unnecessary.
@@ -117,7 +117,8 @@ PAIR's PIN pairing or cluster authentication.
 
 ## Engines, models, and LAN peers
 
-Mesh service networking has no Internet default route. Package executable
+The manifest leaves `internet` at its default of `false`, so the running app has no
+outbound internet access or public DNS. Package executable
 engines and model data before deployment. This example keeps Ollama in the
 image and its model under `/opt/ollama-models`, so startup needs no downloads.
 Do not install an engine executable into a Wendy `persist` volume, which is

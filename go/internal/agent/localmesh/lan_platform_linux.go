@@ -4,6 +4,7 @@ package localmesh
 
 import (
 	"context"
+	"errors"
 	"golang.org/x/sys/unix"
 	"net"
 	"os"
@@ -74,53 +75,92 @@ func classifyLANInterface(name, sysfs string, ethernet, wifi bool, isManaged fun
 }
 
 func classifyLANCarrier(name, sysfs string, ethernet, wifi bool, isManaged func(string) bool) (uint16, string, bool) {
+	carrier, err := physicalLANCarrier(name, sysfs)
+	if err == nil {
+		switch carrier {
+		case CarrierInfrastructureWiFi:
+			if wifi && isManaged(name) {
+				return WiFiLinkCost, carrier, true
+			}
+		case CarrierEthernet:
+			if ethernet {
+				return EthernetLinkCost, carrier, true
+			}
+		}
+	}
+	return 0, "", false
+}
+
+func physicalLANCarrier(name, sysfs string) (string, error) {
 	base := filepath.Join(sysfs, name)
-	if _, err := os.Stat(filepath.Join(base, "wireless")); err == nil {
-		if wifi && isManaged(name) {
-			return WiFiLinkCost, CarrierInfrastructureWiFi, true
+	for _, marker := range []string{"wireless", "phy80211"} {
+		if _, err := os.Stat(filepath.Join(base, marker)); err == nil {
+			return CarrierInfrastructureWiFi, nil
+		} else if !os.IsNotExist(err) {
+			return "", err
 		}
-		return 0, "", false
-	}
-	if _, err := os.Stat(filepath.Join(base, "phy80211")); err == nil {
-		if wifi && isManaged(name) {
-			return WiFiLinkCost, CarrierInfrastructureWiFi, true
-		}
-		return 0, "", false
-	}
-	// A device-backed ARPHRD_ETHER interface excludes veth, bridges, dummy,
-	// TUN and other virtual interfaces used by apps or mesh carriers.
-	if !ethernet {
-		return 0, "", false
 	}
 	kind, err := os.ReadFile(filepath.Join(base, "type"))
-	if err != nil || strings.TrimSpace(string(kind)) != "1" {
-		return 0, "", false
+	if err != nil {
+		return "", err
 	}
-	if _, err := os.Stat(filepath.Join(base, "device")); err != nil {
-		return 0, "", false
+	if strings.TrimSpace(string(kind)) != "1" {
+		return "", nil
 	}
-	return EthernetLinkCost, CarrierEthernet, true
+	// Virtual bridges, TUNs and veths have no backing device.
+	if _, err := os.Stat(filepath.Join(base, "device")); os.IsNotExist(err) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	return CarrierEthernet, nil
 }
 
 func managedWiFi(name string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ok, _ := managedWiFiStatus(context.Background(), name)
+	return ok
+}
+
+func managedWiFiStatus(parent context.Context, name string) (bool, error) {
+	managed, associated, err := wifiLinkStatus(parent, name)
+	return managed && associated, err
+}
+
+// wifiLinkStatus separates a station that is between access points from an
+// interface in another mode, such as an access point.
+func wifiLinkStatus(parent context.Context, name string) (managed, associated bool, err error) {
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
 	iw, err := exec.LookPath("iw")
 	if err != nil {
-		// User-session brokers may omit sbin from PATH.
 		iw = "/usr/sbin/iw"
 	}
-	out, err := exec.CommandContext(ctx, iw, "dev", name, "info").Output()
+	info, err := exec.CommandContext(ctx, iw, "dev", name, "info").Output()
 	if err != nil {
-		return false
+		return false, false, err
 	}
-	for _, line := range strings.Split(string(out), "\n") {
-		if strings.TrimSpace(line) == "type managed" {
-			link, err := exec.CommandContext(ctx, iw, "dev", name, "link").Output()
-			return err == nil && strings.Contains(string(link), "Connected to ")
+	for _, line := range strings.Split(string(info), "\n") {
+		kind, ok := strings.CutPrefix(strings.TrimSpace(line), "type ")
+		if !ok {
+			continue
+		}
+		if kind != "managed" {
+			return false, false, nil
+		}
+		link, err := exec.CommandContext(ctx, iw, "dev", name, "link").Output()
+		if err != nil {
+			return false, false, err
+		}
+		switch {
+		case strings.Contains(string(link), "Connected to "):
+			return true, true, nil
+		case strings.Contains(string(link), "Not connected"):
+			return true, false, nil
+		default:
+			return false, false, errors.New("unknown Wi-Fi association state")
 		}
 	}
-	return false
+	return false, false, errors.New("missing Wi-Fi interface type")
 }
 
 func bindToInterface(name string) func(string, string, syscall.RawConn) error {
@@ -133,4 +173,24 @@ func bindToInterface(name string) func(string, string, syscall.RawConn) error {
 		}
 		return bindErr
 	}
+}
+
+// IsPhysicalLANInterface reports whether the link is physical Ethernet or
+// managed infrastructure Wi-Fi, independent of enabled overlay carriers.
+func IsPhysicalLANInterface(ctx context.Context, name string) (bool, error) {
+	physical, ready, err := PhysicalLANLink(ctx, name)
+	return physical && ready, err
+}
+
+// PhysicalLANLink also reports a physical link that cannot carry traffic at
+// the moment: a Wi-Fi station that is not associated.
+func PhysicalLANLink(ctx context.Context, name string) (physical, ready bool, err error) {
+	carrier, err := physicalLANCarrier(name, "/sys/class/net")
+	if err != nil {
+		return false, false, err
+	}
+	if carrier == CarrierInfrastructureWiFi {
+		return wifiLinkStatus(ctx, name)
+	}
+	return carrier == CarrierEthernet, carrier == CarrierEthernet, nil
 }

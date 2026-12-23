@@ -1017,6 +1017,11 @@ func (s *SelectedDevice) Close() {
 	}
 }
 
+// isLiteTarget reports whether target is a Wendy Lite device.
+func isLiteTarget(target *SelectedDevice) bool {
+	return target.External != nil && target.External.ProviderKey == "wendy-lite"
+}
+
 // resolveDeviceAddress turns --device into the address to dial and the key its
 // pin is filed under.
 //
@@ -1340,7 +1345,7 @@ func connectToAgentDirect(ctx context.Context, cfg resolveConfig, hostname, addr
 		if retried {
 			conn = retriedConn
 		} else {
-			conn, connErr = recoverAgentConnection(ctx, cfg.nonInteractive, connErr, func() (*grpcclient.AgentConnection, error) {
+			conn, connErr = recoverAgentConnection(ctx, recoveryDeviceName(hostname, addr), cfg.nonInteractive, connErr, func() (*grpcclient.AgentConnection, error) {
 				return connectResolvedAgentKeyed(ctx, hostname, addr, pinKey, provisionedMTLS)
 			})
 		}
@@ -1536,7 +1541,7 @@ func connectPickedLANDevice(ctx context.Context, d *models.DiscoveredDevice, add
 		// A pinned peer that rejects our certificate can also report a pinned
 		// refusal, so filtering on blocksUnauthenticatedFallback here would
 		// skip the case that needs the time proof.
-		conn, err = recoverRejectedHandshake(ctx, err, dial)
+		conn, err = recoverRejectedHandshake(ctx, recoveryDeviceName(pinKey, addr), err, dial)
 	}
 	if err != nil {
 		// An authentication refusal must not retry a discovery-selected peer
@@ -3772,7 +3777,7 @@ func resolveTargetInner(ctx context.Context, opts ...resolveOption) (*SelectedDe
 					return nil, err
 				}
 				if !cfg.readOnlyMonitoring {
-					conn, err = recoverAgentConnection(ctx, cfg.nonInteractive, err, func() (*grpcclient.AgentConnection, error) {
+					conn, err = recoverAgentConnection(ctx, recoveryDeviceName(device, addr), cfg.nonInteractive, err, func() (*grpcclient.AgentConnection, error) {
 						return connectResolvedAgentKeyed(ctx, device, addr, pinKey, provisionedMTLS)
 					})
 				}

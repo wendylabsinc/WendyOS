@@ -81,6 +81,8 @@ func maybeSuggestOptimizeAfterBuild(tally tui.BuildTally, elapsed time.Duration)
 	cliSuccess("Applied %d fix(es) — they take effect on your next build.", n)
 }
 
+type skipOptimizeTipKey struct{}
+
 // maybeShowOptimizeTip surfaces a one-line, throttled tip pointing users at
 // `wendy project optimize` after a successful build/run. Once per day per
 // project, interactive only.
@@ -90,7 +92,7 @@ func maybeShowOptimizeTip(cmd *cobra.Command) {
 	default:
 		return
 	}
-	if jsonOutput || !isInteractiveTerminal() {
+	if cmd.Context().Value(skipOptimizeTipKey{}) == true || jsonOutput || !isInteractiveTerminal() {
 		return
 	}
 	cwd, err := os.Getwd()

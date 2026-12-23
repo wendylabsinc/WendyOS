@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/unenrollproof"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -43,7 +45,7 @@ func validateResetBinding(record *unenrollproof.Completion) error {
 	if record.Version == 1 {
 		at = at.Add(time.Second)
 	}
-	if deleted.GetId() == "" || deleted.GetId() != record.AssetID || deleted.GetOrganizationId() != identity.TenantUUID || deleted.GetDeviceId() != identity.EntityID || deleted.GetDeletedAt() == nil || deleted.GetDeletedAt().CheckValid() != nil || deleted.GetDeletedAt().AsTime().After(at) {
+	if deleted.GetId() == "" || deleted.GetId() != record.AssetID || deleted.GetOrganizationId() != identity.TenantUUID || deleted.GetDeviceId() != identity.EntityID || deleted.GetDeletedAt() == nil || deleted.GetDeletedAt().CheckValid() != nil || unenrollproof.DeletionPrecedes(deleted.GetDeletedAt().AsTime(), at) != nil {
 		return fmt.Errorf("invalid exact Cloud deletion binding")
 	}
 	return nil
@@ -281,6 +283,12 @@ func (s *ProvisioningServiceV2) cloudUnprovision(ctx context.Context, req *agent
 		// (Cloud key fetch, freshness, deletion time) so the journal can say.
 		svc.logger.Warn("Cloud reset refused: authorization not verified; keys retained",
 			zap.Error(authorizationErr), zap.Time("earliest", window.Earliest), zap.Time("latest", window.Latest))
+		// A clock refusal names only the two times, so the caller sees it.
+		var skew *clockskew.Error
+		var issued *unenrollproof.ClockSkewError
+		if errors.As(authorizationErr, &skew) || errors.As(authorizationErr, &issued) {
+			return nil, status.Errorf(codes.FailedPrecondition, "independently verified Cloud reset authorization required: %v; keys retained", authorizationErr)
+		}
 		return nil, status.Error(codes.FailedPrecondition, "independently verified Cloud reset authorization required; keys retained")
 	}
 	leaves, _ := certs.ParseCertsFromPEM([]byte(svc.certPEM))
@@ -309,9 +317,13 @@ func (s *ProvisioningServiceV2) cloudUnprovision(ctx context.Context, req *agent
 		svc.mu.Unlock()
 		return nil, status.Error(codes.FailedPrecondition, "typed Cloud deletion evidence required")
 	}
-	if deleted.GetDeletedAt() == nil || deleted.GetDeletedAt().AsTime().After(window.Earliest) {
+	if deleted.GetDeletedAt() == nil {
 		svc.mu.Unlock()
 		return nil, status.Error(codes.FailedPrecondition, "Cloud deletion must precede the authenticated time interval; keys retained")
+	}
+	if err := unenrollproof.DeletionPrecedes(deleted.GetDeletedAt().AsTime(), window.Earliest); err != nil {
+		svc.mu.Unlock()
+		return nil, status.Errorf(codes.FailedPrecondition, "Cloud deletion must precede the authenticated time interval: %v; keys retained", err)
 	}
 	record := unenrollproof.Completion{Version: 2, Principal: svc.principalURI, Cloud: svc.cloudHost, AssetID: deleted.GetId(), Fingerprint: req.GetExpectedCertificateSha256(), AuthorizedAt: window.Latest.Unix(), AuthorizedAtNanos: window.Latest.UnixNano(), Certificate: leaves[0].Raw, Chain: svc.chainPEM, Revocation: req.GetRevocationProof(), CloudDeletion: req.GetCloudDeletion(), CloudAuthorization: req.GetCloudResetAuthorization(), CloudVerificationKey: cloudKey, ResetOperator: operator.Raw}
 	if err := validateResetBinding(&record); err != nil {

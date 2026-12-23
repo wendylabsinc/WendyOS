@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/cli/espidftoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 )
@@ -24,6 +25,7 @@ const (
 	targetDarwin    = "darwin"
 
 	langSwift  = "swift"
+	langC      = "c"
 	langPython = "python"
 	langRust   = "rust"
 	langNode   = "node"
@@ -48,14 +50,6 @@ var wendyOSLanguages = []struct {
 }{
 	{langSwift, "Swift", "Native Swift application (no container needed)"},
 	{langPython, "Python", "Python application using uv (containerized)"},
-}
-
-var wendyLiteLanguages = []struct {
-	key         string
-	name        string
-	description string
-}{
-	{langSwift, "Swift", "Swift compiled to WASM"},
 }
 
 var darwinLanguages = []struct {
@@ -99,6 +93,9 @@ type initOptions struct {
 	ros2Distro          string
 	ros2Scope           string
 	ros2DiscoveryScope  string
+
+	// The language already confirmed in the ESP32 project picker.
+	pickedTemplateLanguage string
 
 	appIDSet              bool
 	targetSet             bool
@@ -187,11 +184,11 @@ func newInitCmd() *cobra.Command {
     --i2c-device /dev/i2c-1 \
     --assistant skip
 
-  # Wendy Lite defaults to Swift; use this to avoid entitlement prompts
+  # Native ESP-IDF app for Wendy Lite
   wendy init \
     --app-id lite-app \
     --target wendy-lite \
-    --no-extra-entitlements \
+    --language c \
     --assistant skip
 
   # Native macOS app for Wendy Agent for Mac
@@ -263,7 +260,7 @@ func newInitCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.appID, "app-id", "", "Application ID to write into wendy.json")
 	cmd.Flags().BoolVar(&opts.here, "here", false, "Scaffold into the current directory instead of creating a subdirectory")
 	cmd.Flags().StringVar(&opts.target, "target", "", "Target platform: wendyos (writes \"linux\" to wendy.json), wendy-lite, or darwin")
-	cmd.Flags().StringVar(&opts.language, "language", "", "Project language: python, swift, rust, node, cpp, or mojo")
+	cmd.Flags().StringVar(&opts.language, "language", "", "Project language: swift, c (Wendy Lite native), python, rust, node, cpp, or mojo")
 	cmd.Flags().StringVar(&opts.template, "template", "", "Project template (e.g. simple-api, fullstack)")
 	cmd.Flags().BoolVar(&opts.force, "force", false, "Overwrite template files in an existing directory (requires --template)")
 	cmd.Flags().StringVar(&opts.branch, "branch", "", fmt.Sprintf("Branch of the templates repo to use (default: %s)", templateRepoBranch))
@@ -344,7 +341,7 @@ func runInitWizard(args []string, opts initOptions) error {
 
 	// Steps 1-2: target and template resolve together — a concrete --template
 	// can pin or narrow the target from registry metadata.
-	target, tmpl, meta, err := resolveInitTargetAndTemplate(opts)
+	target, tmpl, meta, err := resolveInitTargetAndTemplate(&opts)
 	if err != nil {
 		return err
 	}
@@ -369,7 +366,7 @@ func runInitWizard(args []string, opts initOptions) error {
 	}
 
 	// Step 2: Pick language (constrained by already-resolved target).
-	language, err := resolveInitLanguage(target, opts)
+	language, err := resolveBlankInitLanguage(target, opts)
 	if err != nil {
 		return err
 	}
@@ -425,7 +422,19 @@ func runInitWizard(args []string, opts initOptions) error {
 	}
 	data = append(data, '\n')
 
-	if err := os.WriteFile(cfgPath, data, 0o644); err != nil {
+	if language == langC {
+		projectType, err := detectProjectType(cwd)
+		if err != nil {
+			return err
+		}
+		if projectType != "unknown" {
+			return fmt.Errorf("cannot scaffold a native ESP-IDF app in %s: an existing %s project was detected", cwd, projectType)
+		}
+		if err := espidftoolchain.ScaffoldNativeProject(cwd, appID, data); err != nil {
+			return fmt.Errorf("scaffolding native ESP-IDF project: %w", err)
+		}
+		cliSuccess("Created native ESP-IDF project for %s", appID)
+	} else if err := os.WriteFile(cfgPath, data, 0o644); err != nil {
 		return fmt.Errorf("writing wendy.json: %w", err)
 	}
 
@@ -435,8 +444,10 @@ func runInitWizard(args []string, opts initOptions) error {
 	}
 
 	// Step 5: Scaffold project files.
-	if err := scaffoldProject(cwd, appID, target, language); err != nil {
-		return err
+	if language != langC {
+		if err := scaffoldProject(cwd, appID, target, language); err != nil {
+			return err
+		}
 	}
 	scaffoldInitAgentsFiles(cwd, appID, target, language)
 
@@ -452,7 +463,7 @@ func runInitWizard(args []string, opts initOptions) error {
 // a concrete --template can pin or narrow the target from registry metadata,
 // so the target question is asked only when the answer is genuinely open.
 // Meta is fetched at most once on either path.
-func resolveInitTargetAndTemplate(opts initOptions) (string, string, *repoMeta, error) {
+func resolveInitTargetAndTemplate(opts *initOptions) (string, string, *repoMeta, error) {
 	if opts.templateSet && !opts.targetSet {
 		if name := normalizeInitChoice(opts.template); name != bareTemplatePickSentinel {
 			meta, err := fetchRepoMetaWithUI(opts.branch)
@@ -479,11 +490,11 @@ func resolveInitTargetAndTemplate(opts initOptions) (string, string, *repoMeta, 
 		if err != nil {
 			return "", "", nil, err
 		}
-		target, tmpl, err := pickInitProject(meta, "", !opts.templateSet)
+		target, tmpl, err := pickInitProject(meta, "", opts, !opts.templateSet)
 		return target, tmpl, meta, err
 	}
 
-	target, err := resolveInitTarget(opts)
+	target, err := resolveInitTarget(*opts)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -494,7 +505,7 @@ func resolveInitTargetAndTemplate(opts initOptions) (string, string, *repoMeta, 
 // resolveInitTemplateForTarget determines which template to use, filtering by target.
 // Returns (template name, meta, error). Empty template name means skip templates.
 // Fetches meta.json from the templates repo when needed.
-func resolveInitTemplateForTarget(target string, opts initOptions) (string, *repoMeta, error) {
+func resolveInitTemplateForTarget(target string, opts *initOptions) (string, *repoMeta, error) {
 	if opts.templateSet {
 		tmpl := normalizeInitChoice(opts.template)
 
@@ -506,7 +517,7 @@ func resolveInitTemplateForTarget(target string, opts initOptions) (string, *rep
 
 		if tmpl == bareTemplatePickSentinel {
 			// Bare --template (no value): show interactive picker filtered by target.
-			name, err := resolveBareTemplatePick(target, meta)
+			name, err := resolveBareTemplatePick(target, meta, opts)
 			return name, meta, err
 		}
 
@@ -537,7 +548,7 @@ func resolveInitTemplateForTarget(target string, opts initOptions) (string, *rep
 	if err != nil {
 		return "", nil, err
 	}
-	name, err := pickTemplateOrSkipForTarget(target, meta)
+	_, name, err := pickInitProject(meta, target, opts, true)
 	if err != nil {
 		return "", nil, err
 	}
@@ -592,12 +603,6 @@ func templateItemsForTarget(target string, meta *repoMeta) []tui.PickerItem {
 	return items
 }
 
-// pickTemplateNameForTarget shows a picker with templates available for the given target.
-func pickTemplateNameForTarget(target string, meta *repoMeta) (string, error) {
-	_, name, err := pickInitProject(meta, target, false)
-	return name, err
-}
-
 // resolveBareTemplatePick handles a bare `--template` (rewritten to the
 // "_pick" sentinel by rewriteBareTemplateFlag): it shows the interactive
 // picker filtered by target, or — with no TTY attached — prints the same
@@ -606,7 +611,7 @@ func pickTemplateNameForTarget(target string, meta *repoMeta) (string, error) {
 // "picker: could not open a new TTY" with no way to discover what templates
 // exist at all. When exactly one template exists for the target it is
 // auto-selected with a notice, TTY or not.
-func resolveBareTemplatePick(target string, meta *repoMeta) (string, error) {
+func resolveBareTemplatePick(target string, meta *repoMeta, opts *initOptions) (string, error) {
 	items := templateItemsForTarget(target, meta)
 	if len(items) == 0 {
 		return "", fmt.Errorf("no templates available for %s", target)
@@ -620,12 +625,7 @@ func resolveBareTemplatePick(target string, meta *repoMeta) (string, error) {
 		printPickerItemsPlainText("Available templates for "+target, items)
 		return "", fmt.Errorf("--template requires a value when running non-interactively; pass --template=<name> using one of the templates listed above")
 	}
-	return pickTemplateNameForTarget(target, meta)
-}
-
-// pickTemplateOrSkipForTarget groups projects by deployment and allows manual setup.
-func pickTemplateOrSkipForTarget(target string, meta *repoMeta) (string, error) {
-	_, name, err := pickInitProject(meta, target, true)
+	_, name, err := pickInitProject(meta, target, opts, false)
 	return name, err
 }
 
@@ -633,6 +633,9 @@ func pickTemplateOrSkipForTarget(target string, meta *repoMeta) (string, error) 
 // All targets, including Wendy Lite, offer the languages available for
 // the selected template (e.g. native Mojo/MAX chat on Darwin).
 func resolveTemplateLanguage(target, tmpl string, meta *repoMeta, opts initOptions) (string, error) {
+	if opts.pickedTemplateLanguage != "" {
+		return opts.pickedTemplateLanguage, nil
+	}
 	languages, err := templateLanguagesForTemplate(context.Background(), meta, tmpl, opts.branch)
 	if err != nil {
 		return "", err
@@ -669,7 +672,7 @@ func resolveTemplateLanguage(target, tmpl string, meta *repoMeta, opts initOptio
 	}
 
 	fmt.Println()
-	return pickFromItems("What language will you use?", items)
+	return pickInitRows("What language will you use?", items, nil)
 }
 
 func templateLanguageItems(languages []repoMetaLanguage) []tui.PickerItem {
@@ -836,6 +839,16 @@ func runTemplateFlow(cwd, destDir, appID, tmpl, target string, meta *repoMeta, o
 	language, err := resolveTemplateLanguage(target, tmpl, meta, opts)
 	if err != nil {
 		return err
+	}
+	if opts.pickedTemplateLanguage == "" {
+		explicitTemplate := opts.templateSet && normalizeInitChoice(opts.template) != bareTemplatePickSentinel
+		confirmed, err := acknowledgeInitWASM(target, language, !explicitTemplate)
+		if err != nil {
+			return err
+		}
+		if !confirmed {
+			return ErrUserCancelled
+		}
 	}
 
 	// Resolve entitlement flags up front so an invalid combination fails
@@ -1156,7 +1169,7 @@ func resolveInitAppID(cwd string, args []string, opts initOptions) (string, erro
 var initTargetItems = []tui.PickerItem{
 	{Name: "WendyOS", Description: "Full Linux-based edge device (Jetson, Raspberry Pi, ...)", Value: targetWendyOS, SortKey: "0"},
 	{Name: "macOS", Description: "Native macOS app deployed to Wendy Agent for Mac", Value: targetDarwin, SortKey: "1"},
-	{Name: "ESP32", Description: "Microcontroller running WASM (ESP32)", Value: targetWendyLite, SortKey: "2"},
+	{Name: "ESP32", Description: "Native ESP-IDF and WebAssembly apps", Value: targetWendyLite, SortKey: "2"},
 }
 
 func newInitTargetPickerModel(items []tui.PickerItem) tabbedPickerModel {
@@ -1270,9 +1283,46 @@ func printPickerItemsPlainText(title string, items []tui.PickerItem) {
 	}
 }
 
+func acknowledgeInitWASM(target, language string, ask bool) (bool, error) {
+	if target != targetWendyLite || language != langSwift {
+		return true, nil
+	}
+	cliNotice("WebAssembly support is experimental.")
+	cliLogln("Start new applications as regular native ESP-IDF projects.")
+	if !ask || !isInteractiveTerminal() {
+		return true, nil
+	}
+	return confirmInitWASM("Continue with this WebAssembly project?")
+}
+
+func resolveBlankInitLanguage(target string, opts initOptions) (string, error) {
+	for {
+		language, err := resolveInitLanguage(target, opts)
+		if err != nil {
+			return "", err
+		}
+		confirmed, err := acknowledgeInitWASM(target, language, true)
+		if err != nil {
+			return "", err
+		}
+		if confirmed {
+			return language, nil
+		}
+		if opts.languageSet {
+			return "", ErrUserCancelled
+		}
+	}
+}
+
 func resolveInitLanguage(target string, opts initOptions) (string, error) {
 	if opts.languageSet {
 		language := normalizeInitChoice(opts.language)
+		if target == targetWendyLite {
+			if language != langSwift && language != langC {
+				return "", fmt.Errorf("invalid language %q for %s (valid: c, swift)", opts.language, target)
+			}
+			return language, nil
+		}
 		if !isValidInitLanguage(language) {
 			return "", fmt.Errorf("invalid language %q (valid: %s, %s)", opts.language, langSwift, langPython)
 		}
@@ -1287,6 +1337,12 @@ func resolveInitLanguage(target string, opts initOptions) (string, error) {
 }
 
 func resolveInitEntitlements(target, language string, opts initOptions) ([]appconfig.Entitlement, error) {
+	if target == targetWendyLite && language == langC {
+		if opts.entitlementsSet || opts.allEntitlements || opts.gpioPinsSet || opts.i2cDeviceSet || opts.persistNameSet || opts.persistPathSet {
+			return nil, fmt.Errorf("native Wendy Lite apps do not use container entitlements")
+		}
+		return nil, nil
+	}
 	if initEntitlementsProvided(opts) {
 		return buildInitEntitlementsFromFlags(target, opts)
 	}
@@ -1327,9 +1383,13 @@ func resolveInitAssistant(appID, target, language string, entitlements []appconf
 func pickInitLanguage(target string) (string, error) {
 	switch target {
 	case targetWendyLite:
-		// Only WASM-capable languages (currently just Swift).
-		cliNotice("Wendy Lite requires a WASM-compatible language.")
-		return langSwift, nil
+		if !isInteractiveTerminal() {
+			return langSwift, nil
+		}
+		return pickInitRows("What language will you use?", []tui.PickerItem{
+			{Name: "Swift (WebAssembly)", Value: langSwift, SortKey: "1"},
+			{Name: "C (native ESP-IDF)", Value: langC, SortKey: "2"},
+		}, nil)
 	case targetDarwin:
 		cliNotice("Wendy Agent for Mac currently supports native Swift apps.")
 		return langSwift, nil
@@ -1901,9 +1961,6 @@ func isValidInitLanguage(language string) bool {
 }
 
 func validateInitLanguage(target, language string) error {
-	if target == targetWendyLite && language != langSwift {
-		return fmt.Errorf("%s requires %s", targetWendyLite, langSwift)
-	}
 	if target == targetDarwin && language != langSwift && language != langMojo {
 		return fmt.Errorf("%s requires swift or mojo", targetDarwin)
 	}
@@ -2153,7 +2210,9 @@ func buildAssistantPrompt(appID, target, language string, entitlements []appconf
 
 	sb.WriteString(fmt.Sprintf("I just initialized a Wendy edge computing project called %q.\n", appID))
 
-	if target == targetWendyLite {
+	if target == targetWendyLite && language == langC {
+		sb.WriteString("It targets Wendy Lite as a native ESP-IDF app.\n")
+	} else if target == targetWendyLite {
 		sb.WriteString("It targets Wendy Lite (ESP32 microcontroller running WASM).\n")
 	} else if target == targetDarwin {
 		sb.WriteString("It targets Wendy Agent for Mac as a native macOS app.\n")

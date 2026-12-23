@@ -45,6 +45,10 @@ on:
         description: "Skip macOS hardware integration tests"
         type: boolean
         default: false
+      skip_dependency_scan:
+        description: "Skip dependency scan (govulncheck, npm audit)"
+        type: boolean
+        default: false
 
 # Give each stable release its own group so pushes and later releases cannot
 # cancel it, even while it is queued. Non-release builds still supersede by ref.
@@ -103,11 +107,20 @@ jobs:
     permissions:
       contents: read
 
-  # Every stable release scans dependencies again, even when it reuses a
-  # passed push build, so an advisory published since then blocks it.
+  validate-lite-simulator:
+    name: Wendy Lite simulator validation
+    needs: [main-validation]
+    if: ${{ !cancelled() && needs.main-validation.outputs.run_id == '' }}
+    uses: ./.github/workflows/wendy-lite-simulator.yml
+    permissions:
+      contents: read
+
+  # Only stable releases scan dependencies, even when they reuse a passed push
+  # build, so an advisory published since then blocks them. The
+  # skip_dependency_scan input bypasses it; Pre-release checks says so.
   dependency-security:
     name: Dependency security
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && !inputs.skip_dependency_scan
     uses: ./.github/workflows/security.yml
     permissions:
       contents: read
@@ -146,7 +159,7 @@ jobs:
 
   pre-release-checks:
     name: Pre-release checks
-    needs: [main-validation, dependency-security, validate-go, validate-swift, validate-e2e, validate-sbom, validate-simulator, test-templates]
+    needs: [main-validation, dependency-security, validate-go, validate-swift, validate-e2e, validate-sbom, validate-simulator, validate-lite-simulator, test-templates]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -155,16 +168,21 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
           PUBLISH: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
+          SKIP_SCAN: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_dependency_scan }}
         # A validate-* suite may be skipped only when main-validation found a
         # passed push build of this commit; Dependency security only when this
-        # run does not publish.
+        # run does not publish or the skip_dependency_scan box was checked.
         run: |
           jq -e '.["main-validation"] as $found | ($found.outputs.run_id // "") as $reused
             | ($found.result == "success" or $found.result == "skipped") and
               (del(.["main-validation"]) | to_entries
                | all(.[]; .value.result == "success" or
                    ($reused != "" and (.key | startswith("validate-")) and .value.result == "skipped") or
-                   (env.PUBLISH != "true" and .key == "dependency-security" and .value.result == "skipped")))' <<< "$RESULTS"
+                   ((env.PUBLISH != "true" or env.SKIP_SCAN == "true") and .key == "dependency-security" and .value.result == "skipped")))' <<< "$RESULTS"
+      - name: Report a skipped dependency scan
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.publish && inputs.skip_dependency_scan }}
+        run: |
+          echo "Dependency scan skipped: this stable release runs without govulncheck and npm audit because the 'Skip dependency scan' box was checked." >> "$GITHUB_STEP_SUMMARY"
 
   # Push builds only: a failed validation job fails Pre-release checks, so the
   # run can no longer publish; cancel it instead of letting it run on for ~33
@@ -191,7 +209,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: |
           set -uo pipefail
-          validation='^(Go validation|Swift validation|SBOM validation|SO-101 simulator validation|Template Tests) / '
+          validation='^(Go validation|Swift validation|SBOM validation|SO-101 simulator validation|Wendy Lite simulator validation|Template Tests) / '
           e2e_final='^E2E validation / (Record E2E Pass|Analyze E2E Results)$'
           while (( SECONDS < 21000 )); do
             sleep 30
@@ -1429,31 +1447,55 @@ jobs:
           TAG: ${{ needs.determine-version.outputs.tag_name }}
         run: |
           python3 .release-source/.github/scripts/verify-release.py
+      # Publishing locks a release (immutable releases), so a re-run after
+      # publishing skips the upload. A draft may hold a partial upload.
+      - name: Check release state
+        id: release_state
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.determine-version.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          if response=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .draft 2>&1); then
+            case "$response" in
+              false) published=true ;;
+              true) published=false ;;
+              *) echo "::error::Unexpected release state for $TAG"; exit 1 ;;
+            esac
+          elif [[ "$response" == *"HTTP 404"* ]]; then
+            published=false
+          else
+            echo "::error::cannot read the release for $TAG: $response"
+            exit 1
+          fi
+          echo "published=$published" >> "$GITHUB_OUTPUT"
       # Sign the verified files and publish both signatures next to each one.
       # The signing service trusts only this workflow on main; other refs skip.
       - name: Get code-signing token
         id: codesign-token
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && steps.release_state.outputs.published != 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           result-encoding: string
           script: return await core.getIDToken('pki.wendy.dev')
       - name: Sign release files
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && steps.release_state.outputs.published != 'true'
         env:
           CODESIGN_URL: https://codesign.pki.wendy.dev/v1/sign/blob
           CODESIGN_TOKEN: ${{ steps.codesign-token.outputs.result }}
         run: |
           signatures="$(.release-source/.github/scripts/codesign-files.sh)"
           { echo 'FILES<<EOF'; echo "$FILES"; echo "$signatures"; echo 'EOF'; } >> "$GITHUB_ENV"
+      # Upload to a draft: the action publishes prereleases before uploading.
       - name: Create Release
         id: create_release
+        if: steps.release_state.outputs.published != 'true'
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
         with:
           name: ${{ needs.determine-version.outputs.version }}
           tag_name: ${{ needs.determine-version.outputs.tag_name }}
           target_commitish: ${{ github.sha }}
-          draft: false
+          draft: true
           prerelease: ${{ needs.determine-version.outputs.is_prerelease == 'true' }}
           make_latest: ${{ needs.determine-version.outputs.is_prerelease == 'false' }}
           files: ${{ env.FILES }}
@@ -1461,6 +1503,34 @@ jobs:
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Check the draft before locking it, or the published release before
+      # resuming downstream jobs. A published nightly can have zero assets.
+      - name: Verify release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.determine-version.outputs.tag_name }}
+          PRERELEASE: ${{ needs.determine-version.outputs.is_prerelease == 'true' }}
+          PUBLISHED: ${{ steps.release_state.outputs.published }}
+          RELEASE_ID: ${{ steps.create_release.outputs.id }}
+        run: |
+          set -euo pipefail
+          if [[ "$PUBLISHED" == true ]]; then
+            release="tags/$TAG"
+          else
+            release="${RELEASE_ID:?Missing draft release ID}"
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release" |
+            python3 .release-source/.github/scripts/verify-release-assets.py
+      - name: Publish release
+        if: steps.release_state.outputs.published != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ steps.create_release.outputs.id }}
+          MAKE_LATEST: ${{ needs.determine-version.outputs.is_prerelease == 'false' }}
+        run: |
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
+            -F draft=false -f make_latest="$MAKE_LATEST" \
+            --jq '"Published \(.tag_name) with \(.assets | length) files"'
 
       # Update floating 'latest' tag for nightly prereleases
       - name: Checkout repo

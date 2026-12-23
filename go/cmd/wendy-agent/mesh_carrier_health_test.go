@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
@@ -308,4 +309,38 @@ func TestNANRunsAgainWhenARadioAppearedDuringTheAttempt(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("a radio that appeared during the attempt was missed")
 	}
+}
+
+type delayedCarrierError struct{ error }
+
+func (delayedCarrierError) CarrierRetryDelay() time.Duration { return time.Minute }
+
+func TestCarrierRetryDelayAppliesOnlyToCurrentFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		start := time.Now()
+		attempt := 0
+		runMeshCarrier(ctx, 5*time.Second, func(localmesh.CarrierStatus) {}, func(context.Context, func(localmesh.CarrierStatus)) error {
+			attempt++
+			switch attempt {
+			case 1:
+				return fmt.Errorf("wrapped: %w", delayedCarrierError{errors.New("unresponsive")})
+			case 2:
+				if elapsed := time.Since(start); elapsed != time.Minute {
+					t.Fatalf("backoff %v", elapsed)
+				}
+				return errors.New("other failure")
+			default:
+				if elapsed := time.Since(start); elapsed != time.Minute+5*time.Second {
+					t.Fatalf("normal retry %v", elapsed)
+				}
+				cancel()
+				return nil
+			}
+		})
+		if attempt != 3 {
+			t.Fatalf("%d attempts", attempt)
+		}
+	})
 }

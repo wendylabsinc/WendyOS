@@ -176,7 +176,7 @@ func TestLANPeerProcess(t *testing.T) {
 		var listener net.Listener
 		deadline := time.Now().Add(8 * time.Second)
 		for time.Now().Before(deadline) {
-			listener, err = net.Listen("tcp", net.JoinHostPort(lanDevice(t, 460).MeshAddress().String(), "18080"))
+			listener, err = net.Listen("tcp", net.JoinHostPort(lanDevice(t, 460).MeshAddress().String(), "43022"))
 			if err == nil {
 				break
 			}
@@ -228,7 +228,7 @@ func TestLANPeerProcess(t *testing.T) {
 					timeout = 3 * time.Second
 				}
 				client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: timeout}
-				response, err := client.Get("http://" + net.JoinHostPort(lanDevice(t, 460).MeshAddress().String(), "18080") + "/")
+				response, err := client.Get("http://" + net.JoinHostPort(lanDevice(t, 460).MeshAddress().String(), "43022") + "/")
 				if err == nil {
 					body, readErr := io.ReadAll(response.Body)
 					response.Body.Close()

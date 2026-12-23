@@ -18,9 +18,12 @@ tabs:
 - **Cloud** lists online devices enrolled in the active Wendy Cloud
   organization.
 
-Use `tab` or `shift+tab` to switch tabs. Cloud discovery starts lazily on the
-first visit to the Cloud tab, so the command makes no cloud connection if you
-only use Nearby discovery.
+Use `tab` or `shift+tab` to switch tabs. The CLI fetches the Cloud device list
+when you first visit the Cloud tab.
+
+Before a LAN or mesh scan, the CLI tries to [renew an expired certificate](./auth/refresh-certs.md)
+through your current sign-in without opening a browser. Local discovery still
+runs if the sign-in service is unreachable.
 
 Local discovery combines these mechanisms and merges their results:
 
@@ -213,7 +216,9 @@ confirmed during the current scan.
 ### Connection hints
 
 If the CLI cannot verify a device's agent, select its row to see what went
-wrong and what to try next.
+wrong and what to try next. A refused probe could not read the current agent
+or OS version. If the refusal persists, share the device's entry from
+`wendy discover --json` with support.
 
 Connecting to an enrolled device, including updating its agent with `u`, needs
 a trusted expected device identity. A nearby discovery row alone does not

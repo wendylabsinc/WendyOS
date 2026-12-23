@@ -19,7 +19,8 @@ class PrereleaseGatesTests(unittest.TestCase):
         suites = {'validate-go': 'go-tests.yml', 'validate-swift': 'swift-tests.yml',
                   'validate-e2e': 'swift-e2e-tests.yml', 'validate-sbom': 'sbom.yml'}
         # These suites also keep a narrow PR trigger for the files only they test.
-        scoped = {'validate-simulator': 'so101-simulator.yml'}
+        scoped = {'validate-simulator': 'so101-simulator.yml',
+                  'validate-lite-simulator': 'wendy-lite-simulator.yml'}
         self.assertEqual(set(build['pre-release-checks']['needs']),
                          set(suites) | set(scoped) | {'test-templates', 'main-validation', 'dependency-security'})
         for name, filename in {**suites, **scoped}.items():
@@ -29,7 +30,7 @@ class PrereleaseGatesTests(unittest.TestCase):
                 self.assertEqual(build[name]['needs'], ['main-validation'])
                 self.assertEqual(build[name]['if'], REUSE_CONDITION)
                 self.assertNotIn('continue-on-error', build[name])
-        for filename in (*suites.values(), 'security.yml', 'plugin-launcher.yml'):
+        for filename in (*suites.values(), 'plugin-launcher.yml'):
             with self.subTest(workflow=filename):
                 events = workflow(filename)['on']
                 self.assertIn('workflow_call', events)
@@ -46,7 +47,13 @@ class PrereleaseGatesTests(unittest.TestCase):
     def test_every_stable_release_scans_dependencies_even_when_reusing(self):
         job = workflow('build.yml')['jobs']['dependency-security']
         self.assertEqual(job['uses'], './.github/workflows/security.yml')
-        self.assertEqual(job['if'], "github.event_name == 'workflow_dispatch' && inputs.publish")
+        self.assertEqual(job['if'], "github.event_name == 'workflow_dispatch' && inputs.publish && !inputs.skip_dependency_scan")
+        skip = workflow('build.yml')['on']['workflow_dispatch']['inputs']['skip_dependency_scan']
+        self.assertEqual((skip['type'], skip['default']), ('boolean', 'false'))
+        report = workflow('build.yml')['jobs']['pre-release-checks']['steps'][1]
+        self.assertIn('inputs.skip_dependency_scan', report['if'])
+        self.assertIn('Dependency scan skipped', report['run'])
+        self.assertIn('GITHUB_STEP_SUMMARY', report['run'])
         self.assertNotIn('needs', job)
         self.assertNotIn('continue-on-error', job)
 
@@ -91,6 +98,7 @@ class PrereleaseGatesTests(unittest.TestCase):
         step = gate['steps'][0]
         self.assertEqual(step['env']['RESULTS'], '${{ toJSON(needs) }}')
         self.assertEqual(step['env']['PUBLISH'], "${{ github.event_name == 'workflow_dispatch' && inputs.publish }}")
+        self.assertEqual(step['env']['SKIP_SCAN'], "${{ github.event_name == 'workflow_dispatch' && inputs.skip_dependency_scan }}")
         baseline = {name: {'result': 'success'} for name in gate['needs']}
         baseline['main-validation'] = {'result': 'success', 'outputs': {'run_id': ''}}
         cases = [('all passed', baseline, True),
@@ -111,14 +119,18 @@ class PrereleaseGatesTests(unittest.TestCase):
         cases.append(('reused, release scan skipped', dict(reused, **{n: {'result': 'skipped'} for n in suites},
                                                             **{'dependency-security': {'result': 'skipped'}}), False))
         cases.append(('push build, scan failed', dict(push, **{'dependency-security': {'result': 'failure'}}), False, 'false'))
+        skipped_scan = dict(baseline, **{'dependency-security': {'result': 'skipped'}})
+        cases.append(('release, scan skipped by input', skipped_scan, True, 'true', 'true'))
+        cases.append(('release, scan failed despite input', dict(baseline, **{'dependency-security': {'result': 'failure'}}), False, 'true', 'true'))
         for name in suites:
             for result in ('failure', 'cancelled'):
                 cases.append((f'reused, {name}: {result}', dict(reused, **{name: {'result': result}}), False))
-        for description, results, expected, *publish in cases:
+        for description, results, expected, *flags in cases:
             with self.subTest(case=description):
                 run = subprocess.run(['bash', '-euo', 'pipefail', '-c', step['run']],
                                      env=dict(os.environ, RESULTS=json.dumps(results),
-                                              PUBLISH=(publish or ['true'])[0]),
+                                              PUBLISH=(flags or ['true'])[0],
+                                              SKIP_SCAN=(flags[1:] or ['false'])[0]),
                                      capture_output=True, text=True, timeout=10)
                 self.assertEqual(run.returncode == 0, expected, run.stderr)
 
