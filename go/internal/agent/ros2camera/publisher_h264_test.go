@@ -671,7 +671,7 @@ func TestManagerOverlappingH264TrialsReleaseReaders(t *testing.T) {
 	requireH264Decoder(t)
 	sps, pps, idr, _ := probeH264Stream(t)
 	good := go2video.Payload(bytes.Join([][]byte{sps, pps, idr}, nil), 100)
-	for _, action := range []string{"original resumes", "first writer resumes", "other writer disappears", "first writer rejected", "cancel", "timeout"} {
+	for _, action := range []string{"original resumes", "first writer resumes", "other writer disappears", "first writer rejected", "damaged then intact", "intact then damaged", "cancel", "timeout"} {
 		t.Run(action, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				old, a, b := imagePublisher(1), imagePublisher(2), imagePublisher(3)
@@ -709,6 +709,24 @@ func TestManagerOverlappingH264TrialsReleaseReaders(t *testing.T) {
 					}
 					f.checkSubscriptions(t, old, b)
 					winner = b
+				case "damaged then intact", "intact then damaged":
+					// Queue both writers on the same lease without letting the
+					// first validation finish between sample deliveries.
+					bad := go2video.Payload(bytes.Join([][]byte{sps, pps, idr[:30]}, nil), 100)
+					first, second := bad, good
+					winner = b
+					if action == "intact then damaged" {
+						first, second = good, bad
+						winner = a
+					}
+					f.lease.samples <- rtps.Sample{Writer: a.GUID, Payload: first}
+					f.lease.samples <- rtps.Sample{Writer: b.GUID, Payload: second}
+					defer f.requireView(t, view)()
+					f.checkSubscriptions(t, winner)
+					if f.writer.frames != 1 || f.manager.probeBytes != 0 {
+						t.Fatalf("frames=%d reserved=%d", f.writer.frames, f.manager.probeBytes)
+					}
+					return
 				case "cancel", "timeout":
 					if action == "cancel" {
 						cancel()

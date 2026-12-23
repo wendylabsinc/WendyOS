@@ -111,7 +111,7 @@ type cameraState struct {
 	lastSuccess   time.Time
 	grace         time.Duration
 	recovery      *writerRecovery
-	checkingFrame bool
+	pendingChecks int
 	recoveredH264 *h264Probe
 }
 

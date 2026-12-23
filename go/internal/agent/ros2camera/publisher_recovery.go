@@ -236,7 +236,7 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 		if checkLate && r.candidate != nil {
 			active, ok := activeBackup(cam, r.checkedAt)
 			r.checkedAt = time.Now()
-			if ok && active == r.hint && !cam.checkingFrame {
+			if ok && active == r.hint && cam.pendingChecks == 0 {
 				// Two H.264 sources can send identical dependent pictures
 				// until the only keyframe before the deadline. Keep the
 				// current reader for the rest of its turn and listen to at

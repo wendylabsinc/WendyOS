@@ -34,11 +34,17 @@ var defaultHuffmanTables = sync.OnceValue(func() []byte {
 const maxProbeBytes = 64 << 20 // Match the RTPS fragment budget.
 
 // A complete header is no guarantee of a picture. Check one compressed
-// replacement at a time off the DDS reader. Even when two H.264 trials
-// overlap, only one picture and its next reference can be pending.
+// replacement at a time off the DDS reader. A damaged picture on one
+// H.264 trial must not discard the only keyframe on the other one.
 func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publisherTrial, path string, frame Frame, now time.Time, sampleBytes int) {
 	m.mu.Lock()
-	if cam.checkingFrame || sampleBytes > maxProbeBytes-m.probeBytes || m.ctx.Err() != nil {
+	limit := 1
+	if probe != nil && frame.Codec == CodecH264 && cam.recovery != nil && cam.recovery.overlap != nil {
+		// Each stream already holds later samples behind its own pending
+		// keyframe. Both share the byte limit and the serial decoder.
+		limit = 2
+	}
+	if cam.pendingChecks >= limit || sampleBytes > maxProbeBytes-m.probeBytes || m.ctx.Err() != nil {
 		m.mu.Unlock()
 		return
 	}
@@ -50,7 +56,7 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 		}
 		stream.pending = &h264Pending{}
 	}
-	cam.checkingFrame = true
+	cam.pendingChecks++
 	m.probeBytes += sampleBytes
 	m.mu.Unlock()
 	m.wg.Go(func() {
@@ -60,7 +66,7 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 		cam.pumpMu.Lock()
 		defer cam.pumpMu.Unlock()
 		m.mu.Lock()
-		cam.checkingFrame = false
+		cam.pendingChecks--
 		m.probeBytes -= sampleBytes
 		var pending *h264Pending
 		if stream != nil {
