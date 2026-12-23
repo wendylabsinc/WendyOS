@@ -28,7 +28,7 @@ func DesktopConnectTarget(ctx context.Context, selector string) (*grpcclient.Age
 		conn, err := DesktopConnectSecureLAN(ctx, mcpStartupAddress(selector))
 		return conn, nil, err
 	}
-	ctx = context.WithValue(ctx, detachedJSONRunKey{}, true)
+	ctx = context.WithValue(nativeDialContext(ctx), detachedJSONRunKey{}, true)
 	picked, matched, err := connectNamedDeviceSelector(robotRuntimePromptContext(ctx, true), selector, true)
 	if err != nil {
 		return nil, nil, err
