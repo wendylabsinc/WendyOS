@@ -16,11 +16,20 @@ type imageFit = mediawrite.Fit
 
 func fitImageToDrive(imageSize int64, layout *imageGPT, d drive) (imageFit, error) {
 	fit, err := mediawrite.FitImage(imageSize, layout, d.SizeBytes)
+	return fit, describeDriveError(d, err)
+}
+
+func describeDriveError(d drive, err error) error {
 	var small *mediawrite.CapacityError
 	if errors.As(err, &small) {
-		return imageFit{}, driveTooSmallError(d, formatBytes(small.Required))
+		hint := driveTooSmallError(d, formatBytes(small.Required))
+		var failure *mediawrite.WriteError
+		if errors.As(err, &failure) {
+			return &mediawrite.WriteError{Primary: failure.Primary, Fallback: hint, Retried: failure.Retried}
+		}
+		return hint
 	}
-	return fit, err
+	return err
 }
 
 // gptRelocationError is a failure to rewrite the GPT for the drive's size
