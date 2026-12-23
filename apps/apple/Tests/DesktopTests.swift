@@ -1,3 +1,5 @@
+@_spi(Bridge) import WendyHost
+@testable import WendyPlayback
 import XCTest
 import ImageIO
 @testable import WendyDesktop
@@ -663,7 +665,15 @@ extension DesktopTests {
         feed.start(stream: 2)
         feed.receive(BridgeEvent(session: 1, stream: 1, payload: .jpeg(data as Data)))
         XCTAssertNil(feed.jpeg)
-        feed.receive(BridgeEvent(session: 1, stream: 2, payload: .jpeg(data as Data)))
+        let frameEvent = BridgeEvent(session: 1, stream: 2, payload: .jpeg(data as Data))
+        let first = Date.now
+        feed.receive(frameEvent, at: first)
+        XCTAssertEqual(feed.playbackStatus(at: first), "Live")
+        let later = first.addingTimeInterval(6)
+        XCTAssertFalse(feed.shouldAutoStart(at: later))
+        XCTAssertEqual(feed.playbackStatus(at: later), "Video stalled")
+        feed.receive(frameEvent, at: later)
+        XCTAssertEqual(feed.playbackStatus(at: later), "Live")
         XCTAssertEqual(feed.jpeg?.width, 2)
         XCTAssertTrue(feed.receivedVideo)
         feed.pause()

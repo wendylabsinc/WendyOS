@@ -1,4 +1,5 @@
 import XCTest
+import WendyHost
 @testable import WendyMobile
 
 final class OSUpdateTests: XCTestCase {
@@ -70,5 +71,89 @@ final class OSUpdateTests: XCTestCase {
         value.install.percent = 101
         XCTAssertNil(value.install.fraction)
         XCTAssertFalse(value.status.verifies(value.install, installedVersion: "2.0"))
+    }
+
+    @MainActor
+    func testDetachAndReattachToSameInstallation() async throws {
+        let id = UUID()
+        var latest = try fixture(id)
+        var reads = 0
+        let observer = OSUpdateObservation {
+            reads += 1
+            return latest
+        }
+        try await observer.observe { _ in observer.stopObserving() }
+        XCTAssertEqual(observer.operationID, id)
+        XCTAssertEqual(observer.state, .detached)
+        XCTAssertEqual(observer.snapshot?.install.percent, 20)
+        latest.install.active = false
+        latest.install.phase = "Installed"
+        latest.install.percent = 100
+        try await observer.observe()
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(observer.state, .inactive)
+        XCTAssertEqual(observer.snapshot?.install.installed, true)
+    }
+
+    @MainActor
+    func testReplacementOperationRejectedBeforeDelivery() async throws {
+        let next = try fixture(UUID())
+        let observer = OSUpdateObservation(operationID: UUID()) { next }
+        do {
+            try await observer.observe { _ in XCTFail("Unrelated progress"); observer.stopObserving() }
+            XCTFail("Expected a changed operation")
+        } catch OSUpdateObservation.ObservationError.operationChanged {}
+        XCTAssertEqual(observer.state, .interrupted)
+        XCTAssertNil(observer.snapshot)
+    }
+
+    @MainActor
+    func testDetachedReadCannotReplaceNewerObservation() async throws {
+        let started = AsyncCallback<Void>()
+        let pending = AsyncCallback<OSUpdateSnapshot>()
+        let stale = try fixture(UUID())
+        let observer = OSUpdateObservation {
+            started.finish(.success(()))
+            return try await pending.value()
+        }
+        async let reading: Void = observer.observe()
+        try await started.value()
+        observer.stopObserving()
+        var terminal = stale
+        terminal.install.active = false
+        terminal.install.error = "failed"
+        try await observer.observe(initial: terminal)
+        pending.finish(.success(stale))
+        try await reading
+        XCTAssertEqual(observer.state, .inactive)
+        XCTAssertEqual(observer.snapshot?.install.error, "failed")
+    }
+
+    @MainActor
+    func testCancellationDetachesWithoutLosingProgress() async throws {
+        let next = try fixture(UUID())
+        let delivered = AsyncCallback<Void>()
+        let observer = OSUpdateObservation { next }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { try await Self.follow(observer, delivered: delivered) }
+            try await delivered.value()
+            group.cancelAll()
+            do {
+                try await group.waitForAll()
+                XCTFail("Expected cancellation")
+            } catch is CancellationError {}
+        }
+        XCTAssertEqual(observer.state, .detached)
+        XCTAssertEqual(observer.snapshot?.install.percent, 20)
+    }
+
+    @MainActor
+    private static func follow(_ observer: OSUpdateObservation, delivered: AsyncCallback<Void>) async throws {
+        try await observer.observe { _ in delivered.finish(.success(())) }
+    }
+
+    private func fixture(_ id: UUID) throws -> OSUpdateSnapshot {
+        let json = #"{"status":{},"install":{"id":"\#(id)","active":true,"phase":"Installing","percent":20,"rebootRequired":false,"error":"","baseline":12}}"#
+        return try JSONDecoder().decode(OSUpdateSnapshot.self, from: Data(json.utf8))
     }
 }

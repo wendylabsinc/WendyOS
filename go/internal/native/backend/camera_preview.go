@@ -24,6 +24,7 @@ type cameraPreview struct {
 	backend *Backend
 	request uint64
 	secure  bool
+	played  bool
 	ctx     context.Context
 	cancel  context.CancelFunc
 }
@@ -92,6 +93,16 @@ func (b *Backend) PreviewCameras(id uint64, selector string, secure bool) ([]*pb
 	return rows, err
 }
 func (b *Backend) PreviewPlay(id uint64, stableID string) error {
+	return b.previewPlay(id, stableID, false)
+}
+
+// PreviewPlayOnce binds an Apple event sequence to a single stream. A reader
+// may still own a partial batch after the native queue has been drained.
+func (b *Backend) PreviewPlayOnce(id uint64, stableID string) error {
+	return b.previewPlay(id, stableID, true)
+}
+
+func (b *Backend) previewPlay(id uint64, stableID string, once bool) error {
 	p := b.preview(id)
 	if p == nil {
 		return errors.New("camera preview is closed")
@@ -100,6 +111,9 @@ func (b *Backend) PreviewPlay(id uint64, stableID string) error {
 	defer p.mu.Unlock()
 	if err := p.ctx.Err(); err != nil {
 		return err
+	}
+	if once && p.played {
+		return errors.New("create a new preview to play another stream")
 	}
 	if stableID == "" {
 		return errors.New("this sensor is no longer connected to the device")
@@ -116,7 +130,11 @@ func (b *Backend) PreviewPlay(id uint64, stableID string) error {
 	p.backend.mu.Lock()
 	p.backend.stopCameras()
 	p.backend.mu.Unlock()
-	return p.backend.StartCamera(device.GetId(), id, p.backend.session, stableID)
+	if err := p.backend.StartCamera(device.GetId(), id, p.backend.session, stableID); err != nil {
+		return err
+	}
+	p.played = true
+	return nil
 }
 func (b *Backend) PreviewPoll(id uint64) []Event {
 	p := b.preview(id)

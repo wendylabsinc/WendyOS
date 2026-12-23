@@ -4,7 +4,7 @@ package main
 
 /*
 #include <stdlib.h>
-#include "../../../../apps/apple/Sources/Shared/UnitreeTypes.h"
+#include "../../../../sdk/swift/Host/Sources/CWendyHost/include/UnitreeTypes.h"
 */
 import "C"
 import (

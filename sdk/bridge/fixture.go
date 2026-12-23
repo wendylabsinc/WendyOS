@@ -1,7 +1,7 @@
 //go:build viewerfixture
 
 // Only contract-test builds accept an in-process video source.
-package main
+package bridge
 
 import (
 	"context"

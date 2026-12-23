@@ -2,7 +2,7 @@ package main
 
 /*
 #include <stdlib.h>
-#include "../../../../apps/apple/Sources/Shared/VPNBridge.h"
+#include "../../../../sdk/swift/Companion/Sources/Tunnel/VPNBridge.h"
 */
 import "C"
 import (

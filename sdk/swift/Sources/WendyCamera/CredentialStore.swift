@@ -1,7 +1,11 @@
 import Foundation
 import Security
 import LocalAuthentication
-import WendyNative
+#if WENDY_SDK
+internal import CWendyHost
+#else
+internal import WendyNative
+#endif
 
 /// Persists a private login record for a single deployment and account.
 ///

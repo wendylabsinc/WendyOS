@@ -1,6 +1,6 @@
 // The bridge uses opaque handles and copies each response to caller-owned
 // memory. Never retain Go pointers across the language boundary.
-package main
+package bridge
 
 /*
 #include <stdlib.h>
@@ -158,5 +158,3 @@ func WendyCameraNext(handle C.int64_t) C.WendyCameraChunk {
 	}
 	return C.WendyCameraChunk{data: C.CBytes(data), length: C.size_t(len(data))}
 }
-
-func main() {}

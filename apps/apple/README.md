@@ -625,7 +625,7 @@ Results contain concrete C structs and counted arrays. Status, transport, app st
 
 Input pointers are borrowed only for the synchronous call. All returned memory is C-allocated, with no Go pointers crossing the boundary. Each result has a matching typed destructor, such as `WDAppsFree` or `WDEventsFree`; it frees all nested strings, arrays, and byte buffers. Swift copies the result into owned values and calls the destructor before returning to its caller.
 
-The VPN extension links `libwendyvpn.a` and uses [VPNBridge.h](Sources/Shared/VPNBridge.h). `WVPNStart` takes a typed `WDVPNConfig`; packet I/O uses byte pointers and lengths. The separate Apple app-to-extension IPC uses a binary property list because the Network Extension runs in a separate process. The Go relay's existing network protocol is independent of this FFI.
+The VPN extension links `libwendyvpn.a` and uses [VPNBridge.h](../../sdk/swift/Companion/Sources/Tunnel/VPNBridge.h). `WVPNStart` takes a typed `WDVPNConfig`; packet I/O uses byte pointers and lengths. The separate Apple app-to-extension IPC uses a binary property list because the Network Extension runs in a separate process. The Go relay's existing network protocol is independent of this FFI.
 
 The bundled CLI executable remains the worker for persistent mesh sessions.
 

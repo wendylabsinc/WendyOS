@@ -1,3 +1,4 @@
+@_spi(Bridge) import WendyHost
 #if os(macOS)
 import Foundation
 import simd

@@ -25,6 +25,10 @@ settings:
     Release:
       WENDY_PUSH_ENVIRONMENT: production
 packages:
+  WendyHost:
+    path: ../../sdk/swift/Host
+  WendyPlayback:
+    path: ../../sdk/swift/Playback
   SwiftTerm:
     url: https://github.com/migueldeicaza/SwiftTerm.git
     exactVersion: 1.18.0
@@ -33,8 +37,7 @@ targets:
     type: application
     platform: macOS
     sources:
-      - path: ../../sdk/swift/Playback/Sources/WendyPlayback/VideoDecoder.swift
-        createIntermediateGroups: false
+      - path: ../../sdk/swift/Companion/Sources/Shared
       - path: Sources/App
       - path: Resources/Go2
         type: folder
@@ -46,7 +49,6 @@ targets:
         createIntermediateGroups: false
         type: folder
         buildPhase: resources
-      - path: Sources/Shared/VPNConfiguration.swift
       - path: ../../go/macos/Resources/DeviceRecognition
         createIntermediateGroups: false
         type: folder
@@ -55,6 +57,8 @@ targets:
         type: folder
         buildPhase: resources
     dependencies:
+      - package: WendyHost
+      - package: WendyPlayback
       - package: SwiftTerm
       - target: WendyNetwork
         embed: true
@@ -111,7 +115,8 @@ targets:
     platform: macOS
     productName: dev.wendy.desktop.network
     sources:
-      - path: Sources/Shared/VPNConfiguration.swift
+      - path: ../../sdk/swift/Companion/Sources/Shared/VPNConfiguration.swift
+      - path: ../../sdk/swift/Companion/Sources/Tunnel/WendyPacketTunnelProvider.swift
       - path: Sources/Extension
         excludes: [Info.plist]
     dependencies:
@@ -123,7 +128,7 @@ targets:
         PRODUCT_MODULE_NAME: WendyNetwork
         INFOPLIST_FILE: Sources/Extension/Info.plist
         CODE_SIGN_ENTITLEMENTS: Resources/Network.entitlements
-        SWIFT_OBJC_BRIDGING_HEADER: Sources/Shared/VPNBridge.h
+        SWIFT_OBJC_BRIDGING_HEADER: ../../sdk/swift/Companion/Sources/Tunnel/VPNBridge.h
         OTHER_LDFLAGS: ["$(inherited)", "-lwendyvpn"]
     preBuildScripts:
       - script: python3 "$SRCROOT/Scripts/check-concurrency.py"
@@ -165,8 +170,7 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
     sources:
-      - path: ../../sdk/swift/Playback/Sources/WendyPlayback/VideoDecoder.swift
-        createIntermediateGroups: false
+      - path: ../../sdk/swift/Companion/Sources/Shared
       - path: Sources/App
         excludes:
           - WendyDesktopApp.swift
@@ -178,13 +182,13 @@ targets:
           - SimulatorClient.swift
           - SimulatorRenderer.swift
           - SimulatorsView.swift
+      - path: ../../sdk/swift/Companion/Sources/iOS
       - path: Sources/iOS
       - path: Resources/Go2
         type: folder
         buildPhase: resources
       - path: ../../go/macos/Resources/MobileAssets.xcassets
         createIntermediateGroups: false
-      - path: Sources/Shared/VPNConfiguration.swift
       - path: ../../go/macos/Resources/DeviceRecognition
         createIntermediateGroups: false
         type: folder
@@ -193,6 +197,8 @@ targets:
         type: folder
         buildPhase: resources
     dependencies:
+      - package: WendyHost
+      - package: WendyPlayback
       - target: WendyMobileNetwork
         embed: true
       - sdk: UserNotifications.framework
@@ -223,9 +229,9 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Resources/Mobile.entitlements
         LIBRARY_SEARCH_PATHS: "$(SRCROOT)/Build/$(PLATFORM_NAME)"
         LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks"]
-        OTHER_LDFLAGS: ["-lresolv", "-lwendydesktop", "-L$(SRCROOT)/Build/VisualRecognition/$(PLATFORM_NAME)/install/lib", "-lopencv_calib3d", "-lopencv_features2d", "-lopencv_flann", "-lopencv_imgproc", "-lopencv_core", "-lc++", "-lz"]
+        OTHER_LDFLAGS: ["-lresolv", "-lwendydesktop", "-L$(SRCROOT)/Build/VisualRecognition/$(PLATFORM_NAME)-ios18/install/lib", "-lopencv_calib3d", "-lopencv_features2d", "-lopencv_flann", "-lopencv_imgproc", "-lopencv_core", "-lc++", "-lz"]
         CLANG_CXX_LANGUAGE_STANDARD: c++17
-        HEADER_SEARCH_PATHS: "$(SRCROOT)/Build/VisualRecognition/$(PLATFORM_NAME)/install/include/opencv4"
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/Build/VisualRecognition/$(PLATFORM_NAME)-ios18/install/include/opencv4"
         SWIFT_OBJC_BRIDGING_HEADER: Sources/Shared/Bridge.h
     preBuildScripts:
       - script: python3 "$SRCROOT/Scripts/check-concurrency.py"
@@ -246,7 +252,8 @@ targets:
     platform: iOS
     deploymentTarget: "26.0"
     sources:
-      - path: Sources/Shared/VPNConfiguration.swift
+      - path: ../../sdk/swift/Companion/Sources/Shared/VPNConfiguration.swift
+      - path: ../../sdk/swift/Companion/Sources/Tunnel/WendyPacketTunnelProvider.swift
       - path: Sources/Extension/PacketTunnelProvider.swift
     dependencies:
       - sdk: NetworkExtension.framework
@@ -276,7 +283,7 @@ targets:
         CURRENT_PROJECT_VERSION: "20261119184617"
         PRODUCT_MODULE_NAME: WendyMobileNetwork
         CODE_SIGN_ENTITLEMENTS: Resources/MobileNetwork.entitlements
-        SWIFT_OBJC_BRIDGING_HEADER: Sources/Shared/VPNBridge.h
+        SWIFT_OBJC_BRIDGING_HEADER: ../../sdk/swift/Companion/Sources/Tunnel/VPNBridge.h
         LIBRARY_SEARCH_PATHS: "$(SRCROOT)/Build/$(PLATFORM_NAME)"
         OTHER_LDFLAGS: ["$(inherited)", "-lwendyvpn"]
         ARCHS: arm64

@@ -58,12 +58,12 @@ type VisualVideo struct {
 
 // VisualEpisodesAt reads a device's episode index without replacing the active
 // camera/playback session. The connection is reused by subsequent Gallery reads.
-func (b *Backend) VisualEpisodesAt(selector string) ([]*pb.DataEpisode, error) {
+func (b *Backend) VisualEpisodesAt(target GalleryTarget) ([]*pb.DataEpisode, error) {
 	// Large device-local indexes can take longer than connection setup. Keep
 	// galleryAcquire's bounded dial budget while allowing the index to finish.
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	conn, release, err := b.galleryAcquire(ctx, selector)
+	conn, release, err := b.galleryAcquire(ctx, target)
 	if err != nil {
 		return nil, err
 	}
@@ -85,10 +85,10 @@ type VisualPreview struct {
 	Reason         string
 }
 
-func (b *Backend) VisualPreviewAt(selector, episode string) (VisualPreview, error) {
+func (b *Backend) VisualPreviewAt(target GalleryTarget, episode string) (VisualPreview, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	conn, release, err := b.galleryAcquire(ctx, selector)
+	conn, release, err := b.galleryAcquire(ctx, target)
 	if err != nil {
 		return VisualPreview{}, err
 	}
@@ -182,10 +182,10 @@ func (b *Backend) VisualEpisode(session uint64, episode string) (*VisualSnapshot
 }
 
 // VisualEpisodeAt uses the same Gallery connection as indexes and previews.
-func (b *Backend) VisualEpisodeAt(selector, episode string) (*VisualSnapshot, error) {
+func (b *Backend) VisualEpisodeAt(target GalleryTarget, episode string) (*VisualSnapshot, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	conn, release, err := b.galleryAcquire(ctx, selector)
+	conn, release, err := b.galleryAcquire(ctx, target)
 	if err != nil {
 		return nil, err
 	}
@@ -195,10 +195,10 @@ func (b *Backend) VisualEpisodeAt(selector, episode string) (*VisualSnapshot, er
 }
 
 // VisualGalleryDataAt separates quick measurements from audio; ROS bags stay in the full viewer.
-func (b *Backend) VisualGalleryDataAt(selector, episode string, summary bool) (*VisualSnapshot, error) {
+func (b *Backend) VisualGalleryDataAt(target GalleryTarget, episode string, summary bool) (*VisualSnapshot, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	conn, release, err := b.galleryAcquire(ctx, selector)
+	conn, release, err := b.galleryAcquire(ctx, target)
 	if err != nil {
 		return nil, err
 	}

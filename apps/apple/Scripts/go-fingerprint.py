@@ -17,9 +17,14 @@ for base, dirs, files in os.walk(root / "go"):
         # hashing large videos and simulator assets on every Xcode invocation.
         s = p.stat()
         h.update(f"{p.relative_to(root)}:{s.st_size}:{s.st_mtime_ns}".encode())
-for p in sorted((root / "apps/apple/Sources/Shared").glob("*.h")):
-    h.update(p.name.encode())
-    h.update(p.read_bytes())
+for p in sorted((root / "sdk/bridge").glob("*")):
+    if p.is_file():
+        h.update(p.name.encode())
+        h.update(p.read_bytes())
+for folder in ["apps/apple/Sources/Shared", "sdk/swift/Companion/Sources/Tunnel", "sdk/swift/Host/Sources/CWendyHost/include"]:
+    for p in sorted((root / folder).glob("*.h")):
+        h.update(str(p.relative_to(root)).encode())
+        h.update(p.read_bytes())
 for name in ["go.mod", "go.sum"]:
     h.update((root / name).read_bytes())
 print(h.hexdigest())

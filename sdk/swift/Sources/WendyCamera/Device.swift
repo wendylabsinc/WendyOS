@@ -1,6 +1,10 @@
 import Foundation
 import WendyPlayback
-import WendyNative
+#if WENDY_SDK
+internal import CWendyHost
+#else
+internal import WendyNative
+#endif
 
 /// A failure that an app can use to choose its next action.
 ///

@@ -1,7 +1,7 @@
 package main
 
 /*
-#include "../../../../apps/apple/Sources/Shared/Bridge.h"
+#include "../../../../sdk/swift/Host/Sources/CWendyHost/include/WendyHost.h"
 */
 import "C"
 
@@ -16,7 +16,7 @@ func WDPreviewCameras(id C.uint64_t, selector *C.char, secure C.int32_t) *C.WDCa
 
 //export WDPreviewPlay
 func WDPreviewPlay(id C.uint64_t, stableID *C.char) *C.WDStatus {
-	return statusResult(desktop.PreviewPlay(uint64(id), C.GoString(stableID)))
+	return statusResult(desktop.PreviewPlayOnce(uint64(id), C.GoString(stableID)))
 }
 
 //export WDPreviewPoll

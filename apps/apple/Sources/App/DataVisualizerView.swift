@@ -779,19 +779,19 @@ private struct DataVisualRecordingSheet: View {
     private func refresh() async {
         busy = true; defer { busy = false }
         do {
-            active = try await GoClient.shared.visualRecording(session: session, action: WD_RECORDING_STATUS)
+            active = try await GoClient.shared.visualRecording(session: session, action: .status)
             if active == nil { sources = try await GoClient.shared.campaignSources(session: session) }
             ready = true
         } catch { self.error = error.localizedDescription }
     }
     private func start() async {
         busy = true; error = nil; defer { busy = false }
-        do { active = try await GoClient.shared.visualRecording(session: session, action: WD_RECORDING_START, name: name, sources: selected); changed(nil) }
+        do { active = try await GoClient.shared.visualRecording(session: session, action: .start, name: name, sources: selected); changed(nil) }
         catch { self.error = error.localizedDescription }
     }
     private func stop() async {
         busy = true; error = nil; defer { busy = false }
-        do { let sealed = try await GoClient.shared.visualRecording(session: session, action: WD_RECORDING_STOP); changed(sealed?.id); dismiss() }
+        do { let sealed = try await GoClient.shared.visualRecording(session: session, action: .stop); changed(sealed?.id); dismiss() }
         catch { self.error = error.localizedDescription }
     }
 }

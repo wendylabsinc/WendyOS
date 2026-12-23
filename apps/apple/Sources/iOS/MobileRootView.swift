@@ -1,15 +1,6 @@
 import SwiftUI
 
 enum MobileHome: String, CaseIterable { case home = "Home", data = "Data", activity = "Activity" }
-enum MobileDestination: Hashable { case inventory(MobileInventorySource), device(Device), lens(MobileLens), activity }
-
-enum MobileInventorySource: CaseIterable, Hashable {
-    case local, cloud
-
-    var title: String { self == .local ? "Local devices" : "Cloud devices" }
-    var tileLabel: String { self == .local ? "Local · nearby" : "Cloud" }
-    var symbol: String { self == .local ? "antenna.radiowaves.left.and.right" : "globe" }
-}
 
 struct MobileRootView: View {
     @ObservedObject private var osUpdate = MobileOSUpdateTask.shared
@@ -271,31 +262,6 @@ struct MobileRootView: View {
     }
 }
 
-private struct MobileFloatingChatBottomInsetKey: EnvironmentKey {
-    static let defaultValue: CGFloat = 0
-}
-
-extension EnvironmentValues {
-    var mobileFloatingChatBottomInset: CGFloat {
-        get { self[MobileFloatingChatBottomInsetKey.self] }
-        set { self[MobileFloatingChatBottomInsetKey.self] = newValue }
-    }
-}
-
-struct MobileFloatingChatScrollMargins: ViewModifier {
-    @Environment(\.mobileFloatingChatBottomInset) private var inset
-    func body(content: Content) -> some View {
-        content.contentMargins(.bottom, inset, for: .scrollContent)
-    }
-}
-
-enum MobileLensStyle {
-    static let background = Color(uiColor: .systemGroupedBackground)
-    static let card = Color(uiColor: .secondarySystemGroupedBackground)
-    static let green = Color(red: 42/255, green: 112/255, blue: 80/255)
-    static let accent = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 159/255, green: 226/255, blue: 191/255, alpha: 1) : UIColor(red: 42/255, green: 112/255, blue: 80/255, alpha: 1) })
-}
-
 @MainActor private extension MobileInventorySource {
     func devices(_ model: AppModel) -> [Device] {
         guard model.mobileScopeIsCurrent else { return [] }
@@ -552,6 +518,8 @@ private struct MobileAccountsView: View {
                             .listRowBackground(Color.clear)
                     } header: {
                         Text("Organization").font(.subheadline.weight(.semibold))
+                    } footer: {
+                        if let hint = model.mobileMeshAccountHint { Text(hint) }
                     }
                 }
                 Section {
@@ -559,7 +527,7 @@ private struct MobileAccountsView: View {
                         ForEach(MobileLens.allCases) { Text($0.rawValue).tag($0.rawValue) }
                     }
                     NavigationLink { CloudManagementView(requestSignIn: { signIn(false) }).navigationTitle("Organization") } label: { Label("Manage organization", systemImage: "person.2") }
-                    NavigationLink { MobileVPNView(model: model, vpn: model.vpn) } label: { Label("Connection settings", systemImage: "network") }
+                    NavigationLink { MobileVPNView(model: model) } label: { Label("Connection settings", systemImage: "network") }
                 }
                 Section {
                     Picker("Appearance", selection: $appearance) {
@@ -581,7 +549,7 @@ private struct MobileAccountsView: View {
                         Button { actions.submit { await model.selectMobileCloudAccount(entry.id) } } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(entry.account.email.isEmpty ? "Email unavailable" : entry.account.email).lineLimit(1).truncationMode(.middle)
+                                Text(entry.mobileAccountLabel).lineLimit(2).truncationMode(.middle)
                                 Text(entry.account.cloud).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                             }
                             Spacer()
@@ -616,80 +584,5 @@ private struct MobileAccountsView: View {
     }
     private func refresh() async {
         await model.refreshMobileCloudSelection()
-    }
-}
-
-extension AppModel {
-    func refreshMobileCloudSelection(
-        loadAccounts: () async throws -> [SavedAccount] = { try await GoClient.shared.accounts() },
-        loadOrganizations: (String) async throws -> [CloudOrganization] = { try await CloudManagementClient().organizations(account: $0) }
-    ) async {
-        mobileCloudSelectionGeneration += 1
-        let request = mobileCloudSelectionGeneration
-        mobileCloudSelectionLoading = true
-        mobileCloudSelectionError = nil
-        defer { if request == mobileCloudSelectionGeneration { mobileCloudSelectionLoading = false } }
-        do {
-            let accounts = try await loadAccounts()
-            guard request == mobileCloudSelectionGeneration else { return }
-            let account = accounts.contains(where: { $0.id == mobileCloudAccount }) ? mobileCloudAccount
-                : accounts.first(where: { $0.active })?.id ?? accounts.first?.id ?? ""
-            // Account availability is independent of the organization request.
-            // A failed Cloud read must not make a saved account look signed out.
-            mobileCloudAccounts = accounts
-            if account != mobileCloudAccount || account.isEmpty {
-                mobileCloudOrganizations = []
-                mobileCloudOrganization = ""
-            }
-            mobileCloudAccount = account
-            // The saved certificate already scopes this account to its tenant.
-            // Publish that scope before any network work so discovery and saved
-            // sensors do not wait for the optional organization-name lookup.
-            if let saved = accounts.first(where: { $0.id == account }),
-               saved.account.signedIn, !saved.organizationID.isEmpty {
-                mobileCloudOrganization = saved.organizationID
-                if !mobileCloudOrganizations.contains(where: { $0.id == saved.organizationID }) {
-                    mobileCloudOrganizations = [CloudOrganization(id: saved.organizationID,
-                        name: saved.organizationName.isEmpty ? "Organization" : saved.organizationName)]
-                }
-            }
-            let organizations = account.isEmpty ? [] : try await loadOrganizations(account)
-            guard request == mobileCloudSelectionGeneration else { return }
-            // Keep the credential's organization available if the name service
-            // omits it. This never grants access; device requests authenticate.
-            var choices = organizations
-            if let saved = accounts.first(where: { $0.id == account }), saved.account.signedIn,
-               !saved.organizationID.isEmpty, !choices.contains(where: { $0.id == saved.organizationID }) {
-                choices.append(CloudOrganization(id: saved.organizationID,
-                    name: saved.organizationName.isEmpty ? "Organization" : saved.organizationName))
-            }
-            mobileCloudOrganizations = choices
-            if !choices.contains(where: { $0.id == mobileCloudOrganization }) {
-                mobileCloudOrganization = choices.first?.id ?? ""
-            }
-        } catch {
-            if request == mobileCloudSelectionGeneration && !Task.isCancelled {
-                mobileCloudSelectionError = error.localizedDescription
-            }
-        }
-    }
-    func selectMobileCloudAccount(_ id: String) async {
-        guard id != mobileCloudAccount else { return }
-        mobileCloudAccount = id
-        mobileCloudOrganization = ""
-        mobileCloudOrganizations = []
-        await refreshMobileCloudSelection()
-    }
-}
-
-// Inventory entries are not proof of a live Cloud connection.
-enum MobileInventoryPresence: Equatable {
-    case connected, nearby, online, unknown, offline
-    var rank: Int { switch self { case .connected, .nearby, .online: 0; case .unknown: 1; case .offline: 2 } }
-    var muted: Bool { self == .unknown || self == .offline }
-    static func cloud(online: Bool?, verified: Bool, fetchedAt: Date?, now: Date) -> Self {
-        guard verified, let fetchedAt, now.timeIntervalSince(fetchedAt) >= 0,
-              now.timeIntervalSince(fetchedAt) < 60, let online else { return .unknown }
-        return online ? .online : .offline
     }
 }
