@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/deploy"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildpreflight"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/deviceconnect"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
@@ -78,10 +80,34 @@ func begin(ctx context.Context, conn *grpcclient.AgentConnection, req deploy.Req
 	return &operation{target: conn, req: req, builder: b}, nil
 }
 
+// runError preserves typed causes for callers that must distinguish a
+// preflight refusal from a failure after the device may have changed.
+type runError struct{ error }
+
+func (e runError) Unwrap() error { return e.error }
+func (e runError) RunErrorClass() string {
+	var mismatch *projectcheck.Mismatch
+	switch {
+	case errors.Is(e.error, buildpreflight.ErrDiskSpaceLow):
+		return "disk_full"
+	case errors.Is(e.error, buildpreflight.ErrBuildxMissing):
+		return "builder_unavailable"
+	case errors.As(e.error, &mismatch):
+		return "project_target_mismatch"
+	default:
+		return deviceconnect.ConnectionErrorClass(e.error)
+	}
+}
+
 // Run loads a trusted project, builds it when needed, and returns its
 // deployment receipt. A readiness failure can return both a receipt and an
 // error. Cancelling a run leaves the caller's session open.
-func (r Runner) Run(ctx context.Context, conn *grpcclient.AgentConnection, req deploy.Request) (*deploy.Receipt, error) {
+func (r Runner) Run(ctx context.Context, conn *grpcclient.AgentConnection, req deploy.Request) (receipt *deploy.Receipt, err error) {
+	defer func() {
+		if err != nil {
+			err = runError{err}
+		}
+	}()
 	op, err := begin(ctx, conn, req)
 	if err != nil {
 		return nil, err
