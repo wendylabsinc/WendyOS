@@ -253,9 +253,23 @@ internal suspend fun verifyCredentialStore(settings: AccountSettings) {
             operation()
             error("Expected $reason")
         } catch (error: CameraException) {
-            check(error.reason == reason)
+            check(error.reason == reason) { "Expected $reason, got ${error.reason}" }
         }
     }
+    // No browser, enrolled biometric or device credential is needed to start.
+    for (policy in UnlockPolicy.entries) {
+        val owner = ProtectedAccount(settings, "fixture", policy)
+        repeat(2) {
+            try {
+                val url = owner.begin("", "https://orchard.example.invalid/auth/callback")
+                check(url.startsWith("https://auth.example.invalid/"))
+                check(owner.state.value == UnlockState.LOCKED)
+            } finally {
+                owner.lock()
+            }
+        }
+    }
+    Log.i("Orchard", "PASS locked browser start for both policies")
     val vault = TestVault()
     Account(settings, store = vault).use { account ->
         expect(Failure.SIGN_IN) { account.restore() }
@@ -272,14 +286,20 @@ internal suspend fun verifyCredentialStore(settings: AccountSettings) {
     check(vault.clears == 0 && vault.record != null)
     vault.locked = false
     Account(settings, store = vault).use { account ->
-        // Unlocking does not make a malformed record safe to erase.
-        expect(Failure.STORAGE) { account.signOut() }
+        // Restore and browser login must preserve damage until explicit sign-out.
+        expect(Failure.SIGN_IN) { account.restore() }
+        expect(Failure.STORAGE) { account.begin("", "https://orchard.example.invalid/auth/callback") }
         check(vault.clears == 0 && vault.record.contentEquals(byteArrayOf(1)))
-        // Simulate the host repairing the slot. Clearing an empty slot is idempotent.
-        vault.record = null
         account.signOut()
         check(vault.clears == 1 && vault.record == null)
         expect(Failure.SIGN_IN) { account.restore() }
+        account.begin("", "https://orchard.example.invalid/auth/callback")
+        account.cancelLogin()
+        // Never delete a record reserved for another signing policy.
+        val foreign = """{"version":3}""".toByteArray()
+        vault.record = foreign
+        expect(Failure.STORAGE) { account.signOut() }
+        check(vault.clears == 1 && vault.record.contentEquals(foreign))
     }
     check(!vault.calledOnMain)
     Log.i("Orchard", "PASS custom credential storage, lock, retry, clear, worker callbacks")

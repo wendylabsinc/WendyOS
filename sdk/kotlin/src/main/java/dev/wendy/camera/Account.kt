@@ -164,7 +164,9 @@ class Account @JvmOverloads constructor(
      * @throws CameraException for an invalid redirect or another pending attempt.
      */
     suspend fun begin(email: String, redirect: String): String = transitions.withLock {
-        val reply = request("begin", JSONObject().put("email", email).put("redirect", redirect))
+        val args = JSONObject().put("email", email).put("redirect", redirect)
+        if (access != null && !access.available()) args.put("unlockAfterRedirect", true)
+        val reply = request("begin", args)
         attempt = reply.getString("attempt")
         reply.getString("url")
     }

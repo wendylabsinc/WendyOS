@@ -62,7 +62,11 @@ jobs:
           tools="$ANDROID_HOME/cmdline-tools/latest/bin"
           image='system-images;android-35;google_apis;x86_64'
           "$tools/sdkmanager" emulator "$image"
-          "$tools/avdmanager" create avd --name Orchard --device pixel_7 --package "$image" <<<no
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/orchard-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$tools/avdmanager" create avd --name Orchard --package "$image" <<<no
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx Orchard
           echo "VIEWER_AVD=Orchard" >> "$GITHUB_ENV"
       - name: Install XcodeGen
         if: matrix.sdk == 'swift'
