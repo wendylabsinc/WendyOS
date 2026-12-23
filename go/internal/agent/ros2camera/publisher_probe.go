@@ -63,6 +63,10 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 		}
 		stream.pending = &h264Pending{}
 	}
+	if cam.checksDone == nil {
+		cam.checksDone = make(chan struct{})
+	}
+	done := cam.checksDone
 	cam.pendingChecks++
 	m.probeBytes += sampleBytes
 	m.mu.Unlock()
@@ -74,13 +78,18 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 		case m.probeSlot <- struct{}{}:
 			err = m.validateReplacement(frame)
 			<-m.probeSlot
+		case <-done:
+			// A released subscription cannot deliver a picture.
 		case <-m.ctx.Done():
 			err = m.ctx.Err()
 		}
 		cam.pumpMu.Lock()
 		defer cam.pumpMu.Unlock()
 		m.mu.Lock()
-		cam.pendingChecks--
+		subscribed := cam.checksDone == done
+		if subscribed {
+			cam.pendingChecks--
+		}
 		m.probeBytes -= sampleBytes
 		var pending *h264Pending
 		if stream != nil {
@@ -93,7 +102,7 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 			current = stream != nil && cam.recoveredH264 == stream
 		}
 		m.mu.Unlock()
-		if !current {
+		if !subscribed || !current {
 			return
 		}
 		if err != nil {

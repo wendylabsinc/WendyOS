@@ -804,3 +804,52 @@ func TestManagerReopenedH264ChecksEachWriter(t *testing.T) {
 		})
 	}
 }
+
+func TestManagerCancelledH264CheckDoesNotBlockImmediateRejoin(t *testing.T) {
+	requireH264Decoder(t)
+	sps, pps, idr, _ := probeH264Stream(t)
+	full := bytes.Join([][]byte{sps, pps, idr}, nil)
+	synctest.Test(t, func(t *testing.T) {
+		old, next := imagePublisher(1), imagePublisher(2)
+		old.Type, next.Type = TypeGo2FrontVideo, TypeGo2FrontVideo
+		f := newPublisherFixture(t, old)
+		f.announce(old, next)
+		view := f.open(t.Context())
+		time.Sleep(writerSilence)
+		f.checkSubscriptions(t, old, next)
+		f.publish(next, go2video.Payload(full, 1))
+		f.requireView(t, view)()
+		f.checkSubscriptions(t)
+		var out fakeWriter
+		f.manager.newWriter = func(string) cameraWriter { return &out }
+		resume := make(chan struct{})
+		f.manager.h264Decoder = func() h264Decoder {
+			return func(frame []byte) bool {
+				<-resume
+				return systemH264Decoder()(frame)
+			}
+		}
+		// Cancel both an in-flight check and a queued check. Neither may
+		// write into the new view or take its only keyframe slot.
+		for n := uint64(2); n <= 3; n++ {
+			ctx, cancel := context.WithCancel(t.Context())
+			check := f.open(ctx)
+			f.checkSubscriptions(t, next)
+			f.publish(next, go2video.Payload(full, n))
+			cancel()
+			if got := <-check; got.err != context.Canceled {
+				t.Fatalf("cancel returned %v", got.err)
+			}
+			f.checkSubscriptions(t)
+		}
+		rejoin := f.open(t.Context())
+		f.checkSubscriptions(t, next)
+		f.publish(next, go2video.Payload(full, 4))
+		close(resume)
+		defer f.requireView(t, rejoin)()
+		f.checkSubscriptions(t, next)
+		if out.frames != 1 || !bytes.Equal(out.data, full) || f.manager.probeBytes != 0 {
+			t.Fatalf("reopened frames=%d reserved=%d", out.frames, f.manager.probeBytes)
+		}
+	})
+}

@@ -112,6 +112,7 @@ type cameraState struct {
 	grace         time.Duration
 	recovery      *writerRecovery
 	pendingChecks int
+	checksDone    chan struct{}
 	recoveredH264 *h264Probe
 }
 
@@ -462,6 +463,14 @@ func (m *Manager) unsubscribeLocked(cam *cameraState) {
 		cam.participant.Unsubscribe(cam.endpoint.GUID)
 	}
 	cam.subscribed = false
+	// An in-flight decoder may finish after the next subscription has
+	// opened. Cancel queued checks and start the next admission count
+	// independently. Each worker releases its own byte reservation.
+	if cam.checksDone != nil {
+		close(cam.checksDone)
+		cam.checksDone = nil
+		cam.pendingChecks = 0
+	}
 	if cam.recoveredH264 != nil {
 		// Reopening this publisher still needs split packet assembly.
 		// Never carry encoder settings across subscriptions.
