@@ -23,8 +23,6 @@ stages:
       - from: local
         paths: [static]
         dest: /app/static/
-    # Match the camera examples' access to host V4L2 devices.
-    user: root
     healthcheck:
       exec: [python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 30s

@@ -48,6 +48,3 @@ stages:
         paths: [/build/.build/release/HelloVLM_HelloVLM.bundle]
         dest: /HelloVLM_HelloVLM.bundle
     cmd: [/HelloVLM]
-    # Opens /dev/video0 (root:video 0660) and writes archived runs into the
-    # root-owned /Runs volume.
-    user: root

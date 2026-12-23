@@ -38,10 +38,7 @@ func mustGenerateCUDA(t *testing.T, s spec.Stage) string {
 	return out
 }
 
-// A cuda: stage should need nothing else in the Stagefile: the index, the
-// runtime set, the collection, the loader path and the user all come from the
-// profile. This is the whole point of the feature, so it is asserted as one
-// test rather than split across the pieces.
+// CUDA changes the runtime and loader path while retaining the default UID.
 func TestGenerateCUDAStageNeedsNothingElseDeclared(t *testing.T) {
 	out := mustGenerateCUDA(t, spec.Stage{
 		CUDA: true,
@@ -59,7 +56,7 @@ func TestGenerateCUDAStageNeedsNothingElseDeclared(t *testing.T) {
 		`import nvidia, os`,
 		`find "$NVIDIA_DIR" -name '*.so*' -exec ln -sf '{}' '/opt/cuda12/lib/' ';'`,
 		"ldconfig",
-		"USER root",
+		"USER 65532",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("Generate: output missing %q\n%s", want, out)
@@ -217,8 +214,6 @@ func TestGenerateCUDARuntimeStageIgnoresUserAPTChanges(t *testing.T) {
 	}
 }
 
-// An explicit user: is a deliberate statement and outranks the root a GPU
-// stage would otherwise take.
 func TestGenerateCUDAExplicitUserWins(t *testing.T) {
 	out := mustGenerateCUDA(t, spec.Stage{CUDA: true, User: "1000"})
 	if !strings.Contains(out, "USER 1000") {

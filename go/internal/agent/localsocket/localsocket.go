@@ -43,3 +43,47 @@ func Listen(path string) (net.Listener, error) {
 	}
 	return lis, nil
 }
+
+// AdminAppPath is the app-facing link to the host control socket. Only the
+// inner directory is mounted into admin containers.
+func AdminAppPath(hostPath string) string {
+	return filepath.Join(filepath.Dir(hostPath), "apps", filepath.Base(hostPath))
+}
+
+// ListenAdmin keeps the host socket and its app-facing link beneath a
+// root-only directory. A host user with a matching numeric GID cannot reach
+// either path. Entitled apps get a read-only mount of the inner directory
+// and a dedicated supplementary group, so they can reconnect after restart.
+func ListenAdmin(path string, gid int) (net.Listener, error) {
+	parent := filepath.Dir(path)
+	if err := os.MkdirAll(parent, 0700); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(parent, 0700); err != nil {
+		return nil, err
+	}
+	app := AdminAppPath(path)
+	dir := filepath.Dir(app)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(dir, 0755); err != nil {
+		return nil, err
+	}
+	if err := os.Remove(app); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	lis, err := Listen(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chown(path, -1, gid); err != nil {
+		lis.Close()
+		return nil, fmt.Errorf("setting admin socket group: %w", err)
+	}
+	if err := os.Link(path, app); err != nil {
+		lis.Close()
+		return nil, fmt.Errorf("linking app control socket: %w", err)
+	}
+	return lis, nil
+}

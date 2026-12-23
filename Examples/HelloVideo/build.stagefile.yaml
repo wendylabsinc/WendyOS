@@ -26,6 +26,3 @@ stages:
         paths: [/build/.build/release/HelloVideo]
         dest: /HelloVideo
     cmd: [/HelloVideo]
-    # Opens /dev/video0, which is root:video mode 0660. The compiler's
-    # non-root default is in no groups and would fail to open the camera.
-    user: root

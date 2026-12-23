@@ -30,6 +30,3 @@ stages:
         paths: [/build/.build/release/camserver]
         dest: ./camserver
     cmd: [./camserver]
-    # CamCapture opens /dev/video0 (root:video 0660); the compiler's non-root
-    # default is in no groups.
-    user: root

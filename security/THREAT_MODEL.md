@@ -111,7 +111,7 @@ fix, debugpy loopback gating, CLI cert/org pinning, and pre-provisioning surface
 |----------|-------------|
 | **TB-1** | Network perimeter — Internet / LAN to device ports |
 | **TB-2** | Provisioning state — unprovisioned (no auth) vs. provisioned (mTLS) |
-| **TB-3** | Container isolation — host root context vs. container `appuser` |
+| **TB-3** | Container isolation — host root context vs. app identity |
 | **TB-4** | D-Bus proxy — container app vs. system D-Bus (xdg-dbus-proxy filtered) |
 | **TB-5** | Volume scope — per-app named volume vs. shared-name volumes |
 | **TB-6** | Cloud trust — device cert chain signed by Wendy CA |
@@ -125,7 +125,7 @@ fix, debugpy loopback gating, CLI cert/org pinning, and pre-provisioning surface
 | Actor | Motivation | Capability |
 |-------|-----------|-----------|
 | **Remote unauthenticated attacker** | RCE, crypto-mining, pivot | Network access to device ports |
-| **Malicious container app** | Privilege escalation, data theft, lateral movement | Runs inside container as `appuser` |
+| **Malicious container app** | Privilege escalation, data theft, lateral movement | Runs under the app identity |
 | **Compromised CLI operator** | Exfiltrate data, backdoor device | Valid mTLS client cert |
 | **Physical attacker** | Key/credential theft, persistent firmware implant | Physical access to device |
 | **Supply chain attacker** | Persistent backdoor at scale | Control over container registry or dependency |
@@ -229,7 +229,7 @@ Severity scale: **CRITICAL > HIGH > MEDIUM > LOW > INFO**
 - **Status:** 🛠 In progress (WDY-1088, Phase 1)
 - **Component:** Container service, OCI registry
 - **Description:** Container images are sourced from a user-supplied registry. There is no image signature verification. A compromised image or a MITM between the registry and the device could result in execution of malicious code inside a container.
-- **Existing mitigations:** Containers run as `appuser` (UID 1000) with namespace isolation and capability dropping. Baseline seccomp profile restricts dangerous syscalls (WDY-1012).
+- **Existing mitigations:** Apps use namespace isolation and start without capabilities by default. Baseline seccomp profile restricts dangerous syscalls (WDY-1012).
 - **Recommended controls:**
   - Enforce OCI image signature verification (Cosign / Notary v2) before `RunContainer` (WDY-1088).
   - Pin images by digest (SHA256) in deployment manifests.
@@ -334,8 +334,8 @@ See `security/VERIFICATION.md` for verification steps.
 - **Severity:** MEDIUM
 - **Status:** ✅ Mitigated (WDY-1012)
 - **Component:** Container runtime, capability set
-- **Description:** Containers are granted a broad capability set when device entitlements are enabled (including `CAP_SYS_PTRACE`, `CAP_SYS_CHROOT`, `CAP_NET_ADMIN`). A container vulnerability combined with these capabilities could allow a container escape to the host.
-- **Existing mitigations:** Containers run as non-root `appuser` (UID 1000). `CAP_SYS_ADMIN` is not granted. A baseline seccomp profile is applied to all containers, blocking dangerous syscalls including `ptrace`, `unshare`, and `clone` with `CLONE_NEWUSER` (WDY-1012). `CAP_NET_ADMIN` is no longer granted by host networking alone; it requires a separate explicit entitlement (WDY-1094). Note: full user-namespace UID remapping (container root → high host UID) is not yet implemented (WDY-1011, 📋 Planned), so the seccomp `CLONE_NEWUSER` block is the current primary defense against userns-based escapes.
+- **Description:** A compromised app could misuse elevated capabilities granted for host network administration or nested builds.
+- **Existing mitigations:** Apps default to non-root and empty capability sets. The baseline seccomp profile restricts namespace creation (WDY-1012). Networking grants `CAP_NET_BIND_SERVICE`. `host-admin` grants `CAP_NET_ADMIN` (WDY-1094). `build` requires owner-approved `container-root` with separate subordinate UID and GID ranges.
 - **Recommended controls:**
   - Audit each entitlement's capability grants; remove `CAP_SYS_PTRACE` and `CAP_SYS_CHROOT` unless specifically required.
   - Enable AppArmor or SELinux profiles for containers.

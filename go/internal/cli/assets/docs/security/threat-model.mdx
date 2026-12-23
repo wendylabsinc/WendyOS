@@ -57,7 +57,7 @@ each control. We publish it because security you can audit is security you can t
 |----------|-------------|
 | **TB-1** | Network perimeter — Internet / LAN to device ports |
 | **TB-2** | Provisioning state — unprovisioned (no auth) vs. provisioned (mTLS) |
-| **TB-3** | Container isolation — host root context vs. container `appuser` |
+| **TB-3** | Container isolation — host root context vs. app identity |
 | **TB-4** | D-Bus proxy — container app vs. system D-Bus (xdg-dbus-proxy filtered) |
 | **TB-5** | Volume scope — per-app named volume vs. shared-name volumes |
 | **TB-6** | Cloud trust — device cert chain signed by Wendy CA |
@@ -78,7 +78,7 @@ Each row leads with the existing control, then notes hardening underway. Severit
 
 | ID | Severity | Status | Summary |
 |----|----------|--------|---------|
-| TM-T-01 | HIGH | 🛠 In progress | Mitigated by: containers running as unprivileged `appuser` with namespace isolation, capability dropping, and a baseline seccomp profile. Hardening underway: OCI image signature verification (Cosign / Notary v2) before container start. |
+| TM-T-01 | HIGH | 🛠 In progress | Mitigated by: apps running without capabilities by default, with namespace isolation and a baseline seccomp profile. Hardening underway: OCI image signature verification (Cosign / Notary v2) before container start. |
 | TM-T-02 | HIGH | 🛠 In progress | Mitigated by: SHA256 hash verification and mTLS required to call `UpdateAgent`. Hardening underway: binary signature verification against a pinned key embedded in the current binary. |
 | TM-T-03 | HIGH | 🛠 In progress | Mitigated by: OS updates are delivered by the in-house `wendyos-update` tool over an A/B rootfs mechanism with automatic rollback on a failed health verdict. (The legacy Mender backend has been removed.) Hardening underway: HTTPS-only artifact downloads with strict TLS validation, and OS artifact code-signing verified against a pinned key before install — part of a coordinated signing rollout alongside `wendy-agent` binary signing and cosign verification for container images. |
 | TM-T-04 | MEDIUM | 📋 Planned | Mitigated by: volume access requires an explicit entitlement declaration. Hardening underway: namespacing volumes by app identity by default. |
@@ -97,7 +97,7 @@ Each row leads with the existing control, then notes hardening underway. Severit
 | TM-I-02 | HIGH | 🛠 In progress | Mitigated by: key files are mode 0o600, root-owned; the config partition copy is deleted after first boot. Hardening underway: HSM/TPM-backed key protection (root of trust) or non-exportable kernel keyring storage. |
 | TM-I-03 | HIGH | 📋 Planned | Mitigated by: enrollment tokens are single-use (invalidated after first use); pre-enrollment at imaging time eliminates in-transit exposure entirely. Hardening underway: ECDH key exchange or TLS-bootstrapped channel for post-boot provisioning flows. |
 | TM-I-04 | MEDIUM | 📋 Planned | Mitigated by: post-provisioning L2CAP channel uses mTLS with server cert verification and org-ID matching; SPKI pinning (trust-on-first-use) pins the device certificate fingerprint on first connection. Hardening underway: confirming TLS session resumption is disabled on BLE channels. |
-| TM-I-05 | MEDIUM | ✅ Shipped | Mitigated by: containers run as non-root `appuser`; a baseline seccomp profile blocks dangerous syscalls (`ptrace`, `unshare`, `clone(CLONE_NEWUSER)`, `kexec`, kernel-module loading); `CAP_SYS_ADMIN` is not granted; and `CAP_NET_ADMIN` requires a separate explicit entitlement rather than being bundled with host networking. Hardening underway: full user-namespace UID remapping (container root → high host UID). |
+| TM-I-05 | MEDIUM | ✅ Shipped | Apps default to a non-root identity with empty capability sets and a baseline seccomp profile. `container-root` requires an owner grant and a private UID mapping. Networking grants `CAP_NET_BIND_SERVICE`; `host-admin` and `build` grant additional capabilities. |
 
 ### Denial of Service
 

@@ -17,6 +17,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/board"
 	"github.com/wendylabsinc/wendy/go/internal/agent/gpudiscovery"
+	"github.com/wendylabsinc/wendy/go/internal/agent/localsocket"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 )
 
@@ -39,6 +40,8 @@ const (
 	appSystemAPIGroupGID uint32 = 2000
 	// NANControlGroupGID is reserved for direct app access to nan0 only.
 	NANControlGroupGID uint32 = 2001
+	// AdminSocketGID is separate from sensor, data and notification sockets.
+	AdminSocketGID uint32 = 2002
 	// v4l2Major is the standard Video4Linux character device major.
 	v4l2Major int64 = 81
 )
@@ -92,7 +95,7 @@ func ApplyEntitlements(spec *Spec, cfg *appconfig.AppConfig, opts ApplyOptions) 
 		}
 	}
 
-	didSetDeviceCapabilities := false
+	hasDeviceCgroup := false
 	for _, ent := range cfg.Entitlements {
 		switch ent.Type {
 		case appconfig.EntitlementGPU:
@@ -103,15 +106,15 @@ func ApplyEntitlements(spec *Spec, cfg *appconfig.AppConfig, opts ApplyOptions) 
 			applyNetwork(spec, ent, opts.HostResolvConfPath)
 		case appconfig.EntitlementAudio:
 			applyAudio(spec)
-			if !didSetDeviceCapabilities {
-				didSetDeviceCapabilities = true
-				SetDeviceCapabilities(spec)
+			if !hasDeviceCgroup {
+				hasDeviceCgroup = true
+				addDeviceCgroup(spec)
 			}
 		case appconfig.EntitlementVideo, appconfig.EntitlementCamera:
 			applyCamera(spec)
-			if !didSetDeviceCapabilities {
-				didSetDeviceCapabilities = true
-				SetDeviceCapabilities(spec)
+			if !hasDeviceCgroup {
+				hasDeviceCgroup = true
+				addDeviceCgroup(spec)
 			}
 		case appconfig.EntitlementPersist:
 			applyPersist(spec, ent, cfg.AppID)
@@ -154,9 +157,9 @@ func ApplyEntitlements(spec *Spec, cfg *appconfig.AppConfig, opts ApplyOptions) 
 			}
 		case appconfig.EntitlementDisplay:
 			applyDisplay(spec)
-			if !didSetDeviceCapabilities {
-				didSetDeviceCapabilities = true
-				SetDeviceCapabilities(spec)
+			if !hasDeviceCgroup {
+				hasDeviceCgroup = true
+				addDeviceCgroup(spec)
 			}
 		case appconfig.EntitlementNotifications:
 			applySystemAPI(spec, opts.SystemAPISocketDir)
@@ -213,40 +216,9 @@ func applyDataSocket(spec *Spec, hostDirectory string) {
 	spec.Process.Env = append(spec.Process.Env, "WENDY_DATA_SOCKET="+containerDirectory+"/data.sock")
 }
 
-// SetDeviceCapabilities adds standard device capabilities plus the cgroup
-// mount/namespace wiring needed for device-aware workloads. The caller is
-// responsible for setting CgroupsPath after this call (client.go sets it
-// explicitly so it is the sole authority on the cgroup path). Callers are
-// also responsible for adding explicit device cgroup allow rules for each
-// entitlement they enable; this helper intentionally does not add a generic
-// allow-all devices rule.
-func SetDeviceCapabilities(spec *Spec) {
-	caps := []string{
-		"CAP_CHOWN",
-		"CAP_DAC_OVERRIDE",
-		"CAP_FSETID",
-		"CAP_FOWNER",
-		"CAP_MKNOD",
-		"CAP_NET_RAW",
-		"CAP_SETGID",
-		"CAP_SETUID",
-		"CAP_SETFCAP",
-		"CAP_SETPCAP",
-		"CAP_NET_BIND_SERVICE",
-		"CAP_KILL",
-		"CAP_AUDIT_WRITE",
-	}
-
-	if spec.Process.Capabilities == nil {
-		spec.Process.Capabilities = &LinuxCapabilities{}
-	}
-	for _, cap := range caps {
-		spec.Process.Capabilities.Bounding = appendUnique(spec.Process.Capabilities.Bounding, cap)
-		spec.Process.Capabilities.Effective = appendUnique(spec.Process.Capabilities.Effective, cap)
-		spec.Process.Capabilities.Inheritable = appendUnique(spec.Process.Capabilities.Inheritable, cap)
-		spec.Process.Capabilities.Permitted = appendUnique(spec.Process.Capabilities.Permitted, cap)
-	}
-
+// addDeviceCgroup supplies the cgroup view used by device clients. Access
+// comes from the specific nodes, groups and device rules in each entitlement.
+func addDeviceCgroup(spec *Spec) {
 	// Add cgroup mount.
 	spec.Mounts = append(spec.Mounts, Mount{
 		Destination: "/sys/fs/cgroup",
@@ -363,12 +335,7 @@ func applyGPUGrant(spec *Spec, grant gpuGrant) {
 			"/dev/nvidia-modeset",
 		}
 		for _, devPath := range staticPaths {
-			spec.Linux.Devices = append(spec.Linux.Devices, LinuxDevice{
-				Path:  devPath,
-				Type:  "c",
-				Major: 195, // NVIDIA major number.
-				Minor: 0,
-			})
+			spec.Linux.Devices = append(spec.Linux.Devices, GPUDevice(devPath, "c", 195, 0))
 		}
 		major := int64(195)
 		spec.Linux.Resources.Devices = append(spec.Linux.Resources.Devices, LinuxDeviceCgroup{
@@ -569,18 +536,21 @@ func discoverRenderDeviceNodes() []nvidiaDeviceNode {
 	return nodes
 }
 
+// GPUDevice gives the GPU group access to the node runc creates inside
+// the container, including Jetson /dev/nvmap. Host device modes and the
+// existing cgroup allowlist are independent of this node's permissions.
+func GPUDevice(path, kind string, major, minor int64) LinuxDevice {
+	mode, group := uint32(0660), videoGroupGID
+	return LinuxDevice{Path: path, Type: kind, Major: major, Minor: minor, FileMode: &mode, GID: &group}
+}
+
 // addExactDeviceNodes adds runc device definitions and least-privilege cgroup
 // rules for live host nodes. Rules are exact major:minor pairs and grant open
 // access only (rw, never mknod).
 func addExactDeviceNodes(spec *Spec, nodes []nvidiaDeviceNode) {
 	seen := map[[2]int64]bool{}
 	for _, n := range nodes {
-		spec.Linux.Devices = append(spec.Linux.Devices, LinuxDevice{
-			Path:  n.path,
-			Type:  "c",
-			Major: n.major,
-			Minor: n.minor,
-		})
+		spec.Linux.Devices = append(spec.Linux.Devices, GPUDevice(n.path, "c", n.major, n.minor))
 		// Record where this pair came from so a later boot can re-resolve it;
 		// these majors are dynamically allocated (see the WDY-1804 note above).
 		RecordPinnedDevice(spec, n.path, "c", n.major, n.minor)
@@ -653,6 +623,7 @@ func applyVCIO(spec *Spec) {
 		Type:        "bind",
 		Options:     []string{"rbind", "rw", "nosuid", "noexec"},
 	})
+	addDeviceAccess(spec, vcioDevicePath)
 	// /dev/vcio's major is dynamically allocated, so derive it from the live
 	// node. allowMajorsFromGlob dedups and grants the major "rw" (no mknod).
 	allowMajorsFromGlob(spec, vcioDevicePath)
@@ -896,16 +867,18 @@ func applySystemAPI(spec *Spec, hostDirectory string) {
 // socket. Its parent disk-backed directory is mounted so socket recreation and
 // host reboot do not strand a long-lived container on a stale inode.
 func applyAdmin(spec *Spec) {
-	fi, err := os.Lstat(AdminAgentSocketHostPath)
+	appPath := localsocket.AdminAppPath(AdminAgentSocketHostPath)
+	fi, err := os.Lstat(appPath)
 	if err != nil || fi.Mode()&os.ModeSocket == 0 {
 		return
 	}
 	spec.Mounts = append(spec.Mounts, Mount{
 		Destination: ctrAgentSocketDir,
-		Source:      filepath.Dir(AdminAgentSocketHostPath),
+		Source:      filepath.Dir(appPath),
 		Type:        "bind",
 		Options:     []string{"rbind", "nosuid", "noexec", "ro"},
 	})
+	spec.Process.User.AdditionalGids = appendUnique(spec.Process.User.AdditionalGids, AdminSocketGID)
 	spec.Process.Env = append(spec.Process.Env, "WENDY_AGENT_SOCKET="+ctrAgentSocketPath)
 }
 
@@ -983,6 +956,14 @@ func applyNAN(spec *Spec, ndi, clientDir string) error {
 	return nil
 }
 
+// grantCapability adds cap to every set. A non-root process needs it in the
+// inheritable and ambient sets too, or it loses the capability on exec.
+func grantCapability(caps *LinuxCapabilities, cap string) {
+	for _, set := range []*[]string{&caps.Bounding, &caps.Effective, &caps.Permitted, &caps.Inheritable, &caps.Ambient} {
+		*set = appendUnique(*set, cap)
+	}
+}
+
 // applyNetwork configures the network namespace.
 //
 // DEPRECATION (specs/2026-07-05-network-bridge-default-design.md): an omitted
@@ -995,6 +976,12 @@ func applyNetwork(spec *Spec, ent appconfig.Entitlement, hostResolvConfPath stri
 	mode := ent.Mode
 	if mode == "" {
 		mode = "host"
+	}
+
+	// Ports below 1024, such as 80, are part of binding ports. The capability
+	// allows nothing else.
+	if mode != "none" {
+		grantCapability(spec.Process.Capabilities, "CAP_NET_BIND_SERVICE")
 	}
 
 	if mode == "host" || mode == "host-admin" {
@@ -1027,12 +1014,9 @@ func applyNetwork(spec *Spec, ent appconfig.Entitlement, hostResolvConfPath stri
 		// host networking (visibility: bind ports, see interfaces) does not
 		// require. Grant it only for the explicit "host-admin" opt-in, so the
 		// reconfiguration capability is separate from, and auditable apart from,
-		// the visibility entitlement. (CAP_NET_RAW for ping etc. comes from the
-		// baseline capability set, not from here, so it is unaffected.)
+		// the visibility entitlement.
 		if mode == "host-admin" {
-			spec.Process.Capabilities.Bounding = appendUnique(spec.Process.Capabilities.Bounding, "CAP_NET_ADMIN")
-			spec.Process.Capabilities.Effective = appendUnique(spec.Process.Capabilities.Effective, "CAP_NET_ADMIN")
-			spec.Process.Capabilities.Permitted = appendUnique(spec.Process.Capabilities.Permitted, "CAP_NET_ADMIN")
+			grantCapability(spec.Process.Capabilities, "CAP_NET_ADMIN")
 		}
 
 		// Host-network containers share the host's loopback interface. When a
@@ -1487,10 +1471,8 @@ func applyVideo(spec *Spec) {
 	applyCamera(spec)
 }
 
-// applyPersist adds a persistent volume bind mount, creating the host
-// directory if it does not already exist. Volumes are shared across all
-// apps by name — two apps that declare the same volume name will see the
-// same host directory.
+// applyPersist plans the bind. Only deployment creates the directory, after
+// resolving the app identity. A volume name can be shared by multiple apps.
 func applyPersist(spec *Spec, ent appconfig.Entitlement, appID string) {
 	// Sanitize the volume name to prevent path traversal.
 	name := filepath.Base(ent.Name)
@@ -1510,12 +1492,7 @@ func applyPersist(spec *Spec, ent appconfig.Entitlement, appID string) {
 		}
 	}
 	dest := path.Clean(ent.Path)
-	hostPath := filepath.Join("/var/lib/wendy/volumes", name)
-	if err := os.MkdirAll(hostPath, 0o755); err != nil {
-		// Best-effort: the container will fail to start with a clear mount error
-		// if the directory truly cannot be created, so we don't abort here.
-		_ = err
-	}
+	hostPath := filepath.Join(PersistVolumeRoot, name)
 	spec.Mounts = append(spec.Mounts, Mount{
 		Destination: dest,
 		Source:      hostPath,
@@ -1553,7 +1530,7 @@ func mountDBusProxy(spec *Spec, proxySocketDir string) {
 		Destination: "/var/run/dbus",
 		Source:      proxySocketDir,
 		Type:        "bind",
-		Options:     []string{"rbind", "nosuid", "noexec"},
+		Options:     []string{"rbind", "nosuid", "noexec", "nodev", "ro"},
 	})
 }
 
@@ -1592,6 +1569,9 @@ func applyUSB(spec *Spec) {
 			Options:     []string{"rbind", "rw"},
 		})
 	}
+	addDeviceAccess(spec, usbDeviceDir)
+	// Devices plugged in later get this group from WatchUSBAccess.
+	spec.Process.User.AdditionalGids = appendUnique(spec.Process.User.AdditionalGids, DeviceAccessGID)
 
 	// Allow USB devices (major 189). Whole-major is kept: /dev/bus/usb is a tree
 	// of per-device nodes that hotplug re-mints under new minors, so the minors
@@ -1642,6 +1622,7 @@ func applyI2C(spec *Spec, ent appconfig.Entitlement) error {
 	if major != i2cMajor {
 		return fmt.Errorf("i2c bus %s has unexpected major %d (want %d); refusing", devPath, major, i2cMajor)
 	}
+	addDeviceAccess(spec, devPath)
 	return nil
 }
 
@@ -1803,6 +1784,7 @@ func applyGPIO(spec *Spec, ent appconfig.Entitlement) {
 				Type:        "bind",
 				Options:     []string{"rbind", "rw"},
 			})
+			addDeviceAccess(spec, devPath)
 		}
 	}
 
@@ -1834,14 +1816,8 @@ func applySPI(spec *Spec) {
 					Type:        "bind",
 					Options:     []string{"rbind", "rw"},
 				})
+				addDeviceAccess(spec, devPath)
 			}
-		}
-	}
-
-	// Add SPI group GID for device permissions (group name varies by distro).
-	if grp, err := user.LookupGroup("spi"); err == nil {
-		if gid, err := strconv.ParseUint(grp.Gid, 10, 32); err == nil {
-			spec.Process.User.AdditionalGids = appendUnique(spec.Process.User.AdditionalGids, uint32(gid))
 		}
 	}
 

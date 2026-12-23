@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"go.uber.org/zap"
@@ -26,6 +27,7 @@ const (
 // proxyProcess tracks a running xdg-dbus-proxy instance.
 type proxyProcess struct {
 	cmd       *exec.Cmd
+	done      chan struct{}
 	socketDir string
 }
 
@@ -52,11 +54,52 @@ func SocketDir(appID string) string {
 	return filepath.Join(baseDir, appID)
 }
 
+// CheckClientUID refuses a UID that the host's dbus-daemon would reject: it
+// only accepts clients whose UID resolves to an account. Only the fixed default
+// app UID can be given one; never create accounts from an image's passwd.
+func CheckClientUID(uid uint32) error {
+	if accountExists(uid) || (uid == defaultAppUID && hostReadsUserDB()) {
+		return nil
+	}
+	return fmt.Errorf("D-Bus needs a device account for app UID %d; choose a non-root USER already present on the device (for example 65534:65534 on Debian)", uid)
+}
+
+// ConfigureClient runs the filtered proxy with the UID the client presents
+// during D-Bus EXTERNAL authentication. The proxy supplies its own credentials
+// upstream. Only the proxy directory is shared, read-only, with the container.
+// No supplementary host groups or image-supplied environment are inherited.
+func ConfigureClient(cmd *exec.Cmd, dir string, uid, gid uint32) error {
+	if err := CheckClientUID(uid); err != nil {
+		return err
+	}
+	if err := ensureClientAccount(uid); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY, 0)
+	if err != nil {
+		return fmt.Errorf("opening proxy directory: %w", err)
+	}
+	defer f.Close()
+	if err := f.Chown(int(uid), -1); err != nil {
+		return fmt.Errorf("setting proxy directory owner: %w", err)
+	}
+	if err := f.Chmod(0o700); err != nil {
+		return fmt.Errorf("restricting proxy directory: %w", err)
+	}
+	if int(uid) != os.Geteuid() {
+		if cmd.SysProcAttr == nil {
+			cmd.SysProcAttr = &syscall.SysProcAttr{}
+		}
+		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: uid, Gid: gid}
+	}
+	return nil
+}
+
 // Start launches an xdg-dbus-proxy process for the given appID. It creates a
 // filtered proxy socket at /run/wendy/dbus-proxy/<appID>/system_bus_socket
 // that only allows communication with org.bluez.
 // Returns the socket directory path to be mounted into the container.
-func (m *Manager) Start(ctx context.Context, appID string) (string, error) {
+func (m *Manager) Start(ctx context.Context, appID string, clientUID uint32) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -88,6 +131,11 @@ func (m *Manager) Start(ctx context.Context, appID string) (string, error) {
 		}
 	}
 
+	// An endpoint left by a previous proxy must not satisfy the ready check.
+	if err := os.Remove(socketPath); err != nil && !os.IsNotExist(err) {
+		return "", fmt.Errorf("removing stale Bluetooth socket: %w", err)
+	}
+
 	// Launch xdg-dbus-proxy with a filter that only allows org.bluez.
 	// Use exec.Command (not CommandContext) so the proxy outlives the
 	// request context that started it. Pdeathsig ensures the proxy is
@@ -100,6 +148,10 @@ func (m *Manager) Start(ctx context.Context, appID string) (string, error) {
 		"--talk=org.bluez",
 	)
 	setPdeathsig(cmd)
+	if err := ConfigureClient(cmd, socketDir, clientUID, 65532); err != nil {
+		cleanupFailedStart()
+		return "", err
+	}
 
 	if err := cmd.Start(); err != nil {
 		cleanupFailedStart()
@@ -125,6 +177,7 @@ func (m *Manager) Start(ctx context.Context, appID string) (string, error) {
 
 	proc := &proxyProcess{
 		cmd:       cmd,
+		done:      make(chan struct{}),
 		socketDir: socketDir,
 	}
 	m.processes[appID] = proc
@@ -132,6 +185,7 @@ func (m *Manager) Start(ctx context.Context, appID string) (string, error) {
 	// Monitor the process in background.
 	go func() {
 		err := cmd.Wait()
+		close(proc.done)
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		// Only log if this process is still the active one for this appID.
@@ -189,7 +243,7 @@ func (m *Manager) StopAll() {
 func (m *Manager) stopLocked(appID string, proc *proxyProcess, removeSocketDir bool) {
 	if proc.cmd != nil && proc.cmd.Process != nil {
 		_ = proc.cmd.Process.Kill()
-		_ = proc.cmd.Wait()
+		<-proc.done
 	}
 	if removeSocketDir {
 		_ = os.RemoveAll(proc.socketDir)

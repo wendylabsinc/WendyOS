@@ -45,8 +45,6 @@ RUN chmod +x /usr/local/bin/wendy
 COPY init.sh /usr/local/bin/claude-on-device-init
 RUN chmod +x /usr/local/bin/claude-on-device-init
 
-# Runs as root (the default) on purpose: the admin entitlement bind-mounts the
-# agent's root-owned 0660 control socket, so the process must be root to use it.
 # /root (home: OAuth token, config, MCP setup) and /workspace are persisted via
 # the `persist` entitlements in wendy.json.
 WORKDIR /workspace

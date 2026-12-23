@@ -54,8 +54,10 @@ func TestIntegrationNPUDeviceNumberRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Keep the fixture private to the app across renumbering. This test
+	// exercises cgroup enforcement independently of file permissions.
 	mode := os.FileMode(0600)
-	spec.Linux.Devices = append(spec.Linux.Devices, specs.LinuxDevice{Path: destination, Type: "c", Major: 10, Minor: 200, FileMode: &mode})
+	spec.Linux.Devices = append(spec.Linux.Devices, specs.LinuxDevice{Path: destination, Type: "c", Major: 10, Minor: 200, FileMode: &mode, UID: &spec.Process.User.UID})
 	// Neither device is in the standard OCI /dev/null/zero grants. Only the
 	// old pair is granted; restart must add access for the new pair itself.
 	major, minor := int64(10), int64(200)

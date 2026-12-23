@@ -43,7 +43,8 @@ const (
 	// ROS2BagDirMode keeps recordings off world-readable. Bags carry raw sensor
 	// data — camera frames, lidar, audio, positions — so 0o755 was more open than
 	// it needed to be.
-	ROS2BagDirMode = 0o750
+	ROS2BagDirMode        = 0o770
+	ros2BagGID     uint32 = 2003
 
 	// labelKeyROS2Sidecar marks the sidecar container and stores its distro.
 	// The sidecar intentionally has no sh.wendy/app.version label so it never
@@ -335,7 +336,7 @@ func (c *Client) ensureOneROS2Sidecar(ctx context.Context, anchor *services.ROS2
 			labels[labelKeyROS2AnchorPID] == strconv.FormatUint(uint64(anchor.TaskPID), 10) &&
 			labels[labelKeyROS2Sidecar] == anchor.Distro &&
 			virtualRobotOverlayLabelsMatch(labels, anchor)
-		if anchorAlive {
+		if anchorAlive && nonRootROS2Helper(ctx, existing) {
 			if task, terr := existing.Task(ctx, nil); terr == nil {
 				if st, serr := task.Status(ctx); serr == nil && st.Status == containerd.Running {
 					return sidecar, nil
@@ -403,22 +404,13 @@ func (c *Client) ensureOneROS2Sidecar(ctx context.Context, anchor *services.ROS2
 			zap.String("rmw", rmw), zap.String("image", image.Name()), zap.String("anchor", anchor.ContainerID))
 	}
 
-	// 0o750, not 0o755: rosbag2 recordings are raw sensor data (camera frames,
-	// lidar, audio, positions) and there is no reason for every local account on
-	// the device to be able to read them.
-	if err := os.MkdirAll(ROS2BagDir, ROS2BagDirMode); err != nil {
+	if err := prepareROS2BagDir(ROS2BagDir); err != nil {
 		return services.ROS2Sidecar{}, fmt.Errorf("creating bag directory: %w", err)
 	}
 
 	spec := localoci.DefaultSpec("rootfs", []string{"sleep", "infinity"})
-	localoci.DropToMinimalCapabilities(spec)
-	spec.Process.Env = append(spec.Process.Env, "ROS_LOCALHOST_ONLY=1")
-	spec.Mounts = append(spec.Mounts, localoci.Mount{
-		Destination: ROS2BagDir,
-		Type:        "bind",
-		Source:      ROS2BagDir,
-		Options:     []string{"rbind", "rw", "nosuid", "nodev"},
-	})
+	spec.Process.Env = append(spec.Process.Env, "ROS_LOCALHOST_ONLY=1", "HOME=/tmp", "ROS_LOG_DIR=/tmp/ros-logs")
+	grantROS2BagAccess(spec)
 
 	// Match the anchor app group's namespace topology so the sidecar can read
 	// the data plane, not just DDS discovery (WDY-1555). A shared-ipc group
@@ -1054,6 +1046,9 @@ func (c *Client) ExecROS2(ctx context.Context, opts services.ROS2ExecOptions, st
 	spec, err := container.Spec(nctx)
 	if err != nil {
 		return -1, fmt.Errorf("reading ROS 2 sidecar spec: %w", err)
+	}
+	if spec.Process == nil || spec.Process.User.UID == 0 {
+		return -1, fmt.Errorf("ROS 2 helper must be recreated under an unprivileged user")
 	}
 	pspec := appExecProcess(spec.Process)
 	// The ROS environment lives in /opt/ros/<distro>/setup.sh; the "$@"

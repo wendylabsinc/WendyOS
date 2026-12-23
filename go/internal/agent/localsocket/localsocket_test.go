@@ -2,6 +2,7 @@ package localsocket
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -73,4 +74,45 @@ func TestListen_RemovesStaleSocket(t *testing.T) {
 		t.Fatalf("Listen over stale socket: %v", err)
 	}
 	lis.Close()
+}
+
+func TestAdminSocketRecreatedBehindPrivateParent(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "ls")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := filepath.Join(dir, "control", "agent.sock")
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	var previous os.FileInfo
+	for i := 0; i < 2; i++ {
+		lis, err := ListenAdmin(path, os.Getgid())
+		if err != nil {
+			t.Fatal(err)
+		}
+		parent, err := os.Stat(filepath.Dir(path))
+		if err != nil || parent.Mode().Perm() != 0700 {
+			t.Fatalf("admin host path must stay private: %v %v", parent, err)
+		}
+		app := AdminAppPath(path)
+		current, err := os.Stat(filepath.Dir(app))
+		if err != nil || previous != nil && !os.SameFile(previous, current) {
+			t.Fatalf("mounted directory changed on restart: %v", err)
+		}
+		previous = current
+		for _, address := range []string{path, app} {
+			info, err := os.Stat(address)
+			if err != nil || info.Mode().Perm() != 0660 {
+				t.Fatalf("socket %s: %v %v", address, info, err)
+			}
+			conn, err := net.Dial("unix", address)
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn.Close()
+		}
+		lis.Close()
+	}
 }

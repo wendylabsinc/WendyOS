@@ -37,7 +37,8 @@ var entitlementDescriptions = map[string]string{
 	appconfig.EntitlementNotifications: "Send app notifications",
 	appconfig.EntitlementAdmin:         "Full local control of the device agent",
 	appconfig.EntitlementSensorRead:    "Read paired generic SensorLink samples",
-	appconfig.EntitlementBuild:         "Grant privileges for nested container builds",
+	appconfig.EntitlementContainerRoot: "Run as UID 0 in a private user namespace (requires a Closed device and its owner key)",
+	appconfig.EntitlementBuild:         "Grant privileges for nested container builds (requires container-root)",
 	appconfig.EntitlementArduinoBridge: "Talk to the Arduino UNO Q microcontroller's sketch",
 }
 

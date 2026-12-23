@@ -83,8 +83,8 @@ func TestDefaultSpec(t *testing.T) {
 	if spec.Process.Cwd != "/" {
 		t.Errorf("Process.Cwd = %q, want %q", spec.Process.Cwd, "/")
 	}
-	if spec.Process.User.UID != 0 || spec.Process.User.GID != 0 {
-		t.Errorf("Process.User = {UID:%d, GID:%d}, want {UID:0, GID:0}",
+	if spec.Process.User.UID != 65532 || spec.Process.User.GID != 65532 {
+		t.Errorf("Process.User = {UID:%d, GID:%d}, want {UID:65532, GID:65532}",
 			spec.Process.User.UID, spec.Process.User.GID)
 	}
 	if !spec.Process.NoNewPrivileges {
@@ -105,13 +105,7 @@ func TestDefaultSpec(t *testing.T) {
 		t.Errorf("Hostname = %q, want %q", spec.Hostname, "wendy")
 	}
 
-	// Should have capabilities set.
-	if spec.Process.Capabilities == nil {
-		t.Fatal("Process.Capabilities is nil")
-	}
-	if len(spec.Process.Capabilities.Bounding) == 0 {
-		t.Error("Process.Capabilities.Bounding is empty")
-	}
+	assertNoAppCapabilities(t, spec)
 
 	// Should have environment variables.
 	if len(spec.Process.Env) < 2 {
@@ -216,34 +210,16 @@ func TestSpecNamespaces(t *testing.T) {
 	}
 }
 
-func TestDropToMinimalCapabilities(t *testing.T) {
-	spec := DefaultSpec("rootfs", []string{"sleep", "infinity"})
-	DropToMinimalCapabilities(spec)
+func assertNoAppCapabilities(t *testing.T, spec *Spec) {
+	t.Helper()
 	caps := spec.Process.Capabilities
-	if caps == nil {
-		t.Fatal("Capabilities is nil after DropToMinimalCapabilities")
+	if caps == nil || !spec.Process.NoNewPrivileges {
+		t.Fatal("expected an explicit capability policy and noNewPrivileges")
 	}
-	// Assert every capability class is fully empty — this is the primary invariant.
-	// The dangerous-cap loop below is vacuously true when sets are empty; this check
-	// catches regressions where a set is non-empty but happens to miss the short list.
 	for _, set := range [][]string{caps.Bounding, caps.Effective, caps.Permitted, caps.Inheritable, caps.Ambient} {
 		if len(set) != 0 {
 			t.Errorf("expected empty capability set, got %v", set)
 		}
-	}
-	dangerous := []string{"CAP_NET_RAW", "CAP_MKNOD", "CAP_SETUID", "CAP_SETPCAP"}
-	for _, set := range [][]string{caps.Bounding, caps.Effective, caps.Permitted, caps.Inheritable, caps.Ambient} {
-		for _, c := range set {
-			for _, bad := range dangerous {
-				if c == bad {
-					t.Errorf("minimal caps must not include %s", c)
-				}
-			}
-		}
-	}
-	// Verify NoNewPrivileges is preserved.
-	if !spec.Process.NoNewPrivileges {
-		t.Error("NoNewPrivileges must remain true after DropToMinimalCapabilities")
 	}
 }
 

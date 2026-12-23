@@ -4,6 +4,8 @@ stages:
     # ros:humble already carries the ROS 2 apt sources, so these package names
     # resolve without a declared repository.
     from: ros:humble
+    env:
+      HOME: /tmp
     install:
       apt:
         packages:
@@ -28,7 +30,3 @@ stages:
         - foxglove_bridge_launch.xml
         - "port:=8765"
         - "address:=0.0.0.0"
-    # ros:humble declares no user, so the Dockerfile this replaced ran as root
-    # and ROS 2 wrote its logs to /root/.ros that way. The compiler's non-root
-    # default has no home directory, which rmw/rcl treat as a hard error.
-    user: root

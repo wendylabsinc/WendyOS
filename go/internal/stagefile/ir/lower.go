@@ -240,7 +240,7 @@ func Lower(f *spec.File, opts Options) (*Graph, error) {
 			}}))
 		}
 
-		st := Stage{Name: s.Name, Final: cur, SourceIndex: stageIndex, User: stageUser(&s)}
+		st := Stage{Name: s.Name, Final: cur, SourceIndex: stageIndex, User: s.User}
 		if s.Healthcheck != nil {
 			st.Healthcheck = &Healthcheck{
 				Exec:        slices.Clone(s.Healthcheck.Exec),
@@ -380,25 +380,6 @@ func entrypointArgv(e *spec.Entrypoint) []string {
 // other shell rendering belongs to a backend.
 func shellQuoteForWrapper(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
-}
-
-// stageUser resolves the final user, including the reason a GPU stage is
-// exempt from the non-root default.
-//
-// CUDA's memory manager opens /dev/nvmap, which is root-only on a Jetson. A
-// GPU stage that took the non-root default would build clean and then fail
-// on the device at the first allocation, so the declaration that the stage
-// uses the GPU is also the declaration that it needs root. An explicit
-// user: still wins. An empty result means "no explicit user", which a
-// backend resolves to its own default.
-func stageUser(s *spec.Stage) string {
-	if s.User != "" {
-		return s.User
-	}
-	if s.CUDA {
-		return "root"
-	}
-	return ""
 }
 
 // stageEnv returns the env map for s: the Stagefile's own, plus the loader

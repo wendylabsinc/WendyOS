@@ -808,6 +808,10 @@ func main() {
 
 	var wg sync.WaitGroup
 
+	if runtime.GOOS == "linux" {
+		go oci.WatchUSBAccess(ctx, logger)
+	}
+
 	if monitor != nil {
 		wg.Add(1)
 		go func() {
@@ -1875,7 +1879,7 @@ func main() {
 		// path was wiped on every boot and stranded long-lived admin containers
 		// on the orphaned pre-reboot inode (in-container socket read as ENOENT).
 		localSocketPath := oci.AdminAgentSocketHostPath
-		localLis, err := localsocket.Listen(localSocketPath)
+		localLis, err := localsocket.ListenAdmin(localSocketPath, int(oci.AdminSocketGID))
 		if err != nil {
 			logger.Error("Failed to listen on local control socket", zap.Error(err))
 		} else {
