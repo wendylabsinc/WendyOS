@@ -46,6 +46,9 @@ func (a *Assembler) Add(d *sensorlinkpb.SensorData) *SensorFrame {
 	if d.GetChunkSeq() == 0 {
 		// A new frame starts: whatever was in progress lost its tail.
 		delete(a.partial, ch)
+		if len(d.GetPayload()) > MaxFrameBytes {
+			return nil
+		}
 		f := SensorFrame{
 			ChannelID: ch,
 			Seq:       d.GetFrameSeq(),
@@ -73,7 +76,7 @@ func (a *Assembler) Add(d *sensorlinkpb.SensorData) *SensorFrame {
 		return nil // the frame's first chunk was lost; wait for the next frame
 	}
 	if d.GetFrameSeq() != p.frame.Seq || d.GetChunkSeq() != p.nextChunk ||
-		len(p.frame.Payload)+len(d.GetPayload()) > MaxFrameBytes {
+		len(d.GetPayload()) > MaxFrameBytes-len(p.frame.Payload) {
 		delete(a.partial, ch)
 		return nil
 	}
