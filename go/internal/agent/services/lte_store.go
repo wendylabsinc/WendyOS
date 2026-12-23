@@ -2,6 +2,7 @@ package services
 
 import (
 	"bytes"
+	"context"
 	"crypto/hpke"
 	"encoding/binary"
 	"encoding/json"
@@ -188,7 +189,12 @@ func (c *LTEState) changed() {
 }
 
 // fence admits a write only for the current binding and modem generation.
-func (c *LTEState) fence(intentID string, modemGen uint32) error {
+// Check the assignment under the store lock too. A new factory selection
+// can leave both the intent ID and the modem generation unchanged.
+func (c *LTEState) fence(ctx context.Context, principal, intentID string, modemGen uint32) error {
+	if !lteAssigned(ctx, principal, *c) {
+		return fmt.Errorf("%w: LTE binding does not match the caller's secret assignment", ErrLTEPrecondition)
+	}
 	if c.IntentID == "" || intentID != c.IntentID || modemGen != c.ModemGen {
 		return fmt.Errorf("%w: not the current binding or modem generation", ErrLTEPrecondition)
 	}
@@ -446,10 +452,10 @@ func (s *LTEStore) Attempts(found []byte, autoReplace bool) []string {
 // learned (generation 0 becomes 1). With replace (automatic replacement),
 // only when modem differs from the learned one: the generation goes up and
 // the pending rotation is dropped. The rotated password stays.
-func (s *LTEStore) LearnModem(intentID string, modemGen uint32, modem []byte, replace bool, inventory *LTEInventory) (uint32, error) {
+func (s *LTEStore) LearnModem(ctx context.Context, intentID string, modemGen uint32, modem []byte, replace bool, inventory *LTEInventory) (uint32, error) {
 	var gen uint32
 	err := s.update(func(c *LTEState) error {
-		if err := c.fence(intentID, modemGen); err != nil {
+		if err := c.fence(ctx, s.principal, intentID, modemGen); err != nil {
 			return err
 		}
 		switch {
@@ -484,10 +490,14 @@ func (s *LTEStore) LearnModem(intentID string, modemGen uint32, modem []byte, re
 // before the LTE service may send it to the modem. The same rotation with
 // the same password again is a no-op (a retry); another rotation is refused
 // until the pending one is finished, since the modem may already hold it.
-func (s *LTEStore) BeginRotation(intentID string, modemGen uint32, rotationID string, password, factory []byte) error {
+func (s *LTEStore) BeginRotation(ctx context.Context, intentID string, modemGen uint32, rotationID string, password []byte, values map[string][]byte) error {
 	return s.update(func(c *LTEState) error {
-		if err := c.fence(intentID, modemGen); err != nil {
+		if err := c.fence(ctx, s.principal, intentID, modemGen); err != nil {
 			return err
+		}
+		factory := values[c.Factory.GetName()]
+		if values != nil && !registrycrypto.ValidLTEPassword(factory) {
+			return ErrLTEUnwrap
 		}
 		switch {
 		case c.Modem == nil:
@@ -514,9 +524,9 @@ func (s *LTEStore) BeginRotation(intentID string, modemGen uint32, rotationID st
 // the LTE service's fresh login reached: with the pending password to commit,
 // with the rotated or factory one to abandon. It must be the learned modem.
 // Finishing the last finished rotation again the same way is a no-op.
-func (s *LTEStore) FinishRotation(intentID string, modemGen uint32, rotationID string, committed bool, loggedIn []byte) error {
+func (s *LTEStore) FinishRotation(ctx context.Context, intentID string, modemGen uint32, rotationID string, committed bool, loggedIn []byte) error {
 	return s.update(func(c *LTEState) error {
-		if err := c.fence(intentID, modemGen); err != nil {
+		if err := c.fence(ctx, s.principal, intentID, modemGen); err != nil {
 			return err
 		}
 		switch {
@@ -547,9 +557,9 @@ func (s *LTEStore) FinishRotation(intentID string, modemGen uint32, rotationID s
 
 // ReportState updates the observed state without changing credentials.
 // ROTATED confirms a fresh login with the current generation's password.
-func (s *LTEStore) ReportState(intentID string, modemGen uint32, state LTEModemState, loggedIn []byte) error {
+func (s *LTEStore) ReportState(ctx context.Context, intentID string, modemGen uint32, state LTEModemState, loggedIn []byte) error {
 	return s.update(func(c *LTEState) error {
-		if err := c.fence(intentID, modemGen); err != nil {
+		if err := c.fence(ctx, s.principal, intentID, modemGen); err != nil {
 			return err
 		}
 		switch state {

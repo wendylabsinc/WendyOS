@@ -11,8 +11,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
-
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"github.com/wendylabsinc/wendy/go/proto/gen/ltemodempb"
 )
@@ -252,21 +250,16 @@ func (l *LTE) WatchBinding(_ *ltemodempb.WatchBindingRequest, stream ltemodempb.
 
 func (l *LTE) BeginRotation(ctx context.Context, r *ltemodempb.BeginRotationRequest) (*ltemodempb.BeginRotationResponse, error) {
 	return &ltemodempb.BeginRotationResponse{}, l.write(ctx, func(s *LTEStore) error {
-		var factory []byte
+		var values map[string][]byte
 		if a, fromSocket := ctx.Value(lteAssignmentKey{}).(*cloudpbv2.DeviceAssignment); fromSocket {
-			values, err := openAppSecrets(a, s.key)
-			if err != nil {
+			var err error
+			values, err = openAppSecrets(a, s.key)
+			if err != nil || values == nil {
 				return ErrLTEUnwrap
 			}
 			defer ClearAppSecrets(values)
-			st := s.State()
-			factory = values[st.Factory.GetName()]
-			st.clear()
-			if !registrycrypto.ValidLTEPassword(factory) {
-				return ErrLTEUnwrap
-			}
 		}
-		return s.BeginRotation(r.GetIntentId(), r.GetModemGeneration(), r.GetRotationId(), []byte(r.GetPassword()), factory)
+		return s.BeginRotation(ctx, r.GetIntentId(), r.GetModemGeneration(), r.GetRotationId(), []byte(r.GetPassword()), values)
 	})
 }
 
@@ -280,7 +273,7 @@ func (l *LTE) FinishRotation(ctx context.Context, r *ltemodempb.FinishRotationRe
 		return nil, status.Error(codes.InvalidArgument, "lte: outcome unspecified")
 	}
 	return &ltemodempb.FinishRotationResponse{}, l.write(ctx, func(s *LTEStore) error {
-		return s.FinishRotation(r.GetIntentId(), r.GetModemGeneration(), r.GetRotationId(), committed, r.GetLoggedInModem())
+		return s.FinishRotation(ctx, r.GetIntentId(), r.GetModemGeneration(), r.GetRotationId(), committed, r.GetLoggedInModem())
 	})
 }
 
@@ -291,7 +284,7 @@ func (l *LTE) LearnModem(ctx context.Context, r *ltemodempb.LearnModemRequest) (
 	}
 	var gen uint32
 	err := l.write(ctx, func(s *LTEStore) (err error) {
-		gen, err = s.LearnModem(r.GetIntentId(), r.GetModemGeneration(), r.GetModem(), r.GetReplace(), inv)
+		gen, err = s.LearnModem(ctx, r.GetIntentId(), r.GetModemGeneration(), r.GetModem(), r.GetReplace(), inv)
 		return err
 	})
 	if err != nil {
@@ -312,6 +305,6 @@ func (l *LTE) ReportState(ctx context.Context, r *ltemodempb.ReportStateRequest)
 		return nil, status.Error(codes.InvalidArgument, "lte: state unspecified")
 	}
 	return &ltemodempb.ReportStateResponse{}, l.write(ctx, func(s *LTEStore) error {
-		return s.ReportState(r.GetIntentId(), r.GetModemGeneration(), state, r.GetLoggedInModem())
+		return s.ReportState(ctx, r.GetIntentId(), r.GetModemGeneration(), state, r.GetLoggedInModem())
 	})
 }

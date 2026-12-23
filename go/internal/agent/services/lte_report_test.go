@@ -150,21 +150,21 @@ func TestLTEReportNeedsTheStoresIdentity(t *testing.T) {
 // Begin refuses a password no report could seal, before saving it.
 func TestLTEStoreBeginRefusesUnsealablePasswords(t *testing.T) {
 	s := lteBound(t, t.TempDir())
-	if _, err := s.LearnModem(lteIntent, 0, []byte("A"), false, nil); err != nil {
+	if _, err := s.LearnModem(t.Context(), lteIntent, 0, []byte("A"), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	for name, pw := range map[string][]byte{
 		"257 bytes": []byte(strings.Repeat("x", 257)), "258 bytes": []byte(strings.Repeat("x", 258)),
 		"NUL": []byte("pass\x00word"), "not UTF-8": {0xff, 0xfe},
 	} {
-		if err := s.BeginRotation(lteIntent, 1, "r-"+name, pw, nil); !errors.Is(err, ErrLTEInvalid) {
+		if err := s.BeginRotation(t.Context(), lteIntent, 1, "r-"+name, pw, nil); !errors.Is(err, ErrLTEInvalid) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
 	if s.State().Pending != nil {
 		t.Fatal("an invalid password was saved")
 	}
-	if err := s.BeginRotation(lteIntent, 1, "r-ok", []byte(strings.Repeat("x", 256)), nil); err != nil {
+	if err := s.BeginRotation(t.Context(), lteIntent, 1, "r-ok", []byte(strings.Repeat("x", 256)), nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -232,13 +232,13 @@ func TestLTEWritebackRetriesAndRepublishesAfterReaderRevision(t *testing.T) {
 		}
 	}
 	apply(s, 2, first)
-	if _, err := s.LearnModem(lteIntent, 0, []byte("A"), false, nil); err != nil {
+	if _, err := s.LearnModem(t.Context(), lteIntent, 0, []byte("A"), false, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.BeginRotation(lteIntent, 1, "r1", []byte(lteNext), nil); err != nil {
+	if err := s.BeginRotation(t.Context(), lteIntent, 1, "r1", []byte(lteNext), nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.FinishRotation(lteIntent, 1, "r1", true, []byte("A")); err != nil {
+	if err := s.FinishRotation(t.Context(), lteIntent, 1, "r1", true, []byte("A")); err != nil {
 		t.Fatal(err)
 	}
 	cloud := &lteWriteCloud{loseResponse: true}

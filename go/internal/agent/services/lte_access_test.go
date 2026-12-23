@@ -318,7 +318,7 @@ func TestLTEStopEndsTheServicesStreams(t *testing.T) {
 
 	// Still running: the stream survives a recheck and gets the next change.
 	manager.RecheckLaunches(lteApp)
-	if _, err := lte.Store().LearnModem(lteIntent, 0, []byte("A"), false, nil); err != nil {
+	if _, err := lte.Store().LearnModem(t.Context(), lteIntent, 0, []byte("A"), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := watch.Recv(); err != nil || string(b.GetLearnedModem()) != "A" {
@@ -371,5 +371,29 @@ func TestLTEAssignmentMustMatchBothDeviceAndFactoryVersion(t *testing.T) {
 	a.Secrets[0].Value.Version++
 	if lteAssigned(ctx, ltePrincipal, st) {
 		t.Fatal("allowed the wrong factory version")
+	}
+}
+
+func TestLTEWriteRechecksAssignmentAfterFactoryChange(t *testing.T) {
+	dir := t.TempDir()
+	lteBound(t, dir)
+	l := NewLTE(dir, zap.NewNop())
+	l.SetPrincipal(ltePrincipal)
+	a, err := lteTestAssignment(t.Context(), lteGrant.GetAppId(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.WithValue(t.Context(), lteAssignmentKey{}, a)
+	err = l.write(ctx, func(s *LTEStore) error {
+		// Apply a new factory version between the socket check and the mutation.
+		next := &cloudpbv2.SecretRef{Name: lteFactoryName, Version: 2}
+		if _, err := s.ApplyIntent(lteIntent, 2, next, lteGrant, []byte("readers-1"), false); err != nil {
+			t.Fatal(err)
+		}
+		_, err := s.LearnModem(ctx, lteIntent, 0, []byte("A"), false, nil)
+		return err
+	})
+	if status.Code(err) != codes.FailedPrecondition || l.Store().State().ModemGen != 0 {
+		t.Fatalf("stale launch learned a modem or returned wrong error: %v", err)
 	}
 }
