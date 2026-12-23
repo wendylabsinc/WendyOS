@@ -138,3 +138,40 @@ echo '{"phase":"done","percent":100}'
 		}
 	}
 }
+
+func TestDriverGateInstallCompatibility(t *testing.T) {
+	for _, legacy := range []bool{true, false} {
+		t.Run(map[bool]string{true: "legacy", false: "approval required"}[legacy], func(t *testing.T) {
+			s, _, _ := newStagingDriverService(t, testKernel)
+			// Simulate an old binary on both builds. A marked build with
+			// the wrong binary must fail without an unprotected retry.
+			trace := stubWendyOSPreflightBinary(t, `
+if [ "$#" = 3 ] && [ "$3" = --driver-gate ]; then
+  echo gated >> "$WENDY_TEST_UPDATE_TRACE"
+  exit 1
+fi
+test "$#" = 2
+`)
+			s.legacyUpdater = legacy
+			installRunning(t, s, "wendyos-hello", driverImage(t, "a"))
+			const url = "https://example.invalid/os.wendy"
+			ctx := context.Background()
+			gate, release, err := s.beginDriverUpdate(ctx, url, func(string) {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			w := newWendyOSUpdater(zap.NewNop())
+			w.prepareRootfs = func(context.Context) error { return nil }
+			err = w.install(ctx, url, gate, func(string, int32) {})
+			if (err == nil) != legacy {
+				t.Fatalf("legacy=%v: %v", legacy, err)
+			}
+			want := "install\n"
+			if !legacy {
+				want += "gated\n"
+			}
+			assertWendyOSPreflightCalls(t, trace, want)
+		})
+	}
+}
