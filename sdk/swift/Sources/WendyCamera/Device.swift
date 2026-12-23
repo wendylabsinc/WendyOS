@@ -25,6 +25,12 @@ public enum CameraError: String, LocalizedError, Sendable {
     case invalid
     /// The credential store could not read or commit a session record.
     case storage
+    /// The protected session needs a new foreground unlock.
+    case locked
+    /// The device no longer recognizes the protected login. Re-enroll in a new slot.
+    case invalidated
+    /// The device or app cannot currently satisfy the selected unlock policy.
+    case unlockUnavailable
     /// Automatic recovery timed out before a new picture appeared.
     case stalled
     /// The operation failed without a more specific recovery action.
@@ -44,6 +50,9 @@ public enum CameraError: String, LocalizedError, Sendable {
         case .missing: "The requested device or camera is unavailable."
         case .invalid: "Check the account settings and device identifiers."
         case .storage: "The saved session could not be accessed."
+        case .locked: "Unlock the session to continue."
+        case .invalidated: "Your saved login is no longer valid on this device. Set up a new login."
+        case .unlockUnavailable: "This device cannot currently use the selected unlock method."
         case .stalled: "No video was displayed after reconnecting. Check the camera and try again."
         case .failed: "The camera request failed."
         case .hardwareUnavailable: "This device cannot use the required Secure Enclave identity."

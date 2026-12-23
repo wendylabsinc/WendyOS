@@ -61,6 +61,14 @@ try await session.authenticate(settings: settings, store: store) { account in
 try await session.refreshAssets(onlineOnly: true)
 ```
 
+For a protected login, call `session.unlock(settings: settings, slot: "primary",
+policy: .userPresence, reason: "View your cameras")` from a foreground button.
+Pass the same restore and sign-in closure as above. Use `.biometryCurrentSet`
+to require the current biometric enrollment. Each policy uses a separate slot
+and leaves earlier logins untouched. On iOS include `NSFaceIDUsageDescription`.
+The session locks on iOS background entry or macOS deactivation. See
+`CameraSession.unlock` in Xcode for recovery options.
+
 Present `session.snapshot.assets` in a picker. When switching devices, call `session.disconnect()` first. After selection call
 `try await session.connect(to: asset)` and render the cameras by stable ID.
 
