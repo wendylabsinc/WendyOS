@@ -81,31 +81,44 @@ func (m *Manager) syncRecoveryLocked(cam *cameraState, matches []rtps.GUID) {
 		backingOff := r.candidate == nil && r.attempts > 0
 		r.writers = matches
 		r.resetPass()
-		// A snapshot can remove a trial and add a writer at once.
-		// Count the surviving readers as already tried. Their traffic
-		// must not preempt a new writer before its first picture.
-		for _, trial := range []*publisherTrial{r.candidate, r.overlap} {
-			if trial == nil {
-				continue
-			}
-			if r.attempts == 0 {
-				r.firstProbe = trial.GUID
-			}
-			r.cursor = trial.GUID
-			r.attempts++
-			r.deferHint(trial.GUID)
-		}
-		if r.attempts > 0 && r.attempts < len(matches)-1 {
-			if r.timer != nil {
-				if time.Until(r.probeDeadline) <= minProbeWindow {
+		// If discovery adds one alternative while another is already
+		// listening, either may provide the next usable picture. Keep
+		// both within the existing two-reader limit. On subscribe
+		// failure preserve the normal retry and rotation path below.
+		if len(matches) == 3 && r.candidate != nil && r.overlap == nil {
+			for _, guid := range matches {
+				if guid == cam.endpoint.GUID || guid == r.candidate.GUID {
+					continue
+				}
+				if r.overlap = m.subscribeTrialLocked(cam, guid); r.overlap != nil {
+					if r.timer != nil {
+						r.timer.Stop()
+						r.timer = nil
+					}
 					return
 				}
+			}
+		}
+		if r.overlap != nil && len(matches) > 3 {
+			// The new writer might be silent. Give the readers that
+			// are already listening their share of the remaining window
+			// before yielding to the untried writers.
+			left := min(writerProbe, r.probeWindow(cam))
+			r.firstProbe, r.cursor = r.candidate.GUID, r.overlap.GUID
+			r.attempts = 2
+			r.deferHint(r.firstProbe)
+			r.deferHint(r.cursor)
+			if r.timer != nil {
 				r.timer.Stop()
 			}
-			m.scheduleProbeLocked(cam, minProbeWindow)
+			m.scheduleProbeLocked(cam, left)
 			return
 		}
-		if backingOff && r.timer != nil {
+		// A probe that was last in line may have the whole remaining
+		// window. Share it with new writers, without extending a probe
+		// or shortening the original publisher's silence grace.
+		if r.timer != nil && (backingOff || (r.candidate != nil && len(matches) > 2 &&
+			r.probeWindow(cam) < time.Until(r.probeDeadline))) {
 			r.timer.Stop()
 			r.timer = nil
 		}
@@ -241,6 +254,13 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 	// across turns so even short probes can observe slow senders.
 	now := time.Now()
 	r.probeDeadline = now.Add(delay)
+	// With both slots in use, avoid displacing an active reader
+	// solely on an announcement. Yield early on observed traffic,
+	// or at the deadline even when traffic hints aren't available.
+	checkNew := r.overlap != nil && len(r.writers) > 3 && r.deferred[r.candidate.GUID] && r.deferred[r.overlap.GUID]
+	if checkNew {
+		delay = min(delay, minProbeWindow)
+	}
 	checkLate := r.candidate != nil && r.overlap == nil && len(r.writers) > 2 && r.attempts < len(r.writers)
 	if checkLate {
 		if r.checkedAt.IsZero() {
@@ -257,6 +277,14 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 		// Stop cannot recall an already queued callback.
 		if cam.recovery != r || r.timer != timer || m.ctx.Err() != nil {
 			return
+		}
+		if checkNew && r.overlap != nil {
+			if left := time.Until(r.probeDeadline); left > 0 {
+				if _, active := activeBackup(cam, cam.lastSuccess); !active {
+					timer.Reset(min(left, minProbeWindow))
+					return
+				}
+			}
 		}
 		var late rtps.GUID
 		if checkLate && r.candidate != nil {

@@ -667,6 +667,78 @@ func TestManagerTriesLateH264WriterWhileTrialWaitsForKeyframe(t *testing.T) {
 	}
 }
 
+func TestManagerKeepsBackupWhenSilentWriterJoins(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		video, two, running bool
+	}{
+		{"JPEG opening", false, false, false},
+		{"JPEG playing", false, false, true},
+		{"H264 opening", true, false, false},
+		{"H264 playing", true, false, true},
+		{"two active opening", true, true, false},
+		{"two active playing", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.video {
+				requireH264Decoder(t)
+			}
+			synctest.Test(t, func(t *testing.T) {
+				old, a, live, silent := imagePublisher(1), imagePublisher(2), imagePublisher(3), imagePublisher(4)
+				var dependent, key []byte
+				if tc.video {
+					for _, ep := range []*rtps.Endpoint{&old, &a, &live, &silent} {
+						ep.Type = TypeGo2FrontVideo
+					}
+					sps, pps, idr, inter := probeH264Stream(t)
+					key, dependent = bytes.Join([][]byte{sps, pps, idr}, nil), inter
+				}
+				f := newPublisherFixture(t, old)
+				if tc.video {
+					f.frame = go2video.Payload(key, 1)
+				}
+				if tc.two {
+					f.announce(old, a, live)
+				} else {
+					f.announce(old, live)
+				}
+				view := f.open(t.Context())
+				join, deadline := 10*time.Second, firstFrameTimeout
+				if tc.running {
+					defer f.streamBeforeSilence(t, old, view)()
+					join, deadline = 6500*time.Millisecond, writerIdleLimit
+				}
+				before := f.writer.frames
+				for elapsed := time.Duration(0); elapsed < deadline; elapsed += 100 * time.Millisecond {
+					if elapsed == join {
+						f.announce(append(f.lease.Endpoints(), silent)...)
+					}
+					n := uint64(elapsed / time.Millisecond)
+					if tc.two {
+						f.publish(a, go2video.Payload(dependent, n))
+					}
+					if elapsed >= join+500*time.Millisecond {
+						f.publish(live, f.frame)
+					} else if tc.video {
+						f.publish(live, go2video.Payload(dependent, n))
+					}
+					if f.writer.frames > before {
+						break
+					}
+					time.Sleep(100 * time.Millisecond)
+				}
+				if !tc.running {
+					defer f.requireView(t, view)()
+				}
+				f.checkSubscriptions(t, live)
+				if f.writer.frames != before+1 || (tc.video && !bytes.Equal(f.writer.data, key)) {
+					t.Fatalf("missing replacement picture before %s", deadline)
+				}
+			})
+		})
+	}
+}
+
 func TestManagerNewPublisherGetsFirstPictureWindow(t *testing.T) {
 	requireH264Decoder(t)
 	sps, pps, idr, inter := probeH264Stream(t)
