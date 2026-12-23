@@ -3,6 +3,7 @@ package simulator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -136,14 +137,54 @@ func Request(ctx context.Context, name, path string) (*http.Response, error) {
 	}
 	robotHTTPClient := NewSandboxClient()
 	defer robotHTTPClient.CloseIdleConnections()
-	state, err := ReadStatus(ctx, robotHTTPClient, port)
+	path, body := control(profile.Kind, path)
+	return verifiedRequest(ctx, robotHTTPClient, name, port, profile, method, path, body)
+}
+
+// ResetRuntime resets the robot world and revokes prior command ownership.
+// Use a client from [NewSandboxClient] and the port and profile from [Endpoint].
+// The runtime must match before the reset and be healthy and ready afterward.
+// Canceling the wait cannot undo a reset already accepted by the sandbox.
+func ResetRuntime(ctx context.Context, client *http.Client, name string, port int, profile RobotProfile) error {
+	if client == nil {
+		return errors.New("sandbox client is required")
+	}
+	if err := vm.ValidName(name); err != nil {
+		return err
+	}
+	if err := profile.Validate(); err != nil {
+		return err
+	}
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("invalid sandbox port %d", port)
+	}
+	resp, err := verifiedRequest(ctx, client, name, port, profile, http.MethodPost, "/api/reset", strings.NewReader("{}"))
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("robot reset returned HTTP %d", resp.StatusCode)
+	}
+	return WaitForRuntime(ctx, client, name, port, profile)
+}
+
+// Check the live identity immediately before issuing a scene request. The
+// caller owns the response body on success.
+func verifiedRequest(ctx context.Context, client *http.Client, name string, port int, profile RobotProfile, method, path string, body io.Reader) (*http.Response, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	state, err := ReadStatus(ctx, client, port)
 	if err != nil {
 		return nil, err
 	}
 	if err = state.Matches(name, profile); err != nil {
 		return nil, err
 	}
-	path, body := control(profile.Kind, path)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, method, URL(port)+path, body)
 	if err != nil {
 		return nil, err
@@ -151,7 +192,7 @@ func Request(ctx context.Context, name, path string) (*http.Response, error) {
 	if method == http.MethodPost {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	return robotHTTPClient.Do(req)
+	return client.Do(req)
 }
 
 func control(profile, path string) (string, io.Reader) {
