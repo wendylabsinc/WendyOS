@@ -82,6 +82,8 @@ func WriteConfig(dir string, model *litebuild.Model, result *litebuild.Result) e
 // CompileOptions supplies optional host behavior. The defaults run without
 // prompting, report command output to Out and skip enrollment checks.
 type CompileOptions struct {
+	// PythonPath is the active non-EIM interpreter used by RunCommand, if any.
+	PythonPath      string
 	Out             io.Writer
 	Enroll          bool
 	EnsureToolchain func(context.Context, espidftoolchain.EIMToolchain, io.Writer) error
@@ -125,7 +127,7 @@ func (build Plan) Compile(ctx context.Context, dir, profile string, options Comp
 	if err != nil {
 		return nil, err
 	}
-	reason, err := ConfigureReason(ctx, dir, profile, sourceVersion, build.EIMVersion)
+	reason, err := configureReason(ctx, dir, profile, sourceVersion, build.EIMVersion, options.PythonPath)
 	if err != nil {
 		return nil, err
 	}
@@ -168,6 +170,10 @@ func (build Plan) Compile(ctx context.Context, dir, profile string, options Comp
 // returns "" when the checkout is configured, and idf.py build is then
 // incremental.
 func ConfigureReason(ctx context.Context, dir, profile, version, eimVersion string) (string, error) {
+	return configureReason(ctx, dir, profile, version, eimVersion, "")
+}
+
+func configureReason(ctx context.Context, dir, profile, version, eimVersion, pythonPath string) (string, error) {
 	reason, err := litebuild.ConfigureReason(dir, profile, version)
 	if err != nil || reason != "" {
 		return reason, err
@@ -182,7 +188,10 @@ func ConfigureReason(ctx context.Context, dir, profile, version, eimVersion stri
 	if configured := espidftoolchain.BuildIDFVersion(dir); configured != "" && !espidftoolchain.SameIDFVersion(configured, eimVersion) {
 		return fmt.Sprintf("the build folder was configured with ESP-IDF %s, and this build uses ESP-IDF %s", configured, eimVersion), nil
 	}
-	changed, err := espidftoolchain.EIMBuildPythonChanged(ctx, eimVersion, cachedPython)
+	changed := cachedPython != "" && cachedPython != pythonPath
+	if pythonPath == "" {
+		changed, err = espidftoolchain.EIMBuildPythonChanged(ctx, eimVersion, cachedPython)
+	}
 	if changed {
 		return "the ESP-IDF Python interpreter path changed", nil
 	}

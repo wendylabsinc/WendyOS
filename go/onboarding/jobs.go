@@ -211,7 +211,7 @@ func (s JobStore) writeAtomic(path string, b []byte, tmpPattern string) error {
 }
 
 func (s JobStore) Start(ctx context.Context, opts StartOptions, h JobHooks) (*Job, error) {
-	prov, err := normalizeProvisioning(opts.Provisioning)
+	prov, err := NormalizeProvisioning(opts.Provisioning)
 	if err != nil {
 		return nil, err
 	}
@@ -515,18 +515,14 @@ func (s JobStore) Run(ctx context.Context, id string, execute func(context.Conte
 	// Each worker run consumes the first-boot input, whatever its outcome.
 	defer s.removeProvisioning(id)
 	// One host flash at a time also protects helpers and shared artifact caches.
-	host, err := s.newLock(filepath.Join(s.Root, "host-install.lock"))
+	release, err := s.TryAcquireHost()
 	if err != nil {
 		return err
 	}
-	ok, err = host.TryLock()
-	if err != nil {
-		return err
-	}
-	if !ok {
+	if release == nil {
 		return s.failQueued(id, fmt.Errorf("another installation is running on this host; wait for it to finish, then follow this job's instructions"))
 	}
-	defer host.Unlock()
+	defer release()
 	l, err := s.lock(id)
 	if err != nil {
 		return err
@@ -611,4 +607,21 @@ func (s JobStore) failQueued(id string, cause error) error {
 		return errors.Join(cause, s.save(j))
 	}
 	return cause
+}
+
+// TryAcquireHost excludes other workers using this installation store.
+// A nil release with no error means another host operation is active.
+func (s JobStore) TryAcquireHost() (release func(), err error) {
+	if err := os.MkdirAll(s.Root, 0700); err != nil {
+		return nil, err
+	}
+	host, err := s.newLock(filepath.Join(s.Root, "host-install.lock"))
+	if err != nil {
+		return nil, err
+	}
+	ok, err := host.TryLock()
+	if err != nil || !ok {
+		return nil, err
+	}
+	return func() { _ = host.Unlock() }, nil
 }

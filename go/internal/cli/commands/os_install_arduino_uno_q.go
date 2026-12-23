@@ -3,18 +3,11 @@ package commands
 // Arduino UNO Q: a Qualcomm QRB2210 board flashed over EDL by the Dragonwing
 // flow. Its registry entry and its wording (EDL pins, eMMC) live here.
 
-import "github.com/wendylabsinc/wendy/go/internal/shared/qdl"
+import "github.com/wendylabsinc/wendy/go/internal/shared/edlflash"
 
-const arduinoUnoQDeviceType = "arduino-uno-q"
+var arduinoUnoQDeviceType = edlflash.UnoQ.DeviceType
 
-var arduinoUnoQBoard = dragonwingBoard{
-	deviceType: arduinoUnoQDeviceType,
-	msmID:      0x001c80e1,
-	storage:    qdl.StorageEMMC,
-	guide:      arduinoUnoQGuide,
-	// Its smaller rootfs slots make for a smaller bundle and a lower ratio.
-	extractedFactor: 11,
-}
+var arduinoUnoQBoard = edlBoard(edlflash.UnoQ, arduinoUnoQGuide)
 
 func init() {
 	dragonwingBoards = append(dragonwingBoards, arduinoUnoQBoard)

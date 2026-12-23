@@ -21,18 +21,18 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
-	"github.com/wendylabsinc/wendy/go/internal/shared/hostmedia"
-	"github.com/wendylabsinc/wendy/go/internal/shared/mediawrite"
-
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicename"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
+	"github.com/wendylabsinc/wendy/go/internal/shared/espflash"
+	"github.com/wendylabsinc/wendy/go/internal/shared/hostmedia"
+	"github.com/wendylabsinc/wendy/go/internal/shared/mediawrite"
 	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
@@ -3000,7 +3000,7 @@ func installESP32Firmware(ctx context.Context, nightly bool, version, board stri
 	if err != nil {
 		return err
 	}
-	expectedChip, err := chipModelForTarget(target)
+	expectedChip, err := espflash.ChipForTarget(target)
 	if err != nil {
 		return err
 	}
@@ -3042,10 +3042,10 @@ func installESP32Firmware(ctx context.Context, nightly bool, version, board stri
 		return fmt.Errorf("fetching firmware: %w", err)
 	}
 	installNote(os.Stdout, "Found firmware: %s v%s", asset.Name, asset.Version)
-	if asset.Companion != nil && asset.Size > maxFlashSize {
-		return fmt.Errorf("host firmware is too large (%d bytes, maximum %d)", asset.Size, maxFlashSize)
+	if asset.Companion != nil && asset.Size > espflash.MaxFlashSize {
+		return fmt.Errorf("host firmware is too large (%d bytes, maximum %d)", asset.Size, espflash.MaxFlashSize)
 	}
-	if asset.Companion != nil && expectedChip != chipESP32P4 {
+	if asset.Companion != nil && expectedChip != espflash.ESP32P4 {
 		return fmt.Errorf("firmware %s v%s has companion metadata for a board without an ESP32-P4 host", asset.Name, asset.Version)
 	}
 	if asset.Companion != nil && serialDevice.Transport != discovery.SerialTransportNativeUSB {
@@ -3206,7 +3206,7 @@ func checkLiteInstallPort(port discovery.SerialPortInfo, prov *liteProvisioning)
 // firmware in the messages and in the enrollment; it can be empty. companion
 // is the ESP-Hosted companion image, downloaded or built; nil for firmware
 // without one.
-func flashLiteImage(ctx context.Context, img *EspFlashImage, expectedChip chipModel, serialDevice discovery.SerialPortInfo, selectedBoard serialsession.Board, prov *liteProvisioning, version string, companion *liteCompanionDownload) error {
+func flashLiteImage(ctx context.Context, img *EspFlashImage, expectedChip espflash.Chip, serialDevice discovery.SerialPortInfo, selectedBoard serialsession.Board, prov *liteProvisioning, version string, companion *liteCompanionDownload) error {
 	interactive := !jsonOutput && isInteractiveTerminal()
 	enrollmentAuth := prov.auth
 	provCreds := prov.creds
@@ -3267,7 +3267,7 @@ func flashLiteImage(ctx context.Context, img *EspFlashImage, expectedChip chipMo
 			flashDone := make(chan struct{})
 			go func() {
 				defer close(flashDone)
-				flashErr := flashFirmwareBytesContext(flashCtx, serialDevice.Port, img.Bytes(), serialDevice.Transport, expectedChip, func(pct float64) {
+				flashErr := espflash.Flash(flashCtx, serialDevice.Port, img.Bytes(), serialDevice.Transport, expectedChip, func(pct float64) {
 					fp.Send(tui.ProgressUpdateMsg{Percent: pct})
 				})
 				fp.Send(tui.ProgressDoneMsg{Err: flashErr})
@@ -3284,7 +3284,7 @@ func flashLiteImage(ctx context.Context, img *EspFlashImage, expectedChip chipMo
 			// No terminal for the progress bar: it would open /dev/tty.
 			// Same stream as the progress bar.
 			fmt.Fprintf(os.Stderr, "Flashing to %s...\n", serialDevice.Port)
-			flashErr = flashFirmwareBytesContext(ctx, serialDevice.Port, img.Bytes(), serialDevice.Transport, expectedChip, plainFlashProgress(os.Stderr))
+			flashErr = espflash.Flash(ctx, serialDevice.Port, img.Bytes(), serialDevice.Transport, expectedChip, plainFlashProgress(os.Stderr))
 		}
 
 		retry, fatal := flashRetryAction(flashErr, interactive)
@@ -3303,7 +3303,7 @@ func flashLiteImage(ctx context.Context, img *EspFlashImage, expectedChip chipMo
 		}
 
 		retriedAutomatically := false
-		if errors.Is(flashErr, errPortBusy) {
+		if errors.Is(flashErr, espflash.ErrPortBusy) {
 			retriedAutomatically = offerPortBusyRetry(serialDevice.Port)
 		}
 		if !retriedAutomatically && !confirmFn("Do you want to try again?") {

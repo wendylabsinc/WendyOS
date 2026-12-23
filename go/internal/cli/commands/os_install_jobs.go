@@ -306,15 +306,16 @@ func executeOrinInstallJob(ctx context.Context, j *onboarding.Job, fb installJob
 		return err
 	}
 	defer os.RemoveAll(workspace)
-	plan, err := t234.LoadXMLPlan(layout, workspace, fp.Manifest.RootfsDevice)
-	if err != nil {
-		return err
-	}
 	handoff, err := os.MkdirTemp("", "wendy-install-handoff-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(handoff)
+	stage, err := t234.PrepareRecovery(fp, layout, workspace, handoff, j.Target.USBPath, os.Stdout, detail)
+	if err != nil {
+		return err
+	}
+	stage.RunHelper = runT234Helper
 	if err := installjobs.RecheckTarget(ctx, j); err != nil {
 		return err
 	}
@@ -325,26 +326,10 @@ func executeOrinInstallJob(ctx context.Context, j *onboarding.Job, fb installJob
 	if err := orinStageOneVerified(fp, d, os.Stdout, j.Target.USBECID); err != nil {
 		return err
 	}
-	t := fp.Manifest.Target
-	stage := &t234.Stage2{FlashPackagePath: fp.FlashPackageImage(), LayoutPath: layout, ImagesDir: workspace, Plan: plan, PortPath: d.PathKey, StatusPath: fp.Manifest.Layout.FlashPackageStatus, LogsPath: fp.Manifest.Layout.FlashPackageLogs, ExpectedIdentity: t234.IdentityExpectation{ModuleID: t.ModuleID, ModuleSKU: t.ModuleSKU, CarrierID: t.CarrierID, CarrierSKU: t.CarrierSKU}, Out: os.Stdout, Detail: detail, RunHelper: runT234Helper, TempDir: handoff}
-	stage.StrictPort = true
 	if err := checkpoint("writing_recovery", true); err != nil {
 		return err
 	}
-	if err := stage.SendFlashPackage(ctx); err != nil {
-		return fmt.Errorf("recovery handoff failed: %w. This job requires the flashing gadget at the confirmed USB path; if USB speed changes its path, inspect the device and use the interactive recovery installer", err)
-	}
-	if err := stage.WriteRootfsDevice(ctx); err != nil {
-		return err
-	}
-	status, err := stage.AwaitFinalStatus(ctx)
-	if err != nil {
-		return err
-	}
-	if status == nil || !status.Success {
-		return fmt.Errorf("device did not report a successful final recovery status")
-	}
-	return nil
+	return stage.Recover(ctx)
 }
 
 // prepareOrinJobWorkspace writes first-boot input into the per-run copy of the
@@ -411,7 +396,7 @@ func writeThorInstallJob(ctx context.Context, transport flashengine.Transport, f
 	if err := checkpoint("writing_partitions", true); err != nil {
 		return err
 	}
-	return flashengine.Run(ctx, transport, flashengine.Options{FlashImagesDir: workspace, NvddLocalPath: filepath.Join(fp.BundleDir(), "unified_flash", "tools", "flashtools", "flash", "nvdd"), Out: os.Stdout, Progress: throttledDetail(detail, byteProgress)})
+	return flashengine.RunThor(ctx, transport, fp, workspace, os.Stdout, throttledDetail(detail, byteProgress))
 }
 
 // prepareThorJobWorkspace writes first-boot input into a per-run copy of the

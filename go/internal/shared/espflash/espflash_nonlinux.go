@@ -1,6 +1,6 @@
 //go:build darwin || windows
 
-package commands
+package espflash
 
 import "fmt"
 

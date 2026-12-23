@@ -1,6 +1,6 @@
 //go:build linux
 
-package commands
+package espflash
 
 import (
 	"fmt"

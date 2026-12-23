@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/edlflash"
 	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
 )
 
@@ -19,7 +20,7 @@ const (
 func buildTestConfigImage(t *testing.T, creds []wendyconf.WifiCredential, name string, prov []byte) string {
 	t.Helper()
 	img := filepath.Join(t.TempDir(), dragonwingConfigImageName)
-	d, fs, err := newConfigFS(img, testConfigPartBytes, testConfigSectorSize)
+	d, fs, err := edlflash.NewConfigFS(img, testConfigPartBytes, testConfigSectorSize)
 	if err != nil {
 		t.Fatalf("creating config image: %v", err)
 	}

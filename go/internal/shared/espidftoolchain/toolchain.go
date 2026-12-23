@@ -31,7 +31,25 @@ const EIMFormula = "espressif/eim/eim"
 // check or install the toolchain. The CLI offers to install eim when it sees it.
 var ErrEIMNotInstalled = errors.New("eim (ESP-IDF Installation Manager) is not installed")
 
-var execCommandContext = exec.CommandContext
+var execCommandContext = toolCommandContext
+
+// Finder launches apps with a short PATH. Honor an explicitly selected
+// executable first, then check the standard Homebrew locations for build
+// tools. Keep the extended PATH confined to the child process.
+func toolCommandContext(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	if runtime.GOOS != "darwin" || (name != "eim" && name != "cmake") || !errors.Is(cmd.Err, exec.ErrNotFound) {
+		return cmd
+	}
+	for _, dir := range []string{"/opt/homebrew/bin", "/usr/local/bin"} {
+		if path, err := exec.LookPath(filepath.Join(dir, name)); err == nil {
+			found := exec.CommandContext(ctx, path, args...)
+			found.Env = append(found.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+			return found
+		}
+	}
+	return cmd
+}
 
 // projectNamePattern matches a CMake project() command and captures its first
 // argument, the project name. CMake command names are case-insensitive.

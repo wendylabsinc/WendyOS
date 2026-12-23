@@ -3,11 +3,13 @@
 package t234
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // listUSBDevices lists USB devices from ioreg: unlike a gousb descriptor walk,
@@ -52,11 +54,13 @@ func parseUSBDevices(out string) []usbDevice {
 // e.g. at IOSCSIPeripheralDeviceType00, loses them; verified on the real
 // flashing gadget.)
 func listUMSDisks() ([]UMSDisk, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	// Root at each USB device in the default IOService plane so the chunk
 	// contains both the gadget's physical locationID and its descendant SCSI
 	// inquiry/IOMedia properties. The IOUSB plane omits the block-storage
 	// subtree, leaving Vendor Identification / BSD Name empty.
-	out, err := exec.Command("ioreg", "-rc", "IOUSBHostDevice", "-l", "-w0").Output()
+	out, err := exec.CommandContext(ctx, "/usr/sbin/ioreg", "-rc", "IOUSBHostDevice", "-l", "-w0").Output()
 	if err != nil {
 		return nil, fmt.Errorf("ioreg: %w", err)
 	}
@@ -251,14 +255,29 @@ func ioregInt(chunk, key string) int64 {
 // only the Windows implementation can distinguish "nothing mounted" from a
 // lock refusal worth reporting.
 func unmountUMSDisk(d UMSDisk) error {
-	exec.Command("diskutil", "unmountDisk", "force", d.DevPath).Run() //nolint:errcheck
+	_ = unmountDiskContext(context.Background(), d)
+	return nil
+}
+
+func unmountDiskContext(ctx context.Context, d UMSDisk) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "/usr/sbin/diskutil", "unmountDisk", "force", d.DevPath).CombinedOutput(); err != nil {
+		return fmt.Errorf("diskutil unmount %s: %w: %s", d.DevPath, err, strings.TrimSpace(string(out)))
+	}
 	return nil
 }
 
 // ejectUMSDisk ejects the LUN's medium — the "host is done" signal the
 // flashing initrd waits for. diskutil eject never disconnects the USB device.
 func ejectUMSDisk(d UMSDisk) error {
-	if out, err := exec.Command("diskutil", "eject", d.DevPath).CombinedOutput(); err != nil {
+	return ejectDiskContext(context.Background(), d)
+}
+
+func ejectDiskContext(ctx context.Context, d UMSDisk) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "/usr/sbin/diskutil", "eject", d.DevPath).CombinedOutput(); err != nil {
 		return fmt.Errorf("diskutil eject %s: %v: %s", d.DevPath, err, strings.TrimSpace(string(out)))
 	}
 	return nil

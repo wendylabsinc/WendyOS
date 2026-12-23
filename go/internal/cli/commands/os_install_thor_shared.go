@@ -19,14 +19,14 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
-	diskfs "github.com/diskfs/go-diskfs"
-	"github.com/diskfs/go-diskfs/filesystem"
-	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashengine"
-	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashpack"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cliupdate"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/fatconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashengine"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashpack"
 	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
+	"github.com/wendylabsinc/wendy/go/provision"
 )
 
 // errGadgetUnreachable marks a stage-2 failure where the flashing gadget never
@@ -244,49 +244,19 @@ func installThor(ctx context.Context, version string, nightly, force bool, wifi 
 	return nil
 }
 
-// fatWriter writes config-partition files into a mounted FAT32 filesystem image
-// (Thor's config-partition.fat32.img) — the analog of dirTarget for a drive.
-type fatWriter struct{ fs filesystem.FileSystem }
-
-func (w fatWriter) WriteFile(name string, data []byte, _ os.FileMode) error {
-	f, err := w.fs.OpenFile("/"+name, os.O_CREATE|os.O_RDWR|os.O_TRUNC) // FAT has no perms; O_TRUNC keeps re-runs clean
-	if err != nil {
-		return err
-	}
-	_, err = f.Write(data)
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	return err
-}
-
-// injectConfigPartition populates the flashpack's FAT32 config image with the
-// same files a disk install writes to a drive's config partition — agent binary,
-// wendy.conf, provisioning.json, clock_floor — so first boot applies them via the
-// identical on-device path. Runs before stage-2, so a failure aborts with nothing
-// written to the Thor.
-func injectConfigPartition(img string, creds []wendyconf.WifiCredential, deviceName string, provJSON []byte, out io.Writer, detail func(string), seed agentSeed) (err error) {
+// injectConfigPartition writes first-boot data into the per-run FAT image
+// before either Jetson recovery engine starts writing to the device.
+func injectConfigPartition(img string, creds []wendyconf.WifiCredential, deviceName string, provJSON []byte, out io.Writer, detail func(string), seed agentSeed) error {
 	// A local agent is required provisioning. Release downloads remain
 	// best-effort so an offline flash can still provision WiFi and enrollment.
 	if err := seed.local.checkArchitecture("arm64"); err != nil {
 		return err
 	}
-	agentBinary, _ := resolveSeedAgent(out, detail, seed)
-
-	d, err := diskfs.Open(img)
-	if err != nil {
-		return fmt.Errorf("opening config image: %w", err)
-	}
-	defer func() {
-		if closeErr := d.Close(); closeErr != nil && err == nil {
-			err = fmt.Errorf("finishing config image: %w", closeErr)
-		}
-	}()
-	fs, err := d.GetFilesystem(0) // bare FAT32, no partition table
-	if err != nil {
-		return fmt.Errorf("reading config filesystem: %w", err)
-	}
-	return writeConfigFilesTo(fatWriter{fs}, agentBinary, creds, deviceName, provJSON)
+	agent, _ := resolveSeedAgent(out, detail, seed)
+	return fatconfig.Write(context.Background(), img, provision.Config{
+		Agent: agent.data, Local: agent.local, OwnerKeys: agent.ownerKeys,
+		WiFi: creds, Name: deviceName, Enrollment: provJSON,
+	})
 }
 
 // ---- flashpack plan / download (cross-platform) ----
