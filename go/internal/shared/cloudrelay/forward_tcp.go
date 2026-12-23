@@ -36,17 +36,15 @@ func ForwardTCP(ctx context.Context, local, tunnel io.ReadWriteCloser, forwarded
 	}()
 
 	type copied struct {
-		n           int64
-		err         error
-		deviceFirst bool
+		n   int64
+		err error
 	}
 	down := make(chan copied, 1)
 	go func() {
 		n, err := io.Copy(toLocal, tunnel)
-		down <- copied{n, err, !localRead.ended.Load()}
+		down <- copied{n, err}
 	}()
 
-	deviceFirst := false
 	for up != nil || down != nil {
 		select {
 		case <-ctx.Done():
@@ -81,12 +79,11 @@ func ForwardTCP(ctx context.Context, local, tunnel io.ReadWriteCloser, forwarded
 			if err := half.CloseWrite(); err != nil {
 				return false
 			}
-			deviceFirst = result.deviceFirst
 		}
 	}
 	_ = local.Close()
-	if conn, ok := tunnel.(interface{ waitForForwardEnd(context.Context, bool) }); ok {
-		conn.waitForForwardEnd(ctx, deviceFirst)
+	if conn, ok := tunnel.(interface{ waitForForwardEnd(context.Context) }); ok {
+		conn.waitForForwardEnd(ctx)
 	}
 	return false
 }

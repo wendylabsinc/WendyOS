@@ -160,7 +160,7 @@ func (c *muxConn) ObservePayloadSent(fn func()) { c.onPayloadSent.Store(&fn) }
 func (c *muxConn) DirectionalReadEOF() bool     { return c.framed }
 func (c *muxConn) cleanReadEnd() bool           { return c.cleanEnd.Load() }
 
-func (c *muxConn) waitForForwardEnd(ctx context.Context, _ bool) {
+func (c *muxConn) waitForForwardEnd(ctx context.Context) {
 	if c.framed {
 		select {
 		case <-ctx.Done():

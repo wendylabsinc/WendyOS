@@ -226,6 +226,7 @@ func (s *Session) Conn() net.Conn {
 		})
 	}
 	stop := context.AfterFunc(s.ctx, conn.closeSession)
+	var sendingFIN atomic.Bool
 	go func() {
 		defer conn.closeSession()
 		defer stop()
@@ -238,8 +239,22 @@ func (s *Session) Conn() net.Conn {
 				return
 			}
 			if half {
+				peerFINFirst := !sendingFIN.Load()
+				conn.peerFINFirst.Store(peerFINFirst)
 				_ = toLocal.Close()
-				// Keep watching for the join to end while the caller can still write.
+				if !peerFINFirst {
+					// Drain all local writes, including the final frame, before
+					// closing a request-first join.
+					select {
+					case <-conn.writeDone:
+						if conn.writeErr == nil && s.ctx.Err() == nil {
+							conn.cleanEnd.Store(true)
+						}
+					case <-s.ctx.Done():
+					}
+					return
+				}
+				// The device sent FIN first. Keep its join open for caller data.
 				continue
 			}
 			if _, err = toLocal.Write(b); err != nil {
@@ -253,6 +268,7 @@ func (s *Session) Conn() net.Conn {
 		for {
 			n, err := fromLocal.Read(buf)
 			if err == io.EOF {
+				sendingFIN.Store(true)
 				conn.writeErr = s.Send(nil, true)
 				if conn.writeErr != nil {
 					conn.closeSession()
@@ -286,6 +302,7 @@ type tcpSessionConn struct {
 	writeErr      error
 	onPayloadSent atomic.Pointer[func()]
 	cleanEnd      atomic.Bool
+	peerFINFirst  atomic.Bool
 }
 
 func (c *tcpSessionConn) Write(p []byte) (int, error) { return c.writer.Write(p) }
@@ -299,8 +316,8 @@ func (c *tcpSessionConn) Done() <-chan struct{}        { return c.done }
 func (c *tcpSessionConn) ObservePayloadSent(fn func()) { c.onPayloadSent.Store(&fn) }
 func (c *tcpSessionConn) cleanReadEnd() bool           { return c.cleanEnd.Load() }
 
-func (c *tcpSessionConn) waitForForwardEnd(ctx context.Context, deviceFirst bool) {
-	if deviceFirst {
+func (c *tcpSessionConn) waitForForwardEnd(ctx context.Context) {
+	if c.peerFINFirst.Load() {
 		// In the reverse direction, closing the join would discard the final
 		// frames still queued for the device. Let the join's lifetime end them.
 		select {

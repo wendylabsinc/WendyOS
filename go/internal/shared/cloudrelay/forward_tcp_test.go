@@ -16,16 +16,67 @@ import (
 
 type forwardingTestJoin struct {
 	pb.TunnelBrokerV2Service_JoinSessionClient
-	ctx  context.Context
-	send func(*pb.JoinSessionRequest) error
+	ctx       context.Context
+	send      func(*pb.JoinSessionRequest) error
+	responses <-chan *pb.JoinSessionResponse
 }
 
 func (s *forwardingTestJoin) Recv() (*pb.JoinSessionResponse, error) {
-	<-s.ctx.Done()
-	return nil, s.ctx.Err()
+	select {
+	case msg := <-s.responses:
+		return msg, nil
+	case <-s.ctx.Done():
+		return nil, s.ctx.Err()
+	}
 }
 
 func (s *forwardingTestJoin) Send(msg *pb.JoinSessionRequest) error { return s.send(msg) }
+
+func TestSessionConnWaitsForFinalSendBeforeTeardown(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	grpcConn, err := grpc.NewClient("passthrough:///unused", grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sendingFIN, releaseFIN := make(chan struct{}), make(chan struct{})
+	responses := make(chan *pb.JoinSessionResponse, 1)
+	stream := &forwardingTestJoin{ctx: ctx, responses: responses, send: func(msg *pb.JoinSessionRequest) error {
+		if !msg.GetFrame().GetHalfClose() {
+			return errors.New("expected TCP FIN")
+		}
+		close(sendingFIN)
+		select {
+		case <-releaseFIN:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}}
+	s := &Session{ctx: ctx, cancel: cancel, conn: grpcConn, stream: stream}
+	conn := s.Conn().(*tcpSessionConn)
+	t.Cleanup(func() { _ = conn.Close() })
+	sent := make(chan error, 1)
+	go func() { sent <- conn.CloseWrite() }()
+	awaitRelayPhase(t, sendingFIN, "caller did not start its FIN send")
+	responses <- &pb.JoinSessionResponse{Message: &pb.JoinSessionResponse_Frame{Frame: &pb.TunnelFrame{
+		Frame: &pb.TunnelFrame_HalfClose{HalfClose: true},
+	}}}
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := conn.Read(make([]byte, 1)); err != io.EOF {
+		t.Fatalf("caller received %v, want EOF", err)
+	}
+	select {
+	case <-conn.Done():
+		t.Fatal("join closed with the final send still pending")
+	default:
+	}
+	close(releaseFIN)
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	awaitRelayPhase(t, conn.Done(), "join still open after both FINs")
+}
 
 func TestSessionConnFirstSendFailureDoesNotReportPayload(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
