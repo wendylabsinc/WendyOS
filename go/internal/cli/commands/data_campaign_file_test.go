@@ -113,3 +113,20 @@ func TestCampaignDeployErrorExplainsKindOnOldAgent(t *testing.T) {
 		t.Fatal("nil error rewritten")
 	}
 }
+
+func TestCampaignDeployErrorPreservesContinuousCaptureOnOldAgent(t *testing.T) {
+	const unknownMode = "field mode not found in type data.CampaignCapture"
+	for _, diagnostic := range []string{
+		unknownMode,
+		"field kind not found in type data.Campaign\n  line 11: " + unknownMode,
+	} {
+		err := campaignDeployError(status.Error(codes.InvalidArgument, diagnostic))
+		message := status.Convert(err).Message()
+		if !strings.Contains(message, "supports continuous capture") || !strings.Contains(message, "wendy device update") || strings.Contains(message, "remove") {
+			t.Errorf("missing agent update guidance: %v", err)
+		}
+		if status.Code(err) != codes.InvalidArgument {
+			t.Errorf("lost gRPC code: %v", err)
+		}
+	}
+}

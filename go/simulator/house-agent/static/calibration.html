@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Camera lens checkerboard</title>
+<style>body{margin:0;background:#eee;font:18px system-ui;text-align:center}canvas{display:block;background:white;margin:auto;max-width:95vw;max-height:85vh;width:auto;height:auto}header{padding:10px}button{font:inherit}@media print{header{display:none}canvas{max-height:95vh;max-width:95vw}}</style>
+<header>Keep the whole pattern visible. Move and tilt the camera or this flat pattern. <button id="fullscreen">Full screen</button> <button id="print">Print</button></header>
+<canvas id="pattern" width="900" height="1200" aria-label="Seven by ten checkerboard squares with a white border"></canvas>
+<script>
+const canvas=document.getElementById('pattern'),context=canvas.getContext('2d');
+context.fillStyle='white';context.fillRect(0,0,900,1200);context.fillStyle='black';
+for(let y=0;y<10;y++)for(let x=0;x<7;x++)if((x+y)%2===0)context.fillRect(100+x*100,100+y*100,100,100);
+document.getElementById('fullscreen').onclick=()=>canvas.requestFullscreen();
+document.getElementById('print').onclick=()=>window.print();
+</script></html>

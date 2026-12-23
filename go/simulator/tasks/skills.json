@@ -1,0 +1,16 @@
+[
+  {
+    "id": "g1-can-pickup",
+    "name": "Pick up a drink can",
+    "description": "Grasp and lift a standard 66 × 122 mm can from a table with a Dex3 hand.",
+    "robot": "Unitree G1 #2",
+    "hostname": "unitree-g1-nx-2",
+    "architecture": "arm64",
+    "repository": "https://github.com/wendylabsinc/g1-coke-demo-sgf",
+    "tag": "deploy/g1-2/1.1.78-nx2-anycan",
+    "commit": "b18a525e8eef3b52c76918fb7a7d7e70c0036a94",
+    "appId": "g1-coke-can-final",
+    "version": "1.1.78-nx2-anycan",
+    "assembler": "scripts/assemble_app.sh"
+  }
+]

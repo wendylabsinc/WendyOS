@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
 	"github.com/wendylabsinc/wendy/go/internal/shared/oomscore"
+	perceptionassets "github.com/wendylabsinc/wendy/go/world/simlab/go2_scene"
 )
 
 //go:embed worker.py accelerator.py pyproject.toml uv.lock
@@ -44,6 +46,10 @@ var uvArtifacts = map[string]struct{ target, sha, binarySHA string }{
 func Supported() bool { _, ok := uvArtifacts[runtime.GOOS+"/"+runtime.GOARCH]; return ok }
 
 type Input struct {
+	SampleID        uint64 `json:"sample_id,omitempty"`
+	SampleBootNanos int64  `json:"sample_boottime_ns,omitempty"`
+	// FrameID is present only for a complete, timed H.264 access unit.
+	FrameID        uint64 `json:"frame_id,omitempty"`
 	SourceID       string `json:"source_id"`
 	Generation     uint64 `json:"generation"`
 	Encoding       string `json:"encoding,omitempty"`
@@ -58,10 +64,19 @@ type Detection struct {
 	Score float64 `json:"score"`
 	// Box is x1, y1, x2, y2: the top-left and bottom-right corners, in pixels
 	// of the scored picture (Result.Width by Result.Height).
-	Box [4]float64 `json:"box"`
+	Box    [4]float64 `json:"box"`
+	Mask64 []byte     `json:"mask_64x64,omitempty"`
 }
 
 type Result struct {
+	SampleID          uint64 `json:"sample_id,omitempty"`
+	SampleBootNanos   int64  `json:"sample_boottime_ns,omitempty"`
+	DecodedBootNanos  int64  `json:"frame_decoded_boottime_ns,omitempty"`
+	SegmenterRevision string `json:"segmenter_revision,omitempty"`
+	FrameID           uint64 `json:"frame_id,omitempty"`
+	// ReceivedAt includes time spent in the session queue when determining
+	// freshness. It belongs to the agent, never the model process.
+	ReceivedAt     time.Time   `json:"-"`
 	DroppedResults uint64      `json:"dropped_results,omitempty"`
 	Type           string      `json:"type"`
 	SourceID       string      `json:"source_id"`
@@ -150,17 +165,27 @@ func (f *ManagedFactory) prepare(ctx context.Context) (string, string, error) {
 	}
 
 	hash := sha256.New()
-	files := []string{"worker.py", "accelerator.py", "pyproject.toml", "uv.lock"}
-	for _, name := range files {
-		b, _ := assets.ReadFile(name)
-		hash.Write(b)
+	files := map[string][]byte{}
+	for _, bundle := range []embed.FS{assets, perceptionassets.Files} {
+		names, err := fs.Glob(bundle, "*")
+		if err != nil {
+			return "", "", err
+		}
+		for _, name := range names {
+			b, err := bundle.ReadFile(name)
+			if err != nil {
+				return "", "", err
+			}
+			hash.Write([]byte(name))
+			hash.Write(b)
+			files[name] = b
+		}
 	}
 	dir := filepath.Join(root, "runtime-"+hex.EncodeToString(hash.Sum(nil))[:16])
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return "", "", err
 	}
-	for _, name := range files {
-		b, _ := assets.ReadFile(name)
+	for name, b := range files {
 		path := filepath.Join(dir, name)
 		existing, err := os.ReadFile(path)
 		if err == nil && bytes.Equal(existing, b) {
@@ -379,6 +404,7 @@ func startWorker(ctx context.Context, argv []string, dir string, env []string, c
 				}
 				continue
 			}
+			result.ReceivedAt = time.Now()
 			result.DroppedResults = dropped
 			select {
 			case session.results <- result:

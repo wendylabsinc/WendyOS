@@ -1,0 +1,10 @@
+{
+ "appId":"dev.wendy.ey-room-perception", "version":"0.1.0", "platform":"linux",
+ "entitlements":[
+  {"type":"network","mode":"host"},
+  {"type":"persist","name":"esp32-camera-config","path":"/camera-config"},
+  {"type":"persist","name":"ey-room-perception-config","path":"/config"}
+ ],
+ "env":{"ROOM_CONFIG_FILE":"/config/rooms.json", "ROOM_ACCESS_TOKEN_FILE":"/camera-config/access-token", "ROOM_YOLO_MODEL":"/models/yolo11n.onnx"},
+ "readiness":{"tcpSocket":{"port":18122}, "timeoutSeconds":120}
+}

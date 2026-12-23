@@ -97,9 +97,9 @@ type blockedMappingRobot struct {
 	sampled           bool
 }
 
-func (r *blockedMappingRobot) MappingSample() (string, uint64, []sitenav.Vertex) {
+func (r *blockedMappingRobot) MappingSample() (twinrobot.MappingFrame, uint64, []sitenav.Vertex) {
 	if r.frame == "" {
-		return "", 0, nil
+		return twinrobot.MappingFrame{}, 0, nil
 	}
 	frame := r.frame
 	if !r.sampled {
@@ -107,7 +107,7 @@ func (r *blockedMappingRobot) MappingSample() (string, uint64, []sitenav.Vertex)
 		close(r.captured)
 		<-r.release
 	}
-	return frame, 2, []sitenav.Vertex{{X: 10, Y: 1, Z: 20}}
+	return twinrobot.MappingFrame{Name: frame}, 2, []sitenav.Vertex{{X: 10, Y: 1, Z: 20}}
 }
 
 func (r *blockedMappingRobot) ResetLocalization(uint64, string) error {
@@ -148,5 +148,53 @@ func TestResetLocalizationDrainsPreviouslyCapturedMappingSample(t *testing.T) {
 	after, err := store.State(before.Site.ID)
 	if err != nil || len(after.Points) != 0 || len(after.FloorTiles) != 0 || len(after.Sources) != 0 {
 		t.Fatal("pre-reset sample resurrected the wrong aligned cloud", err)
+	}
+}
+
+type partialMappingRobot struct {
+	robotControl
+	frame twinrobot.MappingFrame
+	seq   uint64
+	point sitenav.Vertex
+}
+
+func (r *partialMappingRobot) MappingSample() (twinrobot.MappingFrame, uint64, []sitenav.Vertex) {
+	return r.frame, r.seq, []sitenav.Vertex{r.point}
+}
+
+func TestImportedRoomRetainsPartialScansThroughAlignmentCorrection(t *testing.T) {
+	store, _ := NewStore(t.TempDir())
+	room := mappingResetRoom(t, store, []string{"go2:go2", "camera"})
+	robot := &partialMappingRobot{frame: twinrobot.MappingFrame{Name: room.Site.ID + "/" + room.Site.ModelRevision}}
+	session := &robotSession{robot: robot, serial: "go2"}
+	server := &Server{Store: store}
+	scan := func(x float64) {
+		robot.seq++
+		robot.point = sitenav.Vertex{X: x}
+		server.contributeMapping(session, []Room{room})
+	}
+	robot.seq = 1
+	scan(1)
+	scan(2)
+	robot.frame.Alignment.Site.X = 10
+	scan(13)
+	after, err := store.Get(room.Site.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[Point]bool{}
+	for _, p := range after.PointLayers["go2:go2"] {
+		seen[p] = true
+	}
+	for _, p := range room.PointLayers["go2:go2"] {
+		if !seen[p] {
+			t.Fatal("moved an earlier session's point", p)
+		}
+	}
+	if !seen[Point{X: 11}] || !seen[Point{X: 12}] || !seen[Point{X: 13}] || seen[Point{X: 1}] || seen[Point{X: 2}] {
+		t.Fatal("missing or stale aligned points", seen)
+	}
+	if !reflect.DeepEqual(after.PointLayers["camera"], room.PointLayers["camera"]) {
+		t.Fatal("another source moved")
 	}
 }

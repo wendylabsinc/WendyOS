@@ -129,7 +129,7 @@ func dialReadClient(t *testing.T, addr, token string) cloudpb.DataIngestServiceC
 // pacing behavior, but with the ingest client factory pointed at the given real
 // server client. Only w.factory is substituted; every RPC and state transition
 // is the worker's own code.
-func newRealWorker(mgr *data.Manager, client cloudpb.DataIngestServiceClient) *DataTransferWorker {
+func newRealWorker(mgr *data.Manager, addr string, client cloudpb.DataIngestServiceClient) *DataTransferWorker {
 	logger, _ := zap.NewDevelopment()
 	w := &DataTransferWorker{
 		logger:      logger,
@@ -138,7 +138,8 @@ func newRealWorker(mgr *data.Manager, client cloudpb.DataIngestServiceClient) *D
 		now:         time.Now,
 		newSleeper:  contextSleeper,
 	}
-	w.factory = func(context.Context, string) (cloudpb.DataIngestServiceClient, func(), error) {
+	w.SetIngestEndpoint(addr)
+	w.factory = func(context.Context, ingestDestination) (cloudpb.DataIngestServiceClient, func(), error) {
 		return client, func() {}, nil
 	}
 	return w
@@ -226,7 +227,7 @@ func TestE2EDataPlatformHappyPath(t *testing.T) {
 
 	// Real worker over the real wire.
 	_, client := dialWorkerClient(t, addr)
-	w := newRealWorker(mgr, client)
+	w := newRealWorker(mgr, addr, client)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if err := w.runPass(ctx); err != nil {
@@ -322,7 +323,7 @@ func TestE2EDataPlatformNegativeCorruption(t *testing.T) {
 	t.Logf("corrupted camera.h264 on disk (manifest sha=%s, corrupt sha=%s)", expectedSha, sha256hex(corrupt))
 
 	_, client := dialWorkerClient(t, addr)
-	w := newRealWorker(mgr, client)
+	w := newRealWorker(mgr, addr, client)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if err := w.runPass(ctx); err != nil {

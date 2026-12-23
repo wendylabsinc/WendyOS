@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
+	recordstream "github.com/wendylabsinc/wendy/go/internal/shared/recording"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	recording "github.com/wendylabsinc/wendy/go/proto/gen/recordingpb"
 	"google.golang.org/protobuf/proto"
@@ -38,6 +39,8 @@ type VisualSample struct {
 	HasValue                   bool
 	Image                      []byte
 	Points                     []VisualPoint
+	cameraIndex                *visualCameraFrame
+	estimatedPosition          *recordstream.CameraFramePosition
 }
 type VisualSnapshot struct {
 	Clock, BootID string
@@ -327,6 +330,9 @@ func readVisualEpisodeMode(ctx context.Context, client pb.DataServiceClient, epi
 			break
 		}
 	}
+	if len(out.Samples) < visualSampleLimit {
+		out.attachCameraPositions()
+	}
 	videoBudget := int64(visualVideoTotalLimit)
 	for _, file := range manifest.Files {
 		if mode != 0 {
@@ -560,10 +566,10 @@ func (v *VisualSnapshot) readJSONLines(raw []byte, file data.File) error {
 			continue
 		}
 		var row struct {
-			Time              *int64 `json:"episode_nanos"`
-			Canonical         *int64 `json:"canonical_episode_nanos"`
-			Sample            uint64 `json:"sample_id"`
-			Uncertainty       int64  `json:"canonical_uncertainty_nanos"`
+			Time      *int64 `json:"episode_nanos"`
+			Canonical *int64 `json:"canonical_episode_nanos"`
+			visualCameraFrame
+			Uncertainty       int64 `json:"canonical_uncertainty_nanos"`
 			Type, Name, Model string
 			App               string                     `json:"app_id"`
 			Accepted          bool                       `json:"client_timestamp_accepted"`
@@ -579,7 +585,7 @@ func (v *VisualSnapshot) readJSONLines(raw []byte, file data.File) error {
 				track = path.Dir(file.Path)
 			}
 			v.track(track, track, "camera", "Recorded camera frame/chunk timestamps.")
-			v.sample(VisualSample{Track: track, Time: *row.Canonical, Label: fmt.Sprintf("Frame %d", row.Sample), Detail: fmt.Sprintf("Recorded frame/chunk timestamp · ±%g ms", float64(row.Uncertainty)/1e6)})
+			v.sample(VisualSample{Track: track, Time: *row.Canonical, Label: fmt.Sprintf("Frame %d", row.SampleID), Detail: fmt.Sprintf("Recorded frame/chunk timestamp · ±%g ms", float64(row.Uncertainty)/1e6), cameraIndex: &row.visualCameraFrame})
 			continue
 		}
 		if row.Time == nil {
@@ -638,6 +644,7 @@ func (v *VisualSnapshot) readJSONLines(raw []byte, file data.File) error {
 
 func (v *VisualSnapshot) readRecords(raw []byte, manifest data.Manifest) error {
 	r := bytes.NewReader(raw)
+	reportedInvalidPosition := false
 	for r.Len() > 0 && len(v.Samples) < visualSampleLimit {
 		record, _, err := data.ReadRecording(r)
 		if err != nil {
@@ -649,6 +656,20 @@ func (v *VisualSnapshot) readRecords(raw []byte, manifest data.Manifest) error {
 		id := strings.Join([]string{record.GetAppId(), record.GetService(), record.GetStream()}, "/")
 		desc := record.GetStreamDescriptor()
 		payload := record.GetRecord().GetPayload()
+		if desc.GetSchema() == recordstream.CameraFramePositionSchema {
+			estimate, err := recordstream.DecodeCameraFramePosition(record.GetRecord())
+			if err != nil {
+				if !reportedInvalidPosition {
+					v.Warnings = append(v.Warnings, "Skipped an invalid camera position estimate: "+err.Error())
+					reportedInvalidPosition = true
+				}
+				continue
+			}
+			v.track(id, record.GetStream(), "events", id)
+			v.sample(VisualSample{Track: id, Time: record.GetEpisodeNanos(), Label: "Estimated camera position",
+				Detail: cameraPositionDetail(estimate), estimatedPosition: &estimate})
+			continue
+		}
 		if desc.GetSchema() == "wendy.agent.apps.v1.TimeSeriesBatch" {
 			var batch recording.TimeSeriesBatch
 			if err := proto.Unmarshal(payload, &batch); err != nil {

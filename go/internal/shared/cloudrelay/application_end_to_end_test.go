@@ -6,7 +6,9 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"io"
@@ -135,6 +137,55 @@ func TestApplicationCloudRelayEndToEnd(t *testing.T) {
 		}
 		f.assertNormalRoles(t)
 	})
+}
+
+func TestBuildDeliveryCloudRelayEndToEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(cancel)
+	builder, target := applicationRelayCredentials(t)
+	// No application ports are claimed. Only WBD1 admission can reach the sink.
+	server, err := meshsession.NewServer(target, meshingress.NewRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener := meshsession.NewApplicationListener()
+	stream, sink := net.Pipe()
+	defer stream.Close()
+	defer sink.Close()
+	id := sha256.Sum256([]byte("build delivery session"))
+	session := base64.RawURLEncoding.EncodeToString(id[:])
+	admit := func(_ context.Context, leaf *x509.Certificate, requested string) (net.Conn, error) {
+		if requested != session || leaf == nil || !bytes.Equal(leaf.Raw, builder.Certificate.Certificate[0]) {
+			return nil, meshsession.ErrDenied
+		}
+		return stream, nil
+	}
+	done := make(chan error, 1)
+	go func() { done <- server.ServeCloudDeliveryTLS(ctx, listener, admit) }()
+	t.Cleanup(func() { cancel(); server.Close(); <-done })
+	dial, assertNormalRoles := cloudrelay.NewApplicationRelayTestBroker(t, ctx, listener.Dial)
+	conn, err := meshsession.DialDeliveryTLSWithDialer(ctx, builder, target.Device, session, dial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	deadline, _ := ctx.Deadline()
+	for _, c := range []net.Conn{conn, sink} {
+		if err := c.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+	}
+	payload := bytes.Repeat([]byte("image layer\x00"), 256*1024+1)
+	writeDone := make(chan error, 1)
+	go func() { _, err := conn.Write(payload); writeDone <- err }()
+	got := make([]byte, len(payload))
+	if n, err := io.ReadFull(sink, got); err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("image delivery mismatch after %d bytes: %v", n, err)
+	}
+	if err := <-writeDone; err != nil {
+		t.Fatal(err)
+	}
+	assertNormalRoles(t)
 }
 
 type applicationRelayFixture struct {

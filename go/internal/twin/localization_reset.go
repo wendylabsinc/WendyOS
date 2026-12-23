@@ -25,6 +25,7 @@ func (s *Server) resetLocalization(session *robotSession, q twinrobot.Request) e
 	if session.searchCancel != nil {
 		session.searchCancel()
 	}
+	session.mappingPoints = nil
 	session.searchCancel = nil
 	session.searchRoot = q.Sequence
 	session.searchState, session.searchPhase = "", ""

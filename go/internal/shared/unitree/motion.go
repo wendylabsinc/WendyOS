@@ -9,6 +9,8 @@ import (
 	"errors"
 	"math"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/unitree/motionlimits"
 )
 
 // Same limits as the Go2 simulator and its example apps. The physical Go2
@@ -16,6 +18,15 @@ import (
 const MotionForwardLimit = 0.8
 const MotionLateralLimit = 0.5
 const MotionYawLimit = 1.0
+
+// MoveLease bounds the time a gateway holds a velocity command without renewal.
+const MoveLease = motionlimits.MoveLease
+
+// ShortForwardLease is enforced only for the forward-only command. An older
+// agent rejects its distinct wire value instead of running it on a longer lease.
+const ShortForwardLease = motionlimits.ShortForwardLease
+const CommandShortForward = 8
+const ShortForwardCapability = "wendy-go2-short-forward-v1"
 const sportTopic = "rt/api/sport/request"
 const avoidanceTopic = "rt/api/obstacles_avoid/request"
 

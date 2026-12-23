@@ -367,8 +367,10 @@ On a **Windows host**, `wendy run` returns an actionable error for Swift project
 wendy run --build-host spark-office
 ```
 
-The build runs on that device, and it delivers the finished image to the target
-device over the mesh — LAN-direct when possible, via the cloud broker otherwise.
+The build host tries the LAN and local Wendy Net first. If neither has a route,
+it can send the approved image in chunks through Wendy Cloud when both agents
+support Cloud delivery. The build host needs `tunnel:request` on the target
+in the same organization, separate from your own access. Registry pushes need a local route.
 It addresses the provisioned target by asset ID without resolving a hostname, so
 delivery does not depend on the build host resolving `device-<id>.cloud.wendy.dev`.
 The image never travels through your machine.
@@ -406,7 +408,7 @@ For a complete example, follow [Build once, deploy to several devices](/docs/gui
 - A Linux build host with the builder role enabled, BuildKit available, and
   support for the target platform.
 - A user certificate in the build host's organisation.
-- A provisioned target device reachable from the build host over the mesh.
+- A provisioned target reachable over LAN, local Wendy Net or Wendy Cloud.
 
 See [`wendy device build-host`](./device/build-host.md) for setup, access rules,
 cache-space requirements, and how shared builds use the host.
@@ -419,8 +421,8 @@ fall back to building locally.
 A failed remote build reports which half failed, because the fixes differ:
 
 - *build on `<host>` failed*: check your Dockerfile or Stagefile.
-- *image built on `<host>` but could not be delivered*: check mesh reachability
-  between the two devices and registry credentials on the build host.
+- *image built on `<host>` but could not be delivered*: check the local route
+  or verify both agents are connected to Wendy Cloud and support Cloud delivery.
 
 ## Watch mode
 

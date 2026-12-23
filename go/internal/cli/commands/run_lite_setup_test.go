@@ -556,18 +556,21 @@ func testProviderBuildFullclean(t *testing.T, pythonChanged bool) {
 		name                string
 		interactive, accept bool
 		opts                runOptions
+		buildDir            string
 		wantBuilds          int
-		wantClean           bool
+		wantCommand         string
 		wantErr             bool
 		wantCancelled       bool
 		stillStale          bool
 	}{
-		{name: "accept", interactive: true, accept: true, wantBuilds: 2, wantClean: true},
+		{name: "accept", interactive: true, accept: true, wantBuilds: 2, wantCommand: "run idf.py --preview fullclean v6.1"},
 		{name: "decline", interactive: true, wantBuilds: 1, wantErr: true, wantCancelled: true},
 		{name: "noninteractive", wantBuilds: 1, wantErr: true},
-		{name: "yes", opts: runOptions{yes: true}, wantBuilds: 2, wantClean: true},
+		{name: "yes", opts: runOptions{yes: true}, wantBuilds: 2, wantCommand: "run idf.py --preview fullclean v6.1"},
+		{name: "simulator", opts: runOptions{yes: true}, buildDir: ".wendy-build/sim-uart/build", wantBuilds: 2, wantCommand: "run idf.py --preview -B .wendy-build/sim-uart/build fullclean v6.1"},
+		{name: "simulator decline", interactive: true, buildDir: ".wendy-build/sim-uart/build", wantBuilds: 1, wantErr: true, wantCancelled: true},
 		{name: "watch", opts: withWatchInvariants(runOptions{}), wantBuilds: 1, wantErr: true},
-		{name: "retry still stale", opts: runOptions{yes: true}, wantBuilds: 2, wantClean: true, wantErr: true, stillStale: true},
+		{name: "retry still stale", opts: runOptions{yes: true}, wantBuilds: 2, wantCommand: "run idf.py --preview fullclean v6.1", wantErr: true, stillStale: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -582,9 +585,9 @@ func testProviderBuildFullclean(t *testing.T, pythonChanged bool) {
 
 			toolchain := &espidftoolchain.ProjectToolchain{}
 			toolchain.UseIDF("v6.1", true)
-			var changed error = &providers.IDFVersionChangedError{Configured: "v6.0.3", Version: "v6.1", Toolchain: toolchain}
+			var changed error = &providers.IDFVersionChangedError{Configured: "v6.0.3", Version: "v6.1", Toolchain: toolchain, BuildDir: tc.buildDir}
 			if pythonChanged {
-				changed = &providers.IDFPythonChangedError{Toolchain: toolchain}
+				changed = &providers.IDFPythonChangedError{Toolchain: toolchain, BuildDir: tc.buildDir}
 			}
 			p := &sequenceProvider{errs: []error{changed}}
 			if tc.stillStale {
@@ -597,19 +600,22 @@ func testProviderBuildFullclean(t *testing.T, pythonChanged bool) {
 			if p.builds != tc.wantBuilds {
 				t.Errorf("builds = %d, want %d", p.builds, tc.wantBuilds)
 			}
-			if tc.interactive && (len(*prompts) != 1 || (*prompts)[0] != "Clean the build folder with idf.py fullclean now?") {
+			wantPrompt := "Clean the build folder with idf.py fullclean now?"
+			if tc.buildDir != "" {
+				wantPrompt = "Clean the build folder with idf.py -B " + tc.buildDir + " fullclean now?"
+			}
+			if tc.interactive && (len(*prompts) != 1 || (*prompts)[0] != wantPrompt) {
 				t.Errorf("prompts = %q", *prompts)
 			}
 			if !tc.interactive && len(*prompts) != 0 {
 				t.Errorf("unexpected prompts = %q", *prompts)
 			}
-			commands, _ := os.ReadFile(filepath.Join(dir, "idf-commands"))
-			wantCommands := ""
-			if tc.wantClean {
-				wantCommands = "run idf.py --preview fullclean v6.1\n"
+			commands, err := os.ReadFile(filepath.Join(dir, "idf-commands"))
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
 			}
-			if string(commands) != wantCommands {
-				t.Errorf("commands = %q, want %q", commands, wantCommands)
+			if got := strings.TrimSpace(string(commands)); got != tc.wantCommand {
+				t.Errorf("commands = %q, want %q", got, tc.wantCommand)
 			}
 		})
 	}

@@ -13,19 +13,25 @@ func (r *SiteRobot) advanceRouteLocked() bool {
 		dx, dy := target.X-r.routeOrigin.X, target.Y-r.routeOrigin.Y
 		length := math.Hypot(dx, dy)
 		passed := length > 1e-6 && (p.X-target.X)*dx+(p.Y-target.Y)*dy >= 0
-		if len(r.route) > 1 && distance < .04 {
+		crossTrack := 0.0
+		if passed {
+			crossTrack = math.Abs((p.X-r.routeOrigin.X)*dy-(p.Y-r.routeOrigin.Y)*dx) / length
+		}
+		if len(r.route) > 1 && (distance <= .04 || passed && distance <= .15 && crossTrack <= .08) {
 			r.routeOrigin = target
 			r.route = r.route[1:]
+			if len(r.routeGaits) > 0 {
+				r.routeGaits = r.routeGaits[1:]
+			}
+			r.forwardOrigin = nil
 			continue
 		}
 		if !passed {
 			return true
 		}
-		crossTrack := math.Abs((p.X-r.routeOrigin.X)*dy-(p.Y-r.routeOrigin.Y)*dx) / length
-		if len(r.route) > 1 && distance <= .15 && crossTrack <= .08 {
-			r.routeOrigin = target
-			r.route = r.route[1:]
-			continue
+		if len(r.route) > 1 && (r.localRouteOrigin != nil || r.goalHeight != nil) {
+			r.replanLocked(r.navigationGridLocked(r.departure), p)
+			return false
 		}
 		r.message = "Go2 passed the route target. Movement stopped; preview a new route."
 		r.stopLocked()
@@ -34,7 +40,7 @@ func (r *SiteRobot) advanceRouteLocked() bool {
 	return true
 }
 
-// A forward command must produce forward odometry. Do not compensate a frame
+// Translation must produce odometry along its commanded direction. Do not compensate a frame
 // or hardware direction disagreement by commanding a larger turn or more speed.
 func (r *SiteRobot) checkForwardProgressLocked() bool {
 	if r.forwardOrigin == nil {
@@ -46,7 +52,8 @@ func (r *SiteRobot) checkForwardProgressLocked() bool {
 	if distance < .08 {
 		return true
 	}
-	forward := dx*math.Cos(start.Yaw) + dy*math.Sin(start.Yaw)
+	travelYaw := start.Yaw + r.currentRouteGait().offset()
+	forward := dx*math.Cos(travelYaw) + dy*math.Sin(travelYaw)
 	if forward < -.04 {
 		r.message = "Go2 moved opposite its commanded heading. Movement stopped; check navigation alignment."
 		r.stopLocked()

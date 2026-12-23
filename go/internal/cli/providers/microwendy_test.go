@@ -31,6 +31,7 @@ func TestCheckNativeAppBuildCache(t *testing.T) {
 	const oldPython = "/old env/bin/python"
 	for _, tc := range []struct {
 		name, cache, configured, image    string
+		simulator                         bool
 		cacheIsDir, probeFails, wantProbe bool
 		wantVersionError, wantPythonError bool
 		wantError                         string
@@ -40,13 +41,24 @@ func TestCheckNativeAppBuildCache(t *testing.T) {
 		{name: "matching path", cache: "PYTHON:UNINITIALIZED=" + activePython + "\r\n", wantProbe: true},
 		{name: "same IDF version after reinstall", cache: "PYTHON:UNINITIALIZED=" + oldPython, wantProbe: true, wantPythonError: true},
 		{name: "different IDF version", cache: "PYTHON:UNINITIALIZED=" + oldPython, configured: "v6.1", wantVersionError: true},
+		{name: "simulator Python path changed", simulator: true, cache: "PYTHON:UNINITIALIZED=" + oldPython, wantProbe: true, wantPythonError: true},
+		{name: "simulator IDF version changed", simulator: true, cache: "PYTHON:UNINITIALIZED=" + oldPython, configured: "v6.1", wantVersionError: true},
 		{name: "Docker skips EIM cache", cache: "PYTHON:UNINITIALIZED=" + oldPython, configured: "v6.1", image: "esp-idf:test"},
 		{name: "cache read failed", cacheIsDir: true, wantError: "reading ESP-IDF build configuration"},
 		{name: "Python probe failed", cache: "PYTHON:UNINITIALIZED=" + oldPython, probeFails: true, wantProbe: true, wantError: "checking its Python"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			project, bin := t.TempDir(), t.TempDir()
-			build := filepath.Join(project, "build")
+			buildRoot, wantBuildDir := project, ""
+			if tc.simulator {
+				var err error
+				buildRoot, _, err = prepareSimulatorUART(project, "esp32s3", "", false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantBuildDir = ".wendy-build/sim-uart/build"
+			}
+			build := filepath.Join(buildRoot, "build")
 			if err := os.Mkdir(build, 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -83,17 +95,17 @@ func TestCheckNativeAppBuildCache(t *testing.T) {
 			}
 			toolchain := &espidftoolchain.ProjectToolchain{Image: tc.image}
 			toolchain.UseIDF(version, true)
-			err := checkNativeAppBuildCache(t.Context(), project, toolchain)
+			err := checkNativeAppBuildCache(t.Context(), project, buildRoot, toolchain)
 			var versionErr *IDFVersionChangedError
 			var pythonErr *IDFPythonChangedError
 			switch {
 			case tc.wantVersionError:
-				if !errors.As(err, &versionErr) || versionErr.Toolchain != toolchain {
-					t.Fatalf("expected an IDF version error with the selected toolchain, got %v", err)
+				if !errors.As(err, &versionErr) || versionErr.Toolchain != toolchain || versionErr.BuildDir != wantBuildDir {
+					t.Fatalf("expected an IDF version error for build dir %q with the selected toolchain, got %#v", wantBuildDir, err)
 				}
 			case tc.wantPythonError:
-				if !errors.As(err, &pythonErr) || pythonErr.Toolchain != toolchain {
-					t.Fatalf("expected a Python cache error with the selected toolchain, got %v", err)
+				if !errors.As(err, &pythonErr) || pythonErr.Toolchain != toolchain || pythonErr.BuildDir != wantBuildDir {
+					t.Fatalf("expected a Python cache error for build dir %q with the selected toolchain, got %#v", wantBuildDir, err)
 				}
 			case tc.wantError != "":
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) || errors.As(err, &pythonErr) {
@@ -158,7 +170,7 @@ func TestEspIdfBinaryPath(t *testing.T) {
 				}
 			}
 
-			binPath, err := espIdfBinaryPath(dir, tt.product)
+			binPath, err := espIdfBinaryPath(dir, dir, tt.product)
 			if tt.wantBin == "" {
 				if err == nil {
 					t.Fatal("espIdfBinaryPath() expected an error for a missing binary")

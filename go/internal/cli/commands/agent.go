@@ -23,19 +23,24 @@ import (
 
 func newAgentCmd() *cobra.Command {
 	cmd := &cobra.Command{Use: "agent", Short: "Run persistent agents and communicate over A2A", GroupID: "manage"}
-	cmd.AddCommand(newAgentServeCmd(), newAgentExampleCmd())
+	cmd.AddCommand(newAgentServeCmd(), newAgentExampleCmd(), newAgentDiscoverCmd())
 	for _, action := range []string{"send", "get", "cancel", "tasks", "event"} {
 		cmd.AddCommand(newAgentClientCmd(action))
 	}
 	return cmd
 }
 func newAgentExampleCmd() *cobra.Command {
-	return &cobra.Command{Use: "example", Short: "Print an example persistent agent configuration", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	var readOnly bool
+	cmd := &cobra.Command{Use: "example", Short: "Print an example persistent agent configuration", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		c := agentservice.Config{Name: "device-brain", Profile: "device-reasoning", Workspace: ".", Model: chat.ModelSpec{Provider: "local", Model: "replace-with-your-model", BaseURL: "http://localhost:8080/v1"}, AllowTools: []string{}, TaskTimeoutSeconds: 600, MaxTasks: 200, Triggers: []agentservice.Trigger{{Type: "person.detected", Source: "front-camera", MinConfidence: 0.85, Consecutive: 3, MaxGapSeconds: 2, CooldownSeconds: 30, MaxAgeSeconds: 10, Prompt: "Inspect this observation and report whether assistance is needed."}}}
+		c.ReadOnly = readOnly
+		c.Embodiment = &a2a.Embodiment{Kind: "unknown"}
 		enc := json.NewEncoder(cmd.OutOrStdout())
 		enc.SetIndent("", "  ")
 		return enc.Encode(c)
 	}}
+	cmd.Flags().BoolVar(&readOnly, "read-only", false, "Refuse mutation tool grants for an observation-only agent")
+	return cmd
 }
 func newAgentServeCmd() *cobra.Command {
 	var file, stateDir, listen, publicURL, tokenEnv, cert, key string
@@ -197,18 +202,35 @@ func newAgentServeCmd() *cobra.Command {
 	return cmd
 }
 func newAgentClientCmd(action string) *cobra.Command {
-	var endpoint, tokenEnv, prompt, id, file, requestID string
+	var endpoint, tokenEnv, prompt, id, file, requestID, peersFile, peerName, caFile string
 	var wait bool
 	descriptions := map[string]string{"send": "Submit a durable task to an A2A agent", "get": "Read an A2A task", "cancel": "Cancel an A2A task", "tasks": "List retained A2A tasks", "event": "Post a sensor event to a Wendy agent"}
 	cmd := &cobra.Command{Use: action, Short: descriptions[action], Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		token := os.Getenv(tokenEnv)
-		if token == "" {
-			return fmt.Errorf("set %s to the remote agent access token", tokenEnv)
+		var client *a2a.Client
+		var err error
+		if peerName != "" || peersFile != "" {
+			if peerName == "" || peersFile == "" {
+				return errors.New("provide both --peer and --peers")
+			}
+			if cmd.Flags().Changed("url") || cmd.Flags().Changed("token-env") || cmd.Flags().Changed("ca-cert") {
+				return errors.New("--peer uses its configured URL, token and CA; do not combine it with --url, --token-env or --ca-cert")
+			}
+			peers, e := chat.LoadPeers(peersFile)
+			if e != nil {
+				return e
+			}
+			peer, ok := peers[peerName]
+			if !ok {
+				return fmt.Errorf("unknown configured peer %q", peerName)
+			}
+			client, err = peer.Client()
+		} else {
+			client, err = a2a.NewClientWithOptions(endpoint, os.Getenv(tokenEnv), a2a.ClientOptions{CAFile: caFile})
 		}
-		client, err := a2a.NewClient(endpoint, token)
 		if err != nil {
 			return err
 		}
+		defer client.Close()
 		ctx := cmd.Context()
 		var result any
 		switch action {
@@ -282,6 +304,9 @@ func newAgentClientCmd(action string) *cobra.Command {
 		}
 		return nil
 	}}
+	cmd.Flags().StringVar(&peersFile, "peers", "", "Configured agent peer JSON file")
+	cmd.Flags().StringVar(&peerName, "peer", "", "Configured peer name, including a Wendy Net robot")
+	cmd.Flags().StringVar(&caFile, "ca-cert", "", "Private agent CA certificate PEM")
 	cmd.Flags().StringVar(&endpoint, "url", "http://127.0.0.1:8787", "A2A HTTP+JSON agent base URL")
 	cmd.Flags().StringVar(&tokenEnv, "token-env", "WENDY_AGENT_TOKEN", "Environment variable containing the agent access token")
 	if action == "send" {
@@ -322,4 +347,22 @@ func listAllAgentTasks(ctx context.Context, client *a2a.Client) (a2a.TaskList, e
 		seen[token] = true
 	}
 	return a2a.TaskList{}, errors.New("agent task listing exceeded 1000 pages")
+}
+
+func newAgentDiscoverCmd() *cobra.Command {
+	var peersFile string
+	cmd := &cobra.Command{Use: "discover", Short: "Read capabilities of configured A2A peers over Wendy Net or HTTPS", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		peers, err := chat.LoadPeers(peersFile)
+		if err != nil {
+			return err
+		}
+		results := chat.DiscoverPeers(cmd.Context(), peers)
+		if err := cmd.Context().Err(); err != nil {
+			return err
+		}
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(results)
+	}}
+	cmd.Flags().StringVar(&peersFile, "peers", "", "Configured agent peer JSON file")
+	_ = cmd.MarkFlagRequired("peers")
+	return cmd
 }

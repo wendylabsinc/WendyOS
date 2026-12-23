@@ -63,6 +63,8 @@ type ApplyOptions struct {
 	// avahi mounts are mutually exclusive (one /var/run/dbus); declaring
 	// both entitlements refuses container start.
 	AvahiProxySocketDir string
+	// WorldSocketDir contains the exact service deployment's World socket.
+	WorldSocketDir string
 	// SystemAPISocketDir is the app-specific host directory prepared by
 	// AppSystemAPISocketManager. It contains only the narrow System API socket.
 	SystemAPISocketDir string
@@ -85,6 +87,9 @@ type ApplyOptions struct {
 func ApplyEntitlements(spec *Spec, cfg *appconfig.AppConfig, opts ApplyOptions) error {
 	if err := appconfig.ValidateAppID(cfg.AppID); err != nil {
 		return fmt.Errorf("invalid app ID: %w", err)
+	}
+	if _, err := appconfig.RecordingAudioGrant(cfg.AppID, cfg.ServiceName, cfg.Entitlements); err != nil {
+		return err
 	}
 	if cfg.ServiceName != "" {
 		if err := appconfig.ValidateServiceName(cfg.ServiceName); err != nil {
@@ -158,6 +163,8 @@ func ApplyEntitlements(spec *Spec, cfg *appconfig.AppConfig, opts ApplyOptions) 
 				didSetDeviceCapabilities = true
 				SetDeviceCapabilities(spec)
 			}
+		case appconfig.EntitlementWorld:
+			applyWorldSocket(spec, opts.WorldSocketDir)
 		case appconfig.EntitlementNotifications:
 			applySystemAPI(spec, opts.SystemAPISocketDir)
 		case appconfig.EntitlementEpisodeWrite:
@@ -190,6 +197,8 @@ func ApplyHostSockets(spec *Spec, cfg *appconfig.AppConfig, opts ApplyOptions) {
 		switch ent.Type {
 		case appconfig.EntitlementBluetooth:
 			mountDBusProxy(spec, opts.DBusProxySocketDir)
+		case appconfig.EntitlementWorld:
+			applyWorldSocket(spec, opts.WorldSocketDir)
 		case appconfig.EntitlementNotifications:
 			applySystemAPI(spec, opts.SystemAPISocketDir)
 		case appconfig.EntitlementEpisodeWrite:

@@ -12,9 +12,9 @@ import (
 )
 
 type CampaignSettings struct {
-	Name, Revision, Before, After, Upload, Cooldown string
-	Inference                                       bool
-	Threshold                                       float64
+	Name, Revision, Before, After, Upload, Destination, Cooldown string
+	Inference, Continuous                                        bool
+	Threshold                                                    float64
 }
 
 func decodeCampaignSettings(raw []byte) (data.Campaign, error) {
@@ -30,7 +30,8 @@ func campaignSettings(value *pb.DataCampaign) (CampaignSettings, error) {
 	if err != nil {
 		return CampaignSettings{}, fmt.Errorf("cannot edit this campaign plan: %w", err)
 	}
-	result := CampaignSettings{Name: value.GetName(), Revision: value.GetRevision(), Before: plan.Capture.Buffer, After: plan.Capture.AfterTrigger, Upload: plan.Upload.When}
+	result := CampaignSettings{Name: value.GetName(), Revision: value.GetRevision(), Before: plan.Capture.Buffer, After: plan.Capture.AfterTrigger, Upload: plan.Upload.When, Destination: plan.Upload.Destination}
+	result.Continuous = plan.Capture.Mode == data.CaptureModeContinuous
 	if plan.Inference != nil {
 		result.Inference = true
 		result.Threshold = plan.Inference.Threshold
@@ -68,6 +69,7 @@ func patchCampaignSettings(current *pb.DataCampaign, in CampaignSettings) ([]byt
 	plan.Capture.Buffer = in.Before
 	plan.Capture.AfterTrigger = in.After
 	plan.Upload.When = in.Upload
+	plan.Upload.Destination = in.Destination
 	if plan.Inference != nil {
 		plan.Inference.Threshold = in.Threshold
 		plan.Inference.Cooldown = in.Cooldown

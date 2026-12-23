@@ -18,6 +18,8 @@ wendy run --device my-mac.local:50051
 
 Failing to connect to an explicit device results in a failure.
 
+For a running MuJoCo scene, source its printed `env.sh` and select an entity by name, for example `wendy run --device scene:go2 --detach`.
+
 A value made only of digits, such as `283`, is rejected: it is not a hostname or IP address, and the system resolver would turn it into an unrelated address. If it is a Wendy Cloud asset ID, use its cloud selector (`--device cloud://<cloud-grpc-host:port>/org/<org-id>/asset/283`) or `wendy cloud device <command> --device 283`. The error prints the exact selector when you are logged in.
 
 ### Private Wendy Net hostnames

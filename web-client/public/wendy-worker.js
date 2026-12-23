@@ -29,9 +29,30 @@ function invoke(request) {
     }
   });
 }
+let archiveDirectory;
+self.wendyGraphArchive = {
+  async write(bytes) {
+    if (!archiveDirectory) throw new Error("Choose an export folder first");
+    const name = new Date().toISOString().replace(/:/g, "-") + "-" + crypto.randomUUID() + ".wdr";
+    const file = await archiveDirectory.getFileHandle(name, { create: true });
+    const writer = await file.createWritable();
+    try {
+      await writer.write(bytes);
+      await writer.close();
+    } catch (err) {
+      await writer.abort().catch(() => {});
+      throw err;
+    }
+    const saved = new Uint8Array(await (await file.getFile()).arrayBuffer());
+    if (saved.length !== bytes.length || !saved.every((v, i) => v === bytes[i]))
+      throw new Error("Saved export did not match the device records");
+    return name;
+  },
+};
+const account = self.wendyBridgeAccount;
 const sessions =
   typeof BroadcastChannel === "function"
-    ? new BroadcastChannel("wendy-session")
+    ? new BroadcastChannel(account ? "wendy-bi-session:" + account : "wendy-session")
     : null;
 if (sessions)
   sessions.onmessage = ({ data }) => {
@@ -41,9 +62,26 @@ if (sessions)
       reply({ event: "auth-signed-out" });
   };
 let queue = Promise.resolve();
-self.onmessage = ({ data }) => {
-  // Waits for the certificate: queued, it would hold up the reads behind it.
-  if (data.method === "auth-certificate") {
+self.onmessage = ({ data: message }) => {
+  // A batch is exclusively topology reads. All other operations keep their
+  // original ordering and credential-lock scope.
+  const calls = Array.isArray(message) ? message : [message];
+  if (!calls.length) return;
+  if (Array.isArray(message) && (!account || calls.length > 3 || calls.some(call => call.method !== "mesh-topology"))) {
+    for (const call of calls) reply({ id: call.id, error: "Invalid topology batch" });
+    return;
+  }
+  const data = calls[0];
+  const fail = error => {
+    for (const call of calls) reply({ id: call.id, error });
+  };
+  // Waiting for a certificate must not block reads. In Bridge, pairing
+  // discovery can run alongside camera reads and stop can interrupt movement.
+  if (
+    data.method === "auth-certificate" ||
+    (account && data.method === "device-operation" &&
+      ["go2_stop", "go2_pairings"].includes(data.params?.action))
+  ) {
     invoke(data).then(reply, (error) =>
       reply({ id: data.id, error: String(error) }),
     );
@@ -54,23 +92,42 @@ self.onmessage = ({ data }) => {
     .then(async () => {
       const run = async () => {
         // Other tabs may have rotated the refresh token or signed out.
-        if (["cloud-discover", "cloud-connect"].includes(data.method)) {
+        if (["cloud-discover", "cloud-connect"].includes(data.method) ||
+            (account && ["mesh-topology", "pre-enroll"].includes(data.method))) {
           const restored = await invoke({
             id: --internalID,
             method: "auth-restore",
             params: {},
           });
           if (restored.error) {
-            reply({ id: data.id, error: restored.error });
+            fail(restored.error);
             return;
           }
           if (!restored.result) {
             reply({ event: "auth-signed-out" });
-            reply({ id: data.id, error: "Sign in with Wendy first" });
+            fail("Sign in with Wendy first");
             return;
           }
         }
-        const response = await invoke(data);
+        if (account && data.method === "mesh-topology") {
+          // Keep the account lock until every tunnel releases its session.
+          // Each response keeps its request ID and can reach the UI immediately.
+          await Promise.all(calls.map(call => invoke(call).then(reply,
+            error => reply({ id: call.id, error: String(error) }))));
+          return;
+        }
+        let response;
+        if (account && data.method === "data-follow") {
+          const { directory, ...params } = data.params ?? {};
+          archiveDirectory = directory;
+          try {
+            response = await invoke({ ...data, params });
+          } finally {
+            archiveDirectory = undefined;
+          }
+        } else {
+          response = await invoke(data);
+        }
         if (data.method === "auth-signout" && !response.error)
           sessions?.postMessage({ signedOut: data.params?.tenant ?? "" });
         reply(response);
@@ -83,16 +140,18 @@ self.onmessage = ({ data }) => {
           "auth-signout",
           "cloud-discover",
           "cloud-connect",
+          "mesh-topology",
+          "pre-enroll",
           "credential",
           "sign",
           "registry-key",
           "registry-unwrap",
         ].includes(data.method);
         if (shared && self.navigator?.locks)
-          await self.navigator.locks.request("wendy-credentials", run);
+          await self.navigator.locks.request(account ? "wendy-bi-credentials:" + account : "wendy-credentials", run);
         else await run();
       } catch (error) {
-        reply({ id: data.id, error: String(error) });
+        fail(String(error));
       }
     });
 };

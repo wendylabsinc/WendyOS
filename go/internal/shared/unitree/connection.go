@@ -50,6 +50,8 @@ type motionDataChannel interface {
 }
 
 type Connection struct {
+	videoSampleID uint64 // Protected by subMu.
+
 	peer        *webrtc.PeerConnection
 	channel     motionDataChannel
 	connected   atomic.Bool

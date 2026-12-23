@@ -9,9 +9,10 @@ import (
 // coordinates. Full-cell hazards represent detected drops; raised returns keep
 // their measured voxel footprint rather than expanding to the lookup cell.
 type HazardFootprint struct {
-	Position Point
-	Size     float64
-	Drop     bool
+	Position               Point
+	Size                   float64
+	Drop                   bool
+	HeightAboveFloorMetres float64 `json:",omitempty"`
 }
 
 func (g Grid) HazardFootprints() []HazardFootprint {
@@ -21,10 +22,10 @@ func (g Grid) HazardFootprints() []HazardFootprint {
 			continue
 		}
 		if len(g.voxels[c]) == 0 {
-			unique[HazardFootprint{Point{(float64(c.X) + .5) * CellSize, (float64(c.Y) + .5) * CellSize}, CellSize, true}] = struct{}{}
+			unique[HazardFootprint{Position: center(c), Size: CellSize, Drop: true, HeightAboveFloorMetres: g.dropHeights[c]}] = struct{}{}
 		} else {
 			for _, v := range g.voxels[c] {
-				unique[HazardFootprint{v.position, v.halfSize * 2, false}] = struct{}{}
+				unique[g.raisedFootprint(v)] = struct{}{}
 			}
 		}
 	}
@@ -54,8 +55,13 @@ type obstacleVoxel struct {
 	halfSize float64
 }
 
-func (g Grid) addObstacleVoxel(p Point, resolution float64) {
+func (g Grid) raisedFootprint(v obstacleVoxel) HazardFootprint {
+	return HazardFootprint{Position: v.position, Size: 2 * v.halfSize, HeightAboveFloorMetres: g.returnHeights[v]}
+}
+
+func (g Grid) addObstacleVoxel(p Point, resolution, height float64) {
 	v := obstacleVoxel{p, resolution / 2}
+	g.returnHeights[v] = max(height, g.returnHeights[v])
 	lo := cell(Point{p.X - v.halfSize, p.Y - v.halfSize})
 	hi := cell(Point{p.X + v.halfSize, p.Y + v.halfSize})
 	for y := lo.Y; y <= hi.Y; y++ {
@@ -70,16 +76,18 @@ func (g Grid) addObstacleVoxel(p Point, resolution float64) {
 // The coarse cell is only a lookup bucket. Test the occupied voxel squares
 // against the same oriented body sweep used for floor coverage. Retaining
 // voxel size avoids treating sparse measurements as dimensionless points.
-func (g Grid) obstacleOverlaps(k Cell, a, b Point, yaw, padding float64) bool {
+func (g Grid) obstacleOverlaps(k Cell, a, b Point, yaw, padding float64, evidence *ClearanceCells, departure *TranslationDeparture) bool {
 	if !g.Obstacles[k] {
 		return false
 	}
 	voxels := g.voxels[k]
 	if len(voxels) == 0 {
+		evidence.recordObstacle(k, g.dropHeights[k])
 		return true
 	}
 	s, c := math.Sincos(yaw)
-	l, w := HalfLength+Clearance+padding, HalfWidth+Clearance+padding
+	l, w := g.halfExtents()
+	l, w = l+Clearance+padding, w+Clearance+padding
 	axes := []Point{{1, 0}, {0, 1}, {c, s}, {-s, c}}
 	if d := a.Distance(b); d > 1e-9 {
 		axes = append(axes, Point{-(b.Y - a.Y) / d, (b.X - a.X) / d})
@@ -96,7 +104,10 @@ func (g Grid) obstacleOverlaps(k Cell, a, b Point, yaw, padding float64) bool {
 				break
 			}
 		}
-		if overlap {
+		if overlap && !departure.maintainsGap(v, g.returnHeights[v], a, b, s, c) {
+			if evidence != nil {
+				evidence.recordObstacle(k, g.returnHeights[v])
+			}
 			return true
 		}
 	}

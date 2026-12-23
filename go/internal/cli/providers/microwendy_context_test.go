@@ -24,7 +24,7 @@ func TestStreamConsoleCancelsCloudConnection(t *testing.T) {
 	go func() {
 		completed <- (&MicroWendyProvider{}).StreamConsole(ctx, models.ExternalDevice{
 			ConnectionInfo: map[string]string{"type": "Cloud", "assetId": "asset"},
-		}, func(liteclient.ConsoleChunk) error { return nil })
+		}, nil, func(liteclient.ConsoleChunk) error { return nil })
 	}()
 	<-started
 	cancel()

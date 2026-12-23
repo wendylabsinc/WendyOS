@@ -183,7 +183,7 @@ func TestPeriodicRequeueRearmsFailedEpisodes(t *testing.T) {
 	mgr, root := newTestManager(t)
 	srv := newFakeIngestServer()
 	w := newTestWorker(mgr, startFakeIngest(t, srv))
-	w.ingestHost = "ingest.test"
+	w.SetIngestEndpoint("ingest.test")
 
 	tick := make(chan time.Time, 1)
 	w.newTicker = func(time.Duration) (<-chan time.Time, func()) { return tick, func() {} }

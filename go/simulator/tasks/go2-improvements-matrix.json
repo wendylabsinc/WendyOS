@@ -1,0 +1,174 @@
+{
+  "version": 1,
+  "suites": [
+    {
+      "name": "seed4-replay",
+      "command": "localize",
+      "robot": "go2",
+      "seeds": [
+        4
+      ],
+      "axes": {
+        "backend": [
+          "native"
+        ],
+        "strategy": [
+          "explore"
+        ],
+        "noise": [
+          "baseline"
+        ],
+        "speed_scale": [
+          1.0
+        ],
+        "record_observations": [
+          true
+        ],
+        "transport": [
+          {}
+        ]
+      }
+    },
+    {
+      "name": "sensor-delay-go2",
+      "command": "localize",
+      "robot": "go2",
+      "seeds": [
+        0,
+        4
+      ],
+      "axes": {
+        "backend": [
+          "native"
+        ],
+        "strategy": [
+          "explore"
+        ],
+        "noise": [
+          "baseline"
+        ],
+        "speed_scale": [
+          1.0
+        ],
+        "record_observations": [
+          true
+        ],
+        "transport": [
+          {
+            "sensor_latency_ms": 0
+          },
+          {
+            "sensor_latency_ms": 200
+          },
+          {
+            "sensor_latency_ms": 400
+          },
+          {
+            "sensor_latency_ms": 499
+          },
+          {
+            "sensor_latency_ms": 500
+          },
+          {
+            "sensor_latency_ms": 600
+          }
+        ]
+      }
+    },
+    {
+      "name": "command-delay-go2",
+      "command": "localize",
+      "robot": "go2",
+      "seeds": [
+        0,
+        1
+      ],
+      "axes": {
+        "backend": [
+          "native"
+        ],
+        "strategy": [
+          "viewpoints"
+        ],
+        "noise": [
+          "baseline"
+        ],
+        "speed_scale": [
+          1.0
+        ],
+        "record_observations": [
+          true
+        ],
+        "transport": [
+          {
+            "command_latency_ms": 0
+          },
+          {
+            "command_latency_ms": 200
+          },
+          {
+            "command_latency_ms": 450
+          },
+          {
+            "command_latency_ms": 500
+          },
+          {
+            "command_latency_ms": 600
+          }
+        ]
+      }
+    },
+    {
+      "name": "measured-viewpoint-go2",
+      "command": "localize",
+      "robot": "go2",
+      "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "axes": {
+        "backend": [
+          "native"
+        ],
+        "strategy": [
+          "viewpoints"
+        ],
+        "noise": [
+          "baseline"
+        ],
+        "speed_scale": [
+          1.0
+        ],
+        "record_observations": [
+          true
+        ],
+        "transport": [
+          {}
+        ]
+      }
+    },
+    {
+      "name": "doorway-targeted-go2",
+      "command": "doorway",
+      "robot": "go2",
+      "seeds": [
+        0
+      ],
+      "axes": {
+        "scenario": [
+          "unknown",
+          "leaf-obstruction",
+          "width-flicker",
+          "open-080"
+        ],
+        "motion_profile": [
+          "handoff",
+          "smooth"
+        ]
+      }
+    }
+  ]
+}

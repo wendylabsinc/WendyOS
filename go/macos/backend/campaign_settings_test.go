@@ -68,6 +68,68 @@ func TestCampaignSettingsPreservesUneditedConfiguration(t *testing.T) {
 		t.Fatalf("lost configuration: %+v", result)
 	}
 }
+func TestCampaignSettingsCanEnableWendyUploadsForExistingCampaign(t *testing.T) {
+	current := campaignSettingsFixture(t)
+	plan, err := decodeCampaignSettings(current.PlanJson)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.Upload.When, plan.Upload.Destination = "manual", ""
+	current.PlanJson, err = json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := campaignSettings(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if input.Destination != "" {
+		t.Fatalf("opening campaign settings selected an upload destination: %q", input.Destination)
+	}
+	input.Upload = "always"
+	input.Before = "30s"
+	for _, destination := range []string{"", "wendy"} {
+		input.Destination = destination
+		raw, err := patchCampaignSettings(current, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := data.ParseCampaign(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Upload.When != "always" || got.Upload.Destination != destination || got.Upload.MaxRate != plan.Upload.MaxRate {
+			t.Fatalf("destination %q: got %+v", destination, got.Upload)
+		}
+	}
+}
+
+func TestCampaignSettingsKeepsContinuousCapture(t *testing.T) {
+	current := campaignSettingsFixture(t)
+	plan, err := decodeCampaignSettings(current.PlanJson)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.Capture.Mode, plan.Capture.Triggers = data.CaptureModeContinuous, nil
+	current.PlanJson, err = json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, err := campaignSettings(current)
+	if err != nil || !settings.Continuous {
+		t.Fatalf("loading continuous settings: %+v, %v", settings, err)
+	}
+	settings.After = "1m"
+	raw, err := patchCampaignSettings(current, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := data.ParseCampaign(raw)
+	if err != nil || saved.Capture.Mode != data.CaptureModeContinuous || saved.Capture.AfterTrigger != settings.After || len(saved.Capture.Triggers) != 0 {
+		t.Fatalf("continuous capture changed on save: %+v, %v", saved.Capture, err)
+	}
+}
+
 func TestCampaignSettingsRejectsStaleOrInvalidEdits(t *testing.T) {
 	current := campaignSettingsFixture(t)
 	input, _ := campaignSettings(current)

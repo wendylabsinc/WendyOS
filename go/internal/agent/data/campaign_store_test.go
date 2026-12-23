@@ -66,7 +66,7 @@ func TestCaptureStoreRejectsUnknownValue(t *testing.T) {
 	if err == nil {
 		t.Fatal("an unknown store value was accepted")
 	}
-	if want := "sources[0].capture: store must be one of video, frames, both"; err.Error() != want {
+	if want := "sources[0].capture: store must be one of video, frames, both, detections"; err.Error() != want {
 		t.Fatalf("error %q, want %q", err, want)
 	}
 }
@@ -125,7 +125,7 @@ func TestSensorStoreRejectsCameraValuesAndCamerasRejectSensorValues(t *testing.T
 	}
 	for _, store := range []string{CaptureStoreData, CaptureStorePicture} {
 		_, err := ParseCampaign(cameraStoreCampaign("store: " + store))
-		if want := "sources[0].capture: store: " + store + " applies only to sensor sources; a camera stores one of video, frames, both"; err == nil || err.Error() != want {
+		if want := "sources[0].capture: store: " + store + " applies only to sensor sources; a camera stores one of video, frames, both, detections"; err == nil || err.Error() != want {
 			t.Errorf("store: %s on a camera: error %v, want %q", store, err, want)
 		}
 	}
@@ -341,7 +341,7 @@ func TestDeployWarnsWhenACameraSelectorIsListedTwice(t *testing.T) {
 	if len(warnings) != 1 {
 		t.Fatalf("a camera listed twice must warn once: %v", warnings)
 	}
-	for _, want := range []string{"camera:front", "last capture block", "store: both"} {
+	for _, want := range []string{"camera:front", "last capture block", "store: detections", "store: both"} {
 		if !strings.Contains(warnings[0], want) {
 			t.Errorf("warning %q does not name %q", warnings[0], want)
 		}
@@ -351,5 +351,92 @@ func TestDeployWarnsWhenACameraSelectorIsListedTwice(t *testing.T) {
 	}
 	if warnings := repeatedSelectorWarnings("camera: front\n  - camera: side\n  - telemetry: true"); len(warnings) != 0 {
 		t.Fatalf("distinct cameras warned: %v", warnings)
+	}
+}
+
+func TestDetectionsOnlySkipsPreRollDiscovery(t *testing.T) {
+	m, err := NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetSourceProvider(func(context.Context) []Source {
+		t.Fatal("a detections-only plan needs no recording inventory to release the old buffer")
+		return nil
+	})
+	c := Campaign{Sources: []CampaignSource{
+		{Camera: "*", Capture: &SourceCapture{Store: CaptureStoreDetections}},
+		{ROS2: "/scan"},
+	}}
+	if armed, err := m.ResolveCampaignCameraSources(c); err != nil || len(armed) != 0 {
+		t.Fatalf("pre-roll cameras: %v, %v", armed, err)
+	}
+}
+
+func TestCampaignDetectionStore(t *testing.T) {
+	const model = `inference:
+  model: test/people
+  revision: "0123456789abcdef0123456789abcdef01234567"
+  labels: [person]
+  threshold: 0.5
+  rate: 2
+  event: go
+  clear_after: 5s
+  cooldown: 30s
+`
+	for _, bad := range []string{
+		string(cameraStoreCampaign("store: detections")),
+		string(cameraStoreCampaign("store: detections")) + model + "  enabled: false\n",
+		string(cameraStoreCampaign("store: detections")) + model + "  task: image-classification\n",
+		string(cameraStoreCampaign("store: detections, preset: fast")) + model,
+		string(cameraStoreCampaign("store: detections, rate: 2")) + model,
+		string(cameraStoreCampaign("mode: snapshot, interval: 1s, store: detections")) + model,
+		string(minimalCampaign(1, "ros2: /temp\n    capture: {store: detections}", "manual")) + model,
+	} {
+		if _, err := ParseCampaign([]byte(bad)); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+	m, err := NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const camera = "v4l2:/dev/video97"
+	const other = "v4l2:/dev/video96"
+	m.SetSourceProvider(func(context.Context) []Source {
+		return []Source{{ID: camera, Kind: "camera", Healthy: true}, {ID: other, Kind: "camera", Healthy: true}}
+	})
+	const detection = "camera: " + camera + "\n    capture: {mode: continuous, store: detections}"
+	const wildcard = "camera: \"*\"\n    capture: {store: both}"
+	// A broad selector must never override an explicit restriction, even
+	// with an armed camera buffer and in either declaration order.
+	for _, source := range []string{detection, detection + "\n  - " + wildcard, wildcard + "\n  - " + detection} {
+		raw := string(minimalCampaign(1, source, "manual")) + model
+		c, err := m.DeployCampaign([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved, err := m.Campaign(c.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		input, _, policy, err := m.ResolveCampaignSources(saved)
+		if err != nil || !policy[camera].DetectionsOnly() || policy[camera].StoresVideo() || policy[camera].StoresFrames() || !strings.Contains(strings.Join(input, ","), camera) {
+			t.Fatalf("inference inputs %v, %v, %v", input, policy, err)
+		}
+		media, _, _, _, err := m.ResolveCampaignSourcesDegrading(t.Context(), saved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		armed, err := m.ResolveCampaignCameraSources(saved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if source == detection {
+			if len(armed) != 0 || len(media) != 1 || media[0] != "applications" {
+				t.Fatalf("recording %v, pre-roll %v", media, armed)
+			}
+		} else if len(armed) != 1 || armed[0].ID != other || len(media) != 2 || media[0] != "applications" || media[1] != other {
+			t.Fatalf("overlap recorded %v, pre-roll %v", media, armed)
+		}
 	}
 }

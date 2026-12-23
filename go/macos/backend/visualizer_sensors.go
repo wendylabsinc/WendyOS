@@ -14,8 +14,10 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/foxglove/mcap/go/mcap"
 	_ "github.com/mattn/go-sqlite3"
@@ -42,14 +44,25 @@ func (v *VisualSnapshot) readSensorsMode(ctx context.Context, client pb.DataServ
 		if ctx.Err() != nil {
 			return
 		}
-		if strings.HasPrefix(f.Path, "audio/") && path.Base(f.Path) == "index.jsonl" {
-			raw, err := visualDownload(ctx, client, episode, f)
-			if err == nil {
+		name := path.Base(f.Path)
+		if !strings.HasPrefix(f.Path, "audio/") || (name != "index.jsonl" && name != "silence.jsonl") {
+			continue
+		}
+		if f.Size < 0 || f.Size > budget {
+			v.Warnings = append(v.Warnings, f.Path+": audio index exceeds playback download limit")
+			continue
+		}
+		raw, err := visualDownload(ctx, client, episode, f)
+		if err == nil {
+			budget -= f.Size
+			if name == "silence.jsonl" {
+				err = v.readAudioSilence(ctx, f.SourceID, raw)
+			} else {
 				err = v.readAudio(ctx, client, episode, f, raw, manifest, &budget)
 			}
-			if err != nil {
-				v.Warnings = append(v.Warnings, f.Path+": "+err.Error())
-			}
+		}
+		if err != nil {
+			v.Warnings = append(v.Warnings, f.Path+": "+err.Error())
 		}
 	}
 	if !includeROS {
@@ -116,6 +129,46 @@ type visualAudioIndex struct {
 	Duration    int64  `json:"duration_nanos"`
 }
 
+// Two zero-amplitude points span a measured silent interval on the waveform.
+// Only WAV-backed segments enter the playback schedule.
+func (v *VisualSnapshot) readAudioSilence(ctx context.Context, source string, raw []byte) error {
+	scanner := bufio.NewScanner(bytes.NewReader(raw))
+	scanner.Buffer(make([]byte, 4096), 1<<20)
+	for scanner.Scan() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if len(v.Samples) >= visualSampleLimit {
+			break
+		}
+		var row struct {
+			visualAudioIndex
+			Silent bool  `json:"digital_silence"`
+			Frames int64 `json:"sample_frames"`
+		}
+		if err := json.Unmarshal(scanner.Bytes(), &row); err != nil {
+			return err
+		}
+		if source == "" || !row.Silent || row.Segment != "" || row.Bytes != 0 || row.Uncertainty < 0 ||
+			row.Start == nil || *row.Start < 0 || row.Duration <= 0 || *row.Start > math.MaxInt64-row.Duration ||
+			row.Rate == 0 || row.Rate > 384000 || row.Channels == 0 || row.Channels > 8 ||
+			row.Frames <= 0 || row.Frames > math.MaxInt64/int64(time.Second) ||
+			row.Frames*int64(time.Second)/int64(row.Rate) != row.Duration {
+			return errors.New("invalid digital silence interval")
+		}
+		end := *row.Start + row.Duration
+		v.Start = min(v.Start, *row.Start)
+		v.End = max(v.End, end)
+		v.track(source, source, "audio", "Recorded PCM audio")
+		sample := VisualSample{Track: source, Time: *row.Start, Label: "Digital silence", HasValue: true, Unit: "peak",
+			Detail: fmt.Sprintf("%s of digital silence · %d sample frames · clock uncertainty ±%g ms", time.Duration(row.Duration), row.Frames, float64(row.Uncertainty)/1e6)}
+		v.sample(sample)
+		sample.Time = end - 1
+		v.sample(sample)
+	}
+	return scanner.Err()
+}
+
 func (v *VisualSnapshot) readAudio(ctx context.Context, client pb.DataServiceClient, episode string, index data.File, raw []byte, manifest data.Manifest, budget *int64) error {
 	files := map[string]data.File{}
 	for _, f := range manifest.Files {
@@ -149,8 +202,12 @@ func (v *VisualSnapshot) readAudio(ctx context.Context, client pb.DataServiceCli
 		v.Start = min(v.Start, *row.Start)
 		v.End = max(v.End, *row.Start+row.Duration)
 		v.track(index.SourceID, index.SourceID, "audio", "Recorded PCM audio")
+		label := "Audio"
+		if len(peaks) > 0 && slices.Max(peaks) == 0 {
+			label = "Digital silence"
+		}
 		for i, peak := range peaks {
-			v.sample(VisualSample{Track: index.SourceID, Time: *row.Start + int64(i)*50_000_000, Label: "Audio", Value: peak, HasValue: true, Unit: "peak", Detail: fmt.Sprintf("Audio segment · clock uncertainty ±%g ms", float64(row.Uncertainty)/1e6)})
+			v.sample(VisualSample{Track: index.SourceID, Time: *row.Start + int64(i)*50_000_000, Label: label, Value: peak, HasValue: true, Unit: "peak", Detail: fmt.Sprintf("Audio segment · clock uncertainty ±%g ms", float64(row.Uncertainty)/1e6)})
 		}
 	}
 	return scanner.Err()

@@ -20,6 +20,8 @@ func TestRoomHTTPContributionAndRestart(t *testing.T) {
 	defer server.Close()
 	r := room()
 	r.Site.ID = strings.ToUpper(r.Site.ID)
+	location := json.RawMessage(`{"position":{"latitude":52.37,"longitude":4.89,"horizontalAccuracyMeters":4.5,"timestampUnixMilliseconds":1700000000100},"heading":{"degrees":0,"reference":"trueNorth","accuracyDegrees":3,"timestampUnixMilliseconds":1700000000200}}`)
+	r.Site.CaptureLocation = &location
 	call := func(method, path string, value any, status int) []byte {
 		t.Helper()
 		b, _ := json.Marshal(value)
@@ -45,12 +47,40 @@ func TestRoomHTTPContributionAndRestart(t *testing.T) {
 	if len(saved.Points) != 1 || saved.Points[0] != (Point{11, 3, 3}) {
 		t.Fatal(saved.Points)
 	}
+	// A client that predates geotagging can rename the room.
+	saved.Site.Name = "Updated name"
+	saved.Site.CaptureLocation = nil
+	if err := json.Unmarshal(call("PUT", path, saved, 200), &saved); err != nil {
+		t.Fatal(err)
+	}
 	restart, _ := NewStore(directory)
 	again, e := restart.Get(r.Site.ID)
-	if e != nil || again.Revision != saved.Revision {
+	if e != nil || again.Revision != saved.Revision || again.Site.CaptureLocation == nil || !sameJSONAsset(*again.Site.CaptureLocation, location) {
 		t.Fatalf("restart: %+v %v", again, e)
 	}
 	call("POST", path+"/contributions", map[string]any{"source": "bad", "unexpected": 1}, 400)
+}
+
+func TestCaptureLocationRequiresEachSamplesCoordinatesAndUncertainty(t *testing.T) {
+	position := `"position":{"latitude":0,"longitude":0,"horizontalAccuracyMeters":0,"timestampUnixMilliseconds":1700000000100}`
+	heading := `"heading":{"degrees":0,"reference":"magneticNorth","accuracyDegrees":0,"timestampUnixMilliseconds":1700000000200}`
+	for _, sample := range []string{position, heading, position + "," + heading} {
+		if err := validateCaptureLocation([]byte("{" + sample + "}")); err != nil {
+			t.Fatalf("valid reading rejected: %v", err)
+		}
+	}
+	for _, sample := range []string{
+		`{}`, `{"position":null}`, `{"heading":{}}`,
+		"{" + strings.Replace(position, `"latitude":0,`, "", 1) + "}",
+		"{" + strings.Replace(position, `"longitude":0`, `"longitude":181`, 1) + "}",
+		"{" + strings.Replace(heading, "magneticNorth", "unknown", 1) + "}",
+		"{" + strings.Replace(heading, `"degrees":0`, `"degrees":360`, 1) + "}",
+		"{" + strings.Replace(heading, `"accuracyDegrees":0`, `"accuracyDegrees":-1`, 1) + "}",
+	} {
+		if err := validateCaptureLocation([]byte(sample)); err == nil {
+			t.Fatalf("invalid capture location accepted: %s", sample)
+		}
+	}
 }
 func TestPeopleExpireAndNeverRestoreOnRestart(t *testing.T) {
 	now := time.Now()

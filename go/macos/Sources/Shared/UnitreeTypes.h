@@ -20,4 +20,14 @@ WDStatus *WDUnitreeVideoStart(uint64_t handle);
 WDUnitreeVideoFrame *WDUnitreeVideoNext(uint64_t handle);
 void WDUnitreeVideoFrameFree(WDUnitreeVideoFrame *frame);
 void WDUnitreeVideoStop(uint64_t handle);
+typedef struct { float x, y, z; } WDPreviewVoxel;
+typedef struct {
+    WDStatus status;
+    int64_t received_unix_nanos;
+    double resolution;
+    size_t voxel_count, preview_count;
+    WDPreviewVoxel *preview;
+} WDUnitreeVoxelMap;
+WDUnitreeVoxelMap *WDUnitreeCaptureVoxelMap(uint64_t attempt, uint64_t session, char *serial, char *path);
+void WDUnitreeVoxelMapFree(WDUnitreeVoxelMap *map);
 #endif

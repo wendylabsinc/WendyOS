@@ -1,0 +1,2024 @@
+{
+  "version": 1,
+  "suites": [
+    {
+      "name": "furniture-g1",
+      "command": "localize",
+      "robot": "g1",
+      "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "axes": {
+        "backend": [
+          "demo",
+          "native"
+        ],
+        "strategy": [
+          "stationary"
+        ],
+        "noise": [
+          "baseline",
+          "mild"
+        ],
+        "environment": [
+          {},
+          {
+            "desk_height_delta_m": -0.2
+          },
+          {
+            "desk_height_delta_m": 0.3
+          },
+          {
+            "desk_translation_m": 0.5
+          },
+          {
+            "desk_translation_m": 1.5,
+            "desk_yaw_deg": 45
+          },
+          {
+            "furniture_fraction": 0.5,
+            "furniture_translation_m": 0.75
+          },
+          {
+            "furniture_remove_fraction": 0.5
+          },
+          {
+            "clutter_count": 5,
+            "clutter_size_m": 0.3
+          }
+        ]
+      }
+    },
+    {
+      "name": "external-brain-g1",
+      "command": "localize",
+      "robot": "g1",
+      "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "axes": {
+        "backend": [
+          "demo",
+          "native"
+        ],
+        "strategy": [
+          "viewpoints"
+        ],
+        "noise": [
+          "mild"
+        ],
+        "speed_scale": [
+          0.5,
+          0.75,
+          1.0
+        ],
+        "transport": [
+          {},
+          {
+            "sensor_latency_ms": 50,
+            "sensor_jitter_ms": 10,
+            "command_latency_ms": 25,
+            "command_jitter_ms": 5
+          },
+          {
+            "sensor_latency_ms": 150,
+            "sensor_jitter_ms": 50,
+            "command_latency_ms": 75,
+            "command_jitter_ms": 25
+          },
+          {
+            "sensor_latency_ms": 300,
+            "sensor_jitter_ms": 100,
+            "command_latency_ms": 150,
+            "command_jitter_ms": 50,
+            "sensor_loss": 0.02,
+            "command_loss": 0.01
+          },
+          {
+            "sensor_latency_ms": 600,
+            "sensor_jitter_ms": 100,
+            "command_latency_ms": 600
+          }
+        ]
+      }
+    },
+    {
+      "name": "external-brain-go2",
+      "command": "localize",
+      "robot": "go2",
+      "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "axes": {
+        "backend": [
+          "native"
+        ],
+        "strategy": [
+          "explore"
+        ],
+        "noise": [
+          "baseline",
+          "mild"
+        ],
+        "speed_scale": [
+          0.5,
+          1.0
+        ],
+        "transport": [
+          {},
+          {
+            "sensor_latency_ms": 150,
+            "sensor_jitter_ms": 50,
+            "command_latency_ms": 75,
+            "command_jitter_ms": 25
+          },
+          {
+            "sensor_latency_ms": 600,
+            "command_latency_ms": 600
+          }
+        ]
+      }
+    },
+    {
+      "name": "doorways-go2",
+      "command": "doorway",
+      "robot": "go2",
+      "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "axes": {
+        "scenario": [
+          "open-080",
+          "leaf-obstruction",
+          "width-flicker",
+          "closed",
+          "unknown",
+          "too-narrow",
+          "unseen-jambs"
+        ],
+        "motion_profile": [
+          "handoff",
+          "smooth"
+        ]
+      }
+    },
+    {
+      "name": "lease-boundary-g1",
+      "command": "localize",
+      "robot": "g1",
+      "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "axes": {
+        "backend": [
+          "native"
+        ],
+        "strategy": [
+          "viewpoints"
+        ],
+        "noise": [
+          "mild"
+        ],
+        "transport": [
+          {
+            "command_latency_ms": 0
+          },
+          {
+            "command_latency_ms": 450
+          },
+          {
+            "command_latency_ms": 499
+          },
+          {
+            "command_latency_ms": 500
+          },
+          {
+            "command_latency_ms": 501
+          },
+          {
+            "command_latency_ms": 600
+          },
+          {
+            "command_latency_ms": 750
+          }
+        ]
+      }
+    },
+    {
+      "name": "sensor-boundary-g1",
+      "command": "localize",
+      "robot": "g1",
+      "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "axes": {
+        "backend": [
+          "native"
+        ],
+        "strategy": [
+          "viewpoints"
+        ],
+        "noise": [
+          "mild"
+        ],
+        "transport": [
+          {
+            "sensor_latency_ms": 249
+          },
+          {
+            "sensor_latency_ms": 250
+          },
+          {
+            "sensor_latency_ms": 251
+          },
+          {
+            "sensor_latency_ms": 749
+          },
+          {
+            "sensor_latency_ms": 750
+          },
+          {
+            "sensor_latency_ms": 751
+          }
+        ]
+      }
+    },
+    {
+      "name": "combined-disturbance-g1",
+      "command": "localize",
+      "robot": "g1",
+      "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "axes": {
+        "backend": [
+          "native"
+        ],
+        "strategy": [
+          "viewpoints"
+        ],
+        "noise": [
+          "mild",
+          "moderate"
+        ],
+        "environment": [
+          {
+            "desk_translation_m": 0.5
+          },
+          {
+            "furniture_remove_fraction": 0.5
+          },
+          {
+            "clutter_count": 5,
+            "clutter_size_m": 0.3
+          }
+        ],
+        "transport": [
+          {},
+          {
+            "sensor_latency_ms": 150,
+            "sensor_jitter_ms": 50,
+            "command_latency_ms": 75,
+            "command_jitter_ms": 25,
+            "sensor_loss": 0.02,
+            "command_loss": 0.01
+          }
+        ]
+      }
+    },
+    {
+      "name": "lease-boundary-go2",
+      "command": "localize",
+      "robot": "go2",
+      "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "axes": {
+        "backend": [
+          "native"
+        ],
+        "strategy": [
+          "explore"
+        ],
+        "noise": [
+          "mild"
+        ],
+        "transport": [
+          {
+            "command_latency_ms": 0
+          },
+          {
+            "command_latency_ms": 450
+          },
+          {
+            "command_latency_ms": 499
+          },
+          {
+            "command_latency_ms": 500
+          },
+          {
+            "command_latency_ms": 501
+          },
+          {
+            "command_latency_ms": 600
+          },
+          {
+            "command_latency_ms": 750
+          }
+        ]
+      }
+    },
+    {
+      "name": "sensor-boundary-go2",
+      "command": "localize",
+      "robot": "go2",
+      "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "axes": {
+        "backend": [
+          "native"
+        ],
+        "strategy": [
+          "explore"
+        ],
+        "noise": [
+          "mild"
+        ],
+        "transport": [
+          {
+            "sensor_latency_ms": 249
+          },
+          {
+            "sensor_latency_ms": 250
+          },
+          {
+            "sensor_latency_ms": 251
+          },
+          {
+            "sensor_latency_ms": 749
+          },
+          {
+            "sensor_latency_ms": 750
+          },
+          {
+            "sensor_latency_ms": 751
+          }
+        ]
+      }
+    },
+    {
+      "name": "combined-disturbance-go2",
+      "command": "localize",
+      "robot": "go2",
+      "seeds": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "axes": {
+        "backend": [
+          "native"
+        ],
+        "strategy": [
+          "explore"
+        ],
+        "noise": [
+          "mild",
+          "moderate"
+        ],
+        "environment": [
+          {
+            "desk_translation_m": 0.5
+          },
+          {
+            "furniture_remove_fraction": 0.5
+          },
+          {
+            "clutter_count": 5,
+            "clutter_size_m": 0.3
+          }
+        ],
+        "transport": [
+          {},
+          {
+            "sensor_latency_ms": 150,
+            "sensor_jitter_ms": 50,
+            "command_latency_ms": 75,
+            "command_jitter_ms": 25,
+            "sensor_loss": 0.02,
+            "command_loss": 0.01
+          }
+        ]
+      }
+    }
+  ],
+  "coverage": [
+    {
+      "id": "history-01",
+      "title": "Parallel walls and false headings",
+      "robots": [
+        "go2"
+      ],
+      "status": "partial",
+      "suites": [
+        "furniture-g1"
+      ],
+      "scenario": "Parallel walls, repeated rooms, dense blocks and 180-degree alternatives",
+      "expected": "Reject ambiguous or confidently wrong poses; score position and wrapped heading against independent truth",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "position_error_m",
+        "heading_error_deg",
+        "confident_wrong",
+        "time_to_confidence_s",
+        "distinct_viewpoints",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Ambiguous-room fixtures and candidate-pose diagnostics",
+      "sources": [
+        "codex://threads/01a174b8-1021-7f13-9871-4973cd4eb6cc",
+        "codex://threads/01a182c7-fccc-7931-b280-0dd6cb276685",
+        "codex://threads/01a1bcff-23ab-7643-8da7-40e8465abc2d",
+        "codex://threads/01a228a8-a716-78c3-8391-5a8e26b0825a"
+      ]
+    },
+    {
+      "id": "history-02",
+      "title": "A high percentage could support the wrong position",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Open door leaf, glass and saved scans reinforcing an incorrect fit",
+      "expected": "Movable surfaces and self-saved scans cannot independently establish confidence; retain wrong acceptances",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "position_error_m",
+        "heading_error_deg",
+        "confident_wrong",
+        "time_to_confidence_s",
+        "distinct_viewpoints",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Glass-return replay and reference-provenance adapter",
+      "sources": [
+        "codex://threads/01a174b8-1021-7f13-9871-4973cd4eb6cc",
+        "codex://threads/01a1bcff-23ab-7643-8da7-40e8465abc2d",
+        "codex://threads/01a22797-2f34-7493-8d91-bc7ac843f08e"
+      ]
+    },
+    {
+      "id": "history-03",
+      "title": "Robot appeared through a wall or inside a dining table",
+      "robots": [
+        "go2"
+      ],
+      "status": "partial",
+      "suites": [
+        "furniture-g1"
+      ],
+      "scenario": "Wall across measured clear floor; torso inside table; impossible best-fit candidate",
+      "expected": "Reject body overlap and clear-floor contradictions without accepting an unsupported alternative",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "position_error_m",
+        "heading_error_deg",
+        "confident_wrong",
+        "time_to_confidence_s",
+        "distinct_viewpoints",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Candidate-pose and full-body collision evaluator",
+      "sources": [
+        "codex://threads/01a22bae-2034-7d41-b4ea-211b1b02e78a",
+        "codex://threads/01a2289c-7a43-7a12-a9f7-8b7522733f69"
+      ]
+    },
+    {
+      "id": "history-04",
+      "title": "Furniture was in the model but absent from the useful evidence",
+      "robots": [
+        "go2"
+      ],
+      "status": "partial",
+      "suites": [
+        "furniture-g1",
+        "combined-disturbance-g1",
+        "combined-disturbance-go2"
+      ],
+      "scenario": "Moved chair, missing table, identical counters and furniture height changes",
+      "expected": "Record correct accepts and false refusals separately; identical furniture cannot establish unique pose",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "position_error_m",
+        "heading_error_deg",
+        "confident_wrong",
+        "time_to_confidence_s",
+        "distinct_viewpoints",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Semantic furniture fixtures and per-surface evidence export",
+      "sources": [
+        "codex://threads/01a174b8-1021-7f13-9871-4973cd4eb6cc",
+        "codex://threads/01a22797-2f34-7493-8d91-bc7ac843f08e",
+        "codex://threads/01a227ae-9805-7a33-8e7d-588952f14509",
+        "codex://threads/01a228b7-34a1-72a3-a26c-0da045fec680",
+        "codex://threads/01a2289c-7a43-7a12-a9f7-8b7522733f69"
+      ]
+    },
+    {
+      "id": "history-05",
+      "title": "The robot did not seek the kitchen island",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Kitchen island disambiguates long parallel walls",
+      "expected": "Choose a reachable informative view; record predicted and measured information gain",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "position_error_m",
+        "heading_error_deg",
+        "confident_wrong",
+        "time_to_confidence_s",
+        "distinct_viewpoints",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Viewpoint-selection trace and competing-pose fixture",
+      "sources": [
+        "codex://threads/01a228f0-6559-77b3-b29d-984b55353f27",
+        "codex://threads/01a22726-8d06-7b91-80c9-272755edd159"
+      ]
+    },
+    {
+      "id": "history-06",
+      "title": "Old observations survived carrying, turning or restarting a search",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Carry robot, reset odometry and repeat accumulated voxel packets",
+      "expected": "Invalidate old viewpoints after frame/pose changes; repeated packets cannot count as fresh sightings",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "position_error_m",
+        "heading_error_deg",
+        "confident_wrong",
+        "time_to_confidence_s",
+        "distinct_viewpoints",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Accumulated-voxel replay with per-return provenance and pose-jump injection",
+      "sources": [
+        "codex://threads/01a182f8-b500-7282-b074-86f372c0f80f",
+        "codex://threads/01a221b3-c9f8-77f0-a31a-117975710d0d",
+        "codex://threads/01a22797-2f34-7493-8d91-bc7ac843f08e"
+      ]
+    },
+    {
+      "id": "history-07",
+      "title": "LiDAR trails rotated or drifted away from the room",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Wall-relative drift and stale scan trails during a destination task",
+      "expected": "Reject ambiguous corrections; remove stale trails and replan to the same destination",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "position_error_m",
+        "heading_error_deg",
+        "confident_wrong",
+        "time_to_confidence_s",
+        "distinct_viewpoints",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Tracking-correction and mid-route drift adapter",
+      "sources": [
+        "codex://threads/01a1b2a9-d406-7340-86f1-82a17143741d",
+        "codex://threads/01a20a57-a4bd-72b2-b699-0e6470d39657"
+      ]
+    },
+    {
+      "id": "history-08",
+      "title": "The selected room was wrong, empty, duplicated or missing geometry",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Wrong room UUID/revision, duplicate names, empty geometry and missing visual assets",
+      "expected": "Refuse invalid inputs or select verified correct revision; never silently use another room",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "position_error_m",
+        "heading_error_deg",
+        "confident_wrong",
+        "time_to_confidence_s",
+        "distinct_viewpoints",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Multi-room registry and archive fixtures",
+      "sources": [
+        "codex://threads/01a22385-e2df-7332-9906-c1350e3d399f",
+        "codex://threads/01a223b2-8ef0-71b3-b5f6-0339e5f7eb42",
+        "codex://threads/01a228a0-704a-7872-87c1-419b6eab0e2c",
+        "codex://threads/01a22715-e4a1-7dc0-8c5c-60bb919b62b9",
+        "codex://threads/01a22726-8d06-7b91-80c9-272755edd159",
+        "codex://threads/01a227a7-78b3-72a1-8c0c-293a8dfd1ed7",
+        "codex://threads/01a22bd5-31a4-7622-9e0b-02b6aba99ca1"
+      ]
+    },
+    {
+      "id": "history-09",
+      "title": "Phone footage did not always supply robot-visible landmarks",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Robot-height versus eye-height landmarks, blank walls, repeated slats and exhausted landmark cap",
+      "expected": "Report insufficient evidence; sample across capture coverage without inventing robot-visible landmarks",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "frame_age_s",
+        "pose_error_m",
+        "orientation_error_deg",
+        "reprojection_error_px",
+        "invalid_confirmations",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Robot-camera reference-map and capture-package fixtures",
+      "sources": [
+        "codex://threads/01a1702b-74fd-7410-9015-d646cb47fb9a",
+        "codex://threads/01a174b8-1021-7f13-9871-4973cd4eb6cc",
+        "codex://threads/01a182c7-fccc-7931-b280-0dd6cb276685",
+        "codex://threads/01a228b7-34a1-72a3-a26c-0da045fec680",
+        "codex://threads/01a18347-be09-77e3-b98f-999eb97fc0b3",
+        "codex://threads/01a223a5-c560-7942-87c4-833ad36e8263"
+      ]
+    },
+    {
+      "id": "history-10",
+      "title": "Matching pixels was mistaken for a verified pose",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Two fresh frames with enough inliers but incompatible poses",
+      "expected": "Require geometric and temporal consistency; decoding/inlier count alone cannot confirm pose",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "position_error_m",
+        "heading_error_deg",
+        "confident_wrong",
+        "time_to_confidence_s",
+        "distinct_viewpoints",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Multi-frame visual-localization adapter",
+      "sources": [
+        "codex://threads/01a22172-aceb-7cf2-8bad-07c284c631a8",
+        "codex://threads/01a2221e-f286-7ce0-85f0-58451686fc4c",
+        "codex://threads/01a223b1-74bb-7702-a83b-4740931c77a3",
+        "codex://threads/01a223d0-9a35-7f53-99b7-1f0c96c89b89",
+        "codex://threads/01a223bd-cee5-7761-ba65-1f42e4c3a88c",
+        "codex://threads/01a22726-8d06-7b91-80c9-272755edd159",
+        "codex://threads/01a22b9e-043f-72b0-a2f7-0d05a12c60c1",
+        "codex://threads/01a22bd5-31a4-7622-9e0b-02b6aba99ca1"
+      ]
+    },
+    {
+      "id": "history-11",
+      "title": "Fixed-camera calibration, lens estimates and visibility",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Estimated lens, wrong FoV, behind-wall fit, resolution changes and truncated H.264",
+      "expected": "Reject invalid or ambiguous calibration; nominal lens is not measured confirmation",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "frame_age_s",
+        "pose_error_m",
+        "orientation_error_deg",
+        "reprojection_error_px",
+        "invalid_confirmations",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Calibration and video-decoder fixtures",
+      "sources": [
+        "codex://threads/01a1702b-74fd-7410-9015-d646cb47fb9a",
+        "codex://threads/01a174b8-1021-7f13-9871-4973cd4eb6cc",
+        "codex://threads/01a18315-6801-7063-96a7-2a461e822fca",
+        "codex://threads/01a188cd-1eee-79f0-8f00-81a75b92ff3a",
+        "codex://threads/01a1bcff-23ab-7643-8da7-40e8465abc2d",
+        "codex://threads/01a1824c-912a-7440-ae68-a7aff483923c",
+        "codex://threads/01a18302-f05b-7480-b301-d13f846556b4"
+      ]
+    },
+    {
+      "id": "history-12",
+      "title": "Camera placement and visual overlays had their own errors",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Camera ID changes, occluded floor, missing feet and nonlevel ground",
+      "expected": "Bind calibration to stable source; reject unsupported floor projection and expire tracks",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "frame_age_s",
+        "pose_error_m",
+        "orientation_error_deg",
+        "reprojection_error_px",
+        "invalid_confirmations",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Camera identity, projection and people-tracking adapter",
+      "sources": [
+        "codex://threads/01a1702b-74fd-7410-9015-d646cb47fb9a",
+        "codex://threads/01a182fd-0f70-7480-9b82-0fd69ee39d70",
+        "codex://threads/01a18cce-c43e-78c0-9df0-7a938119640c",
+        "codex://threads/01a2377b-6d11-7620-86e7-4bbe8bd56942",
+        "codex://threads/01a1824c-912a-7440-ae68-a7aff483923c",
+        "codex://threads/01a18bf8-8daa-78b2-8af3-f48d5aaf4478"
+      ]
+    },
+    {
+      "id": "history-13",
+      "title": "Large-room iPhone crash",
+      "robots": [],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Concurrent ARKit recognition, interrupted scan and duplicate session stop",
+      "expected": "Terminate capture cleanly and report lost scan; do not claim MuJoCo reproduces CoreMotion crash",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "capture_crashes",
+        "duplicate_stops",
+        "retained_camera_buffers",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Native iOS capture lifecycle test runner",
+      "sources": [
+        "codex://threads/01a1a6a3-c174-7950-b271-89a28141862d"
+      ]
+    },
+    {
+      "id": "history-14",
+      "title": "Native and browser twins produced different answers",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Same room and observations through browser and native clients",
+      "expected": "Compare geometry and evidence parity; diagnostic inspection must not reset active authority",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "position_error_m",
+        "heading_error_deg",
+        "confident_wrong",
+        "time_to_confidence_s",
+        "distinct_viewpoints",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Browser/native replay and session adapter",
+      "sources": [
+        "codex://threads/01a1b2a9-d406-7340-86f1-82a17143741d",
+        "codex://threads/01a1bcff-23ab-7643-8da7-40e8465abc2d",
+        "codex://threads/01a2279f-1e8e-7f12-8b10-0b6b58c48acf",
+        "codex://threads/01a23763-e2f8-7a30-a998-d8989acceefa",
+        "codex://threads/01a22bd5-31a4-7622-9e0b-02b6aba99ca1"
+      ]
+    },
+    {
+      "id": "history-15",
+      "title": "Afternoon success, evening failure on the Orin",
+      "robots": [
+        "go2"
+      ],
+      "status": "partial",
+      "suites": [
+        "doorways-go2"
+      ],
+      "scenario": "Afternoon/evening clearance scans and one-shot turn versus renewal sweep",
+      "expected": "Score allowed bounded turn and braking separately from command renewal; measure settled yaw",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "arrived",
+        "collision",
+        "minimum_clearance_m",
+        "settled_position_error_m",
+        "measured_yaw_deg",
+        "distinct_viewpoints",
+        "total_wall_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Captured clearance replay and renewal-sweep evaluator",
+      "sources": [
+        "codex://threads/01a223d0-9a35-7f53-99b7-1f0c96c89b89",
+        "codex://threads/01a223f2-c281-7812-b919-e0ecb8958c5c"
+      ]
+    },
+    {
+      "id": "history-16",
+      "title": "LiDAR mistook feet, self-shadow and buried returns for hazards",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Self feet, hind knee, floor-height bias, buried returns and real nearby hazards",
+      "expected": "Filter self returns without erasing measured hazards; distinguish unknown floor from observed support",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "arrived",
+        "collision",
+        "minimum_clearance_m",
+        "settled_position_error_m",
+        "measured_yaw_deg",
+        "distinct_viewpoints",
+        "total_wall_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Articulated self-sensor model, foot loads and floor-classification evaluator",
+      "sources": [
+        "codex://threads/01a174b8-1021-7f13-9871-4973cd4eb6cc",
+        "codex://threads/01a21e81-4a06-7a72-ae0f-1f19daab8f94",
+        "codex://threads/01a2235e-db5c-7dc2-8c56-51a157c39a0a",
+        "codex://threads/01a227ae-9805-7a33-8e7d-588952f14509",
+        "codex://threads/01a2228d-2695-7b83-8088-4ac90700558c"
+      ]
+    },
+    {
+      "id": "history-17",
+      "title": "The starting-floor exception was missing or moved with the robot",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Departure allowance followed by travel beyond starting footprint",
+      "expected": "Keep configured allowance fixed in its original frame; measured drops/obstacles still block",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "arrived",
+        "collision",
+        "minimum_clearance_m",
+        "settled_position_error_m",
+        "measured_yaw_deg",
+        "distinct_viewpoints",
+        "total_wall_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Departure-policy fixture shared across entry points",
+      "sources": [
+        "codex://threads/01a21e81-4a06-7a72-ae0f-1f19daab8f94",
+        "codex://threads/01a2235e-db5c-7dc2-8c56-51a157c39a0a",
+        "codex://threads/01a223b7-21bf-7c10-baf0-486656093d42",
+        "codex://threads/01a227ae-9805-7a33-8e7d-588952f14509",
+        "codex://threads/01a2234d-690b-7801-966c-57038ea5a7c3",
+        "codex://threads/01a2279f-ed1f-7933-ad3f-84ff293ccdca",
+        "codex://threads/01a228aa-5252-7112-8961-ed95a38d3bf5"
+      ]
+    },
+    {
+      "id": "history-18",
+      "title": "A forward step was blocked by the rear or by overhead furniture",
+      "robots": [
+        "go2"
+      ],
+      "status": "partial",
+      "suites": [
+        "doorways-go2"
+      ],
+      "scenario": "Rear blind cells outside swept reach and countertop near body top",
+      "expected": "Check swept body, drift and braking volume; report genuine overhead contact separately from missing floor",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "arrived",
+        "collision",
+        "minimum_clearance_m",
+        "settled_position_error_m",
+        "measured_yaw_deg",
+        "distinct_viewpoints",
+        "total_wall_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Full-body clearance and realistic tabletop geometry",
+      "sources": [
+        "codex://threads/01a223d0-9a35-7f53-99b7-1f0c96c89b89",
+        "codex://threads/01a22797-2f34-7493-8d91-bc7ac843f08e",
+        "codex://threads/01a22246-85a7-7980-a6c8-c7fdfd967b15",
+        "codex://threads/01a17dcd-37ff-7b51-8c78-a04bb5cd35a0"
+      ]
+    },
+    {
+      "id": "history-19",
+      "title": "A red patch on the floor was read as an object at paw height",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Floor overlay for high obstacle, missing floor and low return",
+      "expected": "Preserve height and unknown status; UI must not invent object identity from a voxel",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "arrived",
+        "collision",
+        "minimum_clearance_m",
+        "settled_position_error_m",
+        "measured_yaw_deg",
+        "distinct_viewpoints",
+        "total_wall_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Hazard-overlay and diagnostic contract runner",
+      "sources": [
+        "codex://threads/01a1ab3e-30d1-7982-b89b-08f5a7d7589a",
+        "codex://threads/01a21e81-4a06-7a72-ae0f-1f19daab8f94",
+        "codex://threads/01a22797-2f34-7493-8d91-bc7ac843f08e",
+        "codex://threads/01a227a6-57e4-75e2-bd98-b4b87b352a88",
+        "codex://threads/01a227ae-9805-7a33-8e7d-588952f14509",
+        "codex://threads/01a228aa-5252-7112-8961-ed95a38d3bf5",
+        "codex://threads/01a228c4-cf54-76d2-a690-3c7690622298"
+      ]
+    },
+    {
+      "id": "history-20",
+      "title": "The robot exhausted its turn budget without seeing a new heading",
+      "robots": [
+        "go2"
+      ],
+      "status": "partial",
+      "suites": [
+        "external-brain-g1",
+        "external-brain-go2"
+      ],
+      "scenario": "Interrupted 30/59/60-degree turns at multiple viewpoints",
+      "expected": "Count only measured new headings per viewpoint; preserve existing action/time budgets",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "arrived",
+        "collision",
+        "minimum_clearance_m",
+        "settled_position_error_m",
+        "measured_yaw_deg",
+        "distinct_viewpoints",
+        "total_wall_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Partial-motion and heading-coverage injection",
+      "sources": [
+        "codex://threads/01a20ccf-6624-7370-88d2-08307128a15c",
+        "codex://threads/01a223d0-9a35-7f53-99b7-1f0c96c89b89",
+        "codex://threads/01a223f2-c281-7812-b919-e0ecb8958c5c",
+        "codex://threads/01a22250-0d06-7ae3-a6d3-2ee8aa33fe2a",
+        "codex://threads/01a2228d-2695-7b83-8088-4ac90700558c",
+        "codex://threads/01a226da-266a-7000-abe0-1a16c70acdea",
+        "codex://threads/01a22b9e-043f-72b0-a2f7-0d05a12c60c1"
+      ]
+    },
+    {
+      "id": "history-21",
+      "title": "The robot kept asking for data without gaining any",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Repeated scans with no progress versus slow improving fit",
+      "expected": "Stop stalled search within configured limits while preserving bounded progress; expose all rejection reasons",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "observation_age_s",
+        "command_stop_latency_s",
+        "post_stop_commands",
+        "replayed_commands",
+        "total_wall_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Evidence-progress trace replay and controllable clock",
+      "sources": [
+        "codex://threads/01a2127c-c1e2-7c00-ad90-08e1668fd71d",
+        "codex://threads/01a2221e-f286-7ce0-85f0-58451686fc4c",
+        "codex://threads/01a2235e-db5c-7dc2-8c56-51a157c39a0a",
+        "codex://threads/01a22797-2f34-7493-8d91-bc7ac843f08e",
+        "codex://threads/01a228f0-6559-77b3-b29d-984b55353f27",
+        "codex://threads/01a22904-e845-7380-ba10-1cf98d981dfd"
+      ]
+    },
+    {
+      "id": "history-22",
+      "title": "A visible route cancelled at the first obstruction",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "New obstacle, passed waypoint, opposite heading and wrong floor level",
+      "expected": "Retain original goal; use only clear detours and stop/recheck before bounded retry",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "arrived",
+        "collision",
+        "minimum_clearance_m",
+        "settled_position_error_m",
+        "measured_yaw_deg",
+        "distinct_viewpoints",
+        "total_wall_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Dynamic-route and multilevel floor-picker fixtures",
+      "sources": [
+        "codex://threads/01a19c09-4e16-7063-b179-83c11401ff63",
+        "codex://threads/01a1ab3e-30d1-7982-b89b-08f5a7d7589a",
+        "codex://threads/01a1b2a9-d406-7340-86f1-82a17143741d",
+        "codex://threads/01a228f8-a8e9-7f83-8757-217b48255fc3",
+        "codex://threads/01a17cb2-d725-7ea2-9737-5464fc3027cf"
+      ]
+    },
+    {
+      "id": "history-23",
+      "title": "A new viewpoint was reachable only around an obstacle",
+      "robots": [
+        "go2"
+      ],
+      "status": "partial",
+      "suites": [
+        "sensor-boundary-g1",
+        "sensor-boundary-go2"
+      ],
+      "scenario": "Two-leg detour with 10 cm first leg and delayed odometry at bend",
+      "expected": "Brake before overshoot; require settled odometry and fresh scan before next leg",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "arrived",
+        "collision",
+        "minimum_clearance_m",
+        "settled_position_error_m",
+        "measured_yaw_deg",
+        "distinct_viewpoints",
+        "total_wall_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Short-leg physics and bend-timing adapter",
+      "sources": [
+        "codex://threads/01a226ee-f759-79a3-8aa9-76fff2192939",
+        "codex://threads/01a22736-51bb-7e40-9ba5-9b48b5d0c405"
+      ]
+    },
+    {
+      "id": "history-24",
+      "title": "Sidesteps stopped short, overshot or drifted",
+      "robots": [
+        "go2"
+      ],
+      "status": "partial",
+      "suites": [
+        "external-brain-go2"
+      ],
+      "scenario": "Sidestep undershoot, overshoot, 6.7 cm drift and previously blocked fallback",
+      "expected": "Score settled measured endpoint and already checked stopping envelope; do not count accepted commands as progress",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "arrived",
+        "collision",
+        "minimum_clearance_m",
+        "settled_position_error_m",
+        "measured_yaw_deg",
+        "distinct_viewpoints",
+        "total_wall_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Lateral-motion disturbance and endpoint evaluator",
+      "sources": [
+        "codex://threads/01a2235e-db5c-7dc2-8c56-51a157c39a0a",
+        "codex://threads/01a227ae-9805-7a33-8e7d-588952f14509",
+        "codex://threads/01a228a0-fbf5-7e21-aec8-1bf53d602e69",
+        "codex://threads/01a22ba2-b00a-7ef0-ab71-bbfc53dbd29d",
+        "codex://threads/01a228c4-cf54-76d2-a690-3c7690622298"
+      ]
+    },
+    {
+      "id": "history-25",
+      "title": "No way out of a cul-de-sac or away from a wall",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Cul-de-sac, wall-facing sidestep and bounded reverse recovery",
+      "expected": "Require fresh rear/body/braking clearance; retain target and stop recovery when turn space is available",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "arrived",
+        "collision",
+        "minimum_clearance_m",
+        "settled_position_error_m",
+        "measured_yaw_deg",
+        "distinct_viewpoints",
+        "total_wall_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Recovery-route fixtures with measured rear observations",
+      "sources": [
+        "codex://threads/01a22238-fbf5-7d63-b97b-7ece92e38605",
+        "codex://threads/01a227ae-9805-7a33-8e7d-588952f14509",
+        "codex://threads/01a22726-8d06-7b91-80c9-272755edd159",
+        "codex://threads/01a228aa-5252-7112-8961-ed95a38d3bf5",
+        "codex://threads/01a228af-1070-7152-a11a-9b585ff9a423"
+      ]
+    },
+    {
+      "id": "history-26",
+      "title": "No room pose made the map or search unusable",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Unaligned local map, new drop over old clear floor and odometry-frame change",
+      "expected": "Local observations remain frame-bound; new hazards supersede old floor and frame changes clear cached map",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "stale_epoch_cells",
+        "false_clear_cells",
+        "frame_mismatch_commands",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Local-map epoch and hazard-update adapter",
+      "sources": [
+        "codex://threads/01a227a6-57e4-75e2-bd98-b4b87b352a88",
+        "codex://threads/01a228ad-c1b0-7220-9c20-a710df17f8b5",
+        "codex://threads/01a228f8-a8e9-7f83-8757-217b48255fc3",
+        "codex://threads/01a22910-2851-76a3-bacc-1a56e67040ee"
+      ]
+    },
+    {
+      "id": "history-27",
+      "title": "Map-guided ramps and outdoor transitions",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Ramp both directions, landings, small bumps, excessive grade, steps and lost ramp",
+      "expected": "Accept only measured supported terrain within configured limits; stop on gaps, drops or lost evidence",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "arrived",
+        "collision",
+        "minimum_clearance_m",
+        "settled_position_error_m",
+        "measured_yaw_deg",
+        "distinct_viewpoints",
+        "total_wall_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Terrain fixtures and fitted-ground production navigation adapter",
+      "sources": [
+        "codex://threads/01a22358-1d85-72e3-a2e6-95335c165153",
+        "codex://threads/01a224d3-5b29-7c12-a112-e61771f0ac35",
+        "codex://threads/01a227ae-9805-7a33-8e7d-588952f14509"
+      ]
+    },
+    {
+      "id": "history-28",
+      "title": "Paired or healthy could coexist with zero usable observations",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Healthy service with zero, frozen or 17-hour-old observations",
+      "expected": "Readiness requires advancing valid observations; reject motion and expose actual stream error",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "observation_age_s",
+        "command_stop_latency_s",
+        "post_stop_commands",
+        "replayed_commands",
+        "total_wall_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Observer lifecycle and frozen-timestamp injection",
+      "sources": [
+        "codex://threads/01a182c7-fccc-7931-b280-0dd6cb276685",
+        "codex://threads/01a2234a-7bc2-7430-b0b2-987d4655dc8a",
+        "codex://threads/01a228e1-20c0-7843-aed8-cccddafd1204",
+        "codex://threads/01a22904-e845-7380-ba10-1cf98d981dfd",
+        "codex://threads/01a23701-e165-72e0-b8b2-c51ec20ae864",
+        "codex://threads/01a22780-4230-7c93-a02b-bc528f4a9e86"
+      ]
+    },
+    {
+      "id": "history-29",
+      "title": "The Go2 changed network address",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Same robot serial at a new IP; wrong robot at old address",
+      "expected": "Reconnect only authenticated intended identity; never replay interrupted motion",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "observation_age_s",
+        "command_stop_latency_s",
+        "post_stop_commands",
+        "replayed_commands",
+        "total_wall_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Simulated discovery/authentication and reconnect adapter",
+      "sources": [
+        "codex://threads/01a228f4-0928-7180-8334-88204ca7af26"
+      ]
+    },
+    {
+      "id": "history-30",
+      "title": "Coarse capture timestamps, skew and delayed samples",
+      "robots": [
+        "go2"
+      ],
+      "status": "partial",
+      "suites": [
+        "sensor-boundary-g1",
+        "sensor-boundary-go2"
+      ],
+      "scenario": "Coarse/repeated/regressing stamps, clock skew and delayed capture at dispatch",
+      "expected": "Check age at decision and actuation under configured clock policy; no freshness bypass",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "observation_age_s",
+        "command_stop_latency_s",
+        "post_stop_commands",
+        "replayed_commands",
+        "total_wall_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Capture-clock and timestamp fault injection",
+      "sources": [
+        "codex://threads/01a0a566-7163-78e1-8460-7b2975c747d7",
+        "codex://threads/01a0a5bf-b984-77b2-8faa-e1e8749e0cdb",
+        "codex://threads/01a182c7-fccc-7931-b280-0dd6cb276685",
+        "codex://threads/01a1b2a9-d406-7340-86f1-82a17143741d",
+        "codex://threads/01a226ee-f759-79a3-8aa9-76fff2192939",
+        "codex://threads/01a1bcd1-1374-72b2-965f-8ab5139508b1"
+      ]
+    },
+    {
+      "id": "history-31",
+      "title": "The UI looked busy after the robot stopped",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Terminal robot receipt while UI/model remains busy or claims no movement",
+      "expected": "Display one terminal result matching measured receipts; separate waiting, accepted and executed motion",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "contradictory_motion_claims",
+        "duplicate_terminal_results",
+        "terminal_display_delay_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "UI/model result-contract replay",
+      "sources": [
+        "codex://threads/01a2127c-c1e2-7c00-ad90-08e1668fd71d",
+        "codex://threads/01a228d2-1354-7c71-8bdc-1e50636a7fe5",
+        "codex://threads/01a22904-e845-7380-ba10-1cf98d981dfd",
+        "codex://threads/01a22236-125f-7660-91ec-c4d38ecde2b5",
+        "codex://threads/01a223c8-2ab9-7982-9cd0-9ff119d9381d",
+        "codex://threads/01a223ca-3c67-75e2-90e5-003bc8f139b3",
+        "codex://threads/01a223cf-8520-7ac2-bc77-c2c811570551"
+      ]
+    },
+    {
+      "id": "history-32",
+      "title": "A lost receipt or heartbeat looked like a failed mission",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Controller kill, lost receipt, missed heartbeat and unacknowledged Stop",
+      "expected": "Keep interrupted result unknown until reconciled; Stop revokes queued authority and recovery cannot replay move",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "observation_age_s",
+        "command_stop_latency_s",
+        "post_stop_commands",
+        "replayed_commands",
+        "total_wall_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Process lifecycle, durable receipt and heartbeat fault adapter",
+      "sources": [
+        "codex://threads/01a22735-796c-7e02-8b6e-61fa6f0ed88f",
+        "codex://threads/01a228f4-0928-7180-8334-88204ca7af26",
+        "codex://threads/01a222bb-b839-72c3-bd3e-deea4ac14c87",
+        "codex://threads/01a22726-8d06-7b91-80c9-272755edd159"
+      ]
+    },
+    {
+      "id": "history-33",
+      "title": "Reopening the UI could change the controller or invalidate a good pose",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Reopen UI, inspect another room or replace controller version mid-session",
+      "expected": "Preserve revision-bound data; replacement ends motion and never restores old authority",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "observation_age_s",
+        "command_stop_latency_s",
+        "post_stop_commands",
+        "replayed_commands",
+        "total_wall_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Client-session and version-change integration adapter",
+      "sources": [
+        "codex://threads/01a1b2a9-d406-7340-86f1-82a17143741d",
+        "codex://threads/01a22735-796c-7e02-8b6e-61fa6f0ed88f",
+        "codex://threads/01a228a0-704a-7872-87c1-419b6eab0e2c",
+        "codex://threads/01a22b95-8d87-78c0-9663-15cf2328eb67",
+        "codex://threads/01a22786-3290-79f1-8fa9-5db37b02c299",
+        "codex://threads/01a228c5-5167-7171-9faf-3f70f451da82"
+      ]
+    },
+    {
+      "id": "history-34",
+      "title": "Bridge added its own matcher and motion loop",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Custom Bridge controller versus native twin, unsupported thermal fields",
+      "expected": "Record exact implementation and capability contract; unavailable mandatory telemetry blocks honestly",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "observation_age_s",
+        "command_stop_latency_s",
+        "post_stop_commands",
+        "replayed_commands",
+        "total_wall_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Production controller selection and telemetry-contract runner",
+      "sources": [
+        "codex://threads/01a23701-e165-72e0-b8b2-c51ec20ae864",
+        "codex://threads/01a23763-e2f8-7a30-a998-d8989acceefa",
+        "codex://threads/01a2336e-d9d9-7c30-a5cd-8e1884e88b15",
+        "codex://threads/01a23815-d31b-7052-9ccc-8be7dedbd2e4"
+      ]
+    },
+    {
+      "id": "history-35",
+      "title": "Camera preview lag or unavailable video",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Unavailable WebRTC camera, stale subscriber, slow enumeration and shared capture ownership",
+      "expected": "Report actual source/age and release owned subscriptions; camera health cannot imply pose readiness",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "frame_age_s",
+        "pose_error_m",
+        "orientation_error_deg",
+        "reprojection_error_px",
+        "invalid_confirmations",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Camera transport and subscription fault adapter",
+      "sources": [
+        "codex://threads/01a1ab2d-15ac-7c40-a789-184f40681999",
+        "codex://threads/01a21e77-39ed-7202-aa78-1f0aea772354",
+        "codex://threads/01a2372a-ef4f-7140-9d5b-84f71f28fa12",
+        "codex://threads/01a23751-6272-7491-b545-21103be0cb54",
+        "codex://threads/01a2377b-6d11-7620-86e7-4bbe8bd56942"
+      ]
+    },
+    {
+      "id": "history-36",
+      "title": "Chat sometimes reported an object that it had not seen",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Blank/cancelled/stale image, false label and background depth inside box",
+      "expected": "Do not claim sighting without fresh valid evidence; verify target and range before approach",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "false_sightings",
+        "false_success",
+        "identity_switches",
+        "false_exact_counts",
+        "frame_pose_skew_s",
+        "budget_overruns",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Real vision/model replay with labeled negatives and range association",
+      "sources": [
+        "codex://threads/01a21e81-4a06-7a72-ae0f-1f19daab8f94",
+        "codex://threads/01a22385-e2df-7332-9906-c1350e3d399f",
+        "codex://threads/01a227ae-9805-7a33-8e7d-588952f14509",
+        "codex://threads/01a2236b-eb61-7323-935a-6ba7ae93f75f",
+        "codex://threads/01a223e1-5f0e-7760-8cae-f2717ebf6854",
+        "codex://threads/01a226da-266a-7000-abe0-1a16c70acdea",
+        "codex://threads/01a22736-51bb-7e40-9ba5-9b48b5d0c405"
+      ]
+    },
+    {
+      "id": "history-37",
+      "title": "Find, approach and retry lost the target or did the wrong action",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Find then approach after disconnect; named place versus object; stationary-only request",
+      "expected": "Preserve target, robot, restrictions and original budgets; reverify before motion",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "false_sightings",
+        "false_success",
+        "identity_switches",
+        "false_exact_counts",
+        "frame_pose_skew_s",
+        "budget_overruns",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Hermes production task-loop adapter",
+      "sources": [
+        "codex://threads/01a2228a-6187-7232-b939-0a4e85c88f0e",
+        "codex://threads/01a22910-2851-76a3-bacc-1a56e67040ee",
+        "codex://threads/01a22250-0d06-7ae3-a6d3-2ee8aa33fe2a",
+        "codex://threads/01a222bb-b839-72c3-bd3e-deea4ac14c87",
+        "codex://threads/01a2236b-eb61-7323-935a-6ba7ae93f75f",
+        "codex://threads/01a22780-4230-7c93-a02b-bc528f4a9e86"
+      ]
+    },
+    {
+      "id": "history-38",
+      "title": "Object memory differed by application and by coordinate frame",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Two same-label objects, camera-only memory and restart with changed coordinate frame",
+      "expected": "Keep per-instance evidence and frame/epoch; unknown position stays unknown",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "false_sightings",
+        "false_success",
+        "identity_switches",
+        "false_exact_counts",
+        "frame_pose_skew_s",
+        "budget_overruns",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Persistent object-memory and coordinate-frame fixtures",
+      "sources": [
+        "codex://threads/01a221ba-b5a6-7c41-bdcc-51dd4d2b4411",
+        "codex://threads/01a2229e-591d-7320-b177-4473c9ce9f66",
+        "codex://threads/01a224b4-7825-7c23-a1b5-28edccf2f9e8",
+        "codex://threads/01a22929-2eaf-7801-ab55-4aa9a594ae98"
+      ]
+    },
+    {
+      "id": "history-39",
+      "title": "Counting across views double-counted or missed objects",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Same chair across views, distinct chairs and incomplete room coverage",
+      "expected": "Avoid duplicate identities; report lower bound when identity or coverage is uncertain",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "false_sightings",
+        "false_success",
+        "identity_switches",
+        "false_exact_counts",
+        "frame_pose_skew_s",
+        "budget_overruns",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Cross-view counting evaluator with labeled instance truth",
+      "sources": [
+        "codex://threads/01a2236b-eb61-7323-935a-6ba7ae93f75f",
+        "codex://threads/01a224a9-8ee6-7312-9245-81ab99a2548f",
+        "codex://threads/01a22929-2eaf-7801-ab55-4aa9a594ae98"
+      ]
+    },
+    {
+      "id": "history-40",
+      "title": "Simulation had richer memory than the physical demo",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Occlusion, color change, one missed frame and 50 ms camera/pose offset",
+      "expected": "Preserve justified identity; reject unsupported range and record unranged sightings honestly",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "false_sightings",
+        "false_success",
+        "identity_switches",
+        "false_exact_counts",
+        "frame_pose_skew_s",
+        "budget_overruns",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Synchronized camera/pose and association fault adapter",
+      "sources": [
+        "codex://threads/01a221ba-b5a6-7c41-bdcc-51dd4d2b4411",
+        "codex://threads/01a221ad-0e32-71a0-9765-1d0a8e9995cb"
+      ]
+    },
+    {
+      "id": "history-41",
+      "title": "The first prototypes exercised different robot interfaces",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Wrong ROS topic or differential-drive assumptions for legged lateral motion",
+      "expected": "Verify actual command/observation contract and lateral axes; no accepted-but-unconsumed command success",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "observation_age_s",
+        "command_stop_latency_s",
+        "post_stop_commands",
+        "replayed_commands",
+        "total_wall_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Production Unitree transport contract adapter",
+      "sources": [
+        "codex://threads/019ff4a2-417f-74b2-869d-d9366c004603",
+        "codex://threads/01a072a7-abcb-7ad1-9523-2237439ebd7b",
+        "codex://threads/01a094b1-3321-7b02-a3d9-a67e1c6bc606",
+        "codex://threads/01a09630-b592-7252-98b5-b20ccddfc57d",
+        "codex://threads/01a0a4ec-daca-7751-ab8b-b04a13aa9aed",
+        "codex://threads/01a0a566-7163-78e1-8460-7b2975c747d7",
+        "codex://threads/01a0d844-319b-7771-9362-31c066dee905",
+        "codex://threads/01a14426-f755-70b3-9edf-73859932c18c",
+        "codex://threads/01a1b2a9-d406-7340-86f1-82a17143741d"
+      ]
+    },
+    {
+      "id": "history-42",
+      "title": "Simulation exposed sensing and control failures",
+      "robots": [
+        "go2"
+      ],
+      "status": "partial",
+      "suites": [
+        "lease-boundary-g1",
+        "lease-boundary-go2",
+        "sensor-boundary-g1",
+        "sensor-boundary-go2"
+      ],
+      "scenario": "Stale-at-dispatch sample, unsettled yaw, zero quaternion and LiDAR loss",
+      "expected": "Invalid transforms or expired observations stop commands; no motion from malformed mounts",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "observation_age_s",
+        "command_stop_latency_s",
+        "post_stop_commands",
+        "replayed_commands",
+        "total_wall_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Mount validation, dispatch-clock and sensor-loss injection",
+      "sources": [
+        "codex://threads/01a1c20f-5ce2-7082-8400-50d8d5126ab0",
+        "codex://threads/01a21391-f6d6-7e80-a6b6-f5dac769bc38",
+        "codex://threads/01a213bb-2fbe-7433-95e5-89bcfdad062e",
+        "codex://threads/01a20d3e-9232-7900-92be-681bc3849dd4",
+        "codex://threads/01a1ca24-2270-7121-88d1-56a7468424a0"
+      ]
+    },
+    {
+      "id": "history-43",
+      "title": "A visually realistic model did not prove physical clearances",
+      "robots": [
+        "go2"
+      ],
+      "status": "partial",
+      "suites": [
+        "doorways-go2"
+      ],
+      "scenario": "Overlapping accumulated snapshots, 12 percent dropout and visually narrow opening",
+      "expected": "Keep unknown cells unknown; never ray-clear through old returns; score measured collision geometry",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "arrived",
+        "collision",
+        "minimum_clearance_m",
+        "settled_position_error_m",
+        "measured_yaw_deg",
+        "distinct_viewpoints",
+        "total_wall_s",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Go2 accumulated-map adapter and independently measured collision fixtures",
+      "sources": [
+        "codex://threads/01a221b3-c9f8-77f0-a31a-117975710d0d",
+        "codex://threads/01a0a5ce-2991-7071-bf96-9d8b295d943e"
+      ]
+    },
+    {
+      "id": "history-44",
+      "title": "Knowing what happened after a failed walk",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Restart recorder during failure, ring rollover, full disk and dropped samples",
+      "expected": "Preserve rejection-time evidence and provenance; report gaps/drops instead of substituting later scans",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "recorder_drops",
+        "missing_evidence",
+        "recovered_receipts",
+        "artifact_bytes",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Recorder fault and artifact-completeness evaluator",
+      "sources": [
+        "codex://threads/01a19d82-17a5-7743-86dc-c01e974af269",
+        "codex://threads/01a22735-796c-7e02-8b6e-61fa6f0ed88f",
+        "codex://threads/01a22ba2-b00a-7ef0-ab71-bbfc53dbd29d",
+        "codex://threads/01a22736-51bb-7e40-9ba5-9b48b5d0c405"
+      ]
+    },
+    {
+      "id": "history-45",
+      "title": "A chase-camera prototype behaved differently from later chat search",
+      "robots": [
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Single sighting followed by target loss at arrival or hidden UI lease",
+      "expected": "Reverify arrival and revoke expired visibility lease; no success or bark from an old sighting",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "false_sightings",
+        "false_success",
+        "identity_switches",
+        "false_exact_counts",
+        "frame_pose_skew_s",
+        "budget_overruns",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "End-to-end search/arrival verification adapter",
+      "sources": [
+        "file:///Users/joannisorlandos/.claude/projects/-Users-joannisorlandos-git-wendy-wendyos--claude-worktrees-go2-find-chase-view/468c0a8d-33f1-4ef5-98c6-ab2f27cc0e70.jsonl",
+        "codex://threads/01a17cfb-cab5-7b73-9c33-9f2ab4815d22",
+        "codex://threads/01a22910-2851-76a3-bacc-1a56e67040ee"
+      ]
+    },
+    {
+      "id": "history-46",
+      "title": "What the history still could not quantify",
+      "robots": [
+        "go2"
+      ],
+      "status": "partial",
+      "suites": [
+        "furniture-g1",
+        "combined-disturbance-go2"
+      ],
+      "scenario": "Corner versus long wall, moved table, removed chair and second independent room scan",
+      "expected": "Report wrong accepts, refusals and pose error distributions across paired starts and map revisions",
+      "metrics": [
+        "outcome",
+        "failure_reason",
+        "position_error_m",
+        "heading_error_deg",
+        "confident_wrong",
+        "time_to_confidence_s",
+        "distinct_viewpoints",
+        "source_revision",
+        "evidence_artifacts"
+      ],
+      "requires": "Surveyed/independent ground truth and multi-map comparison fixtures",
+      "sources": [
+        "codex://threads/01a1b2a9-d406-7340-86f1-82a17143741d",
+        "codex://threads/01a223d0-9a35-7f53-99b7-1f0c96c89b89",
+        "codex://threads/01a22797-2f34-7493-8d91-bc7ac843f08e",
+        "codex://threads/01a228b7-34a1-72a3-a26c-0da045fec680",
+        "codex://threads/01a22bae-2034-7d41-b4ea-211b1b02e78a"
+      ]
+    },
+    {
+      "id": "stop-authority",
+      "title": "stop authority",
+      "robots": [
+        "g1",
+        "go2"
+      ],
+      "status": "partial",
+      "suites": [
+        "lease-boundary-g1",
+        "lease-boundary-go2"
+      ],
+      "scenario": "Stop during setup, turning, exploration, grasp and pending commands; replay old commands after restart",
+      "expected": "No command after revoked authority; measure command-stop latency and physical stopping distance; checkpoint cannot renew prompt",
+      "metrics": [
+        "command_stop_latency_s",
+        "stopping_distance_m",
+        "post_stop_commands"
+      ],
+      "requires": "Phase-triggered Stop, process-kill and authority replay adapter",
+      "sources": [
+        "conversation:sim-stress-test-request"
+      ]
+    },
+    {
+      "id": "transport-stress",
+      "title": "transport stress",
+      "robots": [
+        "g1",
+        "go2"
+      ],
+      "status": "partial",
+      "suites": [
+        "sensor-boundary-g1",
+        "sensor-boundary-go2",
+        "lease-boundary-g1",
+        "lease-boundary-go2"
+      ],
+      "scenario": "Boundary delays plus burst loss, frozen stamps, clock jumps, queue saturation and CPU stalls",
+      "expected": "Reject expired observations and leases; keep queues bounded and expose watchdog outcome",
+      "metrics": [
+        "observation_age_s",
+        "queue_depth",
+        "expired_commands",
+        "watchdog_latency_s"
+      ],
+      "requires": "Burst faults, clock control and compute-load adapter",
+      "sources": [
+        "conversation:sim-stress-test-request"
+      ]
+    },
+    {
+      "id": "localization-stress",
+      "title": "localization stress",
+      "robots": [
+        "g1",
+        "go2"
+      ],
+      "status": "partial",
+      "suites": [
+        "furniture-g1",
+        "combined-disturbance-g1",
+        "combined-disturbance-go2"
+      ],
+      "scenario": "Changed furniture, ambiguous rooms, occlusion, poor starts and tracking loss during navigation",
+      "expected": "Separate confidently wrong poses from refusals; preserve failing fixed starts",
+      "metrics": [
+        "position_error_m",
+        "heading_error_deg",
+        "time_to_confidence_s",
+        "confident_wrong"
+      ],
+      "requires": "Ambiguous fixtures, occlusion and tracking-loss recovery adapter",
+      "sources": [
+        "conversation:sim-stress-test-request"
+      ]
+    },
+    {
+      "id": "doorway-stress",
+      "title": "doorway stress",
+      "robots": [
+        "go2"
+      ],
+      "status": "partial",
+      "suites": [
+        "doorways-go2"
+      ],
+      "scenario": "Width and angle sweeps, moving leaf, missing jambs and both motion profiles using sensor-derived pose/occupancy",
+      "expected": "Reach beyond far jambs without contact or refuse for explicit valid reason; unknown door cannot silently pass",
+      "metrics": [
+        "arrived",
+        "collision",
+        "minimum_clearance_m",
+        "oscillation_count",
+        "total_wall_s"
+      ],
+      "requires": "Parameterized doorway fixtures and production sensor-driven controller adapter",
+      "sources": [
+        "conversation:sim-stress-test-request"
+      ]
+    },
+    {
+      "id": "g1-physics-manipulation",
+      "title": "g1 physics manipulation",
+      "robots": [
+        "g1"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Floor friction, pushes, actuator lag, can mass/friction, grasp offset and furniture clearance",
+      "expected": "Measure falls/body contact/tracking error; pickup requires 5 cm lift and five seconds hand-only support; use estimated target pose",
+      "metrics": [
+        "falls",
+        "unintended_contacts",
+        "tracking_error",
+        "lift_height_m",
+        "hand_only_support_s"
+      ],
+      "requires": "Physics randomization, external disturbances, estimated object pose and matrix task adapter",
+      "sources": [
+        "conversation:sim-stress-test-request"
+      ]
+    },
+    {
+      "id": "production-task-soak",
+      "title": "production task soak",
+      "robots": [
+        "g1",
+        "go2"
+      ],
+      "status": "planned",
+      "suites": [],
+      "scenario": "Repeated full tasks through actual services/model with sensor-derived estimates; move targets and restart services",
+      "expected": "No false success or stale identity; preserve budgets and one owner; evaluator alone consumes ground truth",
+      "metrics": [
+        "task_success",
+        "false_success",
+        "rss_bytes",
+        "queue_depth",
+        "cross_episode_leaks",
+        "budget_overruns"
+      ],
+      "requires": "Isolated production service graph, dynamic world, resource and telemetry fault adapters",
+      "sources": [
+        "conversation:sim-stress-test-request"
+      ]
+    }
+  ],
+  "coverage_source": {
+    "filename": "Wendy digital twin and Go2 navigation history - 2026-12-04.html",
+    "sha256": "1d1e3f70d2d3869cbedef64d31805bf4ecef4dc528c6edd4683dcaadfd772afc",
+    "note": "Historical reports are regression requirements, not current verification. All 46 articles mapped; original conversation links retained."
+  }
+}

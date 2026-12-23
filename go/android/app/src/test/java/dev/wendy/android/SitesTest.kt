@@ -44,6 +44,53 @@ class SitesTest {
         assertEquals("Digital Twin.wendysite", SiteModelStore.shareFilename(" .. "))
     }
 
+    @Test fun editingAnImportedScanPreservesItsCaptureLocation() {
+        val location = JSONObject("""{
+            "position":{"latitude":52.37,"longitude":4.89,"horizontalAccuracyMeters":4.5,"timestampUnixMilliseconds":1700000000100},
+            "heading":{"degrees":2.5,"reference":"trueNorth","accuracyDegrees":3.0,"timestampUnixMilliseconds":1700000000200}
+        }""")
+        val site = Site.parse(Site(name = "Room").json().put("captureLocation", location))
+        val store = SiteModelStore(temporary())
+        val saved = store.importArchive(SiteArchive(site, fixture("room.usdz")))
+        store.save(saved.site.copy(name = "Workshop"))
+        val shared = SiteArchive.parse(store.archive(saved.id).data())
+        val restored = shared.site.json().getJSONObject("captureLocation")
+        val position = restored.getJSONObject("position")
+        assertEquals(52.37, position.getDouble("latitude"), 0.0)
+        assertEquals(4.89, position.getDouble("longitude"), 0.0)
+        assertEquals(4.5, position.getDouble("horizontalAccuracyMeters"), 0.0)
+        assertEquals(1700000000100L, position.getLong("timestampUnixMilliseconds"))
+        val heading = restored.getJSONObject("heading")
+        assertEquals(2.5, heading.getDouble("degrees"), 0.0)
+        assertEquals("trueNorth", heading.getString("reference"))
+        assertEquals(3.0, heading.getDouble("accuracyDegrees"), 0.0)
+        assertEquals(1700000000200L, heading.getLong("timestampUnixMilliseconds"))
+    }
+
+    @Test fun importedMapUsesRawLandmarksAndSharesWithOlderReaders() {
+        val site = Site(name = "Lab")
+        val model = fixture("room.usdz")
+        val landmarks = ByteArray(120 * 131 * 4)
+        landmarks[3] = 0x3f
+        val map = SiteVisualMap(1, site.modelRevision, SiteVisualMap.digest(model), 0.0, 1, landmarks)
+        val json = map.json().toString().toByteArray()
+        val store = SiteModelStore(temporary())
+        val saved = store.importArchive(SiteArchive(site, model, json))
+        val file = requireNotNull(saved.visualMap)
+        assertEquals("visual-map.bin", file.name)
+        val data = file.readBytes()
+        assertTrue(data.size < landmarks.size + 512)
+        assertArrayEquals(landmarks, SiteVisualMap.parse(data).landmarks)
+        assertThrows(SiteLocalizationException::class.java) { SiteVisualMap.parse(data.copyOf(data.size - 524)) }
+        val shared = SiteArchive.parse(store.archive(saved.id).data())
+        val sharedMap = requireNotNull(shared.visualMap)
+        assertArrayEquals(landmarks, SiteVisualMap.parse(sharedMap).landmarks)
+        assertTrue(String(sharedMap).startsWith("{"))
+        File(file.parentFile, "visual-map.json").writeBytes(json)
+        assertTrue(file.delete())
+        assertArrayEquals(json, store.archive(saved.id).visualMap)
+    }
+
     @Test fun storeLinksModelsAndKeepsPlacementsWithTheirRevision() {
         val base = temporary()
         val store = SitesStore(base, "acct", "org")

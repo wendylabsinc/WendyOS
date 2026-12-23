@@ -92,3 +92,78 @@ func TestSiteRobotReplanDoesNotResumeAfterFault(t *testing.T) {
 		})
 	}
 }
+
+func TestBlockedMapOrderWaitsForFreshScan(t *testing.T) {
+	for _, outcome := range []string{"cleared", "still-blocked", "operator-stop", "lost-lease", "stale-scan", "failed-stop"} {
+		t.Run(outcome, func(t *testing.T) {
+			r, f := readySiteRobot()
+			r.frame = ""
+			goal := sitenav.Point{X: 2}
+			if err := r.LocalDestination(1, r.poseEpoch, goal, true); err != nil {
+				t.Fatal(err)
+			}
+			started := r.started
+			// A partial scan leaves clear footprints at both ends but no
+			// measured connection between them.
+			for x := 5; x <= 8; x++ {
+				for y := -20; y < 20; y++ {
+					delete(r.observed.Grid.Floor, sitenav.Cell{X: x, Y: y})
+				}
+			}
+			if outcome == "failed-stop" {
+				f.stopError = errors.New("offline")
+			}
+			r.stepLocked(started)
+			if outcome == "failed-stop" {
+				if r.moving || !r.stopUnconfirmed || !r.blockedRouteScan.IsZero() {
+					t.Fatal("kept an order after unacknowledged stop")
+				}
+				return
+			}
+			if !r.moving || r.blockedRouteScan.IsZero() || len(r.route) != 0 || len(f.commands) != 1 ||
+				f.commands[0].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+				t.Fatalf("did not wait stopped: %s", r.message)
+			}
+			r.stepLocked(started.Add(50 * time.Millisecond))
+			if len(f.commands) != 1 {
+				t.Fatal("retried on the same scan")
+			}
+			now := started.Add(100 * time.Millisecond)
+			if outcome == "cleared" || outcome == "operator-stop" {
+				for x := 5; x <= 8; x++ {
+					for y := -20; y < 20; y++ {
+						r.observed.Grid.Floor[sitenav.Cell{X: x, Y: y}] = true
+					}
+				}
+			}
+			switch outcome {
+			case "operator-stop":
+				r.Stop(2)
+			case "lost-lease":
+				r.heartbeat = now.Add(-time.Second)
+			}
+			r.observed.CloudAt = now
+			if outcome == "stale-scan" {
+				r.observed.CloudAt = now.Add(-time.Second)
+			}
+			r.observed.Pose.Captured, r.observed.Pose.Received = now, now
+			if r.moving {
+				r.stepLocked(now)
+			}
+			for _, cmd := range f.commands {
+				if cmd.Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+					t.Fatal("moved while waiting or planning")
+				}
+			}
+			if r.moving != (outcome == "cleared") || !r.blockedRouteScan.IsZero() {
+				t.Fatalf("unexpected retry result: %s", r.message)
+			}
+			if r.moving {
+				r.stepLocked(now.Add(50 * time.Millisecond))
+				if r.goal != goal || r.started != started || f.commands[len(f.commands)-1].Forward <= 0 {
+					t.Fatal("did not resume original order")
+				}
+			}
+		})
+	}
+}

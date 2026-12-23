@@ -398,6 +398,12 @@ organization's slot on first load, and the old slot is removed. No action is
 needed. A legacy record without a tenant and operator is dropped, so that
 operator signs in again.
 
+### Embedding in Bridge
+
+Load `wendy-bridge-worker.js?account=<account>&org=<slug>&sha256=<pin>` on the Bridge origin and send `init` with the deployment settings. This worker uses Bridge's same-origin `/api/wendy-devices/auth` and `/api/wendy-devices/tunnel` routes for device discovery, recordings, cameras, topology, device operations, and enrollment.
+
+The release also includes `flash-worker.js` and the USB installer module. Pass the decompressed `wendy-flash.wasm` digest from `MANIFEST` in the worker's `prepare` message.
+
 ## Validation
 
 ```sh

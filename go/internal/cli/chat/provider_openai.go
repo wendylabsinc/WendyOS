@@ -180,6 +180,9 @@ func (p *httpProvider) streamOpenAI(ctx context.Context, messages []Message, too
 		}})
 	}
 	payload := map[string]any{"model": p.config.Model, "messages": wireMessages, "stream": true}
+	if p.config.LocalTemperature != nil {
+		payload["temperature"] = *p.config.LocalTemperature
+	}
 	payload["stream_options"] = map[string]any{"include_usage": true}
 	if len(wireTools) > 0 {
 		payload["tools"] = wireTools

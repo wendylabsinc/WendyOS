@@ -151,6 +151,19 @@ func dialTLSWithDialer(ctx context.Context, credentials *localmesh.Credentials, 
 	if credentials == nil || port == 0 || !address.IsValid() || address.Port() == 0 {
 		return nil, errors.New("invalid TLS app dial")
 	}
+	var hello [8]byte
+	copy(hello[:4], "WAS1")
+	binary.BigEndian.PutUint16(hello[4:], port)
+	helloSize := 6
+	if datagrams != nil {
+		copy(hello[:4], "WAU3")
+		binary.BigEndian.PutUint16(hello[6:], *datagrams)
+		helloSize = len(hello)
+	}
+	return dialTLSHello(ctx, credentials, peer, address, hello[:helloSize], datagrams, dial)
+}
+
+func dialTLSHello(ctx context.Context, credentials *localmesh.Credentials, peer meshid.Device, address netip.AddrPort, hello []byte, datagrams *uint16, dial func(context.Context, string, string) (net.Conn, error)) (*tlsAppConn, error) {
 	config, err := credentials.PeerTLS(peer)
 	if err != nil {
 		return nil, err
@@ -193,16 +206,7 @@ func dialTLSWithDialer(ctx context.Context, credentials *localmesh.Credentials, 
 	conn.mu.Lock()
 	conn.expiry = time.AfterFunc(max(lifetime.delay(lifetime.deadline), 0), conn.checkExpiry)
 	conn.mu.Unlock()
-	var hello [8]byte
-	copy(hello[:4], "WAS1")
-	binary.BigEndian.PutUint16(hello[4:], port)
-	helloSize := 6
-	if datagrams != nil {
-		copy(hello[:4], "WAU3")
-		binary.BigEndian.PutUint16(hello[6:], *datagrams)
-		helloSize = len(hello)
-	}
-	if n, e := secure.Write(hello[:helloSize]); e != nil || n != helloSize {
+	if n, e := secure.Write(hello); e != nil || n != len(hello) {
 		conn.Close()
 		if e == nil {
 			e = io.ErrShortWrite
@@ -228,6 +232,9 @@ func dialTLSWithDialer(ctx context.Context, credentials *localmesh.Credentials, 
 		*datagrams, status = selected, ack[4]
 	}
 	if status != 1 {
+		// The peer has finished the rejection. Both ends writing TLS close
+		// alerts on a synchronous Cloud pipe would stall until the deadline.
+		_ = raw.Close()
 		conn.Close()
 		if datagrams != nil {
 			if status == 3 {
@@ -326,15 +333,15 @@ func (s *Server) RunTLS(ctx context.Context, addr string, ready ...func()) error
 // ServeTLS owns a packet-network listener and applies the same bounded TLS and
 // running-app port authorization as the native listener.
 func (s *Server) ServeTLS(ctx context.Context, listener net.Listener, ready ...func()) error {
-	return s.serveTLSListener(ctx, listener, 0, 0, ready...)
+	return s.serveTLSListener(ctx, listener, 0, 0, nil, ready...)
 }
 
 // ServeCloudTLS lets a short burst wait for the dedicated Cloud app listener.
 func (s *Server) ServeCloudTLS(ctx context.Context, listener *ApplicationListener) error {
-	return s.serveTLSListener(ctx, listener, 8, 2*time.Second)
+	return s.ServeCloudDeliveryTLS(ctx, listener, nil)
 }
 
-func (s *Server) serveTLSListener(ctx context.Context, listener net.Listener, queueSize int, queueWait time.Duration, ready ...func()) error {
+func (s *Server) serveTLSListener(ctx context.Context, listener net.Listener, queueSize int, queueWait time.Duration, admit DeliveryAdmission, ready ...func()) error {
 	if listener == nil {
 		return errors.New("missing app TLS listener")
 	}
@@ -476,12 +483,12 @@ func (s *Server) serveTLSListener(ctx context.Context, listener net.Listener, qu
 			if err != nil {
 				return
 			}
-			s.serveTLS(run, secure, lifetime)
+			s.serveTLS(run, secure, lifetime, admit)
 		}()
 	}
 }
 
-func (s *Server) serveTLS(parent context.Context, secure *tls.Conn, lifetime *sessionLifetime) {
+func (s *Server) serveTLS(parent context.Context, secure *tls.Conn, lifetime *sessionLifetime, admit DeliveryAdmission) {
 	records := &tlsRecordConn{Conn: secure}
 	session, cancel := context.WithDeadline(parent, lifetime.deadline)
 	defer cancel()
@@ -493,21 +500,29 @@ func (s *Server) serveTLS(parent context.Context, secure *tls.Conn, lifetime *se
 	if _, err := io.ReadFull(secure, hello[:]); err != nil {
 		return
 	}
-	port := binary.BigEndian.Uint16(hello[4:])
-	if string(hello[:4]) == "WAU3" {
-		s.serveTLSDatagrams(session, records, port)
+	value := binary.BigEndian.Uint16(hello[4:])
+	var local net.Conn
+	var err error
+	switch string(hello[:4]) {
+	case "WAU3":
+		s.serveTLSDatagrams(session, records, value)
+		return
+	case "WAS1":
+		if value == 0 || session.Err() != nil {
+			return
+		}
+		local, err = s.authorizer.DialAuthorized(value, func(address string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(session, "tcp4", address)
+		})
+	case deliveryMagic:
+		local, err = acceptDelivery(session, secure, value, admit)
+	default:
 		return
 	}
-	if string(hello[:4]) != "WAS1" {
-		return
-	}
-	if port == 0 || session.Err() != nil {
-		return
-	}
-	local, err := s.authorizer.DialAuthorized(port, func(address string) (net.Conn, error) {
-		return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(session, "tcp4", address)
-	})
-	if err != nil {
+	if err != nil || local == nil {
+		if local != nil {
+			_ = local.Close()
+		}
 		_, _ = secure.Write([]byte{0})
 		return
 	}

@@ -1,5 +1,3 @@
-//go:build (darwin || linux) && !ios && !android
-
 package rcm
 
 import "fmt"
@@ -10,7 +8,7 @@ import "fmt"
 // per-image read would just time out — and a timed-out bulk-IN read is destructive
 // on macOS (libusb aborts the endpoint, libusb #1110). The blobs are sent raw, with
 // no RCM40/DL_MINILOADER envelope; wrapping them makes the bootROM reset the device.
-func DownloadBootROMImages(dev *Device, images [][]byte) error {
+func DownloadBootROMImages(dev interface{ Write([]byte) error }, images [][]byte) error {
 	for i, img := range images {
 		if err := dev.Write(img); err != nil {
 			return fmt.Errorf("sending bootROM image %d (%d bytes): %w", i, len(img), err)

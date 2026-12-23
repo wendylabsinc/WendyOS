@@ -156,10 +156,19 @@ func serviceError(w http.ResponseWriter, err error) {
 }
 func (s *Service) card(w http.ResponseWriter, publicURL string) {
 	profile, _ := chat.ResolveProfile(s.config.Profile)
+	embodiment := a2a.Embodiment{Kind: "unknown"}
+	if s.config.Embodiment != nil {
+		embodiment = s.config.Embodiment.Normalized()
+	}
+	extensions := []any{map[string]any{
+		"uri": a2a.EmbodimentExtension, "required": false,
+		"description": "Operator-configured deployment kind. Not proof of physical readiness or permission to act.",
+		"params":      embodiment,
+	}}
 	writeJSON(w, map[string]any{
 		"name": s.config.Name, "description": profile.Description, "version": "1.0.0",
 		"supportedInterfaces": []any{map[string]any{"url": strings.TrimRight(publicURL, "/"), "protocolBinding": "HTTP+JSON", "protocolVersion": a2a.Version}},
-		"capabilities":        map[string]any{"streaming": false, "pushNotifications": false},
+		"capabilities":        map[string]any{"streaming": false, "pushNotifications": false, "extensions": extensions},
 		"defaultInputModes":   []string{"text/plain"}, "defaultOutputModes": []string{"text/plain"},
 		"securitySchemes":      map[string]any{"bearer": map[string]any{"httpAuthSecurityScheme": map[string]any{"scheme": "bearer"}}},
 		"securityRequirements": []any{map[string]any{"schemes": map[string]any{"bearer": map[string]any{"list": []string{}}}}},

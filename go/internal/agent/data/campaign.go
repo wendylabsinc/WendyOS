@@ -69,7 +69,7 @@ type SourceCapture struct {
 	// MaxResolution caps camera capture as WxH, for example 1280x720 (camera sources only).
 	MaxResolution string `json:"max_resolution,omitempty" yaml:"max_resolution,omitempty"`
 	// Store is what the episode keeps of a source's continuous recording. Of a
-	// camera: video (default), frames, or both (not snapshot mode). Of a sensor
+	// camera: video (default), frames, both, or detections. Of a sensor
 	// (a ros2 source): data (default, its readings as they are), picture (a
 	// video rendered from them, instead), or both.
 	Store string `json:"store,omitempty" yaml:"store,omitempty"`
@@ -81,9 +81,10 @@ type SourceCapture struct {
 }
 
 const (
-	CaptureStoreVideo  = "video"
-	CaptureStoreFrames = "frames"
-	CaptureStoreBoth   = "both"
+	CaptureStoreDetections = "detections"
+	CaptureStoreVideo      = "video"
+	CaptureStoreFrames     = "frames"
+	CaptureStoreBoth       = "both"
 )
 
 // What a sensor source's episode keeps: its readings as they are, a picture
@@ -93,7 +94,7 @@ const (
 	CaptureStorePicture = "picture"
 )
 
-var validCaptureStores = []string{CaptureStoreVideo, CaptureStoreFrames, CaptureStoreBoth}
+var validCaptureStores = []string{CaptureStoreVideo, CaptureStoreFrames, CaptureStoreBoth, CaptureStoreDetections}
 
 var validSensorCaptureStores = []string{CaptureStoreData, CaptureStorePicture, CaptureStoreBoth}
 
@@ -108,8 +109,14 @@ func (sc *SourceCapture) StoresPicture() bool {
 	return sc != nil && (sc.Store == CaptureStorePicture || sc.Store == CaptureStoreBoth)
 }
 
+// DetectionsOnly keeps the model's predictions in application records.
+// The camera supplies inference, never the episode recorder.
+func (sc *SourceCapture) DetectionsOnly() bool {
+	return sc != nil && sc.Store == CaptureStoreDetections
+}
+
 func (sc *SourceCapture) StoresVideo() bool {
-	return sc == nil || sc.Store != CaptureStoreFrames
+	return sc == nil || (sc.Store != CaptureStoreFrames && !sc.DetectionsOnly())
 }
 
 func (sc *SourceCapture) StoresFrames() bool {
@@ -200,14 +207,16 @@ type CampaignTrigger struct {
 	ModelUncertainty string `json:"model_uncertainty,omitempty" yaml:"model.uncertainty,omitempty"`
 }
 
+// CaptureModeContinuous starts a new episode whenever the previous one seals.
+const CaptureModeContinuous = "continuous"
+
 type CampaignCapture struct {
+	Mode   string `json:"mode,omitempty" yaml:"mode,omitempty"`
 	Buffer string `json:"buffer" yaml:"buffer"`
-	// Drain holds the episode open for late application records after its
-	// capture adapters stop. An empty value takes DefaultSealDrain; "0s" opts
-	// out.
+	// Drain holds the episode open for late application records after its adapters stop.
 	Drain        string            `json:"drain,omitempty" yaml:"drain,omitempty"`
 	AfterTrigger string            `json:"after_trigger" yaml:"after_trigger"`
-	Triggers     []CampaignTrigger `json:"triggers" yaml:"triggers"`
+	Triggers     []CampaignTrigger `json:"triggers,omitempty" yaml:"triggers,omitempty"`
 }
 
 type CampaignUpload struct {
@@ -301,9 +310,8 @@ func (n *CampaignNotify) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-// Campaign is the durable, device-local collection plan. Deployment arms its
-// triggers; it does not require the configured sensors or network destination
-// to be online at deployment time.
+// Campaign is a durable, device-local collection plan. Deploying arms
+// event-triggered or continuous capture.
 type Campaign struct {
 	// Kind is the data document header's kind. A campaign is a collection;
 	// the field exists so ParseCampaign's strict decoding accepts
@@ -326,6 +334,35 @@ type Campaign struct {
 	Revision          string             `json:"revision" yaml:"-"`
 	DeployedUnixNanos int64              `json:"deployed_unix_nanos" yaml:"-"`
 	Warnings          []string           `json:"warnings" yaml:"-"`
+	Go2LiveOnly       bool               `json:"go2_live_only,omitempty" yaml:"go2_live_only,omitempty"`
+	// Written only by the agent after checking the pairing owner. Never
+	// accepted from a plan, returned in the API, or included in its revision.
+	Go2Binding *Go2Binding `json:"go2_binding,omitempty" yaml:"-"`
+}
+
+type Go2Binding struct {
+	PairedAtUnixNanos int64  `json:"paired_at_unix_nanos"`
+	TenantUUID        string `json:"tenant_uuid,omitempty"`
+	OrgID             int32  `json:"org_id,omitempty"`
+	Local             bool   `json:"local,omitempty"`
+}
+
+// Go2Serial accepts only the entire front-camera identifier. These cameras
+// never appear in the general camera inventory or match wildcard campaigns.
+func (c Campaign) Go2Serial() string {
+	if !c.Go2LiveOnly || len(c.Sources) != 1 {
+		return ""
+	}
+	source := c.Sources[0].Camera
+	serial, ok := strings.CutPrefix(source, "unitree:")
+	if !ok {
+		return ""
+	}
+	serial, ok = strings.CutSuffix(serial, ":front")
+	if !ok || !inferenceEventRE.MatchString(serial) {
+		return ""
+	}
+	return serial
 }
 
 func ParseCampaign(contents []byte) (Campaign, error) {
@@ -392,9 +429,8 @@ const revisionSchema = 2
 // The map is marshalled with encoding/json, which sorts object keys, so the
 // encoding is deterministic without an ordering convention of its own.
 //
-// Adding a field here is a schema change: bump revisionSchema with it. Note
-// that this fix itself moves every existing campaign to a new revision once,
-// because the digest no longer covers the struct's zero-valued fields.
+// Include optional fields only when declared so older plans keep their digest.
+// Bump revisionSchema when changing the representation of existing plans.
 func (c Campaign) planDigestInput() map[string]any {
 	sources := make([]map[string]any, 0, len(c.Sources))
 	for _, source := range c.Sources {
@@ -462,6 +498,12 @@ func (c Campaign) planDigestInput() map[string]any {
 		"export":    map[string]any{"annotation": c.Export.Annotation},
 		"models":    c.Models,
 		"privacy":   privacy,
+	}
+	if c.Go2LiveOnly {
+		plan["go2_live_only"] = true
+	}
+	if c.Capture.Mode != "" {
+		plan["capture"].(map[string]any)["mode"] = c.Capture.Mode
 	}
 	if c.Notify != nil {
 		// Only the fields this schema version knows. UnknownKeys is deploy-time
@@ -565,6 +607,9 @@ func (c Campaign) validate() error {
 		if kinds != 1 {
 			return fmt.Errorf("sources[%d] must select exactly one of camera, audio, ros2, or telemetry", i)
 		}
+		if source.Camera != "" && source.Capture.DetectionsOnly() && (!c.Inference.IsEnabled() || c.Inference.Task == "image-classification") {
+			return fmt.Errorf("sources[%d].capture: store: detections requires enabled object detection", i)
+		}
 		if err := validateSourceCapture(source); err != nil {
 			return fmt.Errorf("sources[%d].capture: %w", i, err)
 		}
@@ -583,8 +628,17 @@ func (c Campaign) validate() error {
 	if err != nil || after <= 0 || after > 24*time.Hour {
 		return errors.New("capture.after_trigger must be a duration greater than 0s and no more than 24h")
 	}
-	if len(c.Capture.Triggers) == 0 {
-		return errors.New("capture.triggers must contain at least one trigger")
+	switch c.Capture.Mode {
+	case "", "triggered":
+		if len(c.Capture.Triggers) == 0 {
+			return errors.New("capture.triggers must contain at least one trigger")
+		}
+	case CaptureModeContinuous:
+		if len(c.Capture.Triggers) != 0 {
+			return errors.New("omit capture.triggers when capture.mode is continuous")
+		}
+	default:
+		return errors.New("capture.mode must be triggered or continuous")
 	}
 	for i, trigger := range c.Capture.Triggers {
 		if (trigger.Event == "") == (trigger.ModelUncertainty == "") {
@@ -626,6 +680,21 @@ func (c Campaign) validate() error {
 	}
 	if err := c.Inference.validate(); err != nil {
 		return err
+	}
+	if c.Go2LiveOnly {
+		if c.Capture.Mode == CaptureModeContinuous || c.Go2Serial() == "" || !c.Sources[0].Capture.DetectionsOnly() || !c.Inference.IsEnabled() ||
+			len(c.Inference.Labels) != 1 || c.Inference.Labels[0] != "person" {
+			return errors.New("go2_live_only requires one unitree:<serial>:front camera with store: detections and labels: [person]")
+		}
+		if buffer != 0 || c.Upload.When != "manual" || c.Upload.Destination != "" || c.Notify != nil || c.Fleet != "" {
+			return errors.New("go2_live_only requires buffer: 0s, upload.when: manual and no destination, notifications or fleet")
+		}
+	} else if c.Capture.Mode == CaptureModeContinuous || c.Inference.IsEnabled() {
+		for _, source := range c.Sources {
+			if strings.HasPrefix(strings.TrimSpace(source.Camera), "unitree:") {
+				return errors.New("a paired Go2 camera requires a manual recording or go2_live_only: true")
+			}
+		}
 	}
 	if c.Inference != nil {
 		camera := false
@@ -678,12 +747,13 @@ func (c Campaign) BufferDuration() time.Duration {
 	return d
 }
 
-// DrainDuration is how long an episode this campaign triggers stays open for
-// late application records after its capture adapters stop. A campaign that
-// declares nothing takes DefaultSealDrain, so asynchronous scoring is filed
-// correctly by default; "drain: 0s" opts out and seals immediately.
+// DrainDuration is the interval for late application records. Continuous capture
+// defaults to sealing immediately to start the next segment.
 func (c Campaign) DrainDuration() time.Duration {
 	if c.Capture.Drain == "" {
+		if c.Capture.Mode == CaptureModeContinuous {
+			return 0
+		}
 		return DefaultSealDrain
 	}
 	d, _ := time.ParseDuration(c.Capture.Drain)
@@ -758,10 +828,19 @@ func repeatedCameraSelectors(c Campaign) []string {
 func (m *Manager) campaignDir() string { return m.location.CampaignDir }
 
 func (m *Manager) DeployCampaign(contents []byte) (Campaign, error) {
+	return m.DeployBoundCampaign(contents, nil)
+}
+
+// DeployBoundCampaign atomically stores the private pairing with the approved plan.
+func (m *Manager) DeployBoundCampaign(contents []byte, binding *Go2Binding) (Campaign, error) {
 	campaign, err := ParseCampaign(contents)
 	if err != nil {
 		return Campaign{}, err
 	}
+	if campaign.Go2LiveOnly != (binding != nil) || binding != nil && binding.PairedAtUnixNanos <= 0 {
+		return Campaign{}, errors.New("Go2 live detection requires an approved pairing")
+	}
+	campaign.Go2Binding = binding
 	if err := m.checkDeployableAudioSources(campaign); err != nil {
 		return Campaign{}, err
 	}
@@ -797,7 +876,7 @@ func (m *Manager) DeployCampaign(contents []byte) (Campaign, error) {
 		campaign.Warnings = append(campaign.Warnings, "pre-roll and explicit camera stream parameters are mutually exclusive in this release; a buffered camera arms a standby subscription that asserts no stream parameters, so both the pre-roll and the live tail record at the producer's running parameters and the explicit max_resolution or rate is reported as requested but not achieved in the episode manifest: "+strings.Join(conflicts, ", "))
 	}
 	if repeated := repeatedCameraSelectors(campaign); len(repeated) > 0 {
-		campaign.Warnings = append(campaign.Warnings, "these cameras are listed more than once; a camera is recorded once per episode and only its last capture block applies, so list each camera once and use store: both to keep video and frames: "+strings.Join(repeated, ", "))
+		campaign.Warnings = append(campaign.Warnings, "these cameras are listed more than once. The last capture block applies unless any matching selector specifies store: detections, which excludes camera footage. List each camera once and use store: both to keep video and frames: "+strings.Join(repeated, ", "))
 	}
 	if campaign.Retention.LocalQuota != "" {
 		campaign.Warnings = append(campaign.Warnings, "retention.local_quota is recorded with the plan, but this release enforces only the device-wide storage quota")
@@ -827,6 +906,9 @@ func (m *Manager) DeployCampaign(contents []byte) (Campaign, error) {
 	// power cut cannot leave an empty plan behind.
 	m.campaignMu.Lock()
 	defer m.campaignMu.Unlock()
+	if previous, err := m.Campaign(campaign.Name); err == nil && (previous.Go2LiveOnly != campaign.Go2LiveOnly || previous.Go2Serial() != campaign.Go2Serial()) {
+		return Campaign{}, errors.New("a Go2 live campaign needs a separate name for each paired camera")
+	}
 	// A disarmed campaign stays disarmed when it is deployed again. Disarming
 	// is an operator's decision to switch the campaign off on this device, and
 	// a redeploy (an edited threshold, a teammate's push, a fleet sending the
@@ -896,90 +978,131 @@ func (m *Manager) Campaigns() ([]Campaign, error) {
 // ROS 2 and telemetry policies are not plumbed because those adapters
 // implement only continuous capture (deployment warns).
 func (m *Manager) ResolveCampaignSources(campaign Campaign) ([]string, []string, map[string]*SourceCapture, error) {
-	ids, topics, captures, _, err := m.resolveCampaignSources(campaign, false)
+	ids, topics, captures, _, err := m.resolveCampaignSources(context.Background(), campaign, false)
 	return ids, topics, captures, err
 }
 
-// ResolveCampaignSourcesDegrading is ResolveCampaignSources with one selector
-// class downgraded from a failure to a report: a Robot Operating System 2
-// (ROS 2) topic that nobody is publishing at the moment of the trigger.
-//
-// Aborting the whole episode for it was the wrong trade. A ROS 2 node that has
-// not come up yet, or that restarts between triggers, took the camera, the
-// telemetry and the application records of the triggering event down with it,
-// and the operator was left with no episode at all rather than an episode
-// missing one source. The unresolved selectors come back as unhealthy Source
-// entries so the caller can record them in the manifest, where the episode says
-// plainly which source was absent and why.
-func (m *Manager) ResolveCampaignSourcesDegrading(campaign Campaign) ([]string, []string, map[string]*SourceCapture, []Source, error) {
-	return m.resolveCampaignSources(campaign, true)
+// ResolveCampaignSourcesDegrading records absent ROS 2 selectors in the manifest.
+// Continuous campaigns also report unavailable cameras and microphones so other
+// sources keep recording until the next segment rechecks the inventory.
+func (m *Manager) ResolveCampaignSourcesDegrading(ctx context.Context, campaign Campaign) ([]string, []string, map[string]*SourceCapture, []Source, error) {
+	ids, topics, captures, unresolved, err := m.resolveCampaignSources(ctx, campaign, true)
+	// Inference can still select these cameras. No footage enters the episode.
+	ids = slices.DeleteFunc(ids, func(id string) bool { return captures[id].DetectionsOnly() })
+	return ids, topics, captures, unresolved, err
 }
 
 // ROS2AbsentDetail explains a ROS 2 source entry that names a selector nothing
 // published when the episode opened.
 const ROS2AbsentDetail = "no healthy ROS 2 graph published this selector when the episode was triggered; the episode recorded its other sources"
 
-func (m *Manager) resolveCampaignSources(campaign Campaign, degradeROS2 bool) ([]string, []string, map[string]*SourceCapture, []Source, error) {
-	all := m.Sources(context.Background())
+func (m *Manager) resolveCampaignSources(ctx context.Context, campaign Campaign, degrade bool) ([]string, []string, map[string]*SourceCapture, []Source, error) {
+	if campaign.Go2LiveOnly {
+		return nil, nil, nil, nil, errors.New(go2UnattendedDetail)
+	}
+	continuous := degrade && campaign.Capture.Mode == CaptureModeContinuous
+	all := m.sortedSources(ctx, degrade && !continuous && !campaign.Inference.IsEnabled())
 	selected := map[string]bool{"applications": true}
 	captures := map[string]*SourceCapture{}
 	var topics []string
-	var unresolved []Source
+	absent := map[string]Source{}
 	for _, requested := range campaign.Sources {
+		var selector, kind string
+		var ids []string
+		var err error
 		switch {
 		case requested.Telemetry:
 			selected["telemetry"] = true
+			continue
 		case requested.ROS2 != "":
-			topics = append(topics, requested.ROS2)
-			ids, err := resolveROS2Selector(all, requested.ROS2)
-			if err != nil {
-				if !degradeROS2 {
-					return nil, nil, nil, nil, err
-				}
-				unresolved = append(unresolved, Source{
-					ID:      ROS2SourcePrefix + strings.TrimPrefix(requested.ROS2, ROS2SourcePrefix),
-					Kind:    "ros2",
-					Healthy: false,
-					Detail:  ROS2AbsentDetail + ": " + err.Error(),
-				})
-				continue
-			}
-			for _, id := range ids {
-				selected[id] = true
-				if requested.Capture != nil {
-					captures[id] = requested.Capture
-				}
-			}
+			selector, kind = requested.ROS2, "ros2"
+			topics = append(topics, selector)
+			ids, err = resolveROS2Selector(all, selector)
 		case requested.Camera != "":
-			cameras, err := camerasNamedBy(all, requested.Camera)
-			if err != nil {
-				return nil, nil, nil, nil, err
+			selector, kind = requested.Camera, "camera"
+			if continuous && strings.HasPrefix(strings.TrimSpace(selector), "unitree:") {
+				return nil, nil, nil, nil, errors.New(go2UnattendedDetail)
 			}
-			for _, id := range cameras {
-				selected[id] = true
-				recordWith(captures, id, requested.Capture)
-			}
+			ids, err = campaign.camerasNamedBy(all, selector)
 		case requested.Audio != "":
-			id, err := resolveKindSelector(all, "audio", requested.Audio)
-			if err != nil {
+			selector, kind = requested.Audio, "audio"
+			ids, err = audioNamedBy(all, selector)
+			if len(ids) == 1 && ids[0] != selector && IsLegacyAudioSourceID(strings.TrimSpace(selector)) {
+				m.Warnf("campaign %q: audio selector %q is a deprecated microphone ID and resolved to %s; it can change after a reboot or a replug, so deploy the plan with audio: %s", campaign.Name, selector, ids[0], ids[0])
+			}
+		default:
+			continue
+		}
+		listedAbsent := false
+		if continuous && strings.TrimSpace(selector) == "*" && (kind == "camera" || kind == "audio") {
+			for _, source := range all {
+				if source.Kind != kind || RecordedByDefault(source) {
+					continue
+				}
+				source.Healthy = false
+				source.Detail = strings.TrimSpace(source.Detail + " " + source.UnusableReason)
+				absent[source.ID] = source
+				listedAbsent = true
+			}
+		}
+		if err != nil {
+			if !continuous && !(degrade && kind == "ros2") {
 				return nil, nil, nil, nil, err
 			}
-			if id != requested.Audio && IsLegacyAudioSourceID(strings.TrimSpace(requested.Audio)) {
-				m.Warnf("campaign %q: audio selector %q is a deprecated microphone ID and resolved to %s; it can change after a reboot or a replug, so deploy the plan with audio: %s", campaign.Name, requested.Audio, id, id)
+			if !listedAbsent {
+				id := strings.TrimSpace(selector)
+				if !strings.HasPrefix(id, kind+":") {
+					id = kind + ":" + id
+				}
+				detail := err.Error()
+				if kind == "ros2" {
+					detail = ROS2AbsentDetail + ": " + detail
+				}
+				absent[id] = Source{ID: id, Kind: kind, Detail: detail}
 			}
+			continue
+		}
+		for _, id := range ids {
 			selected[id] = true
-			if requested.Capture != nil {
-				captures[id] = requested.Capture
-			}
+			recordWith(captures, id, requested.Capture)
 		}
 	}
 	ids := make([]string, 0, len(selected))
 	for id := range selected {
 		ids = append(ids, id)
 	}
+	var unresolved []Source
+	for _, source := range absent {
+		if !selected[source.ID] {
+			unresolved = append(unresolved, source)
+		}
+	}
+	sort.Slice(unresolved, func(i, j int) bool { return unresolved[i].ID < unresolved[j].ID })
 	sort.Strings(ids)
 	sort.Strings(topics)
 	return ids, topics, captures, unresolved, nil
+}
+
+const go2UnattendedDetail = "Direct Go2 camera capture requires a manual request from the pairing owner."
+
+func audioNamedBy(all []Source, selector string) ([]string, error) {
+	if strings.TrimSpace(selector) != "*" {
+		id, err := resolveKindSelector(all, "audio", selector)
+		if err != nil {
+			return nil, err
+		}
+		return []string{id}, nil
+	}
+	var ids []string
+	for _, source := range all {
+		if source.Kind == "audio" && source.Healthy {
+			ids = append(ids, source.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, errors.New("no healthy audio inputs are available for audio: *")
+	}
+	return ids, nil
 }
 
 // ResolveCampaignCameraSources resolves only a campaign's camera selectors,
@@ -992,17 +1115,35 @@ func (m *Manager) resolveCampaignSources(campaign Campaign, degradeROS2 bool) ([
 // all. An unresolvable camera selector is still an error, because that one names
 // the source arming is about.
 func (m *Manager) ResolveCampaignCameraSources(campaign Campaign) ([]Source, error) {
+	if !slices.ContainsFunc(campaign.Sources, func(s CampaignSource) bool {
+		return s.Camera != "" && !s.Capture.DetectionsOnly()
+	}) {
+		return nil, nil
+	}
+	cameras, err := campaign.CameraListings(m.Sources(context.Background()))
+	if err != nil {
+		return nil, err
+	}
+	// A wildcard must not arm a recording for a camera that a second
+	// selector explicitly limits to detections (or vice versa).
+	detectionsOnly := make(map[string]bool)
+	for _, camera := range cameras {
+		if camera.Capture.DetectionsOnly() {
+			detectionsOnly[camera.ID] = true
+		}
+	}
+	return slices.DeleteFunc(cameras, func(s Source) bool { return detectionsOnly[s.ID] }), nil
+}
+
+// CameraListings resolves only the camera selectors against one inventory.
+// Inference needs every selected camera, even one that stores no footage.
+func (c Campaign) CameraListings(all []Source) ([]Source, error) {
 	var cameras []Source
-	var all []Source
-	loaded := false
-	for _, requested := range campaign.Sources {
+	for _, requested := range c.Sources {
 		if requested.Camera == "" {
 			continue
 		}
-		if !loaded {
-			all, loaded = m.Sources(context.Background()), true
-		}
-		named, err := camerasNamedBy(all, requested.Camera)
+		named, err := c.camerasNamedBy(all, requested.Camera)
 		if err != nil {
 			return nil, err
 		}
@@ -1013,7 +1154,10 @@ func (m *Manager) ResolveCampaignCameraSources(campaign Campaign) ([]Source, err
 
 // camerasNamedBy resolves one camera selector against the device's sources:
 // every healthy camera for "*", else the one camera the selector names.
-func camerasNamedBy(all []Source, selector string) ([]string, error) {
+func (c Campaign) camerasNamedBy(all []Source, selector string) ([]string, error) {
+	if (c.Go2LiveOnly || c.Capture.Mode == CaptureModeContinuous) && strings.HasPrefix(strings.TrimSpace(selector), "unitree:") {
+		return nil, errors.New(go2UnattendedDetail)
+	}
 	if strings.TrimSpace(selector) != "*" {
 		id, err := resolveCameraSelector(all, selector)
 		if err != nil {
@@ -1023,7 +1167,7 @@ func camerasNamedBy(all []Source, selector string) ([]string, error) {
 	}
 	var cameras []string
 	for _, source := range all {
-		if source.Kind == "camera" && source.Healthy {
+		if source.Kind == "camera" && RecordedByDefault(source) {
 			cameras = append(cameras, source.ID)
 		}
 	}
@@ -1033,12 +1177,13 @@ func camerasNamedBy(all []Source, selector string) ([]string, error) {
 	return cameras, nil
 }
 
-// recordWith is the rule for a camera a plan lists more than once: a trigger
+// Detections-only takes precedence over any overlapping media selection.
+// Otherwise, for a camera a plan lists more than once, a trigger
 // hands its capture the block of the last listing that has one. A camera
 // armed for pre-roll goes on recording by the listing it was armed with
 // instead, so with a buffer that listing decides, not this block.
 func recordWith(captures map[string]*SourceCapture, camera string, capture *SourceCapture) {
-	if capture != nil {
+	if capture != nil && !captures[camera].DetectionsOnly() {
 		captures[camera] = capture
 	}
 }
@@ -1069,7 +1214,7 @@ func (c Campaign) CamerasAmong(sources []Source) (recorded, listed []Source) {
 		if requested.Camera == "" {
 			continue
 		}
-		named, err := camerasNamedBy(sources, requested.Camera)
+		named, err := c.camerasNamedBy(sources, requested.Camera)
 		if err != nil {
 			continue
 		}
@@ -1155,12 +1300,23 @@ func resolveROS2Selector(all []Source, selector string) ([]string, error) {
 	}
 
 	var ids []string
+	domains := map[string]bool{}
 	for _, source := range all {
 		if !healthyROS2(source) {
 			continue
 		}
-		if _, topic, ok := ParseROS2SourceID(source.ID); ok && topic == "" {
+		if domain, topic, ok := ParseROS2SourceID(source.ID); ok && topic == "" {
 			ids = append(ids, source.ID)
+			domains[domain] = true
+		}
+	}
+	if strings.TrimSpace(selector) == "*" {
+		// In-agent sensor channels only advertise individual topics. Record
+		// them directly when no whole-domain source covers their graph.
+		for _, source := range all {
+			if domain, topic, ok := ParseROS2SourceID(source.ID); healthyROS2(source) && ok && topic != "" && !domains[domain] {
+				ids = append(ids, source.ID)
+			}
 		}
 	}
 	if len(ids) == 0 {
@@ -1186,7 +1342,7 @@ func (m *Manager) checkDeployableAudioSources(campaign Campaign) error {
 	var all []Source
 	loaded := false
 	for _, requested := range campaign.Sources {
-		if requested.Audio == "" {
+		if requested.Audio == "" || strings.TrimSpace(requested.Audio) == "*" {
 			continue
 		}
 		if !loaded {
@@ -1295,12 +1451,22 @@ func resolveCameraSelector(all []Source, selector string) (string, error) {
 		if source.Kind != "camera" || !source.Healthy {
 			continue
 		}
+		if !RecordedByDefault(source) {
+			// A pairing-owner source requires its exact, case-sensitive ID.
+			if source.ID == selector {
+				return source.ID, nil
+			}
+			continue
+		}
 		healthy = append(healthy, source)
 		for _, alias := range aliases {
 			if source.ID == alias || strings.EqualFold(source.ID, alias) {
 				return source.ID, nil
 			}
 		}
+	}
+	if strings.HasPrefix(selector, "unitree:") {
+		return "", fmt.Errorf("no healthy camera matches %q", selector)
 	}
 	var matches []string
 	for _, source := range healthy {
@@ -1363,6 +1529,9 @@ func resolveKindSelector(all []Source, kind, selector string) (string, error) {
 }
 
 func (c Campaign) Match(record ApplicationRecord) (string, string, bool) {
+	if c.Go2LiveOnly {
+		return "", "", false
+	}
 	for _, trigger := range c.Capture.Triggers {
 		if trigger.Event != "" && record.Type == "event" && record.Name == trigger.Event {
 			return "event:" + trigger.Event, "event=" + trigger.Event, true
@@ -1650,6 +1819,9 @@ func validateSourceCapture(source CampaignSource) error {
 		if !slices.Contains(validCaptureStores, capture.Store) {
 			return fmt.Errorf("store must be one of %s", strings.Join(validCaptureStores, ", "))
 		}
+	}
+	if capture.DetectionsOnly() && (mode != "continuous" || capture.Preset != "" || capture.MaxResolution != "" || capture.Rate != 0) {
+		return errors.New("store: detections requires continuous capture without video settings; set the model rate with inference.rate")
 	}
 	if capture.Preset != "" {
 		if source.Camera == "" {

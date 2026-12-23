@@ -10,7 +10,7 @@ import (
 )
 
 type liteConsoleProvider interface {
-	StreamConsole(context.Context, models.ExternalDevice, func(liteclient.ConsoleChunk) error) error
+	StreamConsole(context.Context, models.ExternalDevice, func(), func(liteclient.ConsoleChunk) error) error
 }
 
 func runLiteDeviceLogs(cmd *cobra.Command, target *SelectedDevice, app string) error {
@@ -26,10 +26,11 @@ func runLiteDeviceLogs(cmd *cobra.Command, target *SelectedDevice, app string) e
 	if !ok {
 		return fmt.Errorf("selected provider does not support console logs")
 	}
-	if !jsonOutput {
-		fmt.Fprintln(cmd.ErrOrStderr(), "Streaming Wendy Lite console logs. Press Ctrl-C to stop.")
-	}
-	return provider.StreamConsole(cmd.Context(), *target.External, func(chunk liteclient.ConsoleChunk) error {
+	return provider.StreamConsole(cmd.Context(), *target.External, func() {
+		if !jsonOutput {
+			fmt.Fprintln(cmd.ErrOrStderr(), "Streaming Wendy Lite console logs. Press Ctrl-C to stop.")
+		}
+	}, func(chunk liteclient.ConsoleChunk) error {
 		return writeLiteConsoleChunk(cmd, chunk, jsonOutput)
 	})
 }

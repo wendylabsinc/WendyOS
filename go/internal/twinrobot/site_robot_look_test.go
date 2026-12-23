@@ -22,7 +22,7 @@ func TestLookTurnWithoutSiteAlignmentAndAcrossYawWrap(t *testing.T) {
 			t.Fatal("look start bypassed motion watchdog")
 		}
 		r.stepLocked(time.Now())
-		if len(f.commands) != 1 || f.commands[0].Command != pb.UnitreeCommand_UNITREE_COMMAND_MOVE || f.commands[0].Forward != 0 || f.commands[0].Lateral != 0 || f.commands[0].Yaw*float64(direction) <= 0 || math.Abs(f.commands[0].Yaw) != lookSpeed {
+		if len(f.commands) != 1 || f.commands[0].Command != pb.UnitreeCommand_UNITREE_COMMAND_MOVE || f.commands[0].Forward != 0 || f.commands[0].Lateral != 0 || f.commands[0].Yaw*float64(direction) <= 0 || math.Abs(f.commands[0].Yaw) != searchTurnSpeed {
 			t.Fatal("incorrect turn command", f.commands)
 		}
 		// A paired turn passes the former 30-degree stop, even across +/-pi.
@@ -172,17 +172,26 @@ func TestLookTurnDoesNotTaperIntoLowYawRates(t *testing.T) {
 
 func TestAutomaticLookChoosesClearSide(t *testing.T) {
 	r, f := readySiteRobot()
+	p := &r.observed.Pose
+	p.Position = sitenav.Point{X: .03, Y: .02}
 	found := false
-	for x := -8; x <= 8 && !found; x++ {
-		for y := -8; y <= 8; y++ {
-			cell := sitenav.Cell{X: x, Y: y}
-			r.observed.Grid.Obstacles[cell] = true
-			g := r.observed.Grid
-			if !g.Turn(sitenav.Point{}, 0, lookAngle+lookStopMargin) && g.Turn(sitenav.Point{}, 0, -lookAngle-lookStopMargin) {
-				found = true
-				break
+	sweep := lookAngle + turnClearanceAngle(searchTurnSpeed)
+	for _, yaw := range []float64{0, .15, .30, .45, .60} {
+		p.Yaw = yaw
+		for x := -6; x <= 6 && !found; x++ {
+			for y := -6; y <= 6; y++ {
+				cell := sitenav.Cell{X: x, Y: y}
+				g := r.observed.Grid
+				g.Obstacles[cell] = true
+				if !g.Turn(p.Position, yaw, yaw+sweep) && g.Turn(p.Position, yaw, yaw-sweep) {
+					found = true
+					break
+				}
+				delete(g.Obstacles, cell)
 			}
-			delete(g.Obstacles, cell)
+		}
+		if found {
+			break
 		}
 	}
 	if !found {
@@ -195,7 +204,7 @@ func TestAutomaticLookChoosesClearSide(t *testing.T) {
 		t.Fatal("automatic look did not choose clear right turn")
 	}
 	r.stepLocked(time.Now())
-	if len(f.commands) != 1 || f.commands[0].Yaw != -lookSpeed {
+	if len(f.commands) != 1 || f.commands[0].Yaw != -searchTurnSpeed {
 		t.Fatal("wrong automatic turn rate")
 	}
 }
@@ -242,7 +251,7 @@ func TestLookTurnFasterRateReachesBoundedTarget(t *testing.T) {
 		if r.moving || r.lookState != 2 || f.commands[len(f.commands)-1].Command != pb.UnitreeCommand_UNITREE_COMMAND_STOP {
 			t.Fatal("faster look did not finish with a stop", r.message)
 		}
-		if overshoot := math.Abs(r.observed.Pose.Yaw) - lookAngle; overshoot < -.025 || overshoot > lookSpeed*.1 {
+		if overshoot := math.Abs(r.observed.Pose.Yaw) - lookAngle; overshoot < -.025 || overshoot > searchTurnSpeed*.1 {
 			t.Fatal("turn exceeded target by more than one controller tick", overshoot)
 		}
 	}

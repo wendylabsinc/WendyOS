@@ -1,0 +1,9 @@
+{
+  "appId": "dev.wendy.room-camera-pose",
+  "version": "0.1.0",
+  "platform": "linux",
+  "entitlements": [
+    {"type": "network", "mode": "host"},
+    {"type": "http", "port": 8957}
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "memory": {"retention_days":30},
+  "notifications": [{
+    "id":"cooling-not-working", "title":"Cooling response missing",
+    "condition":"expectation_overdue", "expectation_id":"cooling-response",
+    "dwell_ms":60000, "recovery_ms":30000, "cooldown_ms":1800000
+  }],
+  "home_assistant": [{
+    "id": "home",
+    "url": "http://homeassistant.local:8123",
+    "token_env": "HA_TOKEN",
+    "poll_ms": 2000,
+    "mappings": [
+      {
+        "remote": "sensor.living_room_temperature",
+        "channel": {"source":"ha/temperature","entity":"living-room","property":"temperature","origin":"measured"},
+        "type": "number", "unit": "Cel", "valid_for_ms": 120000
+      },
+      {
+        "remote": "climate.living_room", "attribute": "hvac_action",
+        "channel": {"source":"ha/hvac","entity":"living-room","property":"hvac_action","origin":"measured"},
+        "type": "text", "valid_for_ms": 120000
+      },
+      {
+        "remote": "sensor.solar_power",
+        "channel": {"source":"ha/solar","entity":"roof","property":"power","origin":"measured"},
+        "type": "number", "unit": "W", "valid_for_ms": 120000
+      }
+    ]
+  }],
+  "mqtt": [{
+    "id": "hardware", "broker": "tcp://mqtt.local:1883", "client_id": "wendy-perception-home",
+    "username_env": "MQTT_USER", "password_env": "MQTT_PASSWORD",
+    "mappings": [{
+      "remote": "home/garage/temperature",
+      "channel": {"source":"mqtt/garage","entity":"garage","property":"temperature","origin":"measured"},
+      "type": "number", "unit": "Cel", "valid_for_ms": 30000
+    }]
+  }],
+  "policies": [{
+    "channel": {"source":"ha/temperature","entity":"living-room","property":"temperature","origin":"measured"},
+    "tolerance": 0.2, "check_every_ms": 60000, "min_normal_samples": 30, "anomaly_sigma": 4
+  }],
+  "expectations": [{
+    "id": "cooling-response",
+    "trigger": {"source":"ha/hvac","entity":"living-room","property":"hvac_action","origin":"measured"},
+    "when": {"text":"cooling"},
+    "target": {"source":"ha/temperature","entity":"living-room","property":"temperature","origin":"measured"},
+    "direction": "decrease", "min_delta": 0.5, "within_ms": 900000, "allowed_lateness_ms": 10000
+  }]
+}

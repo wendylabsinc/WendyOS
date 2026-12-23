@@ -804,3 +804,41 @@ func TestDetachedWaitReadyJSONStdoutIsExactlyOneObject(t *testing.T) {
 		})
 	}
 }
+
+func TestSceneReadinessChecksTheAppOnTheEntity(t *testing.T) {
+	shortenWaitReadyPoll(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	port := testPort(t, listener)
+	endpoint := "127.0.0.1:51001"
+	previous := sceneAgentNames
+	sceneAgentNames = map[string]string{endpoint: "camera"}
+	t.Cleanup(func() { sceneAgentNames = previous })
+	client := &tunnelFakeContainerClient{
+		lifecycleFakeContainerClient: lifecycleFakeContainerClient{container: runningSnapshot(0)},
+		ports:                        func(*agentpb.GetContainerPortsRequest) []*agentpb.PortEntry { return nil },
+	}
+	conn := &grpcclient.AgentConnection{Addr: endpoint, Host: "127.0.0.1", ContainerService: client}
+	cfg := &appconfig.AppConfig{AppID: "app", Entitlements: []appconfig.Entitlement{
+		{Type: appconfig.EntitlementHTTP, Port: port},
+		{Type: appconfig.EntitlementNetwork, Ports: []appconfig.PortMapping{{Host: uint16(port), Container: 1234}}},
+	}}
+	check := func() waitReadyOutcome {
+		return waitForAppReady(context.Background(), conn, cfg, runOptions{readinessTimeout: waitReadyTestWindow}, startedAppBaseline(cfg))
+	}
+	if out := check(); out.Status != waitReadyStatusNotReady || out.URL != "" {
+		t.Fatalf("host listener counted as an app on the entity: %+v", out)
+	}
+	client.ports = func(req *agentpb.GetContainerPortsRequest) []*agentpb.PortEntry {
+		if req.GetAppName() != "app" {
+			t.Fatalf("GetContainerPorts app = %q", req.GetAppName())
+		}
+		return []*agentpb.PortEntry{{Protocol: "tcp6", Port: 1234}}
+	}
+	if out := check(); out.Status != waitReadyStatusReady || out.Device != "scene:camera" || out.URL != "" {
+		t.Fatalf("entity port readiness = %+v", out)
+	}
+}

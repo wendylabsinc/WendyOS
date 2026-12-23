@@ -11,7 +11,7 @@ import (
 // StreamConsole observes the firmware ring buffer without blocking board tasks.
 // The lease expires if the CLI disappears. Cancellation closes the connection;
 // delivery of the detach command is best-effort.
-func (p *MicroWendyProvider) StreamConsole(ctx context.Context, device models.ExternalDevice, handle func(liteclient.ConsoleChunk) error) error {
+func (p *MicroWendyProvider) StreamConsole(ctx context.Context, device models.ExternalDevice, ready func(), handle func(liteclient.ConsoleChunk) error) error {
 	client, err := p.connectClient(ctx, device)
 	if err != nil {
 		return err
@@ -30,6 +30,9 @@ func (p *MicroWendyProvider) StreamConsole(ctx context.Context, device models.Ex
 		return err
 	}
 	defer detach(true)
+	if ready != nil {
+		ready()
+	}
 	for {
 		select {
 		case <-ctx.Done():

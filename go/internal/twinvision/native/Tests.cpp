@@ -57,12 +57,12 @@ int main(){
   assert(std::abs(scaled.rms/scale-reference.rms)<.15);
   for(int axis=0;axis<3;++axis)assert(std::abs(scaled.world_from_camera[12+axis]-reference.world_from_camera[12+axis])<.02);
  }
- // Sparse, well-distributed correspondences should be judged by their
- // geometry and withheld-point accuracy, not an arbitrary sixty-point floor.
+ // Exact sparse pixels do not remove the measurement-noise floor. These
+ // samples cannot jointly constrain pose, focal length and distortion.
  for(int count:{17,21}){
   auto sparse=WSSolveCamera(xyz.data(),uv.data(),count,640,480,nullptr);
   std::cout<<"Sparse "<<count<<": success="<<sparse.success<<" reason="<<sparse.reason<<" inliers="<<sparse.inliers<<" rms="<<sparse.rms<<std::endl;
-  assert(sparse.success&&std::abs(sparse.fx-570)<8&&sparse.rms<.3);
+  assert(!sparse.success&&sparse.reason==9);
  }
  auto sparseKnown=WSSolveCamera(xyz.data(),uv.data(),12,640,480,known);
  assert(sparseKnown.success&&!sparseKnown.fitted_lens);
@@ -85,16 +85,13 @@ int main(){
  // A wall can fit several focal lengths at very different distances. Low
  // reprojection error alone must not turn that ambiguity into a saved pose.
  assert(!estimatedFlat.success&&estimatedFlat.reason==8);
- // Retain the best individually validated fit for an explicitly unsure marker.
- assert(estimatedFlat.fitted_lens==2&&estimatedFlat.inliers>=WS_MIN_ESTIMATED_INLIERS);
- assert(std::isfinite(estimatedFlat.rms)&&estimatedFlat.rms<=5);
- assert(estimatedFlat.fx>0&&estimatedFlat.fy>0);
- for(double value:estimatedFlat.world_from_camera)assert(std::isfinite(value));
- assert(std::abs(estimatedFlat.world_from_camera[15]-1)<1e-9);
+ // No display-only pose is exposed for an unobservable focal/position fit.
+ assert(estimatedFlat.fx==0&&estimatedFlat.fy==0);
 
 
- // An assumed lens can support 8–10 independent points, but never upgrades
- // them to a measured calibration or accepts an unstable / concentrated fit.
+
+ // With a weak depth baseline, 8–10 exact matches remain uncertain when
+ // focal length is not measured. They must not acquire false confidence.
  std::vector<double> smallXYZ,smallUV;
  for(int i=0;i<10;++i){
   double x=(i%3-1)*.8,y=(i/3-1.5)*.55,z=3+.2*(i%4);
@@ -104,8 +101,7 @@ int main(){
  for(int count:{8,9,10}){
   auto few=WSSolveCameraEstimated(smallXYZ.data(),smallUV.data(),count,640,480);
   std::cout<<"Estimated "<<count<<": success="<<few.success<<" reason="<<few.reason<<" rms="<<few.rms<<std::endl;
-  assert(few.success&&few.fitted_lens==2&&few.inliers>=8&&few.rms<.01);
-  for(int axis=0;axis<3;++axis)assert(std::abs(few.world_from_camera[12+axis])<.01);
+  assert(!few.success&&few.reason==9);
   auto measuredFew=WSSolveCamera(smallXYZ.data(),smallUV.data(),count,640,480,nullptr);
   assert(!measuredFew.success);
  }
@@ -119,8 +115,12 @@ int main(){
  }
  auto offGrid=WSSolveCameraEstimated(smallXYZ.data(),offGridUV.data(),10,640,480);
  std::cout<<"Off-grid focal: success="<<offGrid.success<<" reason="<<offGrid.reason<<" fx="<<offGrid.fx<<" z="<<offGrid.world_from_camera[14]<<std::endl;
- assert(offGrid.success&&offGrid.fitted_lens==2&&std::abs(offGrid.fx-530)<1);
- for(int axis=0;axis<3;++axis)assert(std::abs(offGrid.world_from_camera[12+axis])<.01);
+ assert(!offGrid.success&&offGrid.reason==9);
+ std::vector<double> denseXYZ,denseUV;
+ for(auto&p:points){double u=530*p.x/p.z+320,v=530*p.y/p.z+240;if(u<0||u>=640||v<0||v>=480)continue;denseXYZ.insert(denseXYZ.end(),{p.x,p.y,p.z});denseUV.insert(denseUV.end(),{u,v});}
+ auto dense=WSSolveCameraEstimated(denseXYZ.data(),denseUV.data(),int(denseUV.size()/2),640,480);
+ assert(dense.success&&dense.fitted_lens==2&&std::abs(dense.fx-530)<1);
+ for(int axis=0;axis<3;++axis)assert(std::abs(dense.world_from_camera[12+axis])<.01);
  auto clustered=smallUV;
  for(int i=0;i<10;++i){clustered[i*2]=320+(clustered[i*2]-320)*.1;clustered[i*2+1]=240+(clustered[i*2+1]-240)*.1;}
  assert(!WSSolveCameraEstimated(smallXYZ.data(),clustered.data(),10,640,480).success);

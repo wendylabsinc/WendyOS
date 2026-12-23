@@ -52,6 +52,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200 if path == "/api/status" or status["ready"] else 503, status)
             elif path == "/api/project":
                 self.send(200, self.runtime.project_status.copy())
+            elif path == "/api/mapping":
+                observer = self.runtime.background_mapping
+                self.send(200, observer.snapshot() if observer else {"status": {"state": "disabled"}, "map": None})
             elif path == "/api/profile":
                 profile = Path(__file__).resolve().parents[1] / "compatibility.json"
                 self.send(200, json.loads(profile.read_text()))

@@ -9,17 +9,25 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/liteclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"strings"
 	"testing"
 )
 
 type testConsoleProvider struct {
 	providers.DeviceProvider
-	calls int
-	err   error
+	calls      int
+	err        error
+	connectErr error
 }
 
-func (p *testConsoleProvider) StreamConsole(ctx context.Context, d models.ExternalDevice, f func(liteclient.ConsoleChunk) error) error {
+func (p *testConsoleProvider) StreamConsole(ctx context.Context, d models.ExternalDevice, ready func(), f func(liteclient.ConsoleChunk) error) error {
 	p.calls++
+	if p.connectErr != nil {
+		return p.connectErr
+	}
+	if ready != nil {
+		ready()
+	}
 	if err := f(liteclient.ConsoleChunk{Data: []byte("PKI ready\n")}); err != nil {
 		return err
 	}
@@ -40,6 +48,9 @@ func TestLiteDeviceLogs(t *testing.T) {
 	}
 	if out.String() != "PKI ready\n" || p.calls != 1 {
 		t.Fatal("console not streamed")
+	}
+	if !strings.Contains(errOut.String(), "Streaming Wendy Lite console logs") {
+		t.Fatal("missing console readiness banner")
 	}
 	p.err = errors.New("connection lost")
 	if err := runLiteDeviceLogs(cmd, target, ""); !errors.Is(err, p.err) {
@@ -68,6 +79,38 @@ func TestLiteDeviceLogs(t *testing.T) {
 		if err := runLiteDeviceLogs(cmd, target, app); err == nil || p.calls != calls {
 			t.Fatalf("unsupported %s reached board", flag)
 		}
+	}
+}
+
+func TestLiteDeviceLogsDoesNotAnnounceFailedConnection(t *testing.T) {
+	old := jsonOutput
+	jsonOutput = false
+	t.Cleanup(func() { jsonOutput = old })
+	failure := errors.New("session setup failed")
+	p := &testConsoleProvider{connectErr: failure}
+	cmd := newDeviceLogsCmd()
+	var out, diag bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&diag)
+	err := runLiteDeviceLogs(cmd, &SelectedDevice{External: &models.ExternalDevice{}, Provider: p}, "")
+	if !errors.Is(err, failure) || out.Len() != 0 || diag.Len() != 0 {
+		t.Fatalf("failed setup announced streaming: stdout=%q stderr=%q err=%v", out.String(), diag.String(), err)
+	}
+}
+
+func TestLiteDeviceLogsJSONHasNoReadinessBanner(t *testing.T) {
+	old := jsonOutput
+	jsonOutput = true
+	t.Cleanup(func() { jsonOutput = old })
+	cmd := newDeviceLogsCmd()
+	var out, diag bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&diag)
+	if err := runLiteDeviceLogs(cmd, &SelectedDevice{External: &models.ExternalDevice{}, Provider: &testConsoleProvider{}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !json.Valid(out.Bytes()) || diag.Len() != 0 {
+		t.Fatalf("stdout=%q stderr=%q", out.String(), diag.String())
 	}
 }
 func TestLiteConsoleOutput(t *testing.T) {

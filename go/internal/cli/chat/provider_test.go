@@ -25,6 +25,35 @@ func newTestProvider(t *testing.T, provider string, handler http.HandlerFunc) Pr
 	return p
 }
 
+func TestLocalTemperatureIsOptionalAndExplicit(t *testing.T) {
+	clearProviderEnv(t)
+	for _, value := range []*float64{nil, new(float64), ptrTemperature(.2)} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Error(err)
+			}
+			got, exists := body["temperature"]
+			if (value == nil && exists) || (value != nil && got != *value) {
+				t.Errorf("temperature override: got %v, present %v", got, exists)
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Ready\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		}))
+		p, err := NewProvider(Config{Provider: "local", Model: "test", BaseURL: server.URL, LocalTemperature: value})
+		if err != nil {
+			server.Close()
+			t.Fatal(err)
+		}
+		_, err = p.Stream(context.Background(), []Message{{Role: "user", Content: "Hello"}}, nil, nil)
+		server.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+func ptrTemperature(value float64) *float64 { return &value }
+
 func TestOpenAICompatibleStreamingToolsAndHistory(t *testing.T) {
 	clearProviderEnv(t)
 	t.Setenv("OPENAI_API_KEY", "must-not-reach-local-server")

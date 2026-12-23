@@ -35,6 +35,67 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(result, [b""])
 
 
+class CameraLabelTests(unittest.TestCase):
+    def test_only_exact_access_unit_boundaries_supply_a_sample(self):
+        stream = StreamBytes()
+        stream.feed(b"abcd", (17, 1000))
+        stream.feed(b"ef")
+        stream.feed(b"gh", (19, 3000))
+        self.assertIsNone(stream.packet_sample(None, 4))
+        self.assertIsNone(stream.packet_sample(0, 2))
+        self.assertIsNone(stream.packet_sample(2, 4))
+        self.assertIsNone(stream.packet_sample(4, 2))
+        self.assertEqual(stream.packet_sample(6, 2), (19, 3000))
+        self.assertIsNone(stream.packet_sample(6, 2))
+
+    def test_row_major_box_relative_mask(self):
+        import base64
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("requires numpy")
+        from worker import box_mask64
+
+        mask = np.zeros((8, 16), dtype=bool)
+        mask[2:4, 4:8] = True
+        packed = base64.b64decode(box_mask64(mask, (4, 2, 12, 6)))
+        self.assertEqual(packed, (b"\xff" * 4 + b"\x00" * 4) * 32 + bytes(256))
+
+    def test_b_frames_keep_packet_identity_after_reordering(self):
+        import io
+        import shutil
+        import subprocess
+        try:
+            import av
+        except ImportError:
+            self.skipTest("requires PyAV")
+        if shutil.which("ffmpeg") is None:
+            self.skipTest("requires ffmpeg")
+        from worker import Decoder
+
+        video = subprocess.check_output([
+            "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=8",
+            "-frames:v", "12", "-c:v", "libx264", "-x264-params", "bframes=3:b-adapt=0",
+            "-f", "h264", "pipe:1",
+        ])
+        # Use packet PTS as an independent oracle for the source sample of
+        # each decoded picture. Wendy uses FFmpeg's opaque packet metadata.
+        expected = []
+        stream = StreamBytes()
+        with av.open(io.BytesIO(video), format="h264") as container:
+            for sample_id, packet in enumerate(container.demux(video=0), start=1):
+                if packet.size:
+                    stream.feed(bytes(packet), (sample_id, 1000 * sample_id))
+                    packet.pts = sample_id
+                expected.extend(frame.pts for frame in packet.decode())
+        self.assertNotEqual(expected, sorted(expected))
+        decoder = Decoder.__new__(Decoder)
+        decoder.encoding, decoder.label_frames, decoder.stream = "h264", True, stream
+        with av.open(io.BytesIO(video), format="h264") as container:
+            observed = [frame.opaque for frame in decoder.pictures(container)]
+        self.assertEqual(observed, [(i, i * 1000) for i in expected])
+
+
 class YOLOTests(unittest.TestCase):
     def setUp(self):
         try:
@@ -166,6 +227,68 @@ class WebMLateJoinTests(unittest.TestCase):
                 decoder.stop()
 
 
+class Go2FrameTests(unittest.TestCase):
+    def test_scored_picture_keeps_its_packet_handle_through_reordering(self):
+        import base64
+        import json
+        import types
+        from collections import deque
+        from fractions import Fraction
+        from unittest import mock
+        from worker import run
+        try:
+            import av
+        except ImportError:
+            self.skipTest("requires av")
+        if "libx264" not in av.codecs_available:
+            self.skipTest("requires libx264")
+
+        # Luma encodes the picture number. B-frames ensure receipt order
+        # differs from display order, so the latest packet ID would be wrong.
+        encoder = av.CodecContext.create("libx264", "w")
+        encoder.width, encoder.height, encoder.pix_fmt = 64, 48, "yuv420p"
+        encoder.time_base = Fraction(1, 30)
+        encoder.options = {"x264-params": "bframes=2:b-adapt=0:keyint=12:scenecut=0"}
+        packets = []
+        for n in range(12):
+            image = av.VideoFrame(64, 48, "yuv420p")
+            for plane in image.planes:
+                plane.update(bytes([16 + 12 * n]) * plane.buffer_size)
+            image.pts = n
+            packets.extend(encoder.encode(image))
+        packets.extend(encoder.encode(None))
+        self.assertNotEqual([p.pts for p in packets], list(range(12)))
+        lines = deque(json.dumps({"source_id": "unitree:GO2:front", "generation": 42,
+                                  "frame_id": 100 + i, "encoding": "h264",
+                                  "payload": base64.b64encode(bytes(p)).decode()}).encode() + b"\n"
+                      for i, p in enumerate(packets))
+        finished = threading.Event()
+        predictions, luma = [], []
+
+        def readline(limit):
+            if lines:
+                return lines.popleft()
+            finished.wait(2)
+            return b""
+
+        def detector(frame):
+            luma.append(bytes(frame.planes[0])[0])
+            return []
+
+        def emit(result):
+            predictions.append(result)
+            finished.set()
+
+        with mock.patch("worker.emit", emit), mock.patch("worker.sys.stdin", types.SimpleNamespace(
+                buffer=types.SimpleNamespace(readline=readline))):
+            run({"rate": 2}, detector)
+        self.assertEqual(len(predictions), 1, predictions)
+        result = predictions[0]
+        self.assertEqual(result["type"], "prediction", result)
+        self.assertEqual(result["generation"], 42)
+        self.assertAlmostEqual(luma[0], 16 + 12 * packets[result["frame_id"] - 100].pts, delta=2)
+
+
 class DetectorFailureTests(unittest.TestCase):
     def run_with_detector(self, detector, frame_count=None, wait=30):
         """Runs worker.run over one camera that always has a frame ready and
@@ -183,15 +306,15 @@ class DetectorFailureTests(unittest.TestCase):
             width, height = 64, 48
 
         class FakeDecoder:
-            def __init__(self, source_id, generation, encoding, initialization=b""):
+            def __init__(self, source_id, generation, encoding, initialization=b"", *, label_frames=False):
                 self.source_id, self.generation, self.encoding = source_id, generation, encoding
-                self.stream = types.SimpleNamespace(stopped=False, feed=lambda payload: True)
+                self.stream = types.SimpleNamespace(stopped=False, feed=lambda payload, sample=None: True)
 
             def take(self, now, interval):
                 if frame_count is not None and len(taken) >= frame_count:
                     return None
                 taken.append(1)
-                return Frame(len(taken))
+                return Frame(len(taken)), None
 
             def stop(self):
                 self.stream.stopped = True

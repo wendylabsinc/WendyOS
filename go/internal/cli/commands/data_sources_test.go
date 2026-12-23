@@ -188,6 +188,7 @@ func TestDataSourceStatusWords(t *testing.T) {
 	}{
 		{named("v4l2:/dev/video0", "camera", true, "C920", "", ""), "connected"},
 		{named("ipcamera:200", "camera", true, "RLC-520A", "", ""), "online"},
+		{named("unitree:GO2:front", "camera", true, "Go2 front camera", "", ""), "connected"},
 		{named("ipcamera:201", "camera", false, "RLC-520A", "no login stored", ""), "no login stored"},
 		{named("ipcamera:202", "camera", false, "RLC-810A", "camera offline", ""), "camera offline"},
 		{named("audio:alsa:C920:0", "audio", true, "C920", "", ""), "detected"},

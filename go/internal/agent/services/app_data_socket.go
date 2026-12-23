@@ -73,6 +73,7 @@ var errPeerCredUnavailable = errors.New("peer credentials are unavailable on thi
 var AppDataSocketRootPath = "/var/lib/wendy/app-data"
 
 type appDataSocket struct {
+	audio    *data.RecordingAudioGrant
 	streams  map[string]*recordingSocket
 	appID    string
 	listener net.Listener
@@ -121,6 +122,18 @@ func NewAppDataSocketManager(ctx context.Context, logger *zap.Logger, capture *d
 }
 
 func (m *AppDataSocketManager) Ensure(appID, service string) (string, error) {
+	return m.ensureDataSocket(appID, service, nil)
+}
+
+func (m *AppDataSocketManager) EnsureRecordingAudio(appID, service string, grants []appconfig.Entitlement) (string, error) {
+	return m.ensureDataSocket(appID, service, grants)
+}
+
+func (m *AppDataSocketManager) ensureDataSocket(appID, service string, grants []appconfig.Entitlement) (string, error) {
+	scope, err := appconfig.RecordingAudioGrant(appID, service, grants)
+	if err != nil {
+		return "", err
+	}
 	if err := appconfig.ValidateAppID(appID); err != nil {
 		return "", err
 	}
@@ -137,6 +150,9 @@ func (m *AppDataSocketManager) Ensure(appID, service string) (string, error) {
 	if s := m.sockets[key]; s != nil {
 		if s.appID != appID {
 			return "", errors.New("app data identity collision")
+		}
+		if scope != nil && !s.audio.Matches(scope) {
+			return "", errors.New("recording-audio permission changed before release")
 		}
 		s.owners[owner] = struct{}{}
 		return dir, nil
@@ -171,6 +187,17 @@ func (m *AppDataSocketManager) Ensure(appID, service string) (string, error) {
 		}
 	}
 	s := &appDataSocket{appID: appID, listener: l, owners: map[string]struct{}{owner: {}}, limiter: m.newLimiter()}
+	if scope != nil {
+		if m.capture == nil {
+			l.Close()
+			return "", errors.New("recording-audio unavailable")
+		}
+		s.audio, err = m.capture.GrantRecordingAudio(appID, service, grants)
+		if err != nil {
+			l.Close()
+			return "", err
+		}
+	}
 	m.sockets[key] = s
 	go m.serve(s)
 	return dir, nil
@@ -190,6 +217,7 @@ func (m *AppDataSocketManager) Release(appID, service string) {
 		m.mu.Unlock()
 		return
 	}
+	s.audio.Close()
 	delete(m.sockets, key)
 	m.mu.Unlock()
 	s.listener.Close()
@@ -201,6 +229,7 @@ func (m *AppDataSocketManager) ReleaseApp(appID string) {
 	s := m.sockets[key]
 	if s != nil {
 		m.closeRecordingSockets(s, nil)
+		s.audio.Close()
 	}
 	delete(m.sockets, key)
 	m.mu.Unlock()
@@ -280,6 +309,7 @@ func (m *AppDataSocketManager) stopAll() {
 	var all []*appDataSocket
 	for k, s := range m.sockets {
 		m.closeRecordingSockets(s, nil)
+		s.audio.Close()
 		all = append(all, s)
 		delete(m.sockets, k)
 	}
@@ -389,12 +419,16 @@ func (m *AppDataSocketManager) finish(s *appDataSocket) {
 //     kernel primitive that pins the peer identity across the read
 //     (SO_PEERPIDFD, Linux 6.5+); it is left as a follow-up.
 func (m *AppDataSocketManager) verifyPeer(appID string, c net.Conn) error {
+	strict := appID == appconfig.RoomTranscriptsAppID
+	if strict && (m.peerCred == nil || m.cgroupOfPID == nil) {
+		return errPeerCredUnavailable
+	}
 	if m.peerCred == nil {
 		return nil
 	}
 	creds, err := m.peerCred(c)
 	if err != nil {
-		if errors.Is(err, errPeerCredUnavailable) {
+		if !strict && errors.Is(err, errPeerCredUnavailable) {
 			// The connection carries no peer identity at all (not a unix
 			// socket, or an unsupported platform). Fall back to the
 			// group/directory gate.
@@ -414,7 +448,10 @@ func (m *AppDataSocketManager) verifyPeer(appID string, c net.Conn) error {
 	if err != nil || cgroup == "" {
 		return fmt.Errorf("peer (pid %d, uid %d) cgroup is unreadable; cannot attribute to app %q", creds.PID, creds.UID, appID)
 	}
-	peerApp, ok := appIDFromCgroup(cgroup)
+	peerApp, ok := containerIDFromDataCgroup(cgroup)
+	if !strict {
+		peerApp, _, _ = strings.Cut(peerApp, "@")
+	}
 	if !ok {
 		return fmt.Errorf("peer (pid %d, uid %d) is not in a wendy app scope; cannot attribute to app %q", creds.PID, creds.UID, appID)
 	}
@@ -431,6 +468,14 @@ func (m *AppDataSocketManager) verifyPeer(appID string, c net.Conn) error {
 // no such scope component is present, which is the signal that the peer is not
 // a wendy-managed app container.
 func appIDFromCgroup(cgroup string) (string, bool) {
+	id, ok := containerIDFromDataCgroup(cgroup)
+	app, _, _ := strings.Cut(id, "@")
+	return app, ok && app != ""
+}
+
+// Audio access is restricted to the exact single-container app, so keep
+// the service suffix when checking that grant.
+func containerIDFromDataCgroup(cgroup string) (string, bool) {
 	svc := sharedenv.SystemdServiceName()
 	prefix := svc + "-"
 	for _, line := range strings.Split(cgroup, "\n") {
@@ -450,9 +495,6 @@ func appIDFromCgroup(cgroup string) (string, bool) {
 				id = strings.TrimPrefix(segment, "system.slice:"+svc+":")
 			default:
 				continue
-			}
-			if at := strings.IndexByte(id, '@'); at >= 0 {
-				id = id[:at]
 			}
 			if id != "" {
 				return id, true
@@ -493,6 +535,20 @@ func (m *AppDataSocketManager) serveConn(s *appDataSocket, c net.Conn) {
 		var rec data.ApplicationRecord
 		if err = json.Unmarshal(payload, &rec); err != nil {
 			_ = writeDataFrame(c, dataAck{Version: 1, State: "rejected", Error: "invalid JSON"})
+			continue
+		}
+		if s.audio != nil {
+			if rec.Type == "recording_audio" {
+				m.serveRecordingAudio(c, s.audio, payload)
+				return
+			}
+			ack := dataAck{Version: 1, State: "recorded"}
+			if err := s.audio.Record(rec); err != nil {
+				ack.State, ack.Error = "rejected", err.Error()
+			}
+			if writeDataFrame(c, ack) != nil {
+				return
+			}
 			continue
 		}
 		if err = validateApplicationRecord(rec); err != nil {
@@ -556,6 +612,12 @@ type recordKind struct {
 // new kind is a one-entry addition here; an unknown kind is rejected with a
 // clean ack rather than killing the connection.
 var applicationRecordKinds = map[string]recordKind{
+	"campaign_event": {validate: func(r data.ApplicationRecord) error {
+		if r.Target == nil || r.Name == "" {
+			return errors.New("campaign event requires an explicit target and name")
+		}
+		return nil
+	}},
 	"event": {validate: func(r data.ApplicationRecord) error {
 		if r.Name == "" {
 			return errors.New("event name is required")
@@ -578,6 +640,9 @@ var applicationRecordKinds = map[string]recordKind{
 func validateApplicationRecord(r data.ApplicationRecord) error {
 	if r.Version != 1 {
 		return fmt.Errorf("unsupported protocol version %d", r.Version)
+	}
+	if r.Target != nil && r.Type != "campaign_event" {
+		return errors.New("only campaign events accept a target")
 	}
 	kind, ok := applicationRecordKinds[r.Type]
 	if !ok {

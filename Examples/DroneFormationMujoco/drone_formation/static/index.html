@@ -31,11 +31,17 @@
   .small { font-size: 18px; color: var(--muted); margin-top: 4px; font-variant-numeric: tabular-nums; }
   #link { top: 24px; right: 24px; text-align: right; font-size: 16px; color: var(--muted); font-variant-numeric: tabular-nums; }
   #status { position: fixed; inset: 0; display: grid; place-items: center; font-size: 20px; color: var(--muted); pointer-events: none; }
+  #swarm-controls { position: fixed; top: 115px; left: 24px; max-width: 360px; }
+  #swarm-controls button { font: inherit; margin: 8px 8px 0 0; padding: 9px 13px; border: 1px solid var(--muted); border-radius: 5px; background: var(--cream); color: var(--slate); cursor: pointer; }
+  #swarm-controls button:disabled { opacity: .4; cursor: default; }
+  #swarm-controls #swarm-stop { background: var(--slate-2); color: var(--cream); }
+  #swarm-result { font-size: 14px; margin: 10px 0 0; color: var(--muted); }
   @media (max-width: 700px) {
     #title { top: 14px; left: 14px; } #title h1 { font-size: 20px; } #title p { font-size: 14px; }
     #wind { left: 14px; bottom: 14px; gap: 12px; } #wind svg { width: 40px; height: 40px; }
     #formation { right: 14px; bottom: 14px; } .big { font-size: 24px; } .small, .label { font-size: 14px; }
     #link { display: none; } .panel { padding: 10px 12px; }
+    #swarm-controls { top: 95px; left: 14px; right: 14px; }
   }
 </style>
 </head>
@@ -44,6 +50,12 @@
 <div id="status" role="status">Connecting to the simulator…</div>
 <div class="hud panel" id="title"><h1>Drone formation</h1><p>12 Crazyflies in MuJoCo</p></div>
 <div class="hud" id="link"><div id="link-mujoco">MuJoCo</div><div id="link-rtf">Real time</div></div>
+<div class="panel" id="swarm-controls" hidden>
+  <div class="label">MAVLink simulator · 30-second formation</div>
+  <button id="swarm-start" type="button">Start swarm</button>
+  <button id="swarm-stop" type="button" disabled>Stop and land</button>
+  <p id="swarm-result" role="status">Ready on the pads</p>
+</div>
 <div class="hud panel" id="wind">
   <svg viewBox="-30 -30 60 60" aria-hidden="true">
     <circle r="27" fill="none" stroke="rgba(241,238,231,0.25)" stroke-width="2"/>

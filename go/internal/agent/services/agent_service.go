@@ -620,7 +620,7 @@ func advertisedEntitlementTypes() []string {
 }
 
 func detectFeatureset() []string {
-	features := []string{"data-inference-classification", cloudrelay.TCPHalfCloseFeature, cloudrelay.TCPMuxFeature}
+	features := []string{"data-inference-classification", "data-go2-live-only", cloudrelay.TCPHalfCloseFeature, cloudrelay.TCPMuxFeature}
 
 	if runtime.GOOS == "linux" {
 		features = append(features, appconfig.VirtualNetworkFeature)

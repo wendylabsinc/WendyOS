@@ -101,7 +101,7 @@ typedef struct { WDAccountState state; char *context, *cloud, *email; int32_t ac
 typedef struct { WDStatus status; WDAccountEntry *items; size_t count; } WDAccountsResult;
 typedef struct { WDStatus status; WDDevice *items; size_t count; } WDDevicesResult;
 typedef struct { WDStatus status; WDApp *items; size_t count; } WDAppsResult;
-typedef struct { WDStatus status; char *url; } WDOpenAppResult;
+typedef struct { WDStatus status; char *url; int twin_update_available; } WDOpenAppResult;
 typedef struct { WDStatus status; WDCamera *items; size_t count; } WDCamerasResult;
 typedef struct { WDStatus status; uint64_t session; int32_t lite; } WDConnectionResult;
 typedef struct { WDStatus status; WDVPNConfig config; } WDVPNResult;

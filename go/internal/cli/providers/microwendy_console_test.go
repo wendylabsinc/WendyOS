@@ -11,6 +11,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -137,10 +138,11 @@ func TestStreamConsoleCancelsUnansweredCommands(t *testing.T) {
 				t.Fatal(err)
 			}
 			completed := make(chan error, 1)
+			var ready atomic.Bool
 			go func() {
 				completed <- (&MicroWendyProvider{}).StreamConsole(ctx, models.ExternalDevice{
 					ConnectionInfo: map[string]string{"type": "LAN", "ip": host, "port": port},
-				}, func(liteclient.ConsoleChunk) error { return nil })
+				}, func() { ready.Store(true) }, func(liteclient.ConsoleChunk) error { return nil })
 			}()
 			select {
 			case <-reached:
@@ -162,6 +164,9 @@ func TestStreamConsoleCancelsUnansweredCommands(t *testing.T) {
 			}
 			if err := <-serverDone; err != nil {
 				t.Fatal(err)
+			}
+			if ready.Load() != (stage.request > 1) {
+				t.Fatalf("ready=%v during unanswered %s", ready.Load(), stage.name)
 			}
 		})
 	}

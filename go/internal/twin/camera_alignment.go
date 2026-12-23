@@ -73,7 +73,7 @@ func (s *Server) cameraOperation(ctx context.Context, q cameraAlignmentRequest) 
 		if !strings.EqualFold(room.Site.ID+"/"+room.Site.ModelRevision, q.RoomFrame) {
 			return reply, ErrConflict
 		}
-		landmarks, e := twinvision.Landmarks(room.VisualMap, room.Model, room.Site.ModelRevision)
+		landmarks, e := twinvision.References(room.VisualMap, room.Model, room.Site.ModelRevision)
 		if e != nil {
 			return reply, e
 		}

@@ -6,7 +6,7 @@ HOST_ENV ?= unix
 UNAME_S := $(shell uname -s 2>/dev/null)
 endif
 
-.PHONY: build build-cli build-agent test vet proto clean fmt lint install \
+.PHONY: build build-cli build-agent build-ios install-ios update-agent test vet proto clean fmt lint install \
        build-all \
        build-agent-linux-amd64 build-agent-linux-arm64 \
        build-cli-linux-amd64 build-cli-linux-arm64 \
@@ -52,6 +52,28 @@ endif
 build-agent:
 	mkdir -p bin
 	go build -o bin/wendy-agent ./cmd/wendy-agent
+
+update-agent: build-cli
+	bash scripts/deploy-agent.sh --select
+
+IOS_BUILD := xcodebuild -project macos/WendyDesktop.xcodeproj -scheme WendyMobile -configuration Debug
+IOS_DEVICE_DATA := macos/Build/iOSDeviceDerivedData
+
+# Build WendyMobile for the iOS Simulator
+build-ios:
+	$(IOS_BUILD) -destination 'generic/platform=iOS Simulator' \
+		-derivedDataPath macos/Build/iOSDerivedData \
+		CODE_SIGN_IDENTITY=- CODE_SIGNING_ALLOWED=YES build
+
+# Build and install WendyMobile on a paired iPhone or iPad
+install-ios:
+ifeq ($(strip $(DEVICE)),)
+	$(error Set DEVICE to the device UDID from 'xcrun xctrace list devices')
+endif
+	$(IOS_BUILD) -destination "platform=iOS,id=$(DEVICE)" \
+		-derivedDataPath $(IOS_DEVICE_DATA) -allowProvisioningUpdates -allowProvisioningDeviceRegistration build
+	xcrun devicectl device install app --device "$(DEVICE)" \
+		$(IOS_DEVICE_DATA)/Build/Products/Debug-iphoneos/WendyMobile.app
 
 # Cross-compile all targets
 build-all: build-agent-linux-amd64 build-agent-linux-arm64 \

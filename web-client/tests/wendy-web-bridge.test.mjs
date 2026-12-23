@@ -9,10 +9,10 @@ const pub=(name)=>new URL(`../public/${name}`,import.meta.url);
 const gz=readFileSync(pub('wendy.wasm.gz'));
 const pin=createHash('sha256').update(gunzipSync(gz)).digest('hex');
 
-function startWorker(query, overrides={}){
+function startWorker(query, overrides={}, entry="wendy-worker.js"){
   const messages=[];let waiting=[];
   const scope={indexedDB,crypto,TextEncoder,TextDecoder,Uint8Array,ArrayBuffer,URL,Blob,Response,DecompressionStream,WebAssembly,performance,console,setTimeout,clearTimeout,
-    location:new URL(`https://console.example/wendy-web/1/wendy-worker.js${query}`),
+    location:new URL(`https://console.example/wendy-web/1/${entry}${query}`),
     fetch:async(url)=>{assert.equal(String(url),'https://console.example/wendy-web/1/wendy.wasm.gz','the module loads next to the worker');return new Response(gz);},
     importScripts:(...names)=>{for(const name of names)vm.runInContext(readFileSync(pub(name),'utf8'),scope);},
     postMessage:(data)=>{messages.push(data);for(const check of waiting)check();},
@@ -20,7 +20,7 @@ function startWorker(query, overrides={}){
   Object.assign(scope,overrides);
   scope.self=scope;scope.globalThis=scope;
   vm.createContext(scope);
-  vm.runInContext(readFileSync(pub('wendy-worker.js'),'utf8'),scope);
+  vm.runInContext(readFileSync(pub(entry),'utf8'),scope);
   const next=(match)=>new Promise((resolve)=>{const check=()=>{const found=messages.find(match);if(found){waiting=waiting.filter((c)=>c!==check);resolve(found);}};waiting.push(check);check();});
   let id=0;
   const call=(method,params)=>{const request={id:++id,method,params};scope.onmessage({data:request});return next((m)=>m.id===request.id);};
@@ -76,5 +76,14 @@ assert.ok((await stale.next(m=>m.fatal||m.ready)).ready);
 await stale.call('init',settings);
 vm.runInContext('delete globalThis.wendyPending',stale.scope);
 assert.equal((await stale.call('auth-redirect-begin',{redirect:callback.redirect})).error,'Could not save pending sign-in: Browser pending sign-in storage is unavailable');
+const bridge = startWorker('?account=test&sha256='+pin, {}, 'wendy-bridge-worker.js');
+assert.ok((await bridge.next(m => m.fatal || m.ready)).ready);
+assert.equal((await bridge.call('init', settings)).result, true);
+assert.match((await bridge.call('credential', {})).error, /Unsupported BI device query/);
+assert.match((await bridge.call('data-sources', {})).error, /Connect to a device first/);
+const transaction = (await bridge.call('auth-redirect-begin', {redirect: callback.redirect})).result;
+const completion = {...callback, pending: transaction.pending, state: new URL(transaction.url).searchParams.get('state')};
+assert.match((await worker.call('auth-redirect-complete', completion)).error, /missing or already used/);
+assert.equal((await bridge.call('auth-redirect-complete', completion)).error, 'Authentication failed: invalid_scope');
 console.log('PASS: WASM pin/loading, init, unsigned credential/sign refusal, redirect begin/resume/error/replay/cancel/state/storage refusal, store-specific storage errors, legacy begin');
 process.exit(0);

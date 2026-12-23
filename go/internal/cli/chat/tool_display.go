@@ -44,7 +44,7 @@ func compactToolEntry(entry chatEntry) string {
 	}
 	var data any
 	if json.Unmarshal([]byte(text), &data) == nil {
-		return "↳ " + toolJSONSummary(data)
+		return "↳ " + toolJSONSummary(entry.title, data)
 	}
 	if strings.Contains(text, "\n") {
 		return fmt.Sprintf("↳ %d lines returned", strings.Count(text, "\n")+1)
@@ -52,7 +52,7 @@ func compactToolEntry(entry chatEntry) string {
 	return "↳ " + toolSummaryLine(text)
 }
 
-func toolJSONSummary(data any) string {
+func toolJSONSummary(title string, data any) string {
 	switch value := data.(type) {
 	case []any:
 		return fmt.Sprintf("%d items returned", len(value))
@@ -74,6 +74,21 @@ func toolJSONSummary(data any) string {
 				return "Tool reported an error · " + toolSummaryLine(detail)
 			}
 			return "Tool reported an error · /tools for details"
+		}
+		if seen, ok := value["seen"].(bool); ok && strings.HasSuffix(title, " · robot_find_object") {
+			state := "No match in this camera view"
+			if seen {
+				state = "Match in this camera view"
+				navigable, _ := value["navigable"].(bool)
+				evidence, _ := value["evidence_id"].(string)
+				if navigable && evidence != "" {
+					state += " · approach available"
+				}
+			}
+			if query, _ := value["query"].(string); query != "" {
+				state += " · " + query
+			}
+			return toolSummaryLine(state)
 		}
 		if jobs, ok := value["jobs"].([]any); ok {
 			if len(jobs) == 1 {
@@ -112,7 +127,7 @@ func toolJSONSummary(data any) string {
 		}
 		if nested, ok := value["data"]; ok {
 			if _, isMap := nested.(map[string]any); isMap {
-				return toolJSONSummary(nested)
+				return toolJSONSummary(title, nested)
 			}
 		}
 	}

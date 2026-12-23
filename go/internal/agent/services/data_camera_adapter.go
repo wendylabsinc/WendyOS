@@ -48,12 +48,22 @@ func newCameraDataAdapter(video *VideoService) dataCaptureAdapter {
 }
 
 func (a *cameraDataAdapter) Discover(ctx context.Context) []data.Source {
-	devices, err := a.video.listCameras(ctx)
+	devices, err := a.video.cameraInventory(ctx, false)
 	if err != nil {
 		return nil
 	}
 	out := make([]data.Source, 0, len(devices))
 	for _, dev := range devices {
+		if dev.GetDriver() == unitreeCameraDriver {
+			reason := ""
+			if !dev.GetOnline() {
+				reason = "robot disconnected"
+			}
+			out = append(out, data.Source{ID: dev.GetStableId(), Kind: "camera", Name: dev.GetName(),
+				ClockDomain: unitreeVideoClock, Healthy: dev.GetOnline(), UnusableReason: reason,
+				Detail: "Paired Go2 front camera (H.264)"})
+			continue
+		}
 		if dev.GetTransport() == agentpb.VideoTransport_VIDEO_TRANSPORT_IP {
 			// listCameras lists only paired network cameras, which have a
 			// stored login, so being offline is the one reason left to report.
@@ -117,32 +127,76 @@ func cameraDeviceID(sourceID string) (uint32, bool) {
 	return uint32(n), err == nil
 }
 
+// A slow camera can wait up to firstCameraFrameWait for an independent
+// frame. During a rotation other cameras must start recording while it waits.
+// Keep ordinary triggers and armed pre-roll transitions on their serial path.
+func startRollingCameras(ctx context.Context, session data.CaptureSession, selected []data.Source,
+	start func(context.Context, data.CaptureSession, data.Source, uint32) (*cameraCapture, error),
+) (runningDataCapture, error) {
+	type opening struct {
+		source  data.Source
+		capture *cameraCapture
+		err     error
+	}
+	var opens []*opening
+	seen := make(map[string]bool)
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 4)
+	for _, source := range selected {
+		id, camera := cameraDeviceID(source.ID)
+		if !camera || source.Capture.DetectionsOnly() || seen[source.ID] {
+			continue
+		}
+		seen[source.ID] = true
+		// Only touch distinct camera sessions concurrently. A slow stream
+		// cannot cause an unbounded burst of media pipelines.
+		slots <- struct{}{}
+		if ctx.Err() != nil {
+			<-slots
+			break
+		}
+		op := &opening{source: source}
+		opens = append(opens, op)
+		wg.Go(func() {
+			defer func() { <-slots }()
+			op.capture, op.err = start(ctx, session, source, id)
+		})
+	}
+	wg.Wait()
+	group := &cameraCaptureGroup{}
+	for _, op := range opens {
+		if op.err != nil {
+			group.refused = append(group.refused, data.SourceStartFailure(op.source, op.err))
+		} else {
+			group.captures = append(group.captures, op.capture)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		_, _ = group.Stop(context.Background())
+		return nil, err
+	}
+	if len(opens) == 0 {
+		return nil, nil
+	}
+	return group, nil
+}
+
 func (a *cameraDataAdapter) Start(ctx context.Context, session data.CaptureSession, selected []data.Source) (runningDataCapture, error) {
 	group := &cameraCaptureGroup{}
 	armed := a.takeArmed(session.CampaignKey)
+	if session.ContinueOnSourceError && len(armed) == 0 {
+		return startRollingCameras(ctx, session, selected, a.startOne)
+	}
 	for _, source := range selected {
-		devID, ok := cameraDeviceID(source.ID)
-		if !ok {
+		if source.Capture.DetectionsOnly() {
 			continue
 		}
-		// A campaign that armed this camera for pre-roll flushes its standby ring
-		// into the opening frames and continues live on the same subscription.
-		if pre := armed[source.ID]; pre != nil {
-			delete(armed, source.ID)
-			capture, _, err := pre.activate(session)
-			if err != nil {
-				// Pre-roll activation failed (for example the camera faulted mid
-				// arm). Fall back to a fresh live capture so the episode still
-				// records this camera from the trigger rather than losing it.
-				capture, err = a.startOne(ctx, session, source, devID)
-			}
-			if isCameraCaptureRefusal(err) {
-				group.refused = append(group.refused, data.CaptureResult{
-					SourceID:     source.ID,
-					SourceDetail: strings.TrimSpace(source.Detail + " (not captured: " + err.Error() + ")"),
-				})
+		if serial, ok := unitreeVideoSerial(source.ID); ok {
+			if session.ContinueOnSourceError {
+				group.refused = append(group.refused, data.SourceStartFailure(source, errors.New("direct Go2 camera capture requires the pairing owner")))
 				continue
 			}
+			capture, err := a.startUnitreeCamera(ctx, session, source, serial)
 			if err != nil {
 				_, _ = group.Stop(context.Background())
 				a.disarmAll(armed)
@@ -151,7 +205,26 @@ func (a *cameraDataAdapter) Start(ctx context.Context, session data.CaptureSessi
 			group.captures = append(group.captures, capture)
 			continue
 		}
-		capture, err := a.startOne(ctx, session, source, devID)
+		devID, ok := cameraDeviceID(source.ID)
+		if !ok {
+			continue
+		}
+		// A campaign that armed this camera for pre-roll flushes its standby ring
+		// into the opening frames and continues live on the same subscription.
+		var capture *cameraCapture
+		if pre := armed[source.ID]; pre != nil {
+			delete(armed, source.ID)
+			// A faulted standby ring may still recover with a fresh live capture.
+			capture, _, _ = pre.activate(session)
+		}
+		var err error
+		if capture == nil {
+			capture, err = a.startOne(ctx, session, source, devID)
+		}
+		if err != nil && session.ContinueOnSourceError && ctx.Err() == nil {
+			group.refused = append(group.refused, data.SourceStartFailure(source, err))
+			continue
+		}
 		if isCameraCaptureRefusal(err) {
 			// Another consumer holds this camera at explicitly requested
 			// parameters that conflict with the campaign's, or apps share it
@@ -168,6 +241,7 @@ func (a *cameraDataAdapter) Start(ctx context.Context, session data.CaptureSessi
 		}
 		if err != nil {
 			_, _ = group.Stop(context.Background())
+			a.disarmAll(armed)
 			return nil, fmt.Errorf("%s: %w", source.ID, err)
 		}
 		group.captures = append(group.captures, capture)

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/twinclient"
 
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -30,7 +31,7 @@ func (b *Backend) OpenApp(app string, session uint64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var port uint32
+	var port, mcpPort uint32
 	for _, candidate := range apps {
 		if candidate.GetAppName() != app {
 			continue
@@ -38,7 +39,7 @@ func (b *Backend) OpenApp(app string, session uint64) (string, error) {
 		if candidate.GetRunningState() != pb.AppRunningState_RUNNING {
 			return "", fmt.Errorf("start %s before opening its webpage", app)
 		}
-		port = candidate.GetHttpPort()
+		port, mcpPort = candidate.GetHttpPort(), candidate.GetMcpPort()
 		break
 	}
 	if port == 0 || port > 65535 {
@@ -71,6 +72,11 @@ func (b *Backend) OpenApp(app string, session uint64) (string, error) {
 			cancel()
 		}
 	}()
+	if prior := b.appForwards[port]; app == TwinAppID && prior != nil && prior.mcpPort != mcpPort {
+		// A gateway upgrade can add the entitlement within the same device session.
+		prior.Close()
+		delete(b.appForwards, port)
+	}
 	if forward := b.appForwards[port]; forward != nil && forward.dial != nil {
 		dial = forward.dial
 	} else if strings.HasPrefix(b.deviceSelector, "cloud://") && conn.RegistryDialer != nil && conn.AppDialer == nil && app != TwinAppID {
@@ -103,24 +109,46 @@ func (b *Backend) OpenApp(app string, session uint64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	forward := &appForward{listener: listener, cancel: cancel, url: "http://" + listener.Addr().String() + "/", dial: dial}
+	forward := &appForward{mcpPort: mcpPort, listener: listener, cancel: cancel, url: "http://" + listener.Addr().String() + "/", dial: dial}
 	if b.appForwards == nil {
 		b.appForwards = make(map[uint32]*appForward)
 	}
 	b.appForwards[port] = forward
 	retained = true
-	if dial == nil {
-		transport, err := deviceChatTransport(conn, port)
-		if err != nil {
-			forward.Close()
-			delete(b.appForwards, port)
-			return "", err
+	if dial == nil || app == TwinAppID && mcpPort != 0 {
+		var transport http.RoundTripper
+		if app == TwinAppID {
+			// Swift and the Go bridge share this session-local endpoint. Authorize
+			// actions through the app MCP entitlement, keeping room reads and live
+			// media on the existing authenticated twin transport.
+			legacy := &http.Transport{IdleConnTimeout: 30 * time.Second, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return dial(ctx, int(port))
+			}}
+			context.AfterFunc(forwardCtx, legacy.CloseIdleConnections)
+			transport = twinclient.Transport{Containers: conn.ContainerService, HTTP: legacy}
+		} else {
+			transport, err = deviceChatTransport(conn, port)
+			if err != nil {
+				forward.Close()
+				delete(b.appForwards, port)
+				return "", err
+			}
 		}
 		proxy := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(&url.URL{Scheme: "http", Host: "wendy-device"})
 		}, Transport: transport, FlushInterval: -1}
-		forward.server = &http.Server{Handler: proxy, ReadHeaderTimeout: 10 * time.Second,
+		var handler http.Handler = proxy
+		if app == TwinAppID {
+			handler = http.NewCrossOriginProtection().Handler(proxy)
+		}
+		forward.server = &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second,
 			BaseContext: func(net.Listener) context.Context { return forwardCtx }}
+		if app == TwinAppID {
+			protocols := new(http.Protocols)
+			protocols.SetHTTP1(true)
+			protocols.SetUnencryptedHTTP2(true)
+			forward.server.Protocols = protocols
+		}
 		go func() { _ = forward.server.Serve(listener) }()
 		return forward.url, nil
 	}
@@ -129,6 +157,7 @@ func (b *Backend) OpenApp(app string, session uint64) (string, error) {
 }
 
 type appForward struct {
+	mcpPort  uint32
 	listener net.Listener
 	cancel   context.CancelFunc
 	url      string

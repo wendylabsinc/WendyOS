@@ -172,6 +172,63 @@ remote hops. Third-party agents must preserve that metadata for this limit to
 span their delegation. Local children cannot recursively spawn more agents or
 submit peer tasks. Per-profile child models use the `agent_models` map in service config.
 
+## Robot peers over Wendy Net
+
+Run both apps in [Wendy Net network mode](/docs/guides/wendy-net-services),
+with the server's TCP port published. Configure a peer with its enrolled device
+UUID and **published** port instead of `url`:
+
+```json
+{
+  "go2": {
+    "wendy_net": {
+      "device_id": "11111111-2222-4333-8444-555555555555",
+      "port": 18787
+    },
+    "token_env": "GO2_AGENT_TOKEN",
+    "ca_file": "certs/robot-ca.pem"
+  }
+}
+```
+
+Save this as `peers.json`. Replace the UUID with the actual hosting device UUID.
+Wendy resolves `device-<uuid>.wendy.internal`; these connections bypass HTTP
+proxies. `ca_file` is optional when the issuing CA is already trusted, and resolves
+relative to the peer or service configuration file. Certificates must cover that
+hostname. The service's `--public-url` must use the same HTTPS hostname and published
+port, while `--listen` uses its container port with `--tls-cert` and `--tls-key`.
+
+```sh
+wendy agent discover --peers peers.json
+wendy agent send --peers peers.json --peer go2 --request-id observation-1 --prompt "Report your latest observation, capture time and uncertainty" --wait
+wendy agent get --peers peers.json --peer go2 --task TASK_ID
+wendy agent cancel --peers peers.json --peer go2 --task TASK_ID
+```
+
+`agent_peers` lets an LLM discover these configured peers' capabilities and
+reachability. Discovery never enrolls an unknown peer or submits a task. Use
+`wendy chat --agent-peers peers.json`, or put the peer map under `peers` in the
+calling service's configuration and allow `agent_remote` for unattended sends.
+Reuse the same request ID and content after a lost acknowledgement; poll the
+returned task ID after reconnecting. Disconnection does not cancel remote work.
+
+Generate the receiving service with `wendy agent example --read-only > agent.json`.
+`read_only: true` rejects any nonempty `allow_tools`, keeping device mutations
+unavailable even when a peer asks for them. Local agent memory can still be saved.
+Set the service's `embodiment` explicitly:
+
+```json
+"embodiment": {"kind": "physical", "robot_type": "go2", "device_id": "11111111-2222-4333-8444-555555555555"}
+```
+
+Kinds are `physical`, `simulated`, `software`, and `unknown`. `robot_type` is optional
+for physical or simulated robots; `device_id` optionally identifies the hosting
+Wendy device. The LLM receives its own configured embodiment, and discovery returns
+each peer's declaration through the optional A2A
+`https://wendy.dev/a2a/extensions/embodiment/v1` card extension. Missing declarations
+remain `unknown`. A physical declaration is not evidence of current sensor health,
+actuation permission, or physical readiness.
+
 ## Start on boot
 
 Run the foreground service under your OS service manager or as a Wendy

@@ -54,8 +54,10 @@ struct PresentedFailure {
             title = "Service is busy"
             message = "Wait a moment, then try again. If this keeps happening, check your organization's usage limits."
         case .cancelled:
-            title = "Request cancelled"
-            message = "The request was cancelled. You can try again when you are ready."
+            title = error.remedy == .retry ? "Connection interrupted" : "Request cancelled"
+            message = error.remedy == .retry
+                ? "Wendy will retry the connection automatically."
+                : "The request was cancelled."
         case .unknown:
             message = "Wendy could not complete this request. Try again."
         }

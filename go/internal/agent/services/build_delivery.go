@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/builddelivery"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -23,8 +22,11 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/meshsession"
+	"github.com/wendylabsinc/wendy/go/internal/shared/builddelivery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/chunk"
 	"github.com/wendylabsinc/wendy/go/internal/shared/chunkupload"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -104,13 +106,40 @@ const (
 // mesh peer, and pins TLS to its principal.
 type targetDialer func(ctx context.Context, target *agentpbv2.PushTarget) (*grpc.ClientConn, error)
 
-// meshTargetDialer reaches a target's agent the way the registry push reached
-// its registry: a byte stream from the peer dialer, over LAN or Babel,
-// with mTLS on top pinned to the device the image was built for. The pin is
-// not optional — see BuildServiceOptions.PushTLS — and it holds for this hop
-// exactly as for the registry one, since the image content is the same.
+// Cloud delivery is optional and has no port selector. Only a build session
+// admitted by the target can use this transport.
+type cloudDeliveryDialer interface {
+	DialCloudDelivery(context.Context, meshid.Device, string) (net.Conn, error)
+}
+
+// Accept the route sentinel and single-error wrappers only. A joined error
+// can also contain an authentication or admission failure.
+func missingDeliveryRoute(err error) bool {
+	var joined interface{ Unwrap() []error }
+	return errors.Is(err, meshsession.ErrNoRoute) && !errors.As(err, &joined)
+}
+
+// A gRPC dialer is part of the picker's control plane. Returning a wrapped
+// NotFound here makes gRPC replace it with an illegal-status Internal error.
+func cloudDeliveryDialError(err error) error {
+	var access *cloudrelay.ApplicationTunnelAccessError
+	if errors.As(err, &access) {
+		code := status.Code(access)
+		if code == codes.NotFound {
+			code = codes.Unknown
+		}
+		return status.Error(code, "Cloud build delivery failed: check that the build host has tunnel:request on the target device and both devices are enrolled in the same organization.")
+	}
+	if status.Code(err) == codes.NotFound {
+		return status.Errorf(codes.Unknown, "no local route. Cloud build delivery failed: %v", err)
+	}
+	return fmt.Errorf("no local route. Cloud build delivery failed: %w", err)
+}
+
+// meshTargetDialer prefers LAN or Babel. Only the initial route lookup can
+// select Cloud. Every path runs the same endpoint mTLS with the target pin.
 func meshTargetDialer(peers PeerDialer, resolve func(string) (DeliveryTarget, error), pushTLS func(meshid.Device) (*tls.Config, error), defaultPort uint16) targetDialer {
-	return func(ctx context.Context, target *agentpbv2.PushTarget) (*grpc.ClientConn, error) {
+	return func(deliveryCtx context.Context, target *agentpbv2.PushTarget) (*grpc.ClientConn, error) {
 		if peers == nil || pushTLS == nil {
 			return nil, errors.New("this build host has no wendy net dialer or client certificate")
 		}
@@ -129,10 +158,29 @@ func meshTargetDialer(peers PeerDialer, resolve func(string) (DeliveryTarget, er
 		if tlsCfg == nil {
 			return nil, errors.New("missing delivery TLS credentials")
 		}
+		// BuildImage verified the operator's signature and its exact session
+		// binding before building. Legacy, unsigned requests stay local.
+		cloud, _ := peers.(cloudDeliveryDialer)
+		session := target.GetDeliverySession()
+		canRelay := cloud != nil && session != "" && target.GetDeliveryAuthorizationJws() != ""
 		transportCredentials := credentials.NewTLS(tlsCfg)
 		return grpc.NewClient("passthrough:///build-target",
 			grpc.WithContextDialer(func(ctx context.Context, authority string) (net.Conn, error) {
 				raw, mode, err := peers.DialTarget(ctx, resolved, port)
+				if canRelay && missingDeliveryRoute(err) {
+					// gRPC creates its own dial context independently of the build.
+					if err := deliveryCtx.Err(); err != nil {
+						return nil, err
+					}
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
+					raw, err = cloud.DialCloudDelivery(ctx, resolved.Device, session)
+					if err != nil {
+						return nil, cloudDeliveryDialError(err)
+					}
+					mode = "cloud-delivery"
+				}
 				if err != nil {
 					return nil, err
 				}

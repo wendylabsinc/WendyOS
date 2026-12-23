@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/protobuf/proto"
 )
@@ -88,5 +89,37 @@ func TestTopNetworkPlainAndJSON(t *testing.T) {
 		if !strings.Contains(buf.String(), want) {
 			t.Fatalf("missing %q: %s", want, buf.String())
 		}
+	}
+}
+
+func TestTopNetworkNavigation(t *testing.T) {
+	m := topModel{width: 80, height: 10, cur: topSample{host: &pb.HostStats{Network: networkFixture(1e9, 1000, 2000)}}}
+	if view := m.View(); strings.Contains(view, "NET eth0") || !strings.Contains(view, "Network") {
+		t.Fatalf("dashboard should show only the network shortcut: %s", view)
+	}
+	update := func(msg tea.Msg) tea.Cmd {
+		updated, cmd := m.Update(msg)
+		m = updated.(topModel)
+		return cmd
+	}
+	update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	if view := m.View(); !strings.Contains(view, "NET eth0") || !strings.Contains(view, "esc back") {
+		t.Fatalf("network detail: %s", view)
+	}
+	update(topStatsMsg{resp: &pb.GetResourceStatsResponse{Host: &pb.HostStats{Network: networkFixture(3e9, 3000, 6000)}}})
+	if !strings.Contains(m.View(), "1000 B/s") {
+		t.Fatalf("live rate missing: %s", m.View())
+	}
+	update(tea.WindowSizeMsg{Width: 30, Height: 5})
+	update(tea.KeyMsg{Type: tea.KeyDown})
+	if m.networkViewport.YOffset == 0 || len(strings.Split(m.View(), "\n")) != 5 {
+		t.Fatalf("network detail did not scroll or fit: %s", m.View())
+	}
+	if cmd := update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")}); cmd != nil || m.pruningCache {
+		t.Fatal("dashboard action fired from the network view")
+	}
+	update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.networkViewport != nil || strings.Contains(m.View(), "NET eth0") {
+		t.Fatal("Esc did not restore the dashboard")
 	}
 }

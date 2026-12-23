@@ -318,10 +318,15 @@ func TestStartCallsSourceProviderWithoutTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager.SetWarnLogger(func(string) {})
+	type identityKey struct{}
+	request := context.WithValue(t.Context(), identityKey{}, "caller")
 	var deadline bool
 	manager.SetSourceProvider(func(ctx context.Context) []Source {
 		// Every one of these takes m.mu. Under the old code the first would
 		// deadlock and this test would time out rather than fail.
+		if ctx.Value(identityKey{}) != "caller" {
+			return nil
+		}
 		manager.Warnf("provider is discovering sources")
 		manager.Status()
 		manager.ActiveSession(AdHocEpisodeKey)
@@ -333,7 +338,7 @@ func TestStartCallsSourceProviderWithoutTheLock(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, startErr := manager.Start(StartOptions{Sources: []string{"probe:0"}})
+		_, startErr := manager.StartContext(request, StartOptions{Sources: []string{"probe:0"}})
 		done <- startErr
 	}()
 	select {

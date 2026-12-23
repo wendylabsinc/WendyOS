@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
@@ -520,6 +521,8 @@ type topModel struct {
 	storage      *agentpb.DiskPartition
 	storageErr   error
 
+	networkViewport *viewport.Model
+
 	logsApp      string
 	logsSeq      uint64
 	logsCancel   context.CancelFunc
@@ -782,6 +785,7 @@ func (m topModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.refreshNetworkView()
 		if m.logsApp != "" {
 			m.resizeLogs()
 		}
@@ -800,6 +804,7 @@ func (m topModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.havePrev = true
 		}
 		m.cur = newTopSample(msg.resp, finishedAt.UnixNano())
+		m.refreshNetworkView()
 		if m.cur.host != nil {
 			m.displayThermalZones = stabilizeThermalZoneOrder(m.displayThermalZones, m.cur.host.GetThermalZones())
 		} else {
@@ -857,9 +862,27 @@ func (m topModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.logsApp != "" {
 			return m.updateLogsKey(msg)
 		}
+		if m.networkViewport != nil {
+			switch msg.String() {
+			case "n", "esc":
+				m.networkViewport = nil
+			case "q", "ctrl+c":
+				return m, tea.Quit
+			default:
+				v, cmd := m.networkViewport.Update(msg)
+				m.networkViewport = &v
+				return m, cmd
+			}
+			return m, nil
+		}
 		switch msg.String() {
 		case "q", "ctrl+c":
 			return m, tea.Quit
+		case "n":
+			v := viewport.New(80, 22)
+			m.networkViewport = &v
+			m.refreshNetworkView()
+			return m, nil
 		case "enter":
 			return m.openLogs()
 		case "s":
@@ -1020,9 +1043,36 @@ func topFormatRow(name, cpu, mem, state string, nameW int) string {
 	return fmt.Sprintf(" %-*s %6s %10s %-10s", nameW, name, cpu, mem, state)
 }
 
+func (m *topModel) refreshNetworkView() {
+	v := m.networkViewport
+	if v == nil {
+		return
+	}
+	if m.width > 0 {
+		v.Width = m.width
+	}
+	if m.height > 0 {
+		v.Height = max(1, m.height-2)
+	}
+	content := "Connecting…"
+	if m.cur.host != nil {
+		content = networkSummary(m.prev, m.cur)
+	}
+	v.SetContent(ansi.Wrap(content, v.Width, ""))
+	v.SetYOffset(v.YOffset)
+}
+
 func (m topModel) View() string {
 	if m.logsApp != "" {
 		return m.logsView()
+	}
+	if v := m.networkViewport; v != nil {
+		title := topHeaderBar.Render(padOrCrop(" Network traffic", v.Width))
+		if m.isOffline() {
+			title = topOfflineBar.Render(padOrCrop(" Network traffic · device offline", v.Width))
+		}
+		footer := topValDim.Render(padOrCrop(" esc back · ↑/↓ scroll · q quit", v.Width))
+		return strings.Join([]string{title, v.View(), footer}, "\n")
 	}
 	width := m.width
 	if width <= 0 {
@@ -1084,9 +1134,6 @@ func (m topModel) View() string {
 		}
 		top = append(top, topMeter("Mem", memRatio,
 			fmt.Sprintf("%s/%s", formatBytes(used), formatBytes(h.GetMemTotalBytes())), meterW))
-		for _, line := range strings.Split(networkSummary(m.prev, m.cur), "\n") {
-			top = append(top, topValDim.Render(padOrCrop(" "+line, width)))
-		}
 
 		// Only devices that actually have a battery get this row; a
 		// mains-powered device shows nothing where it would be.
@@ -1292,6 +1339,7 @@ func padOrCrop(s string, width int) string {
 func (m topModel) topKeyBar(width int) string {
 	segs := []struct{ key, label string }{
 		{"↑↓", "Nav"},
+		{"n", "Network"},
 		{"m", "Mem"},
 		{"c", "CPU"},
 		{"enter", "Logs"},

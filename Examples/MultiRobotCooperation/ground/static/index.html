@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wendy · Robot cooperation</title>
+  <style>
+    :root{color-scheme:dark;--bg:#0e151d;--panel:#17222d;--muted:#91a4b7;--line:#2a3948;--text:#eaf1f7;--cyan:#62c8ff;--gold:#ffcc7c;--green:#94e7bb;--red:#ff938e;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text)}button{font:inherit;cursor:pointer}button:disabled{opacity:.45;cursor:default}button:focus-visible,a:focus-visible{outline:2px solid var(--cyan);outline-offset:3px}header{height:78px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 30px;gap:20px}.brand{display:flex;align-items:center;gap:18px}.wordmark{font-size:23px;font-weight:750;letter-spacing:-1px}.divider{height:24px;width:1px;background:var(--line)}.eyebrow{font-size:10px;font-weight:700;letter-spacing:1.6px;text-transform:uppercase;color:var(--muted)}h1{font-size:16px;margin:2px 0 0;font-weight:550}.pill{border:1px solid var(--line);border-radius:24px;padding:5px 11px;font-size:11px;color:#b8c6d3;white-space:nowrap}.shell{display:grid;grid-template-columns:minmax(0,1fr) 350px;gap:18px;padding:22px;max-width:1800px;margin:auto;height:calc(100dvh - 78px);min-height:640px}.stage{position:relative;min-width:0;background:#141e28;border:1px solid var(--line);border-radius:16px;overflow:hidden}.stage-top{position:absolute;z-index:2;top:20px;left:22px;right:22px;display:flex;justify-content:space-between;align-items:flex-start;pointer-events:none}.stage-title{font-size:18px;letter-spacing:-.3px}.stage-subtitle{margin-top:3px;color:var(--muted);font-size:12px}.status{border:1px solid #354453;background:#16212be6;border-radius:20px;font-size:11px;display:flex;gap:7px;align-items:center;padding:6px 11px}.dot{width:6px;height:6px;background:var(--muted);border-radius:50%;display:inline-block}.status.live .dot{background:var(--green)}.status.stale .dot{background:var(--gold)}#viewport{position:absolute;inset:0}canvas{display:block;width:100%;height:100%;touch-action:none}.labels{position:absolute;inset:0;pointer-events:none;overflow:hidden}.robot-label{position:absolute;transform:translate(-50%,-100%);border-radius:6px;border:1px solid #42627c;background:#142330e8;padding:4px 9px;color:var(--cyan);font-size:10px;font-weight:750;letter-spacing:1px;display:none;box-shadow:0 3px 14px #0003}.robot-label.inspector{color:var(--gold);border-color:#75603f}.robot-label.target{color:#ffb1a9;border-color:#7d4946;font-size:9px}.stage-bottom{position:absolute;bottom:0;left:0;right:0;background:linear-gradient(transparent,#101922ed 35%);padding:30px 22px 18px;pointer-events:none}.telemetry{display:flex;gap:28px;align-items:center}.metric strong{display:block;font:500 17px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}.metric span{font-size:10px;letter-spacing:.7px;text-transform:uppercase;color:var(--muted)}.camera-help{position:absolute;right:20px;bottom:20px;font-size:10px;color:var(--muted)}#load-message{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:#14202beb;border:1px solid var(--line);border-radius:10px;max-width:90%;padding:14px 20px;color:#bbcad6;font-size:12px;text-align:center}.sidebar{display:flex;flex-direction:column;gap:14px;min-height:0}.card{border:1px solid var(--line);border-radius:14px;background:var(--panel);padding:18px}.card-title{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}.card-title h2{font-size:12px;font-weight:650;margin:0}.tag{font-size:9px;color:var(--muted);letter-spacing:.7px;text-transform:uppercase}.mission-title{font-size:20px;font-weight:600;letter-spacing:-.4px;margin:5px 0}.mission-copy{font-size:12px;color:#a6b7c8;margin:0 0 16px}.phase{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--green);min-height:20px;margin-bottom:14px}.phase .dot{background:currentColor}#mission-error,#action-error{font-size:11px;color:var(--red);margin:8px 0;overflow-wrap:anywhere;white-space:pre-wrap}.controls{display:grid;grid-template-columns:1fr 78px;gap:8px}.primary,.stop,.reset{border-radius:8px;padding:10px 12px;font-size:12px;font-weight:600;transition:background .15s;border:1px solid transparent}.primary{background:#a0e9c2;color:#123629}.primary:not(:disabled):hover{background:#bbf6d5}.stop{background:#3a252a;color:#ffaaa4;border-color:#694148}.stop:hover{background:#4b2d32}.reset{background:transparent;color:var(--muted);border-color:var(--line);width:100%;margin-top:8px;padding:7px}.reset:hover{background:#20303f}.agent{display:grid;grid-template-columns:30px minmax(0,1fr) auto;gap:10px;align-items:center;padding:11px 0}.agent+.agent{border-top:1px solid var(--line)}.avatar{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;background:#173d53;color:var(--cyan);font-size:12px;font-weight:750}.agent.inspector .avatar{background:#453c29;color:var(--gold)}.agent-name{font-size:12px;font-weight:600}.agent-detail{font-size:10px;color:var(--muted);margin-top:2px;overflow-wrap:anywhere}.agent-coordinates{font:10px ui-monospace,SFMono-Regular,Consolas,monospace;color:#afc3d4;text-align:right}.agent-status{font-size:9px;display:block;margin-top:3px;color:var(--muted)}.feed-card{flex:1;min-height:180px;padding-bottom:0;display:flex;flex-direction:column;overflow:hidden}.feed-caption{font-size:10px;color:var(--muted);margin:-5px 0 12px}.feed{list-style:none;padding:0;margin:0 -4px 0 0;overflow:auto;scrollbar-width:thin;padding-right:4px;flex:1}.empty{font-size:12px;color:var(--muted);padding:12px 0 24px}.event{border-top:1px solid var(--line);padding:11px 0}.event-head{display:flex;gap:10px;justify-content:space-between;font-size:9px;letter-spacing:.3px;color:#8aa2b8}.event-route{color:var(--cyan);font-weight:600}.event-message{margin-top:4px;font-size:11px;line-height:1.55;color:#d0dce5;white-space:pre-wrap;overflow-wrap:anywhere}.event-kind{font-size:9px;color:#738ca3;margin-top:4px}.footnote{font-size:10px;color:#8196aa;padding:0 5px 2px;line-height:1.6}.footnote strong{color:#a7bacb;font-weight:500}.view-controls{position:absolute;right:20px;top:70px;z-index:3}.view-controls button{border:1px solid #344759;border-radius:7px;background:#172634dc;color:#c7d7e5;padding:6px 10px;font-size:10px}.banner{position:absolute;z-index:4;top:110px;left:20px;right:20px;border:1px solid #725f3c;background:#342c1ee8;color:#f1d197;font-size:11px;border-radius:8px;padding:9px 12px;display:none}
+    @media(max-width:1050px){.shell{grid-template-columns:minmax(0,1fr) 310px;padding:14px;gap:12px}.camera-help{display:none}.telemetry{gap:20px}.card{padding:15px}.stage-top{left:17px;right:17px}}
+    @media(max-width:760px){header{height:70px;padding:0 18px}header>.pill{display:none}.shell{height:auto;min-height:0;grid-template-columns:1fr;padding:12px}.stage{height:58dvh;min-height:370px}.sidebar{display:grid;grid-template-columns:1fr 1fr}.feed-card,.footnote{grid-column:1/-1}.feed-card{height:290px}.stage-title{font-size:16px}.status{font-size:10px;padding:5px 8px}.metric strong{font-size:15px}}
+    @media(max-width:460px){.sidebar{display:flex}.brand{gap:12px}.stage-subtitle{font-size:10px}.stage-top{top:15px}.telemetry{gap:23px}.metric span{font-size:9px}}
+  </style>
+  <script type="importmap">{"imports":{"three":"/three/three.module.js","three/webgpu":"/three/three.webgpu.js","three/tsl":"/three/three.tsl.js","three/addons/":"/three/addons/"}}</script>
+</head>
+<body>
+  <header>
+    <div class="brand"><div class="wordmark">wendy</div><div class="divider"></div><div><div class="eyebrow">Robotics lab</div><h1>Agent cooperation</h1></div></div>
+    <div class="pill">Local simulation · No hardware connection</div>
+  </header>
+  <main class="shell">
+    <section class="stage" aria-label="Live shared MuJoCo world">
+      <div id="viewport"></div>
+      <div class="labels" aria-hidden="true"><div class="robot-label" id="label-scout">SCOUT</div><div class="robot-label inspector" id="label-inspector">INSPECTOR</div><div class="robot-label target" id="label-target">RED TARGET</div></div>
+      <div class="stage-top"><div><div class="stage-title">One world. Two robots.</div><div class="stage-subtitle">Unitree Go2 · Shared contacts · Independent walking policies</div></div><div id="connection" class="status"><i class="dot"></i><span>Connecting</span></div></div>
+      <div class="view-controls"><button id="camera-reset" title="Restore the overview camera">Overview</button></div>
+      <div id="stale-banner" class="banner" role="status">Physics updates are stale. Holding the last measured positions.</div>
+      <div id="load-message">Loading the shared physics scene…</div>
+      <div class="stage-bottom"><div class="telemetry"><div class="metric"><strong id="sim-time">—</strong><span>Simulation time</span></div><div class="metric"><strong id="separation">—</strong><span>Robot spacing</span></div><div class="metric"><strong>500 Hz</strong><span>MuJoCo physics</span></div></div></div>
+      <div class="camera-help">Drag to orbit · Scroll to zoom</div>
+    </section>
+    <aside class="sidebar">
+      <section class="card">
+        <div class="card-title"><h2>Cooperative mission</h2><span class="tag">A2A 1.0</span></div>
+        <div class="mission-title">Find. Share. Inspect.</div>
+        <p class="mission-copy">Scout searches the room, shares its finding with Inspector, then clears the approach.</p>
+        <div class="phase" aria-live="polite"><i class="dot"></i><span id="mission-phase">Checking mission state</span></div>
+        <div id="mission-error" role="alert" hidden></div>
+        <div class="controls"><button id="start" class="primary" disabled>Start cooperation</button><button id="stop" class="stop">Stop</button></div>
+        <button id="reset" class="reset">Reset world</button>
+        <div id="action-error" role="alert" hidden></div>
+      </section>
+      <section class="card">
+        <div class="card-title"><h2>Connected agents</h2><span class="tag" id="agent-count">Connecting</span></div>
+        <div class="agent" id="agent-scout"><div class="avatar">S</div><div><div class="agent-name">Scout</div><div class="agent-detail" id="task-scout">Waiting for agent</div></div><div class="agent-coordinates"><span id="position-scout">—</span><span class="agent-status" id="status-scout">Unknown</span></div></div>
+        <div class="agent inspector" id="agent-inspector"><div class="avatar">I</div><div><div class="agent-name">Inspector</div><div class="agent-detail" id="task-inspector">Waiting for agent</div></div><div class="agent-coordinates"><span id="position-inspector">—</span><span class="agent-status" id="status-inspector">Unknown</span></div></div>
+      </section>
+      <section class="card feed-card">
+        <div class="card-title"><h2>Agent exchange</h2><span class="tag" id="event-count">Live events</span></div>
+        <p class="feed-caption">Messages and task transitions from the local A2A services.</p>
+        <ol id="event-feed" class="feed"><li class="empty">The next mission's messages will appear here.</li></ol>
+      </section>
+      <div class="footnote"><strong>Actual MuJoCo dynamics + local A2A services.</strong> The planner uses deterministic task handlers. This view has no ground ROS 2 transport or physical robot connection.</div>
+    </aside>
+  </main>
+  <script type="module" src="/viewer.js"></script>
+</body>
+</html>

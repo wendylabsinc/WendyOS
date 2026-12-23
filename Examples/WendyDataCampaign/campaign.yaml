@@ -39,8 +39,7 @@ capture:
 upload:
   # One of always, wifi, or manual.
   when: wifi
-  # Optional logical dataset name the fleet backend maps to storage. This is
-  # not a URL; devices never receive bucket layouts or credentials.
+  # Ingest hostname on the fleet network. Use wendy for hosted Wendy Data.
   destination: forklift-episodes
   # Optional device-side bandwidth cap for uploads.
   max_rate: 5MB/s

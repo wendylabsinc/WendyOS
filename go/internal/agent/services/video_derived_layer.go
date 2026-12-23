@@ -411,14 +411,21 @@ type derivedBranch struct {
 }
 
 // The encoder can start long after capture begins. Sample once per launch
-// so the keyframe interval and rate control agree even on a cold start.
-func (l *derivedLayer) encoderFramerate(ctx context.Context) uint32 {
+// so the keyframe interval and rate control use the same measurement.
+func (l *derivedLayer) encoderTiming(ctx context.Context) (fps uint32, gop int) {
 	if l.observedFrameRate != nil {
-		if fps := l.observedFrameRate(ctx); fps > 0 {
-			return min(fps, l.framerate)
+		fps = min(l.observedFrameRate(ctx), l.framerate)
+		if fps > 0 {
+			return fps, keyframeIntervalFrames(fps)
 		}
 	}
-	return l.framerate
+	// Without timing, keep the nominal rate but give a new SensorLink
+	// JPEG subscriber a keyframe within two pictures.
+	gop = keyframeIntervalFrames(l.framerate)
+	if l.format == videoCodecMJPEG && isSensorLinkCameraPath(l.device) {
+		gop = min(gop, 2)
+	}
+	return l.framerate, gop
 }
 
 func (l *derivedLayer) pipelineArgsFor(ctx context.Context, shape pipelineShape) ([]string, uint32) {
@@ -432,8 +439,7 @@ func (l *derivedLayer) pipelineArgsFor(ctx context.Context, shape pipelineShape)
 		next++
 	}
 	if shape.encode {
-		fps := l.encoderFramerate(ctx)
-		gop := keyframeIntervalFrames(fps)
+		fps, gop := l.encoderTiming(ctx)
 		// x264 divides its bitrate by the frame rate in the input caps.
 		// Budgeting for 30 fps while encoding a 1 Hz SensorLink camera as
 		// all keyframes can leave only enough bits for a flat gray picture.

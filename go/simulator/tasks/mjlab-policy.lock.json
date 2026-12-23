@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "bundle": "unitree-mjlab-g1-29dof-867434c6",
+  "repository": "https://github.com/unitreerobotics/unitree_rl_mjlab",
+  "commit": "867434c6092953e26945fb099616b15be455941a",
+  "files": [
+    {
+      "path": "policy.onnx",
+      "size": 878421,
+      "sha256": "2a66ca6336eadb3c0b34b557763f3e06d01ff8fcf6260dd4cedbd69d6093fc28",
+      "url": "https://raw.githubusercontent.com/unitreerobotics/unitree_rl_mjlab/867434c6092953e26945fb099616b15be455941a/deploy/robots/g1/config/policy/velocity/v0/exported/policy.onnx"
+    },
+    {
+      "path": "deploy.yaml",
+      "size": 2289,
+      "sha256": "76388fe66f4d10bb445aa782cf58dfd83f6f6c845ba30cf82a1e84c101ecc224",
+      "url": "https://raw.githubusercontent.com/unitreerobotics/unitree_rl_mjlab/867434c6092953e26945fb099616b15be455941a/deploy/robots/g1/config/policy/velocity/v0/params/deploy.yaml"
+    },
+    {
+      "path": "LICENCE",
+      "size": 11362,
+      "sha256": "ff28cacaef7b9919a0fb905136cf4ccffba5191522bf5d024c4339932c0edc28",
+      "url": "https://raw.githubusercontent.com/unitreerobotics/unitree_rl_mjlab/867434c6092953e26945fb099616b15be455941a/LICENCE"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "accelerator": "auto",
+  "describe_every_seconds": 60,
+  "video": [
+    {"id":"living-camera","entity":"living-room","kind":"rtsp","url_env":"LIVING_RTSP_URL","fps":2}
+  ],
+  "audio": [
+    {"id":"living-microphone","entity":"living-room","kind":"microphone"}
+  ]
+}

@@ -1,10 +1,10 @@
-"""Agent video transport and the existing PR #2725 Linux twin API."""
+"""Agent video transport, room reads and entitled digital twin actions."""
 import json
 import os
 import threading
 import time
 import urllib.request
-import urllib.error
+from http.client import HTTPConnection
 from core import RobotSessionExpired
 
 import av
@@ -33,29 +33,51 @@ class Twin:
     def room(self, frame):
         return self._request('/v1/rooms/'+frame.split('/')[0], timeout=10)
 
-    def _request(self, path, data=None, timeout=.4):
-        body = None if data is None else json.dumps(data, allow_nan=False).encode()
-        req = urllib.request.Request(self.url + path, data=body, headers={'Content-Type': 'application/json'})
+    def _request(self, path, timeout=.4):
+        with urllib.request.urlopen(self.url + path, timeout=timeout) as response:
+            return json.load(response)
+
+    def _action(self, tool, arguments, timeout):
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                   "params": {"name": tool, "arguments": arguments}}
+        conn = HTTPConnection("127.0.0.1", 8792, timeout=timeout)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as response:
-                return json.load(response)
-        except urllib.error.HTTPError as error:
-            message = error.read(4096).decode(errors='replace').strip()
-            if path == '/v1/robot' and error.code == 400 and message == 'robot session expired':
-                self.handle = ''
-                raise RobotSessionExpired('Go2 session ended. Choose Retry setup to reconnect.') from error
-            raise RuntimeError(message) from error
+            conn.request("POST", "/mcp", json.dumps(request, allow_nan=False).encode(), {
+                "Accept": "application/json, text/event-stream", "Content-Type": "application/json",
+                "MCP-Protocol-Version": "2025-11-25",
+            })
+            with conn.getresponse() as response:
+                raw = response.read((16 << 20) + 1)
+                if response.status != 200 or len(raw) > (16 << 20):
+                    raise RuntimeError(f"Twin MCP transport failed (HTTP {response.status})")
+                reply = json.loads(raw)
+        finally:
+            conn.close()
+        if reply.get("jsonrpc") != "2.0" or reply.get("id") != 1 or "result" not in reply:
+            raise RuntimeError("Invalid digital twin MCP reply")
+        result = reply["result"]
+        status = result["_meta"]["httpStatus"]
+        content = result["content"]
+        if len(content) != 1 or content[0].get("type") != "text":
+            raise RuntimeError("Invalid digital twin action result")
+        message = content[0]["text"].strip()
+        if result.get("isError") or status != 200:
+            if tool == "robot_session" and status == 400 and message == "robot session expired":
+                self.handle = ""
+                raise RobotSessionExpired("Go2 session ended. Choose Retry setup to reconnect.")
+            raise RuntimeError(message)
+        return json.loads(message)
 
     def camera_alignment(self, operation, **values):
-        return self._request('/v1/camera-alignment', dict(operation=operation, **values), timeout=60)
+        return self._action("camera_alignment", dict(operation=operation, **values), timeout=60)
 
     def call(self, operation, **kwargs):
         self.sequence += 1
-        result = self._request('/v1/robot', dict(Operation=operation, Handle=self.handle, Sequence=self.sequence, **kwargs), timeout=8 if operation in ('fuse','localize') else .4)
+        result = self._action("robot_session", dict(Operation=operation, Handle=self.handle, Sequence=self.sequence, **kwargs),
+                              timeout=8 if operation in ('fuse', 'localize') else .4)
         if operation == 'open':
             self.handle = result['Handle']
         return result
-
 
 class Agent:
     def __init__(self):

@@ -66,3 +66,41 @@ func TestActivityKeepsEarlierFailuresVisible(t *testing.T) {
 		}
 	}
 }
+
+func TestRobotProgressKeepsLatestPerCallAndExpandsHistory(t *testing.T) {
+	m := uiModel(t, nil, &uiExecutor{}, false)
+	m.transcript = nil
+	first := &ToolCall{ID: "first", Name: "robot_command"}
+	second := &ToolCall{ID: "second", Name: "robot_command"}
+	progress := func(call *ToolCall, text string) {
+		m.handleEvent(Event{Type: "tool_progress", Call: call, Text: text})
+	}
+	transcript := func() string {
+		content, _ := m.transcriptContent(160)
+		return ansi.Strip(content)
+	}
+	progress(first, "Checking view one")
+	m.handleEvent(Event{Type: "memory", Text: "An intervening notice"})
+	progress(second, "Checking another robot")
+	progress(first, "Checking view two. Esc cancels monitoring. Stop halts the search.")
+
+	compact := transcript()
+	if strings.Count(compact, "Robot progress") != 2 || strings.Contains(compact, "Checking view one") ||
+		!strings.HasPrefix(compact, "Memory") || !strings.Contains(compact, "Checking another robot") ||
+		!strings.Contains(compact, "Checking view two. Esc cancels monitoring. Stop halts the search.") {
+		t.Fatalf("compact progress lost the live state or interleaved events: %s", compact)
+	}
+	m.handleEvent(Event{Type: "robot_outcome", Call: first, Text: "Search finished"})
+	if got := transcript(); strings.Count(got, "Robot outcome") != 1 || !strings.HasSuffix(got, "Robot outcome\nSearch finished") {
+		t.Fatalf("final outcome did not stay visible: %s", got)
+	}
+	m.Update(tea.KeyMsg{Type: tea.KeyCtrlT})
+	expanded := transcript()
+	for _, expected := range []string{"Checking view one", "An intervening notice", "Checking another robot", "Checking view two", "Robot outcome"} {
+		_, rest, ok := strings.Cut(expanded, expected)
+		if !ok {
+			t.Fatalf("expanded history lost %q or changed event order: %s", expected, transcript())
+		}
+		expanded = rest
+	}
+}

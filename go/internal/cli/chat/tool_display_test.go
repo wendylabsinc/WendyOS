@@ -30,6 +30,25 @@ func TestToolDetailsAreCompactAndCanBeExpanded(t *testing.T) {
 	}
 }
 
+func TestCompactRobotFindSummarizesCurrentView(t *testing.T) {
+	for _, tc := range []struct{ name, tool, result, want string }{
+		{"miss", "robot_find_object", `{"seen":false,"navigable":false,"query":"blue chair"}`, "No match in this camera view · blue chair"},
+		{"visible", "robot_find_object", `{"seen":true,"navigable":false,"query":"blue chair"}`, "Match in this camera view · blue chair"},
+		{"route", "robot_find_object", `{"seen":true,"navigable":true,"query":"blue chair","evidence_id":"private"}`, "Match in this camera view · approach available · blue chair"},
+		{"missing evidence", "robot_find_object", `{"seen":true,"navigable":true,"query":"blue chair"}`, "Match in this camera view · blue chair"},
+		{"camera error", "robot_find_object", `{"error_code":"UNAVAILABLE","message":"Camera offline","seen":false}`, "Tool error: [UNAVAILABLE] Camera offline"},
+		{"missing observation", "robot_find_object", `{"query":"blue chair"}`, "Result received"},
+		{"unrelated tool", "robot_command", `{"seen":false,"query":"blue chair"}`, "Result received"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entry := chatEntry{kind: "result", title: "Result · " + tc.tool, text: tc.result}
+			if got := compactToolEntry(entry); got != "↳ "+tc.want {
+				t.Fatalf("compact result = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCompactToolResultsPreserveFailures(t *testing.T) {
 	for _, text := range []string{"Tool error: disconnected\ninternal details", `{"success":false,"error":{"code":"offline"}}`, "User denied permission. Tool was not executed."} {
 		got := compactToolEntry(chatEntry{kind: "result", text: text})

@@ -13,8 +13,11 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/camera"
+	"github.com/wendylabsinc/wendy/go/internal/agent/ros2camera"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -202,6 +205,32 @@ func smallestFrameSize(sizes [][2]uint32) (width, height uint32) {
 	return width, height
 }
 
+// The ROS manager supplies whole access units and their agent receipt
+// times. Keep the hub's native parameter-set handling and derived pictures.
+func streamROSH264(ctx context.Context, feed <-chan ros2camera.Frame, emit func([]byte, frameTimestamp) bool) error {
+	const stall = 10 * time.Second
+	timer := time.NewTimer(stall)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return status.Error(codes.Unavailable, "ROS 2 H.264 camera stopped sending pictures")
+		case frame, open := <-feed:
+			if !open {
+				return status.Error(codes.Unavailable, "ROS 2 H.264 capture ended")
+			}
+			stamp := realtimeFrameTimestamp(frame.Captured)
+			stamp.auAligned, stamp.sequence, stamp.sequenceValid = true, frame.Sequence, frame.Sequenced
+			if !emit(frame.Data, stamp) {
+				return nil
+			}
+			timer.Reset(stall)
+		}
+	}
+}
+
 var nativeH264Source = nativeCaptureSource{
 	format: "H.264",
 	frames: (*VideoService).nativeH264Frames,
@@ -227,6 +256,12 @@ var nativeH264Source = nativeCaptureSource{
 				s.logger.Info("selected an H.264 capture size above the default limit: the camera lists none within it",
 					zap.String("device", cam.path), zap.Uint32("width", width), zap.Uint32("height", height),
 					zap.Uint32("limit_width", defaultMaxDefaultWidth), zap.Uint32("limit_height", defaultMaxDefaultHeight))
+			}
+			if s.ros2Cameras != nil {
+				if feed, release := s.ros2Cameras.SubscribeH264(cam.path); feed != nil {
+					defer release()
+					return streamROSH264(ctx, feed, s.nativeH264Emit(cam.path, send))
+				}
 			}
 			return s.streamV4L2Native(ctx, send, cam.path, width, height, cam.req.GetFramerate())
 		}

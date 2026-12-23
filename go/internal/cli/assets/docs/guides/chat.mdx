@@ -152,6 +152,73 @@ Camera status alone does not prove what a camera sees. Continuous video and
 audio playback for the user are available through separate background tools,
 described below.
 
+## Go2 camera, object search, and movement
+
+A paired Go2 has its own video stream. Ask “What do you see through the Go2
+camera?” to capture it with `robot_camera_snapshot`. An empty gateway
+`camera_list` does not mean the Go2 has no camera. The snapshot is attached to
+your selected chat model; use a local vision-capable model to keep that inference
+local. GStreamer must be installed on the computer running the CLI.
+
+`robot_find_object` uses a fresh Go2 snapshot and the gateway's Grounding DINO and SAM 3 service when installed, or a local Ollama vision model. This tool returns text and
+bounding-box evidence to chat; it does not send the image to the chat provider.
+In `device-control` chat, “Find a blue chair” checks the camera, then searches
+nearby viewpoints on a miss using the local LiDAR map. Searching and approaching
+an object work without room alignment. Ask “Where did you last see the blue chair?” for the time and last measured room position. Add “in the office” to check one room. Camera-only sightings have a time but no map position. Later searches check viewpoints near the remembered spot first. Go2 can shorten a turn or back up
+once along a clear, recent approach. Ask “Where is the blue chair relative to you?” for a stationary camera check and its last measured position if it is out of view. After a match, say “approach” to check the same
+object again and move if LiDAR confirms a route. After a failed search, “try
+again” checks the same Go2 and object with a fresh camera view.
+For a room count, Go2 checks other headings by turning in place. It counts distinct visible chairs when their measured positions resolve repeated sightings. Otherwise it reports the highest count in one view. Ask “How many chairs did you see in the kitchen?” to recall its saved survey even when the Go2 is offline. Ask how many are visible for a stationary count.
+Objects can be visible without a usable distance or route. Camera calibration
+and receipt-time alignment are estimates; object association is a candidate,
+not proof of semantic identity. Ambiguous evidence is reported without a goal.
+
+Ask “Walk and map this room” to save a new LiDAR point map on the gateway. Go2 checks up to three nearby viewpoints on measured floor and keeps the observations it collected if it has to stop.
+
+If the controller loses a movement receipt, chat reconnects to the same Go2 and requests Stop automatically. Once Go2 acknowledges Stop, you can request a new move.
+
+Other examples:
+
+```text
+Is my Go2 paired and connected?
+Connect to the Go2 controller.
+Turn 45 degrees left, then walk 1 meter forward.
+Rotate 30 degrees at a time until 180.
+Remember this position as the kitchen.
+Go to the kitchen.
+Stop.
+```
+
+Ask “walk back 0.5 m” to reverse or “step 50 cm to the right” to sidestep. Walks in all four directions cover 0.1–2 meters by odometry and require measured clear floor in the direction of travel. Named
+navigation needs localization in the current map. After a snapshot or object search,
+the gateway's local vision model can label the camera position as a kitchen, living
+room, bedroom, or garden. Ask “Which places do you remember?” to see the saved names
+or “Go to the kitchen” to return. A name you saved takes priority. A rejected or superseded
+command is not completion. These commands require the updated digital-twin
+app; its container ID is not an AppStore installation identifier.
+
+## Run chat inference on a Wendy device
+
+Use an already installed, tool-capable model on a Wendy-managed Ollama runtime:
+
+```sh
+wendy chat --device <robot-gateway> --model-device <inference-device> --model <installed-model>
+```
+
+The two devices may be the same, or inference can run on a Thor or Spark while
+robot tools target the gateway. `--model-port` selects a managed runtime port
+(default 11434). The connection uses the authenticated Agent transport. Local
+mode ignores saved and environment model credentials, has no hosted fallback,
+and keeps delegated agents on that same model. It does not install a runtime or
+download weights. `--model-device` cannot be combined with hosted provider,
+voice, peer-agent, or per-agent model configuration.
+
+For a local OpenAI-compatible server you manage separately, the existing
+`--provider local --base-url http://localhost:8080/v1 --model <installed-model>`
+connection is also supported. See `wendy chat --help-all` for connection options.
+Object-search VLM inference stays on the robot gateway independently of the chat
+model's location.
+
 ## Open live video and listen to a device
 
 Ask Wendy to open a live camera window or play the connected device's microphone

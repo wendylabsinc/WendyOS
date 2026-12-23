@@ -16,16 +16,20 @@ int main() {
   cv::setNumThreads(1); cv::setRNGSeed(0);
   int32_t version, width, height, count, mode, provenance;
   read(version); read(width); read(height); read(count); read(mode); read(provenance);
-  if(version!=1 || width<32 || height<32 || width>8192 || height>8192 ||
+  if((version!=1&&version!=2) || width<32 || height<32 || width>8192 || height>8192 ||
      int64_t(width)*height>32000000 || count<120 || count>WS_MAX_LANDMARKS ||
      mode<0 || mode>1 || provenance<0 || provenance>2) return 2;
   double lens[9]; for(auto &v:lens) read(v);
+  int32_t atlasSize=0;if(version==2){read(atlasSize);if(atlasSize<8||atlasSize>32*1024*1024)return 2;}
+  std::vector<uint8_t> atlas(size_t(atlasSize),0);
   std::vector<float> landmarks(size_t(count)*WS_LANDMARK_FLOATS);
   std::vector<uint8_t> pixels(size_t(width)*height);
   if(!std::cin.read(reinterpret_cast<char*>(landmarks.data()), landmarks.size()*sizeof(float)) ||
+     (atlasSize&&!std::cin.read(reinterpret_cast<char*>(atlas.data()), atlas.size())) ||
      !std::cin.read(reinterpret_cast<char*>(pixels.data()), pixels.size())) return 2;
   void *map=WSMapCreate();
   if(!map || WSMapImport(map,landmarks.data(),count)!=count) return 3;
+  if(atlasSize&&WSMapImportReferenceAtlas(map,atlas.data(),atlasSize)<1){WSMapDestroy(map);return 3;}
   WSLocalization result{}; int32_t source=0;
   if(mode==1 || provenance==1) {
    result=provenance==2 ? WSLocalizeWithAssumedLens(map,pixels.data(),width,height,lens)

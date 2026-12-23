@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { WendyClient, formatBytes } from "@/lib/client";
+import RobotDashboard from "@/components/robot-dashboard";
 import {
   usage,
   telemetryRows,
@@ -20,7 +21,7 @@ import {
   type OTelBatch,
   type TelemetryRow,
 } from "@/lib/telemetry";
-type Tab = "top" | "logs" | "metrics" | "traces";
+type Tab = "top" | "logs" | "metrics" | "traces" | "robots";
 export default function DeviceDashboard({
   device,
   client,
@@ -54,7 +55,7 @@ export default function DeviceDashboard({
   useEffect(() => {
     const name = requestedView.toLowerCase();
     setTab(
-      name === "logs" || name === "metrics" || name === "traces" ? name : "top",
+      name === "logs" || name === "metrics" || name === "traces" || name === "robots" ? name : "top",
     );
   }, [requestedView]);
   useEffect(() => {
@@ -107,7 +108,7 @@ export default function DeviceDashboard({
   useEffect(() => {
     setRows([]);
     setStreamError("");
-    if (!connected || tab === "top") return;
+    if (!connected || tab === "top" || tab === "robots") return;
     let alive = true,
       seq = 0;
     const off = client.onEvent((event) => {
@@ -233,7 +234,7 @@ export default function DeviceDashboard({
         </div>
       )}
       <div className="device-tabs" aria-label="Device views">
-        {(["top", "logs", "metrics", "traces"] as const).map((t) => (
+        {(["top", "robots", "logs", "metrics", "traces"] as const).map((t) => (
           <button key={t} onClick={() => setTab(t)} aria-pressed={tab === t}>
             {t === "top" ? "Dashboard" : t[0].toUpperCase() + t.slice(1)}
           </button>
@@ -245,6 +246,7 @@ export default function DeviceDashboard({
           <p>Connecting through Wendy Cloud</p>
         </div>
       )}
+      {connected && tab === "robots" && <RobotDashboard client={client} />}
       {connected && tab === "top" && (
         <>
           <div className="top-metrics">
@@ -466,7 +468,7 @@ export default function DeviceDashboard({
           </section>
         </>
       )}
-      {connected && tab !== "top" && (
+      {connected && tab !== "top" && tab !== "robots" && (
         <section className="panel telemetry-panel">
           <div className="panel-heading">
             <div>

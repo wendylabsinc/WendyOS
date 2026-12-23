@@ -365,6 +365,20 @@
         },
         {
           "properties": {
+            "type": { "const": "recording-audio" },
+            "campaign": { "type": "string", "pattern": "^[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,127}$" },
+            "revision": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "allowlist": {
+              "type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^audio:[a-zA-Z0-9._:-]{1,249}$", "not": { "pattern": "^audio:[0-9]+$" } }
+            }
+          },
+          "required": ["type", "campaign", "revision", "allowlist"],
+          "additionalProperties": false,
+          "description": "Read the selected campaign's recorded microphones in the room transcription app. Requires episode-write."
+        },
+        {
+          "properties": {
             "type": { "const": "camera" },
             "mode": {
               "type": "string",
@@ -513,6 +527,111 @@
           "required": ["type"],
           "additionalProperties": false,
           "description": "Present to a locally-attached monitor as a Wayland client: GPU render nodes (/dev/dri) plus the WendyOS compositor's Wayland socket. At most one per app; requires a display-enabled WendyOS image."
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "world"
+            },
+            "publish": {
+              "type": "array",
+              "maxItems": 8,
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "componentType": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "^[^*?\\x00-\\x1f\\x7f]+$"
+                  },
+                  "stream": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "^[^*?\\x00-\\x1f\\x7f]+$"
+                  }
+                },
+                "required": [
+                  "componentType",
+                  "stream"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "subscribe": {
+              "type": "array",
+              "maxItems": 32,
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "device": {
+                    "type": "string",
+                    "pattern": "^spiffe://wendy\\.sh/tenant/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/device/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    "description": "Exact source device. Omit for the local agent. Remote access also requires agent commissioning."
+                  },
+                  "app": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 253,
+                    "pattern": "^[a-zA-Z0-9._-]+$"
+                  },
+                  "service": {
+                    "type": "string",
+                    "pattern": "^[a-z]([a-z0-9-]{0,55}[a-z0-9])?$"
+                  },
+                  "componentType": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "^[^*?\\x00-\\x1f\\x7f]+$"
+                  },
+                  "stream": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "^[^*?\\x00-\\x1f\\x7f]+$"
+                  }
+                },
+                "required": [
+                  "app",
+                  "service",
+                  "componentType",
+                  "stream"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "anyOf": [
+            {
+              "required": [
+                "publish"
+              ],
+              "properties": {
+                "publish": {
+                  "minItems": 1
+                }
+              }
+            },
+            {
+              "required": [
+                "subscribe"
+              ],
+              "properties": {
+                "subscribe": {
+                  "minItems": 1
+                }
+              }
+            }
+          ],
+          "additionalProperties": false,
+          "description": "World service socket for exact publications and local source subscriptions. Requires an explicit service and commissioned device policy. Scope encoding must fit the containerd 4096-byte label budget. Wildcards and task authority are unsupported."
         },
         {
           "properties": {

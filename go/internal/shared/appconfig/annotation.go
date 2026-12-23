@@ -38,7 +38,13 @@ const EntitlementAnnotationKeyPrefix = "sh.wendy/entitlement."
 //	mcp(port=8080)           → "port=8080"
 //	network(host,[8080:80])  → "mode=host,ports=8080:80"
 func EntitlementAnnotationValue(e Entitlement) string {
+	if e.Type == EntitlementWorld {
+		return worldAnnotation(e.WorldPublish, e.WorldSubscribe)
+	}
 	var parts []string
+	if e.Type == EntitlementRecordingAudio {
+		parts = append(parts, "campaign="+e.Campaign, "revision="+e.Revision)
+	}
 	if e.Mode != "" {
 		parts = append(parts, "mode="+e.Mode)
 	}
@@ -103,6 +109,9 @@ func EntitlementAnnotationValue(e Entitlement) string {
 // ParseEntitlementAnnotation decodes a comma-separated key=value string (as
 // produced by EntitlementAnnotationValue) into an Entitlement of the given type.
 func ParseEntitlementAnnotation(entType, value string) Entitlement {
+	if entType == EntitlementWorld {
+		return parseWorldAnnotation(value)
+	}
 	ent := Entitlement{Type: entType}
 	for _, param := range splitAnnotationParams(value) {
 		eq := strings.IndexByte(param, '=')
@@ -137,6 +146,14 @@ func ParseEntitlementAnnotation(entType, value string) Entitlement {
 			}
 		case "name":
 			ent.Name = val
+		case "campaign":
+			if entType == EntitlementRecordingAudio {
+				ent.Campaign = val
+			}
+		case "revision":
+			if entType == EntitlementRecordingAudio {
+				ent.Revision = val
+			}
 		case "path":
 			ent.Path = val
 		case "device":

@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "suites": [
+    {
+      "name": "consensus-unseen-positions",
+      "command": "camera-localize",
+      "robot": "g1",
+      "seeds": [
+        200,
+        201,
+        202,
+        203,
+        204
+      ],
+      "axes": {
+        "placement": [
+          "wall",
+          "corner"
+        ],
+        "yaw_offset_deg": [
+          -40,
+          20,
+          50
+        ],
+        "pitch_offset_deg": [
+          -25,
+          15
+        ],
+        "roll_deg": [
+          -30,
+          45,
+          150
+        ],
+        "fov_knowledge": [
+          "known",
+          "unknown"
+        ],
+        "hfov_deg": [
+          60,
+          90
+        ],
+        "noise": [
+          "baseline"
+        ],
+        "reference": [
+          "geometry"
+        ],
+        "estimator": [
+          "multiview",
+          "refined"
+        ],
+        "reference_coverage": [
+          "wide"
+        ]
+      }
+    }
+  ]
+}

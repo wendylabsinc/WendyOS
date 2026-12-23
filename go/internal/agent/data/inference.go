@@ -69,11 +69,14 @@ func (i *CampaignInference) validate() error {
 	if i == nil {
 		return nil
 	}
-	if i.Task != "" && i.Task != "object-detection" && i.Task != "image-classification" {
-		return fmt.Errorf("inference.task must be object-detection or image-classification")
+	if i.Task != "" && i.Task != "object-detection" && i.Task != "image-classification" && i.Task != GroundedSegmentation {
+		return fmt.Errorf("inference.task must be object-detection, image-classification or grounded-segmentation")
 	}
 	if i.Task == "image-classification" && i.Backend == "yolo_onnx" {
 		return fmt.Errorf("image classification requires the transformers backend")
+	}
+	if i.Task == GroundedSegmentation && i.Backend == "yolo_onnx" {
+		return fmt.Errorf("grounded segmentation requires the transformers backend")
 	}
 	if strings.HasPrefix(i.Model, "https://huggingface.co/") {
 		u, err := url.Parse(i.Model)
@@ -116,10 +119,20 @@ func (i *CampaignInference) validate() error {
 	}
 	seen := map[string]bool{}
 	for _, label := range i.Labels {
-		if len(label) == 0 || len(label) > 128 || strings.TrimSpace(label) != label || seen[label] {
+		if len(label) == 0 || len(label) > 128 || strings.TrimSpace(label) != label {
 			return fmt.Errorf("inference.labels must be unique, nonempty labels of at most 128 bytes")
 		}
-		seen[label] = true
+		key := label
+		if i.Task == GroundedSegmentation {
+			key = strings.ToLower(strings.Join(strings.Fields(label), " "))
+			if strings.Contains(key, ".") {
+				return fmt.Errorf("grounded segmentation prompts must be distinct object names without periods")
+			}
+		}
+		if seen[key] {
+			return fmt.Errorf("inference.labels must be unique")
+		}
+		seen[key] = true
 	}
 	if math.IsNaN(i.Threshold) || math.IsInf(i.Threshold, 0) || i.Threshold <= 0 || i.Threshold > 1 {
 		return fmt.Errorf("inference.threshold must be in (0, 1]")
@@ -140,12 +153,45 @@ func (i *CampaignInference) validate() error {
 	return nil
 }
 
+const GroundedSegmentation = "grounded-segmentation"
+
+// CameraLabels describes the latest completed prediction on one connected camera.
+type CameraLabels struct {
+	SampleID         uint64             `json:"sample_id,omitempty"`
+	SampleBootNanos  int64              `json:"sample_boottime_ns,omitempty"`
+	ReceivedAt       time.Time          `json:"received_at"`
+	DecodedBootNanos int64              `json:"frame_decoded_boottime_ns,omitempty"`
+	Width            int                `json:"width"`
+	Height           int                `json:"height"`
+	Detections       []PictureDetection `json:"detections"`
+}
+
+// PictureDetection is one detection in a campaign prediction record's
+// attributes.detections, as Wendy Data records it in events.jsonl.
+type PictureDetection struct {
+	Label string  `json:"label"`
+	Score float64 `json:"score"`
+	// Box is the model's box unchanged: x1, y1, x2, y2, the top-left and
+	// bottom-right corners, in pixels of the scored picture.
+	Box [4]float64 `json:"box"`
+	// BoxNorm is Box clamped to the picture and divided by its width and
+	// height, in the same corner order, so every value is in [0, 1]. (0, 0)
+	// is the top-left corner of the top-left pixel and (1, 1) the bottom-right
+	// corner of the bottom-right pixel, x to the right and y down. It is
+	// absent when the picture's size is unknown, or when the box has no area
+	// inside the picture.
+	BoxNorm *[4]float32 `json:"box_norm,omitempty"`
+	// Mask64 is a row-major, MSB-first bitmap sampled within Box.
+	Mask64 []byte `json:"mask_64x64,omitempty"`
+}
+
 // InferenceStatus is live state, never part of the campaign revision or plan.
 type InferenceStatus struct {
-	State             string            `json:"state"`
-	Error             string            `json:"error,omitempty"`
-	Sources           map[string]string `json:"sources,omitempty"`
-	NotificationError string            `json:"notification_error,omitempty"`
+	State             string                  `json:"state"`
+	Error             string                  `json:"error,omitempty"`
+	Sources           map[string]string       `json:"sources,omitempty"`
+	LatestLabels      map[string]CameraLabels `json:"latest_labels,omitempty"`
+	NotificationError string                  `json:"notification_error,omitempty"`
 	// Accelerator is what the model process reports it is scoring on.
 	Accelerator *AcceleratorStatus `json:"accelerator,omitempty"`
 	// Stats are the model process's recent throughput and latency.

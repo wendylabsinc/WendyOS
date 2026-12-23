@@ -59,6 +59,9 @@ func NewRootCmd() *cobra.Command {
 			if !cmd.Root().PersistentFlags().Changed("json") && !isInteractiveTerminal() {
 				jsonOutput = cmd.Annotations[textByDefault] != "true"
 			}
+			if err := resolveSceneDeviceFlag(); err != nil {
+				return err
+			}
 
 			// Provider availability is probed lazily on first use (see
 			// providers.ensureAvailable) rather than here: the probes shell out
@@ -134,7 +137,7 @@ func NewRootCmd() *cobra.Command {
 	//
 	// pflag shows the first `backticked` word of a usage string as the flag's
 	// placeholder ("--device host"), so quote commands here with '...'.
-	root.PersistentFlags().StringVar(&deviceFlag, "device", "", "Target device `host` (hostname, IP, or host:port); 'wendy run' accepts a comma-separated list to deploy one build to several devices (needs a remote build host and --detach). Defaults to $WENDY_DEVICE")
+	root.PersistentFlags().StringVar(&deviceFlag, "device", "", "Target device `host` (hostname, IP, host:port, or scene:entity); 'wendy run' accepts a comma-separated list to deploy one build to several devices (needs a remote build host and --detach). Defaults to $WENDY_DEVICE")
 
 	// Render the top-level command groups in the deliberate order below rather
 	// than alphabetically, so e.g. "project" lists before "device".
@@ -317,6 +320,7 @@ func NewRootCmd() *cobra.Command {
 		newVMCmd(),
 		dataCmd,
 		newJobCmd(),
+		newWorldCmd(),
 		// Cloud
 		cloudCmd,
 		appCmd,

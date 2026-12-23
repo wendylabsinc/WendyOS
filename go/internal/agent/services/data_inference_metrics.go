@@ -116,7 +116,7 @@ func boundedLabel(value string) string {
 // throughputMetrics is the latest throughput report as metrics, or nil when
 // the agent publishes none. Callers hold j.mu, and publish without it.
 func (j *campaignInferenceJob) throughputMetrics(now time.Time) *colmetricspb.ExportMetricsServiceRequest {
-	if j.owner.service.telemetry == nil {
+	if j.campaign.Go2LiveOnly || j.owner.service.telemetry == nil {
 		return nil
 	}
 	return inferenceMetrics(j.campaign, j.status, j.scoringSince, now)

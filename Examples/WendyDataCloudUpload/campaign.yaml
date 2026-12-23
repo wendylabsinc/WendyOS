@@ -1,0 +1,20 @@
+version: 1
+name: cloud-upload-demo
+
+sources:
+  - camera: "*"
+  - audio: "*"
+  - ros2: "*"
+  - telemetry: true
+
+capture:
+  mode: continuous
+  buffer: 0s
+  after_trigger: 1m
+
+upload:
+  when: always
+  destination: wendy
+
+export:
+  annotation: cvat

@@ -67,13 +67,24 @@ def test_stale_video_delivery_is_rejected():
 @pytest.mark.parametrize('code,message,expired', [(400,b'robot session expired\n',True),(503,b'robot session expired\n',False),(400,b'stop failed',False)])
 def test_twin_classifies_only_explicit_session_expiry(monkeypatch,code,message,expired):
     import io
-    import urllib.error
+    import json
     from hardware import Twin
     from core import RobotSessionExpired
     twin=Twin(); twin.handle='old'
-    def reject(*args,**kwargs):
-        raise urllib.error.HTTPError('http://local',code,'error',{},io.BytesIO(message))
-    monkeypatch.setattr('urllib.request.urlopen',reject)
+    class Reply(io.BytesIO):
+        status = 200
+    reply = {"jsonrpc":"2.0","id":1,"result":{"isError":True,"_meta":{"httpStatus":code},
+             "content":[{"type":"text","text":message.decode()}]}}
+    class Connection:
+        def request(self, method, path, body, headers):
+            params = json.loads(body)["params"]
+            assert method == "POST" and path == "/mcp"
+            assert params["name"] == "robot_session" and params["arguments"]["Handle"] == "old"
+        def getresponse(self):
+            return Reply(json.dumps(reply).encode())
+        def close(self):
+            pass
+    monkeypatch.setattr("hardware.HTTPConnection", lambda *args, **kwargs: Connection())
     with pytest.raises(RuntimeError) as result: twin.call('poll')
     assert isinstance(result.value,RobotSessionExpired)==expired
     assert (twin.handle=='')==expired

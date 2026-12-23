@@ -40,7 +40,7 @@ struct CampaignRecordingsView: View {
                     }
                 }
                 if !loading && clips.isEmpty && error == nil {
-                    ContentUnavailableView("No recordings yet", systemImage: "film.stack", description: Text("Recordings appear here when this campaign triggers."))
+                    ContentUnavailableView("No recordings yet", systemImage: "film.stack", description: Text("Recordings appear here when the campaign finishes an episode."))
                 }
             }
         }.listStyle(.insetGrouped)

@@ -49,7 +49,7 @@ type inferenceTestSubscription struct{ sent bool }
 func (s *inferenceTestSubscription) Next(ctx context.Context) (SensorSample, error) {
 	if !s.sent {
 		s.sent = true
-		return SensorSample{SampleID: 1, Payload: []byte("encoded frame"), Encoding: "h264"}, nil
+		return SensorSample{SampleID: 1, BootNanos: 2100, SelfContained: true, Payload: []byte("encoded frame"), Encoding: "h264"}, nil
 	}
 	<-ctx.Done()
 	return SensorSample{}, ctx.Err()
@@ -232,6 +232,40 @@ func TestAgentInferenceAllCamerasRecordAndNotify(t *testing.T) {
 	}
 	if plan.InferenceStatus.State != "running" || !strings.Contains(plan.InferenceStatus.Sources["ipcamera:1000001"], "credentials") {
 		t.Fatalf("missing runtime health: %+v", plan.InferenceStatus)
+	}
+}
+
+func TestAgentInferenceDespiteUnpublishedROS2Topic(t *testing.T) {
+	service, factory, arming := newCampaignStateService(t, t.TempDir())
+	yaml := strings.Replace(liveCampaignYAML, `camera: "*"`, "camera: \"*\"\n    capture: {store: detections}\n  - ros2: /scan", 1)
+	key := mustDeploy(t, service, strings.Replace(yaml, "after_trigger: 50ms", "after_trigger: 1h", 1)).GetName()
+	session := receiveInference(t, factory.sessions)
+	input := receiveInference(t, session.inputs)
+	if input.SourceID != "v4l2:/dev/video0" {
+		t.Fatalf("unexpected camera: %s", input.SourceID)
+	}
+	session.results <- inference.Result{
+		Type: "prediction", SourceID: input.SourceID, Generation: input.Generation, Width: 640, Height: 480,
+		Detections: []inference.Detection{{Label: "person", Score: .99, Box: [4]float64{64, 48, 224, 360}}},
+	}
+	waitForCampaignState(t, "the detector to trigger an episode", func() bool {
+		_, active := service.manager.ActiveSession(key)
+		return active
+	})
+	manifest := service.manager.Status()
+	var applications, missing bool
+	for _, stats := range manifest.Sources {
+		switch {
+		case stats.Source.ID == "applications":
+			applications = true
+		case strings.HasSuffix(stats.Source.ID, "/scan") && !stats.Source.Healthy:
+			missing = true
+		case stats.Source.Kind == "camera":
+			t.Fatalf("detections-only campaign recorded a camera: %+v", stats)
+		}
+	}
+	if !applications || !missing || arming.armCount() != 0 {
+		t.Fatalf("expected application records, an absent ROS topic and no camera pre-roll, got %+v and %d arms", manifest.Sources, arming.armCount())
 	}
 }
 

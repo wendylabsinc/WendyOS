@@ -90,3 +90,33 @@ func TestCampaignCamerasAmong_ASelectorThatNamesNoCameraIsPassedOver(t *testing.
 		t.Errorf("with no camera present: recorded = %+v, listed = %+v", recorded, listed)
 	}
 }
+
+func TestManualCampaignResolvesOnlyExplicitAuthorizedGo2Camera(t *testing.T) {
+	manager, err := NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	type ownerKey struct{}
+	caller := context.WithValue(t.Context(), ownerKey{}, true)
+	const camera = "unitree:GO2TEST1:front"
+	manager.SetSourceProvider(func(ctx context.Context) []Source {
+		if ctx.Value(ownerKey{}) != true {
+			return nil
+		}
+		return []Source{{ID: camera, Kind: "camera", Healthy: true, Detail: "Go2 front camera"}}
+	})
+	for _, tc := range []struct {
+		ctx      context.Context
+		selector string
+		ok       bool
+	}{
+		{caller, camera, true}, {caller, "*", false}, {caller, "front", false}, {caller, "Go2", false}, {caller, "unitree:go2test1:front", false},
+		{t.Context(), camera, false},
+	} {
+		c := Campaign{Sources: []CampaignSource{{Camera: tc.selector}}}
+		ids, _, _, _, err := manager.ResolveCampaignSourcesDegrading(tc.ctx, c)
+		if (err == nil) != tc.ok || tc.ok && (len(ids) != 2 || ids[1] != camera) {
+			t.Fatalf("selector %q: %v, %v", tc.selector, ids, err)
+		}
+	}
+}

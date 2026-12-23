@@ -2,6 +2,7 @@ package chat
 
 import (
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"strconv"
@@ -16,6 +17,8 @@ type Config struct {
 	BaseURL   string `json:"base_url,omitempty"`
 	APIKey    string `json:"api_key,omitempty"`
 	MaxTokens int    `json:"max_tokens,omitempty"`
+	// LocalTemperature optionally tunes local/ollama requests without changing stored profiles.
+	LocalTemperature *float64 `json:"-"`
 
 	// A merged setup configuration has already considered the environment.
 	// Keep cleared credentials cleared when the user changes providers in setup.
@@ -59,6 +62,12 @@ func resolveConnection(c Config, applyEnv bool) (Config, error) {
 		}
 	}
 	c.Provider = strings.ToLower(firstValue(c.Provider, "openai"))
+	if c.LocalTemperature != nil {
+		value := *c.LocalTemperature
+		if (c.Provider != "local" && c.Provider != "ollama") || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > 2 {
+			return Config{}, fmt.Errorf("local temperature must be finite, between 0 and 2, and use the local or ollama provider")
+		}
+	}
 	c.Model = firstValue(c.Model)
 	c.BaseURL = firstValue(c.BaseURL)
 	c.APIKey = firstValue(c.APIKey)

@@ -20,6 +20,9 @@ type PoseTracker struct {
 	lastAt time.Time
 }
 type TrackingResult struct {
+	// Ambiguous is set only when two distinct poses in this room compete.
+	// A missing fit or a fit that lacks corroboration is a different failure.
+	Ambiguous        bool              `json:"-"`
 	Fits             []RegistrationFit `json:"fits"`
 	IndependentViews int               `json:"independentViews"`
 	NovelFraction    float64           `json:"novelFraction"`
@@ -34,6 +37,11 @@ func normalizedCandidate(c PoseCandidate, origin Point) PoseCandidate {
 }
 func compatiblePose(a, b PoseCandidate) bool {
 	return a.Position.Distance(b.Position) < .3 && math.Abs(math.Remainder(a.Rotation-b.Rotation, 2*math.Pi)) < .18
+}
+
+// DistinctViewpoint reports the minimum odometry change for a new localization view.
+func DistinctViewpoint(a, b Pose) bool {
+	return a.Position.Distance(b.Position) >= .20 || math.Abs(math.Remainder(a.Yaw-b.Yaw, 2*math.Pi)) >= .18
 }
 
 // Update replaces evidence from repeated accumulated maps. A new independent
@@ -85,7 +93,7 @@ func (t *PoseTracker) Update(pose Pose, cloud SurfaceCloud, fits []RegistrationF
 	independent := len(t.views) == 0
 	if len(t.views) > 0 {
 		last := t.views[len(t.views)-1].pose
-		independent = novel >= .20 && (pose.Position.Distance(last.Position) >= .20 || math.Abs(math.Remainder(pose.Yaw-last.Yaw, 2*math.Pi)) >= .18)
+		independent = novel >= .20 && DistinctViewpoint(pose, last)
 	}
 	if independent && len(cells) >= 24 {
 		t.views = append(t.views, trackedView{at: now, pose: pose, cells: cells, fits: append([]RegistrationFit(nil), fits...)})
@@ -113,8 +121,9 @@ func (t *PoseTracker) Update(pose Pose, cloud SurfaceCloud, fits []RegistrationF
 		if i == result.Selected || (!other.Valid && !other.Plausible) || compatiblePose(best.Pose, other.Pose) {
 			continue
 		}
-		if other.Cost-best.Cost <= math.Max(.003, best.Cost*.18) {
+		if CompetingFit(best.Cost, other.Cost) {
 			result.Selected = -1
+			result.Ambiguous = true
 			result.Message = "Several room positions still fit. Waiting for distinct geometry or a verified camera match."
 			return result
 		}
@@ -201,4 +210,10 @@ func SiteReference(cloud SurfaceCloud, pose Pose, candidate PoseCandidate, floor
 		}
 	}
 	return out
+}
+
+// CompetingFit is the ambiguity margin for plausible alternatives, including
+// poses expressed in different room frames.
+func CompetingFit(selected, other float64) bool {
+	return other-selected <= math.Max(.003, selected*.18)
 }

@@ -15,21 +15,19 @@ const WINDSOCKS = [[-4.3, 3.6], [4.4, 3.2], [3.9, -4.3], [-4.1, -3.9]];
 const smoothstep = (a, b, x) => { const t = Math.min(Math.max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t); };
 
 class StateBuffer {
-  constructor() { this.samples = []; this.clock = null; }
+  constructor() { this.samples = []; }
   push(sample) {
+    if (this.latest() && this.latest().epoch !== sample.epoch) this.samples = [];
     this.samples.push(sample);
     if (this.samples.length > 90) this.samples.shift();
   }
   latest() { return this.samples[this.samples.length - 1]; }
-  // A render clock that trails the newest sample by DELAY and absorbs jitter.
-  advance(dt) {
+  // Draw only within received samples, trailing the stream by DELAY. Camera
+  // events and late wind packets must not advance simulation or visual time.
+  renderTime() {
     const latest = this.latest();
     if (!latest) return null;
-    const goal = latest.elapsed - DELAY;
-    if (this.clock === null || Math.abs(goal - this.clock) > 0.5) this.clock = goal;
-    const rate = Math.min(Math.max(1 + 0.8 * (goal - this.clock), 0.85), 1.15);
-    this.clock += dt * rate;
-    return this.clock;
+    return Math.max(this.samples[0].elapsed, latest.elapsed - DELAY);
   }
   bracket(t) {
     const s = this.samples;
@@ -350,6 +348,10 @@ export class DroneViewer {
     this.cinematic = params.get('camera') === 'cinematic';
     this.director = null; // optional function(frameInfo) -> {position, target, fov}
     this.renderTime = null;
+    this.renderEpoch = null;
+    this.drawing = false;
+    this.lastStateAt = 0;
+    this.lastChangedAt = 0;
     this.frameInfo = null;
 
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -383,9 +385,9 @@ export class DroneViewer {
     this.showLinks = params.get('links') !== '0';
     this.windsocks = WINDSOCKS.map(([x, y]) => new Windsock(this.scene, x, y));
     this.drones = [];
-    this.clock = new THREE.Clock();
     this.hudTimer = 0;
     this.q0 = new THREE.Quaternion(); this.q1 = new THREE.Quaternion();
+    this.controls.addEventListener('change', () => this.frame());
     addEventListener('resize', () => this.resize());
     addEventListener('keydown', (event) => this.key(event));
     this.resize();
@@ -537,18 +539,42 @@ export class DroneViewer {
       return;
     }
     this.connect();
+    document.querySelector('#swarm-start').addEventListener('click', () => this.swarmAction('start'));
+    document.querySelector('#swarm-stop').addEventListener('click', () => this.swarmAction('stop'));
     this.pollStatus();
-    this.renderer.setAnimationLoop(() => this.frame());
+    this.frame();
+    setInterval(() => {
+      const now = performance.now();
+      if (this.lastStateAt && (now - this.lastStateAt > 2000 || now - this.lastChangedAt > 2000)) {
+        this.statusEl.hidden = false;
+        this.statusEl.textContent = 'Simulator updates are stale. Holding the last measured poses.';
+      }
+    }, 500);
   }
 
   connect() {
     const source = new EventSource('/api/stream');
     source.addEventListener('state', (event) => {
       const s = JSON.parse(event.data);
+      const previous = this.states.latest();
+      const now = performance.now();
+      this.lastStateAt = now;
+      if (!previous || previous.elapsed !== s.elapsed || previous.epoch !== s.epoch) this.lastChangedAt = now;
+      if (previous && previous.epoch !== s.epoch) {
+        this.renderTime = null;
+        for (const drone of this.drones) drone.trailCount = 0;
+        if (this.wind.grids.at(-1)?.epoch !== s.epoch) this.wind = new WindGrid();
+      }
       this.states.push(s);
       if (!this.statusEl.hidden) this.statusEl.hidden = true;
+      this.frame();
     });
-    source.addEventListener('wind', (event) => this.wind.push(JSON.parse(event.data)));
+    source.addEventListener('wind', (event) => {
+      const message = JSON.parse(event.data);
+      if (this.states.latest() && message.epoch !== this.states.latest().epoch) return;
+      this.wind.push(message);
+      this.frame();
+    });
     source.onerror = () => { this.statusEl.hidden = false; this.statusEl.textContent = 'Reconnecting to the simulator…'; };
   }
 
@@ -558,8 +584,48 @@ export class DroneViewer {
       document.querySelector('#link-mujoco').textContent = `MuJoCo ${status.mujocoVersion} · ${status.physicsHz} Hz`;
       document.querySelector('#link-rtf').textContent = `${status.realtimeFactor.toFixed(2)}× real time`;
       this.status = status;
+      this.updateSwarmControls();
     } catch { /* the stream reports connection problems */ }
     setTimeout(() => this.pollStatus(), 2000);
+  }
+
+  updateSwarmControls() {
+    const panel = document.querySelector('#swarm-controls');
+    panel.hidden = !this.status?.mavlink;
+    if (panel.hidden) return;
+    const demo = this.status.swarmDemo || {};
+    const armed = this.status.mavlink.vehicles.some(vehicle => vehicle.armed);
+    const leaseLost = this.status.mavlink.vehicles.some(vehicle => vehicle.last_rejection?.includes('lease expired'));
+    document.querySelector('#swarm-start').disabled = !!(this.swarmBusy || demo.running || armed);
+    document.querySelector('#swarm-stop').disabled = !!(this.swarmBusy || !demo.running || demo.stopping);
+    let message = demo.stopping ? 'Landing, waiting for disarmed telemetry…'
+      : leaseLost ? (armed ? 'Setpoint connection lost. Automatic landing in progress.' : 'Connection lost. All drones are now disarmed.')
+      : demo.running ? 'Swarm flight in progress'
+      : armed ? 'An external controller owns this flight'
+      : demo.report?.result === 'completed_and_landed' ? 'Flight complete. All drones landed.'
+      : demo.report?.result === 'stopped' ? (demo.report.cleanup === 'landing confirmed' ? 'Stopped and landed.' : 'Stopped.')
+      : demo.report?.result === 'failed' ? `Flight failed: ${demo.report.error}`
+      : 'Ready on the pads';
+    document.querySelector('#swarm-result').textContent = this.swarmError || message;
+  }
+
+  async swarmAction(action) {
+    this.swarmBusy = true;
+    this.swarmError = '';
+    this.updateSwarmControls();
+    try {
+      const response = await fetch(`/api/mavlink/${action}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || `Request failed (${response.status})`);
+      this.status.swarmDemo = result;
+    } catch (error) {
+      this.swarmError = error.message;
+    } finally {
+      this.swarmBusy = false;
+      this.updateSwarmControls();
+    }
   }
 
   key(event) {
@@ -572,6 +638,7 @@ export class DroneViewer {
     if (k === 'l') this.showMarkers = !this.showMarkers;
     if (k === 'f') this.showLinks = !this.showLinks;
     if (k === 'c') this.cinematic = !this.cinematic;
+    this.frame();
   }
 
   applyHud() {
@@ -588,14 +655,30 @@ export class DroneViewer {
     this.streaks.material.uniforms.width.value = Number(params.get('streak') || 2.2) * this.renderer.getPixelRatio();
     this.links.material.uniforms.resolution.value.copy(size);
     this.links.material.uniforms.width.value = 1.6 * this.renderer.getPixelRatio();
+    this.frame();
   }
 
   frame() {
-    const dt = Math.min(this.clock.getDelta(), 0.05);
-    const t = this.states.advance(dt);
+    // OrbitControls can emit change during updateCamera. Avoid recursive draws.
+    if (this.drawing) return;
+    this.drawing = true;
+    try { this.renderFrame(); }
+    catch (error) {
+      this.statusEl.hidden = false;
+      this.statusEl.textContent = `Could not render the scene: ${error.message}`;
+    } finally { this.drawing = false; }
+  }
+
+  renderFrame() {
+    // Native browser hosts may pause animation-frame callbacks while continuing
+    // to deliver SSE. Render on measured state/wind, camera and resize events.
+    const t = this.states.renderTime();
     if (t === null || !this.drones.length) { this.renderer.render(this.scene, this.camera); return; }
     const [a, b, k] = this.states.bracket(t);
+    const dt = this.renderTime === null || this.renderEpoch !== b.epoch ? 0
+      : Math.min(Math.max(t - this.renderTime, 0), 0.05);
     this.renderTime = t;
+    this.renderEpoch = b.epoch;
     const showTime = a.time + (b.epoch === a.epoch ? (b.time - a.time) * k : 0);
     const positions = [];
     for (let d = 0; d < this.drones.length; d++) {
@@ -620,7 +703,7 @@ export class DroneViewer {
         rotor.blades.material.depthWrite = blur < 0.5;
         rotor.disc.material.opacity = 0.5 * blur;
       }
-      this.updateTrail(drone, x, y, z);
+      this.updateTrail(drone, x, y, z, dt > 0);
       if (b.targets) {
         drone.target.visible = this.showTargets;
         drone.target.position.set(b.targets[i3], b.targets[i3 + 1], b.targets[i3 + 2] - 0.02);
@@ -640,9 +723,10 @@ export class DroneViewer {
     this.renderer.render(this.scene, this.camera);
   }
 
-  updateTrail(drone, x, y, z) {
+  updateTrail(drone, x, y, z, append) {
     drone.trail.visible = this.showTrails;
     if (!this.showTrails) { drone.trailCount = 0; return; }
+    if (!append && drone.trailCount) return;
     const attribute = drone.trail.geometry.getAttribute('position');
     const array = attribute.array;
     array.copyWithin(3, 0, array.length - 3);

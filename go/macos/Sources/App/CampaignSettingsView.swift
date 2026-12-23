@@ -1,8 +1,8 @@
 import SwiftUI
 
 struct CampaignSettingsDraft: Equatable {
-    var name, revision, before, after, upload, cooldown: String
-    var inference: Bool
+    var name, revision, before, after, upload, destination, cooldown: String
+    var inference, continuous: Bool
     var threshold: Double
 }
 extension GoClient {
@@ -12,7 +12,7 @@ extension GoClient {
                 guard let p = WDCampaignSettings(session, $0) else { throw WendyError(message: "Missing campaign settings.") }
                 defer { WDCampaignSettingsFree(p) }; try Self.check(p.pointee.status)
                 let v = p.pointee
-                return CampaignSettingsDraft(name: Self.string(v.name), revision: Self.string(v.revision), before: Self.string(v.before), after: Self.string(v.after), upload: Self.string(v.upload), cooldown: Self.string(v.cooldown), inference: v.inference != 0, threshold: v.threshold)
+                return CampaignSettingsDraft(name: Self.string(v.name), revision: Self.string(v.revision), before: Self.string(v.before), after: Self.string(v.after), upload: Self.string(v.upload), destination: Self.string(v.destination), cooldown: Self.string(v.cooldown), inference: v.inference != 0, continuous: v.continuous != 0, threshold: v.threshold)
             }
         }
     }
@@ -20,7 +20,7 @@ extension GoClient {
         try await perform {
             let strings = CStringStorage()
             defer { withExtendedLifetime(strings) {} }
-            try Self.finish(WDUpdateCampaignSettings(session, strings.add(draft.name), strings.add(draft.revision), strings.add(draft.before), strings.add(draft.after), strings.add(draft.upload), strings.add(draft.cooldown), draft.threshold))
+            try Self.finish(WDUpdateCampaignSettings(session, strings.add(draft.name), strings.add(draft.revision), strings.add(draft.before), strings.add(draft.after), strings.add(draft.upload), strings.add(draft.destination), strings.add(draft.cooldown), draft.threshold))
         }
     }
 }
@@ -44,16 +44,30 @@ struct CampaignSettingsView: View {
                 if draft != nil {
                     Section("Campaign") { Text(name).textSelection(.enabled) }
                     Section {
-                        durationField(draft?.inference == true ? "Before detection" : "Before trigger", value: field(\.before))
-                        durationField(draft?.inference == true ? "After detection" : "After trigger", value: field(\.after))
+                        if draft?.continuous == true {
+                            durationField("Pre-roll", value: field(\.before))
+                            durationField("Segment duration", value: field(\.after))
+                        } else {
+                            durationField(draft?.inference == true ? "Before detection" : "Before trigger", value: field(\.before))
+                            durationField(draft?.inference == true ? "After detection" : "After trigger", value: field(\.after))
+                        }
                     } header: { Text("Recording") } footer: {
-                        Text("How much video to keep before and after the event. Enter a duration such as 10s or 1m.")
+                        Text(draft?.continuous == true ? "The campaign records successive segments while armed." : "How much video to keep before and after the event. Enter a duration such as 10s or 1m.")
                     }
                     Section("Upload recordings") {
                         Picker("Upload", selection: field(\.upload)) {
                             Text("Manually").tag("manual")
                             Text("On Wi-Fi").tag("wifi")
                             Text("Always").tag("always")
+                        }
+                        if draft?.upload != "manual" {
+                            Picker("Destination", selection: field(\.destination)) {
+                                Text("Device default").tag("")
+                                Text("Wendy Cloud").tag(cloudDestination)
+                                if let destination = original?.destination, !destination.isEmpty, destination != cloudDestination {
+                                    Text(destination).tag(destination)
+                                }
+                            }
                         }
                     }
                     if draft?.inference == true {
@@ -103,6 +117,11 @@ struct CampaignSettingsView: View {
     }
     private func field(_ key: WritableKeyPath<CampaignSettingsDraft, String>) -> Binding<String> {
         Binding(get: { draft?[keyPath: key] ?? "" }, set: { draft?[keyPath: key] = $0 })
+    }
+    private var cloudDestination: String {
+        guard let destination = original?.destination,
+              ["wendy", "default"].contains(destination.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) else { return "wendy" }
+        return destination
     }
     private func save() async {
         guard let draft else { return }

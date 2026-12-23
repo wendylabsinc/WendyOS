@@ -1,7 +1,11 @@
 // Package unitree connects to a Go2 using the Unitree mobile app LAN protocol.
 package unitree
 
-import "encoding/hex"
+import (
+	"encoding/hex"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/unitree/identity"
+)
 
 // Device identifies a robot. EncryptionKey must not appear in public output.
 type Device struct {
@@ -29,15 +33,4 @@ func ValidEncryptionKey(key string) bool {
 }
 
 // ValidSerial accepts a nonempty, bounded printable-ASCII robot identifier.
-// Use the same constraint before discovery, connection setup and persistence.
-func ValidSerial(serial string) bool {
-	if len(serial) == 0 || len(serial) > 128 {
-		return false
-	}
-	for _, r := range serial {
-		if r < '!' || r > '~' {
-			return false
-		}
-	}
-	return true
-}
+func ValidSerial(serial string) bool { return identity.ValidSerial(serial) }

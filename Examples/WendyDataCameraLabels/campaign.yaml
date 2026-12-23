@@ -1,0 +1,25 @@
+version: 1
+name: camera-labels
+sources:
+  - camera: "front"
+    capture:
+      mode: continuous
+inference:
+  task: grounded-segmentation
+  model: IDEA-Research/grounding-dino-tiny
+  revision: a2bb814dd30d776dcf7e30523b00659f4f141c71
+  labels: [carton, pallet]
+  threshold: 0.35
+  rate: 1
+  event: object_visible
+  clear_after: 5s
+  cooldown: 30s
+capture:
+  buffer: 10s
+  after_trigger: 10s
+  triggers:
+    - event: object_visible
+upload:
+  when: manual
+export:
+  annotation: cvat

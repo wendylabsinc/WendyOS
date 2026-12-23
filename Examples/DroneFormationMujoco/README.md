@@ -59,6 +59,57 @@ Run the whole show headless and print how far the wind pushed the drones:
 python -m drone_formation.simulation
 ```
 
+## MAVLink control on the local simulator
+
+Install `requirements.txt`, then start the simulator from this directory:
+
+```sh
+DRONE_FORMATION_MAVLINK_PORT=14560 python -m drone_formation.server
+```
+
+Open <http://localhost:8879> and click **Start swarm** to run the external client
+for 30 seconds. **Stop and land** cancels the formation and waits for landing;
+another Start resets the grounded scene for replay. These controls are available
+only on loopback and reject requests from other origins.
+
+Alternatively, keep the server running and use the CLI in a second terminal
+instead of the viewer's Start button:
+
+```sh
+python tools/mavlink_swarm_demo.py --seconds 30 --report /tmp/drone-mavlink-report.json
+```
+
+Use `--seconds 78` for the full formation sequence. Ctrl-C in the client terminal
+requests landing. Stop the viewer server with Ctrl-C after landing, then run its
+command again to restart. In this opt-in mode the 12 drones start disarmed;
+the external client discovers system IDs 1–12, streams targets over real MAVLink 2
+UDP, checks command acknowledgements and measured altitude, flies the formation,
+then confirms landing. The internal flight plan does not drive the simulator.
+The report contains ACKs and timestamped telemetry. The default show is unchanged.
+
+This is a generic MAVLink simulator adapter, not PX4 SITL or flight-qualified
+firmware. Its loopback-only, unsigned endpoint implements HEARTBEAT, SYS_STATUS,
+LOCAL_POSITION_NED, ATTITUDE, AUTOPILOT_VERSION, arm/disarm, GUIDED mode and local
+takeoff/landing. Takeoff and landing require COMMAND_INT with MAV_FRAME_LOCAL_NED;
+X/Y use metres ×10,000 and Z uses metres. World ENU becomes NED as `[y,x,-z]`;
+body FLU becomes FRD. SET_POSITION_TARGET_LOCAL_NED supports complete XYZ position,
+velocity, or position plus velocity; acceleration, force, yaw and yaw rate must be
+ignored. Heading stays east, along world +X. Targets are limited to ±4 m horizontally, floor–3.5 m vertically and
+1.5 m/s. Unsupported command variants return a negative ACK; rejected setpoints
+appear in `/api/status`, since setpoint messages have no command ACK.
+
+Stream for at least one second before selecting GUIDED and arming. Takeoff is
+explicit. A 0.5-second receiver-clock lease triggers controlled landing on loss;
+new packets alone cannot resume flight. Sender boot timestamps must advance,
+including uint32 wrap, and are checked against a per-session clock offset. Disarm
+opens a new sender-clock session. Simulator reset revokes arming and control.
+The client uses wall time, so run this mode at the default real-time speed.
+Transferring the client to hardware requires matching the autopilot's advertised
+capabilities, coordinate origin, mode activation and failsafe configuration; PX4
+uses its own offboard mode rather than this adapter's generic GUIDED flag.
+See the [MAVLink common definitions](https://mavlink.io/en/messages/common.html)
+and [PX4 offboard requirements](https://docs.px4.io/main/en/flight_modes/offboard).
+
 ## What the viewer adds
 
 The browser only draws what the simulator streams (poses, rotor thrusts and a

@@ -57,11 +57,11 @@ func liteBuildRepair(err error, projectPath string, assumeYes bool) (kind string
 	case errors.As(err, &idfChanged):
 		return "ESP-IDF build cache", func(ctx context.Context) (bool, error) {
 			reason := fmt.Sprintf("The build folder was configured with ESP-IDF %s, but the Wendy Lite build of the device uses ESP-IDF %s.", idfChanged.Configured, idfChanged.Version)
-			return true, cleanBuildForIDF(ctx, projectPath, idfChanged.Toolchain, reason, assumeYes)
+			return true, cleanBuildForIDF(ctx, projectPath, idfChanged.Toolchain, idfChanged.FullcleanArgs(), reason, assumeYes)
 		}
 	case errors.As(err, &pythonChanged):
 		return "ESP-IDF build cache", func(ctx context.Context) (bool, error) {
-			return true, cleanBuildForIDF(ctx, projectPath, pythonChanged.Toolchain, "The ESP-IDF Python interpreter path changed.", assumeYes)
+			return true, cleanBuildForIDF(ctx, projectPath, pythonChanged.Toolchain, pythonChanged.FullcleanArgs(), "The ESP-IDF Python interpreter path changed.", assumeYes)
 		}
 	case errors.As(err, &missingCore):
 		return "wendy_core", func(ctx context.Context) (bool, error) {
@@ -238,15 +238,16 @@ func setupWendyCoreVersion(projectPath string, e *providers.WendyCoreVersionErro
 	return nil
 }
 
-// cleanBuildForIDF offers to reset the build folder with the active toolchain.
-func cleanBuildForIDF(ctx context.Context, projectPath string, toolchain *espidftoolchain.ProjectToolchain, reason string, assumeYes bool) error {
+// cleanBuildForIDF offers to reset the selected build folder with the active toolchain.
+func cleanBuildForIDF(ctx context.Context, projectPath string, toolchain *espidftoolchain.ProjectToolchain, args []string, reason string, assumeYes bool) error {
 	cliLogln("%s", reason)
-	cliLogln("Wendy will clean it with idf.py fullclean. The build then configures the project again.")
-	if !assumeYes && !confirmFn("Clean the build folder with idf.py fullclean now?") {
+	command := "idf.py " + strings.Join(args, " ")
+	cliLogln("Wendy will clean it with %s. The build then configures the project again.", command)
+	if !assumeYes && !confirmFn("Clean the build folder with "+command+" now?") {
 		return ErrUserCancelled
 	}
-	if err := toolchain.Run(ctx, projectPath, "fullclean"); err != nil {
-		return fmt.Errorf("idf.py fullclean: %w", err)
+	if err := toolchain.Run(ctx, projectPath, args...); err != nil {
+		return fmt.Errorf("%s: %w", command, err)
 	}
 	cliLogln("Build folder cleaned.")
 	return nil

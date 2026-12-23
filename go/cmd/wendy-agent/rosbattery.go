@@ -12,18 +12,8 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/rtps"
 )
 
-// startROS2BatteryMonitor registers a battery source backed by the device's DDS
-// bus, for hardware whose pack is not a Linux power supply.
-//
-// A Unitree Go2 is the motivating case: its BMS is reachable only over DDS, and
-// the Jetson it runs on has no /sys/class/power_supply entry of its own — so
-// without this, `wendy device top` and `wendy device info` correctly but
-// unhelpfully report no battery at all.
-//
-// The monitor starts with the agent rather than lazily because
-// `wendy device info` is a one-shot call: a monitor that only began on first
-// use would return nothing the first time it was asked.
-func startROS2BatteryMonitor(ctx context.Context, logger *zap.Logger, configPath string, pool *rtps.Pool) {
+// Start collecting before the first device info or top request.
+func startRobotTelemetry(ctx context.Context, logger *zap.Logger, configPath string, pool *rtps.Pool, pairedBattery func() *hoststats.Battery) {
 	cfg, err := rosbattery.LoadConfig(configPath)
 	if err != nil {
 		// A malformed config is worth saying out loud, but not worth refusing
@@ -32,6 +22,7 @@ func startROS2BatteryMonitor(ctx context.Context, logger *zap.Logger, configPath
 	}
 	if !cfg.Enabled {
 		logger.Info("ROS 2 battery monitor disabled by config")
+		hoststats.SetFallbackBatterySource(pairedBattery)
 		return
 	}
 
@@ -43,7 +34,12 @@ func startROS2BatteryMonitor(ctx context.Context, logger *zap.Logger, configPath
 		logger.Info(fmt.Sprintf(format, args...))
 	})
 
-	hoststats.SetFallbackBatterySource(monitor.Battery)
+	hoststats.SetFallbackBatterySource(func() *hoststats.Battery {
+		if b := monitor.Battery(); b != nil {
+			return b
+		}
+		return pairedBattery()
+	})
 	hoststats.SetSupplementalThermalSource(monitor.ThermalZones)
 	go monitor.Run(ctx)
 }

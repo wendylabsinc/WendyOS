@@ -1,10 +1,22 @@
 import SwiftUI
 import AppKit
+import WorldTwin
+import WorldOperator
 
 @main
 struct WendyDesktopApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = AppModel()
+    init() {
+        if WorldTwinLaunchRequest.recognizes(ProcessInfo.processInfo.arguments) || WorldTimelineRenderRequest.recognizes(ProcessInfo.processInfo.arguments) || WorldOperatorLaunchRequest.recognizes(ProcessInfo.processInfo.arguments) {
+            // An explicit session launch must show a window even if a previous
+            // Wendy process quit with only its menu-bar item visible.
+            var domain = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            domain["ApplePersistenceIgnoreState"] = true
+            UserDefaults.standard.setVolatileDomain(domain, forName: UserDefaults.argumentDomain)
+        }
+    }
+
     var body: some Scene {
         WindowGroup("Wendy", id: "main") {
             ContentView().environmentObject(model)
@@ -17,6 +29,11 @@ struct WendyDesktopApp: App {
             SidebarCommands()
             DesktopNavigationCommands()
         }
+        WindowGroup("Go2 raw voxel map", for: Go2VoxelSource.self) { $source in
+            if let source { Go2VoxelMapView(source: source).id(source) }
+        }
+        .defaultSize(width: 760, height: 540)
+        .restorationBehavior(.disabled)
         Settings { AccountsSettingsView(model: model) }
         MenuBarExtra {
             VPNPopover(model: model, vpn: model.vpn, showsWindowActions: true)

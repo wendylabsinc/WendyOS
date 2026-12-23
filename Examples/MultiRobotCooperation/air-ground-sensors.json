@@ -1,0 +1,18 @@
+{
+  "mission_mode": "air_ground",
+  "listen": "127.0.0.1:8926",
+  "simulator_url": "http://127.0.0.1:8925",
+  "state_dir": "/tmp/wendy-air-ground-sensors-state",
+  "robots": [
+    "scout",
+    "inspector"
+  ],
+  "bounds": {
+    "xmin": -4,
+    "xmax": 4,
+    "ymin": -3,
+    "ymax": 3
+  },
+  "timeout_seconds": 180,
+  "sensor_mode": true
+}

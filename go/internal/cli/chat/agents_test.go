@@ -155,3 +155,32 @@ func TestChildMemoryFollowsParentToggle(t *testing.T) {
 		t.Fatal("child can save after parent paused", err)
 	}
 }
+
+func TestObservationServiceCannotInvokeMutationTools(t *testing.T) {
+	executed := []string{}
+	base := &engineTestExecutor{tools: []Tool{
+		{Name: "robot_status"},
+		{Name: "robot_move", RequiresApproval: true},
+		{Name: "workspace_exec", RequiresApproval: true},
+		{Name: "agent_remote", RequiresApproval: true},
+	}, run: func(_ context.Context, c ToolCall) (string, error) {
+		executed = append(executed, c.Name)
+		return "observation", nil
+	}}
+	policy := &serviceTools{base: base, allowed: []string{}}
+	tools, err := policy.ListTools(context.Background())
+	if err != nil || len(tools) != 1 || tools[0].Name != "robot_status" {
+		t.Fatal(tools, err)
+	}
+	for _, name := range []string{"robot_move", "workspace_exec", "agent_remote"} {
+		if _, err := policy.Execute(context.Background(), ToolCall{Name: name, Arguments: json.RawMessage(`{}`)}); err == nil {
+			t.Fatal("peer escalated authority", name)
+		}
+	}
+	if _, err := policy.Execute(context.Background(), ToolCall{Name: "robot_status", Arguments: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if len(executed) != 1 || executed[0] != "robot_status" {
+		t.Fatal(executed)
+	}
+}

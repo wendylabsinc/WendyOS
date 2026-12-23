@@ -51,7 +51,12 @@ data class SiteCamera(val id: String = uuid(), val gatewayID: String, val source
 }
 
 /** One 3D model of a site with its camera placements (iOS Site). */
-data class Site(val id: String = uuid(), val name: String, val modelRevision: String = uuid(), val metresPerModelUnit: Double = 1.0, val cameras: List<SiteCamera> = emptyList(), val version: Int = 1) {
+data class Site(
+    val id: String = uuid(), val name: String, val modelRevision: String = uuid(),
+    val metresPerModelUnit: Double = 1.0, val cameras: List<SiteCamera> = emptyList(), val version: Int = 1,
+    // Kept with the original iOS scan when editing or sharing it on Android.
+    private val captureLocationJson: String? = null,
+) {
     fun validate() {
         if (version != 1) throw SiteException("This site uses a newer file format. Update Wendy and try again.")
         if (name.isBlank() || name.length > 200 || !metresPerModelUnit.isFinite() || metresPerModelUnit <= 0 || metresPerModelUnit > 1000 || cameras.size > 256 || !validUUID(id) || !validUUID(modelRevision)) throw invalid()
@@ -64,10 +69,12 @@ data class Site(val id: String = uuid(), val name: String, val modelRevision: St
     }
     fun json(): JSONObject = JSONObject().put("version", version).put("id", id).put("name", name).put("modelRevision", modelRevision)
         .put("metresPerModelUnit", metresPerModelUnit).put("cameras", JSONArray(cameras.map { it.json() }))
+        .also { json -> captureLocationJson?.let { json.put("captureLocation", JSONObject(it)) } }
     companion object {
         fun invalid() = SiteException("The site contains invalid settings. Choose a valid site file and try again.")
         fun parse(value: JSONObject) = Site(value.getString("id"), value.getString("name"), value.getString("modelRevision"), value.getDouble("metresPerModelUnit"),
-            value.optJSONArray("cameras")?.let { a -> (0 until a.length()).map { SiteCamera.parse(a.getJSONObject(it)) } }.orEmpty(), value.getInt("version"))
+            value.optJSONArray("cameras")?.let { a -> (0 until a.length()).map { SiteCamera.parse(a.getJSONObject(it)) } }.orEmpty(), value.getInt("version"),
+            if (value.isNull("captureLocation")) null else value.getJSONObject("captureLocation").toString())
     }
 }
 
@@ -132,7 +139,9 @@ class SiteModelStore(private val directory: File) {
         if (!site.id.equals(id, ignoreCase = true)) throw Site.invalid()
         val model = File(folder, "model.usdz")
         validateModel(model)
-        return StoredSite(site, model, File(folder, "visual-map.json").takeIf { it.isFile })
+        val binary = File(folder, SiteVisualMap.FILENAME)
+        val map = if (binary.exists()) binary else File(folder, "visual-map.json")
+        return StoredSite(site, model, map.takeIf { it.isFile })
     }
     fun create(name: String, model: ByteArray): StoredSite {
         val site = Site(name = name).also { it.validate() }
@@ -146,7 +155,11 @@ class SiteModelStore(private val directory: File) {
         if (!destination.mkdirs() && !destination.isDirectory) throw SiteException("Could not save the model on this phone.")
         try {
             atomic(File(destination, "model.usdz"), model)
-            map?.let { atomic(File(destination, "visual-map.json"), it) }
+            map?.let {
+                val parsed = SiteVisualMap.parse(it)
+                parsed.validate(site.modelRevision, model)
+                atomic(File(destination, SiteVisualMap.FILENAME), parsed.fileData())
+            }
             save(site)
             return load(site.id)
         } catch (e: Exception) { destination.deleteRecursively(); throw e }
@@ -171,7 +184,20 @@ class SiteModelStore(private val directory: File) {
         if (folder(id).exists() || !source.renameTo(folder(id))) throw SiteException("Could not restore the model.")
         return load(id)
     }
-    fun archive(id: String): SiteArchive { val saved = load(id); return SiteArchive(saved.site, saved.model.readBytes(), saved.visualMap?.readBytes()) }
+    fun archive(id: String): SiteArchive {
+        val saved = load(id)
+        val model = saved.model.readBytes()
+        val map = saved.visualMap?.let { file ->
+            if (file.length() > SiteVisualMap.MAXIMUM_BYTES) throw Site.invalid()
+            val bytes = file.readBytes()
+            if (file.name == SiteVisualMap.FILENAME) {
+                val decoded = SiteVisualMap.parse(bytes)
+                decoded.validate(saved.site.modelRevision, model)
+                decoded.json().toString().toByteArray()
+            } else bytes
+        }
+        return SiteArchive(saved.site, model, map)
+    }
     companion object {
         const val MAXIMUM_MODEL_BYTES = 128 * 1024 * 1024
         fun validateModel(file: File) {

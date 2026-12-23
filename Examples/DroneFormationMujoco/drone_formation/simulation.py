@@ -34,7 +34,11 @@ GRID_SCALE = 0.05  # m/s per int8 step
 
 
 class Simulation:
-    def __init__(self, *, realtime_speed: float = 1.0) -> None:
+    def __init__(self, *, realtime_speed: float = 1.0, mavlink_bind: tuple[str, int] | None = None) -> None:
+        self.mavlink = None
+        if mavlink_bind is not None:
+            from .mavlink import MavlinkSwarmAdapter
+            self.mavlink = MavlinkSwarmAdapter(N_DRONES, mavlink_bind)
         self.plan = FlightPlan()
         self.wind = WindField(duration=self.plan.duration)
         self.model = build_model(PADS)
@@ -65,6 +69,8 @@ class Simulation:
     # --- physics ------------------------------------------------------------------
 
     def reset(self) -> None:
+        if self.mavlink is not None:
+            self.mavlink.reset()
         mujoco.mj_resetData(self.model, self.data)
         self.controller.reset()
         mujoco.mj_forward(self.model, self.data)
@@ -79,12 +85,16 @@ class Simulation:
         segment = self.plan.state(t)
         position, velocity, quat, rates = self.sensors()
         rotation = quat_to_matrix(quat)
-        target = self.plan.reference(t)
-        self.reference = target[0]
-        airborne = segment.airborne or segment.name == "Landing"
-        integrate = airborne and bool((position[:, 2] > 0.2).all())
-        rotors = self.controller.update(1.0 / CONTROL_HZ, position, velocity, rotation, rates, target,
-                                        segment.motors, integrate)
+        if self.mavlink is not None:
+            rotors, self.reference = self.mavlink.update(1.0 / CONTROL_HZ, t, position, velocity, rotation, rates)
+            airborne = bool((position[:, 2] > .2).any())
+        else:
+            target = self.plan.reference(t)
+            self.reference = target[0]
+            airborne = segment.airborne or segment.name == "Landing"
+            integrate = airborne and bool((position[:, 2] > 0.2).all())
+            rotors = self.controller.update(1.0 / CONTROL_HZ, position, velocity, rotation, rates, target,
+                                            segment.motors, integrate)
         self.data.ctrl[:] = rotors.reshape(-1)
 
         self.wind_state = self.wind.schedule(t)
@@ -94,8 +104,8 @@ class Simulation:
         self.data.xfrc_applied[self.body_ids, 0:3] = drag_forces(velocity, self.local_wind, rotation, produced)
         self.data.xfrc_applied[self.body_ids, 3:6] = 0.0
 
-        if segment.airborne:
-            self.error_now = np.linalg.norm(position - target[0], axis=1)
+        if airborne:
+            self.error_now = np.linalg.norm(position - self.reference, axis=1)
         else:
             self.error_now = np.zeros(N_DRONES)
         delta = position[:, None, :] - position[None, :, :]
@@ -103,7 +113,7 @@ class Simulation:
         self.min_separation = float(distance.min())
 
     def step(self) -> None:
-        if self.data.time >= self.plan.duration - 1e-9:
+        if self.mavlink is None and self.data.time >= self.plan.duration - 1e-9:
             self.reset()
         if self.steps % CONTROL_DECIMATION == 0:
             self._control()
@@ -133,6 +143,8 @@ class Simulation:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
+        if self.mavlink is not None:
+            self.mavlink.close()
 
     def _loop(self) -> None:
         wall0 = time.monotonic()
@@ -173,17 +185,18 @@ class Simulation:
         thrust = data.act.reshape(N_DRONES, 4)
         mean = np.asarray(self.wind_state["mean"])
         speeds = np.linalg.norm(self.local_wind, axis=1)
-        airborne = segment.airborne
+        airborne = bool((positions[:, 2] > .2).any()) if self.mavlink is not None else segment.airborne
         return {
             "epoch": self.epoch,
             "time": round(t, 4),
             "elapsed": round(self.elapsed, 4),
-            "formation": segment.name,
+            "formation": "MAVLink external control" if self.mavlink is not None else segment.name,
             "positions": np.round(positions, 4).reshape(-1).tolist(),
             "quaternions": np.round(quats, 5).reshape(-1).tolist(),
             "rotors": np.round(thrust, 4).reshape(-1).tolist(),
             "targets": np.round(self.reference, 4).reshape(-1).tolist(),
-            "links": self.plan.links(t),
+            "links": [] if self.mavlink is not None else self.plan.links(t),
+            "mavlink": self.mavlink.status() if self.mavlink is not None else None,
             "wind": {
                 "pattern": self.wind_state["name"],
                 "heading": round(float(self.wind_state["heading"]), 1),
@@ -227,7 +240,8 @@ class Simulation:
                 "integrator": "RK4",
                 "showSeconds": self.plan.duration,
                 "time": round(float(self.data.time), 3),
-                "formation": segment.name,
+                "formation": "MAVLink external control" if self.mavlink is not None else segment.name,
+                "mavlink": self.mavlink.status() if self.mavlink is not None else None,
                 "windPattern": self.wind_state["name"],
                 "realtimeFactor": round(self.realtime_factor(), 3),
                 "lateResyncs": self.late_resyncs,

@@ -202,6 +202,24 @@ func TestDataCampaignStateCommandsExplainAnOlderAgent(t *testing.T) {
 	}
 }
 
+func TestDataCampaignStateOutputForContinuousCapture(t *testing.T) {
+	campaign := &agentpbv2.DataCampaign{Name: "continuous", PlanJson: []byte(`{"capture":{"mode":"continuous"}}`)}
+	var out bytes.Buffer
+	if err := writeCampaignArmed(&out, &agentpbv2.DataCampaignArmResponse{Campaign: campaign, Changed: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Continuous capture is armed.") {
+		t.Errorf("arm output: %s", &out)
+	}
+	out.Reset()
+	if err := writeCampaignDisarmed(&out, &agentpbv2.DataCampaignDisarmResponse{Campaign: campaign, Changed: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Continuous capture has stopped.") {
+		t.Errorf("disarm output: %s", &out)
+	}
+}
+
 func TestDataCampaignStateCommandsJSON(t *testing.T) {
 	agent := &campaignStateAgent{campaign: &agentpbv2.DataCampaign{Name: "c920-yolo-live", State: "armed", Revision: "1a2b3c4d5e6f7a8b9c0d"}}
 	serveDataOnSocket(t, agent)

@@ -10,12 +10,12 @@ import (
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 )
 
 const teleopRobotTimeout = 200 * time.Millisecond
-const teleopMoveLease = 500 * time.Millisecond
 
 type unitreeMotionLink interface {
 	unitreeLink
@@ -32,12 +32,18 @@ type unitreeMotionLink interface {
 // leave the robot walking.
 type UnitreeRobotService struct {
 	pb.UnimplementedWendyUnitreeRobotServiceServer
-	pairing *UnitreeService
-	lease   time.Duration
-	mu      sync.Mutex
-	gen     map[string]uint64
-	timers  map[string]*time.Timer
-	logger  *zap.Logger
+	pairing  *UnitreeService
+	lease    time.Duration
+	mu       sync.Mutex
+	commands map[string]*robotCommandState
+	logger   *zap.Logger
+}
+
+type robotCommandState struct {
+	generation uint64
+	cancelMove context.CancelFunc
+	timer      *time.Timer
+	expires    time.Time
 }
 
 func NewUnitreeRobotService(pairing *UnitreeService, loggers ...*zap.Logger) *UnitreeRobotService {
@@ -45,38 +51,76 @@ func NewUnitreeRobotService(pairing *UnitreeService, loggers ...*zap.Logger) *Un
 	if len(loggers) > 0 && loggers[0] != nil {
 		logger = loggers[0]
 	}
-	return &UnitreeRobotService{pairing: pairing, lease: teleopMoveLease,
-		gen: make(map[string]uint64), timers: make(map[string]*time.Timer), logger: logger}
+	return &UnitreeRobotService{pairing: pairing, lease: unitree.MoveLease,
+		commands: make(map[string]*robotCommandState), logger: logger}
 }
 
-func (s *UnitreeRobotService) Command(ctx context.Context, req *pb.UnitreeCommandRequest) (*pb.UnitreeCommandResponse, error) {
+func (s *UnitreeRobotService) Command(ctx context.Context, req *pb.UnitreeCommandRequest) (_ *pb.UnitreeCommandResponse, rpcErr error) {
 	if err := requireUnitreeTransport(ctx); err != nil {
 		return nil, err
 	}
 	if !unitree.ValidSerial(req.GetSerial()) {
 		return nil, status.Error(codes.InvalidArgument, "a paired Go2 serial is required")
 	}
-	if req.GetCommand() == pb.UnitreeCommand_UNITREE_COMMAND_MOVE && !unitree.ValidMotion(req.GetForward(), req.GetLateral(), req.GetYaw()) {
+	started := time.Now()
+	var err error
+	defer func() {
+		level, message := zap.DebugLevel, "Go2 command"
+		if rpcErr != nil {
+			level, message = zap.ErrorLevel, "Go2 command failed"
+		}
+		entry := s.logger.Check(level, message)
+		if entry == nil {
+			return
+		}
+		transport := "unknown"
+		if p, ok := peer.FromContext(ctx); ok && p.Addr != nil {
+			transport = p.Addr.Network()
+		}
+		command := req.GetCommand().String()
+		if req.GetCommand() == pb.UnitreeCommand(unitree.CommandBark) {
+			command = "UNITREE_COMMAND_BARK"
+		} else if req.GetCommand() == pb.UnitreeCommand(unitree.CommandShortForward) {
+			command = "UNITREE_COMMAND_SHORT_FORWARD"
+		}
+		// The RPC maps several robot errors to Unavailable. Keep the original
+		// error for diagnostics when the command reached the link.
+		cause := err
+		if cause == nil {
+			cause = rpcErr
+		}
+		entry.Write(zap.Time("started", started), zap.Duration("duration", time.Since(started)),
+			zap.String("command", command), zap.String("serial", req.GetSerial()), zap.String("transport", transport),
+			zap.Float64("forward", req.GetForward()), zap.Float64("lateral", req.GetLateral()),
+			zap.Float64("yaw", req.GetYaw()), zap.Error(cause))
+	}()
+	shortForward := req.GetCommand() == pb.UnitreeCommand(unitree.CommandShortForward)
+	move := shortForward || req.GetCommand() == pb.UnitreeCommand_UNITREE_COMMAND_MOVE
+	if shortForward && (req.GetForward() <= 0 || req.GetLateral() != 0 || req.GetYaw() != 0) {
+		return nil, status.Error(codes.InvalidArgument, "short forward commands require positive forward velocity only")
+	}
+	if move && !unitree.ValidMotion(req.GetForward(), req.GetLateral(), req.GetYaw()) {
 		return nil, status.Error(codes.InvalidArgument, "Go2 velocity outside limits")
 	}
 	link, err := s.link(ctx, req.GetSerial())
 	if err != nil {
 		return nil, err
 	}
-	started := time.Now()
-	transport := "unknown"
-	if p, ok := peer.FromContext(ctx); ok && p.Addr != nil {
-		transport = p.Addr.Network()
-	}
-	defer func() {
-		s.logger.Debug("Go2 command", zap.Time("started", started),
-			zap.String("command", req.GetCommand().String()), zap.String("transport", transport),
-			zap.Float64("forward", req.GetForward()), zap.Float64("lateral", req.GetLateral()),
-			zap.Float64("yaw", req.GetYaw()), zap.Duration("duration", time.Since(started)), zap.Error(err))
-	}()
 
-	// Cancel any pending move expiry first, so it cannot fire after this command.
-	gen := s.cancelLease(req.GetSerial())
+	// Sound is not a motion command: leave any pending move expiry armed.
+	if req.GetCommand() == pb.UnitreeCommand(unitree.CommandBark) {
+		speaker, ok := link.(interface{ Bark(context.Context) error })
+		if !ok {
+			return nil, status.Error(codes.Unimplemented, "this robot connection cannot play sound")
+		}
+		barkCtx, cancel := context.WithTimeout(ctx, unitree.BarkTimeout)
+		defer cancel()
+		if err = speaker.Bark(barkCtx); err != nil {
+			return nil, status.Error(codes.Unavailable, "Go2 did not play the bark: "+err.Error())
+		}
+		return &pb.UnitreeCommandResponse{}, nil
+	}
+
 	timeout := teleopRobotTimeout
 	switch req.GetCommand() {
 	case pb.UnitreeCommand_UNITREE_COMMAND_STAND_UP, pb.UnitreeCommand_UNITREE_COMMAND_LIE_DOWN, pb.UnitreeCommand_UNITREE_COMMAND_HELLO, pb.UnitreeCommand_UNITREE_COMMAND_SET_OBSTACLE_AVOIDANCE:
@@ -84,12 +128,22 @@ func (s *UnitreeRobotService) Command(ctx context.Context, req *pb.UnitreeComman
 	}
 	commandCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	var moveCancel context.CancelFunc
+	if move {
+		moveCancel = cancel
+	}
+	gen := s.beginCommand(req.GetSerial(), moveCancel)
+	var expires time.Time
 	switch req.GetCommand() {
-	case pb.UnitreeCommand_UNITREE_COMMAND_MOVE:
-		err = link.Move(commandCtx, req.GetForward(), req.GetLateral(), req.GetYaw())
-		if err == nil && (req.GetForward() != 0 || req.GetLateral() != 0 || req.GetYaw() != 0) {
-			s.armLease(req.GetSerial(), gen, link)
+	case pb.UnitreeCommand_UNITREE_COMMAND_MOVE, pb.UnitreeCommand(unitree.CommandShortForward):
+		if req.GetForward() != 0 || req.GetLateral() != 0 || req.GetYaw() != 0 {
+			lease := s.lease
+			if shortForward {
+				lease = min(lease, unitree.ShortForwardLease)
+			}
+			expires = time.Now().Add(lease)
 		}
+		err = link.Move(commandCtx, req.GetForward(), req.GetLateral(), req.GetYaw())
 	case pb.UnitreeCommand_UNITREE_COMMAND_STOP:
 		err = link.Stop(commandCtx)
 	case pb.UnitreeCommand_UNITREE_COMMAND_STAND_UP:
@@ -113,11 +167,18 @@ func (s *UnitreeRobotService) Command(ctx context.Context, req *pb.UnitreeComman
 	default:
 		return nil, status.Error(codes.InvalidArgument, "unknown Go2 command")
 	}
+	if err == nil && !s.finishCommand(req.GetSerial(), gen, expires, link) {
+		err = context.Canceled
+	}
 	if err != nil {
-		if req.GetCommand() == pb.UnitreeCommand_UNITREE_COMMAND_MOVE {
+		if move {
 			stopRobot(link)
 		}
 		return nil, status.Error(codes.Unavailable, "robot did not acknowledge the command")
+	}
+	if req.GetCommand() == pb.UnitreeCommand_UNITREE_COMMAND_STOP {
+		// The twin learns the lease capability from its normal setup Stop.
+		_ = grpc.SetHeader(ctx, metadata.Pairs(unitree.ShortForwardCapability, "1"))
 	}
 	return &pb.UnitreeCommandResponse{}, nil
 }
@@ -208,35 +269,62 @@ func (s *UnitreeRobotService) pairedLink(ctx context.Context, serial string) (un
 	return link, nil
 }
 
-func (s *UnitreeRobotService) cancelLease(serial string) uint64 {
+// Keep the last successful move's timer armed during dispatch. A blocked or
+// failing renewal must not give the robot additional time to walk.
+func (s *UnitreeRobotService) beginCommand(serial string, cancelMove context.CancelFunc) uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.gen[serial]++
-	if t := s.timers[serial]; t != nil {
-		t.Stop()
-		delete(s.timers, serial)
+	state := s.commands[serial]
+	if state == nil {
+		state = &robotCommandState{}
+		s.commands[serial] = state
 	}
-	return s.gen[serial]
+	if state.cancelMove != nil {
+		state.cancelMove()
+	}
+	state.cancelMove = cancelMove
+	state.generation++
+	return state.generation
 }
 
-func (s *UnitreeRobotService) armLease(serial string, gen uint64, link unitreeMotionLink) {
+func (s *UnitreeRobotService) finishCommand(serial string, gen uint64, expires time.Time, link unitreeMotionLink) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.gen[serial] != gen {
-		return // a newer command already arrived
+	state := s.commands[serial]
+	if state.generation != gen {
+		return false
 	}
-	s.timers[serial] = time.AfterFunc(s.lease, func() {
-		s.mu.Lock()
-		current := s.gen[serial] == gen
-		if current {
-			delete(s.timers, serial)
-		}
-		s.mu.Unlock()
-		if current {
+	state.cancelMove = nil
+	now := time.Now()
+	if !expires.IsZero() && (!now.Before(expires) || (state.timer != nil && !now.Before(state.expires))) {
+		return false
+	}
+	if state.timer != nil {
+		state.timer.Stop()
+		state.timer = nil
+	}
+	state.expires = expires
+	if !expires.IsZero() {
+		var timer *time.Timer
+		timer = time.AfterFunc(time.Until(expires), func() {
+			s.mu.Lock()
+			if state.timer != timer {
+				s.mu.Unlock()
+				return
+			}
+			state.timer = nil
+			if state.cancelMove != nil {
+				state.cancelMove()
+				state.cancelMove = nil
+				state.generation++
+			}
+			s.mu.Unlock()
 			stopRobot(link)
 			s.logger.Debug("Go2 move lease expired", zap.Uint64("generation", gen))
-		}
-	})
+		})
+		state.timer = timer
+	}
+	return true
 }
 
 func stopRobot(link unitreeMotionLink) {

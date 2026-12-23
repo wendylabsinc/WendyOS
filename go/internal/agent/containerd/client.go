@@ -136,6 +136,7 @@ type Client struct {
 	outputOwners            map[string]*taskOutputOwner
 	recoveredOutput         map[string]*recoveredTaskOutput
 	outputClosed            bool
+	worldSocketProvider     AppWorldSocketProvider
 	systemAPISocketProvider AppSystemAPISocketProvider
 	dataSocketProvider      AppDataSocketProvider
 
@@ -361,10 +362,10 @@ func appSystemAPIOwnersFromLabels(labelSets []map[string]string) []appSystemAPIO
 }
 
 // RestoreAppSystemAPISockets reconstructs listeners and ownership from trusted,
-// persisted container labels after an Agent restart. Stopped containers count
+// persisted container metadata after an Agent restart. Stopped containers count
 // too because they retain the socket directory mount and may be started later.
 func (c *Client) RestoreAppSystemAPISockets(ctx context.Context) {
-	if c.systemAPISocketProvider == nil && c.dataSocketProvider == nil {
+	if c.systemAPISocketProvider == nil && c.dataSocketProvider == nil && c.worldSocketProvider == nil {
 		return
 	}
 	ctx = c.withNamespace(ctx)
@@ -381,6 +382,11 @@ func (c *Client) RestoreAppSystemAPISockets(ctx context.Context) {
 			continue
 		}
 		labelSets = append(labelSets, info.Labels)
+		if c.dataSocketProvider != nil {
+			if err := restoreDataSockets(c.dataSocketProvider, info); err != nil {
+				c.logger.Warn("restore app data socket failed", zap.String(logfields.AppID, info.Labels[labelKeyAppID]), zap.Error(err))
+			}
+		}
 	}
 	for _, owner := range appSystemAPIOwnersFromLabels(labelSets) {
 		if c.systemAPISocketProvider != nil {
@@ -396,6 +402,11 @@ func (c *Client) RestoreAppSystemAPISockets(ctx context.Context) {
 			if _, err := ensureDataSockets(c.dataSocketProvider, appID, serviceName, entitlements); err != nil {
 				c.logger.Warn("restore app data socket failed", zap.String(logfields.AppID, appID), zap.Error(err))
 			}
+		}
+	}
+	for _, labels := range labelSets {
+		if err := c.validateWorldMount(labels); err != nil {
+			c.logger.Warn("World socket not restored; redeploy required", zap.String(logfields.AppID, labels[labelKeyAppID]), zap.Error(err))
 		}
 	}
 	c.sweepOrphanedSocketRoots(appIDsFromLabels(labelSets))
@@ -1368,6 +1379,9 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 
 	// Both values are now validated; promote to short names for readability.
 	appID, serviceName := rawAppID, rawServiceName
+	if _, err := appconfig.RecordingAudioGrant(appID, serviceName, appCfg.Entitlements); err != nil {
+		return err
+	}
 	containerName := ContainerName(appID, serviceName)
 	unlockNetwork := c.lockNetworkOperation(containerName)
 	defer unlockNetwork()
@@ -1479,6 +1493,24 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	}
 	if appCfg.HasEntitlement(appconfig.EntitlementEpisodeWrite) && c.dataSocketProvider == nil {
 		return fmt.Errorf("episode-write entitlement unavailable: app data socket manager is not configured")
+	}
+
+	worldPublish, worldSubscribe, worldEnabled, err := appconfig.WorldAccess(appCfg.Entitlements)
+	if err != nil {
+		return err
+	}
+	var worldDeployment uint64
+	if worldEnabled {
+		if c.worldSocketProvider == nil {
+			return fmt.Errorf("world publication provider unavailable")
+		}
+		worldDeployment, err = worldGeneration()
+		if err != nil {
+			return fmt.Errorf("allocating world deployment identity: %w", err)
+		}
+		if _, err = appconfig.WorldCgroupSuffix(appID, serviceName, worldDeployment); err != nil {
+			return err
+		}
 	}
 
 	// Try the local image store first. The device-local registry shares
@@ -1760,6 +1792,15 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		return fmt.Errorf("security: CgroupsPath was unexpectedly set before assignment (%q); ApplyEntitlements or CDI must not set it", spec.Linux.CgroupsPath)
 	}
 	spec.Linux.CgroupsPath = appcgroup.ContainerPath(appID, serviceName, appcgroup.Unified())
+	if worldEnabled {
+		suffix, err := appconfig.WorldCgroupSuffix(appID, serviceName, worldDeployment)
+		if err != nil {
+			return err
+		}
+		// Preserve the shared cgroup v2 memory budget while identifying the
+		// exact World service deployment to its Unix socket.
+		spec.Linux.CgroupsPath = appcgroup.ContainerPath(suffix, "", appcgroup.Unified())
+	}
 
 	// Apply CPU/memory/PID ceilings from wendy.json (per-service overrides
 	// the app-level default). Malformed values are rejected here rather than
@@ -1781,6 +1822,9 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		}
 	}
 	labels := wendyLabels(appID, serviceName, version, req.GetRestartPolicy(), appCfg.Entitlements, appCfg.Isolation, dependsOn)
+	if worldEnabled {
+		labels[worldGenerationLabel] = strconv.FormatUint(worldDeployment, 10)
+	}
 	addReleaseIdentity(labels, image.Target().Digest.String(), req.ReleaseId)
 	if identities := captureSerialIdentities(appCfg.Entitlements); len(identities) > 0 {
 		encoded, err := json.Marshal(identities)
@@ -1850,6 +1894,10 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	if err := localoci.ValidateMounts(spec); err != nil {
 		return err
 	}
+	streamOption, err := recordingStreamsOption(appCfg.Entitlements)
+	if err != nil {
+		return fmt.Errorf("preparing recording stream declarations: %w", err)
+	}
 	secretOption, err := secretCreateOptions(ctx, appID, spec, labels)
 	if err != nil {
 		return err
@@ -1905,6 +1953,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 			}
 		}()
 
+		var oldWorldGeneration uint64
 		oldHadSystemAPI := false
 		oldHadData := false
 		retiredMesh := false
@@ -1914,6 +1963,12 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		if oldLabels, labelErr := existing.Labels(ctx); labelErr == nil {
 			oldSharedCamera = sharesCamera(oldLabels)
 			oldEntitlements := networkWiringEntitlements(oldLabels)
+			if entitlementsContain(oldEntitlements, appconfig.EntitlementWorld) {
+				oldWorldGeneration, err = worldGenerationFromLabels(oldLabels)
+				if err != nil {
+					return err
+				}
+			}
 			oldHadSystemAPI = entitlementsContain(oldEntitlements, appconfig.EntitlementNotifications)
 			oldHadData = entitlementsContain(oldEntitlements, appconfig.EntitlementEpisodeWrite)
 			oldHadNAN = hasNANEntitlement(oldEntitlements)
@@ -2027,6 +2082,9 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		if delErr != nil && !errdefs.IsNotFound(delErr) {
 			return fmt.Errorf("deleting existing container %q during replace: %w", containerName, delErr)
 		}
+		if oldWorldGeneration != 0 && c.worldSocketProvider != nil {
+			c.worldSocketProvider.Release(appID, serviceName, oldWorldGeneration)
+		}
 		if oldSpec != nil {
 			c.cleanupAppSecretMount(oldSpec.Annotations[secretMountAnnotation])
 		}
@@ -2114,6 +2172,28 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	}
 
 	// The providers were checked before the swap.
+	var worldSocketDir string
+	worldRefOwned := false
+	if worldEnabled {
+		worldSocketDir, err = c.worldSocketProvider.EnsureAccess(appID, serviceName, worldDeployment, worldPublish, worldSubscribe)
+		if err != nil {
+			return fmt.Errorf("preparing world socket: %w", err)
+		}
+		worldRefOwned = true
+		defer func() {
+			if worldRefOwned {
+				c.worldSocketProvider.Release(appID, serviceName, worldDeployment)
+			}
+		}()
+		labels[worldDirectoryLabel] = worldSocketDir
+		if err = localoci.ValidateWorldSocketDirectory(worldSocketDir); err != nil {
+			return err
+		}
+		if err = c.validateWorldMount(labels); err != nil {
+			return err
+		}
+	}
+
 	var systemAPISocketDir string
 	systemAPIRefOwned := false
 	var dataSocketDir string
@@ -2148,6 +2228,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	}
 	localoci.ApplyHostSockets(spec, &entCfg, localoci.ApplyOptions{
 		DBusProxySocketDir: dbusProxySocketDir,
+		WorldSocketDir:     worldSocketDir,
 		SystemAPISocketDir: systemAPISocketDir,
 		DataSocketDir:      dataSocketDir,
 	})
@@ -2224,6 +2305,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		snapshotOpt,
 		containerd.WithContainerLabels(labels),
 		secretOption,
+		streamOption,
 		containerd.WithNewSpec(
 			oci.WithSpecFromBytes(specJSON),
 		),
@@ -2245,6 +2327,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	// Container created successfully; keep its external socket resources running.
 	dbusProxyStarted = false
 	avahiPrepared = false
+	worldRefOwned = false
 	systemAPIRefOwned = false
 	dataRefOwned = false
 
@@ -2614,6 +2697,9 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		if err := entitlementRoleError(ctx, &appconfig.AppConfig{Entitlements: parseEntitlementsFromAnnotations(containerLabels)}); err != nil {
 			return nil, err
 		}
+	}
+	if err := c.validateWorldMount(containerLabels); err != nil {
+		return nil, err
 	}
 	// The parsed name above can be ambiguous when app IDs contain underscores;
 	// repeat the check after authoritative labels resolve the actual app ID.
@@ -5396,6 +5482,9 @@ func (c *Client) releaseSocketsAfterDelete(appID string, deletedServices []strin
 		return
 	}
 	if wholeApp {
+		if c.worldSocketProvider != nil {
+			c.worldSocketProvider.ReleaseApp(appID)
+		}
 		if c.systemAPISocketProvider != nil {
 			c.systemAPISocketProvider.ReleaseApp(appID)
 		}
@@ -5469,8 +5558,10 @@ func (c *Client) DeleteContainer(ctx context.Context, name string, deleteImage b
 		// record of which socket owner this container was, and releaseSockets
 		// below needs it.
 		serviceName := ""
+		var deletedWorldGeneration uint64
 		if labels, labelErr := ctr.Labels(ctx); labelErr == nil {
 			serviceName = labels[labelKeyServiceName]
+			deletedWorldGeneration, _ = worldGenerationFromLabels(labels)
 		}
 		imgName, delErr := c.deleteOne(ctx, ctr, deleteImage)
 		if delErr != nil {
@@ -5479,6 +5570,9 @@ func (c *Client) DeleteContainer(ctx context.Context, name string, deleteImage b
 				zap.Error(delErr))
 			errs = append(errs, delErr)
 			continue
+		}
+		if deletedWorldGeneration != 0 && c.worldSocketProvider != nil {
+			c.worldSocketProvider.Release(appID, serviceName, deletedWorldGeneration)
 		}
 		deletedServices = append(deletedServices, serviceName)
 		if imgName != "" && !seen[imgName] {
@@ -6391,6 +6485,19 @@ func (c *Client) requireDBusProxy(cfg *appconfig.AppConfig, containerName string
 }
 
 func ensureDataSockets(provider AppDataSocketProvider, appID, service string, entitlements []appconfig.Entitlement) (string, error) {
+	grant, err := appconfig.RecordingAudioGrant(appID, service, entitlements)
+	if err != nil {
+		return "", err
+	}
+	if grant != nil {
+		p, ok := provider.(interface {
+			EnsureRecordingAudio(string, string, []appconfig.Entitlement) (string, error)
+		})
+		if !ok {
+			return "", fmt.Errorf("agent does not support recording-audio")
+		}
+		return p.EnsureRecordingAudio(appID, service, entitlements)
+	}
 	streams := appconfig.RecordingStreams(entitlements)
 	if len(streams) == 0 {
 		return provider.Ensure(appID, service)
@@ -6405,9 +6512,9 @@ func ensureDataSockets(provider AppDataSocketProvider, appID, service string, en
 }
 
 // entitlementRoleError refuses, on a Closed device, the entitlements the
-// caller's role must not grant: admin needs a key (operator), and build, which
-// is privileged-equivalent, needs the owner. Open and Enrolled devices carry no
-// role and are not checked.
+// caller's role must not grant. Admin and recording-audio need an operator
+// key and build needs the owner. Open and Enrolled devices carry no role
+// and are not checked.
 func entitlementRoleError(ctx context.Context, cfg *appconfig.AppConfig) error {
 	role, closed := trustedkeys.CallerRole(ctx)
 	if !closed {
@@ -6427,6 +6534,7 @@ func deniedEntitlement(role trustedkeys.Role, cfg *appconfig.AppConfig) (string,
 		min  trustedkeys.Role
 	}{
 		{appconfig.EntitlementAdmin, trustedkeys.RoleOperator},
+		{appconfig.EntitlementRecordingAudio, trustedkeys.RoleOperator},
 		{appconfig.EntitlementBuild, trustedkeys.RoleOwner},
 	} {
 		if role < e.min && cfg.HasEntitlement(e.name) {

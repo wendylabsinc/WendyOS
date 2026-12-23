@@ -1,0 +1,4 @@
+-r ../g1/requirements-dev.txt
+scipy==1.16.1
+opencv-python-headless==4.11.0.86
+websockets==15.0.1

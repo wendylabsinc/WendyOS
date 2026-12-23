@@ -1,4 +1,8 @@
 import Foundation
+#if os(macOS)
+    import AppKit
+    import Synchronization
+#endif
 
 // Explicit values match internal/shared/failure. Unknown future values are safe.
 enum FailureCode: Int32, Sendable {
@@ -38,6 +42,10 @@ struct WendyError: LocalizedError, Sendable, Equatable, ExpressibleByStringLiter
 final class GoClient: Sendable {
     static let shared = GoClient()
     private let requests = DispatchQueue(label: "dev.wendy.desktop.requests", qos: .userInitiated)
+    #if os(macOS)
+        private let twinRequests = DispatchQueue(label: "dev.wendy.desktop.twin", qos: .userInitiated)
+        private let keptTwinSession = Mutex<UInt64?>(nil)
+    #endif
     private let appRequests = DispatchQueue(label: "dev.wendy.desktop.apps", qos: .userInitiated, attributes: .concurrent)
     private let accountReads = DispatchQueue(label: "dev.wendy.desktop.accounts", qos: .userInitiated)
     private let discoveryReads = DispatchQueue(label: "dev.wendy.desktop.discovery", qos: .utility)
@@ -165,24 +173,56 @@ final class GoClient: Sendable {
     func disconnect() async throws { try await perform(unlessCancelled: false) { try Self.finish(WDDisconnect()) } }
     func apps() async throws -> [DeviceApp] { try await BlockingWork.run(on: appRequests) { try Self.readApps(WDApps()) } }
     func openApp(_ app: String, session: UInt64) async throws -> URL {
-        try await perform {
-            try Self.withCString(app) {
-                let opened: UnsafeMutablePointer<WDOpenAppResult>?
-                if app == "dev.wendy.digital-twin" {
-                    guard let bundle = Bundle.main.resourceURL?.appendingPathComponent("DigitalTwin") else {
-                        throw WendyError(message: "This app is missing its Digital Twin service.")
-                    }
-                    opened = try Self.withCString(bundle.path) { WDOpenTwin(session, $0) }
-                } else { opened = WDOpenApp($0, session) }
-                guard let result = opened else { throw WendyError(message: "Missing app URL result.") }
-                defer { WDOpenAppFree(result) }
-                try Self.check(result.pointee.status)
-                guard let url = URL(string: Self.string(result.pointee.url)), url.scheme == "http", url.host != nil else {
-                    throw WendyError(message: "The app has no valid webpage address.")
-                }
-                return url
+        guard app == "dev.wendy.digital-twin" else {
+            return try await perform {
+                try Self.withCString(app) { try Self.readOpenedApp(WDOpenApp($0, session)) }
             }
         }
+        guard let bundle = Bundle.main.resourceURL?.appendingPathComponent("DigitalTwin") else {
+            throw WendyError(message: "This app is missing its Digital Twin service.")
+        }
+        @Sendable func openTwin(_ policy: WDTwinUpdatePolicy) throws -> URL {
+            try Self.withCString(bundle.path) { try Self.readOpenedApp(WDOpenTwin(session, $0, policy)) }
+        }
+        #if os(macOS)
+            // Serialize twin opens so background callers share the user's choice.
+            return try await BlockingWork.run(on: twinRequests) { [self] in
+                let keep = keptTwinSession.withLock { $0 == session }
+                do {
+                    return try openTwin(keep ? WD_TWIN_KEEP : WD_TWIN_ASK)
+                } catch TwinOpenError.updateAvailable {
+                    let update = DispatchQueue.main.sync { Self.confirmTwinUpdate() }
+                    if !update { keptTwinSession.withLock { $0 = session } }
+                    return try openTwin(update ? WD_TWIN_UPDATE : WD_TWIN_KEEP)
+                }
+            }
+        #else
+            return try await perform { try openTwin(WD_TWIN_UPDATE) }
+        #endif
+    }
+
+    #if os(macOS)
+        @MainActor private static func confirmTwinUpdate() -> Bool {
+            let alert = NSAlert()
+            alert.messageText = "Update Digital Twin on the connected device?"
+            alert.informativeText = "Wendy includes a different version of the Digital Twin container. Updating replaces the installed container and keeps your saved rooms."
+            alert.addButton(withTitle: "Keep Installed Version").keyEquivalent = "\r"
+            alert.addButton(withTitle: "Update").keyEquivalent = ""
+            return alert.runModal() == .alertSecondButtonReturn
+        }
+    #endif
+
+    private enum TwinOpenError: Error { case updateAvailable }
+
+    private static func readOpenedApp(_ pointer: UnsafeMutablePointer<WDOpenAppResult>?) throws -> URL {
+        guard let result = pointer else { throw WendyError(message: "Missing app URL result.") }
+        defer { WDOpenAppFree(result) }
+        try check(result.pointee.status)
+        if result.pointee.twin_update_available != 0 { throw TwinOpenError.updateAvailable }
+        guard let url = URL(string: string(result.pointee.url)), url.scheme == "http", url.host != nil else {
+            throw WendyError(message: "The app has no valid webpage address.")
+        }
+        return url
     }
     func startApp(_ app: String, session: UInt64) async throws {
         try await BlockingWork.run(on: appRequests) { try Self.withCString(app) { try Self.finish(WDStartApp($0, session)) } }

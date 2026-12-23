@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Go2 inspection room · Wendy</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --ink: #e8ede9;
+        --muted: #96a39c;
+        --line: #36403b;
+        --accent: #b6eb9c;
+        --green: #123026;
+        --panel: #212924;
+        --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font:
+          15px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          sans-serif;
+        color: var(--ink);
+        background: #131815;
+      }
+      button,
+      a,
+      input {
+        font: inherit;
+      }
+      button:focus-visible,
+      a:focus-visible,
+      input:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 3px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 18px clamp(16px, 3vw, 42px);
+        gap: 14px;
+        border-bottom: 1px solid var(--line);
+      }
+      header div {
+        display: flex;
+        gap: 14px;
+        align-items: center;
+      }
+      .wordmark {
+        font-weight: 730;
+        letter-spacing: -0.07em;
+        font-size: 24px;
+        color: #ecf4ed;
+      }
+      .divider {
+        height: 17px;
+        width: 1px;
+        background: var(--line);
+      }
+      .app-name {
+        color: var(--muted);
+        font-size: 14px;
+      }
+      header a {
+        color: #c6d3c9;
+        text-decoration: none;
+        font-size: 13px;
+      }
+      header a:hover {
+        text-decoration: underline;
+      }
+      h1,
+      h2,
+      p {
+        margin: 0;
+      }
+      main {
+        max-width: 1600px;
+        margin: auto;
+        padding: 24px clamp(16px, 3vw, 42px) 22px;
+      }
+      .title-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 14px;
+        margin: 0 0 18px;
+      }
+      h1 {
+        font-size: clamp(25px, 3vw, 40px);
+        letter-spacing: -0.055em;
+        line-height: 1.16;
+      }
+      .engine {
+        font: 12px var(--mono);
+        letter-spacing: 0.02em;
+        color: var(--muted);
+      }
+      .shell {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(190px, 230px);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        overflow: hidden;
+        background: var(--panel);
+      }
+      .stage {
+        position: relative;
+        min-height: 290px;
+        height: clamp(360px, 61vh, 690px);
+        background: #29342e;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+        touch-action: none;
+      }
+      .stage-label {
+        position: absolute;
+        top: 16px;
+        left: 17px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        background: rgba(15, 24, 19, 0.82);
+        padding: 6px 10px;
+        border-radius: 5px;
+        font: 11px var(--mono);
+        color: #edf5ee;
+        pointer-events: none;
+      }
+      .indicator {
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        background: var(--accent);
+        border-radius: 100%;
+      }
+      .view-note {
+        position: absolute;
+        bottom: 14px;
+        left: 17px;
+        padding: 4px 8px;
+        border-radius: 3px;
+        background: rgba(10, 19, 15, 0.75);
+        color: #dfe9df;
+        font: 11px var(--mono);
+        pointer-events: none;
+      }
+      #failure {
+        position: absolute;
+        top: 30%;
+        left: 8%;
+        max-width: 84%;
+        padding: 18px;
+        background: #13251c;
+        color: #fff;
+        border-radius: 8px;
+      }
+      aside {
+        border-left: 1px solid var(--line);
+        padding: 22px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 18px;
+      }
+      aside h2 {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--ink);
+      }
+      .views {
+        display: grid;
+        gap: 5px;
+      }
+      button {
+        cursor: pointer;
+        background: transparent;
+        color: var(--ink);
+        border: 1px solid transparent;
+      }
+      .view {
+        padding: 9px 10px;
+        text-align: left;
+        border-radius: 7px;
+        color: #c8d4cc;
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        font-size: 14px;
+      }
+      .view .dot {
+        width: 8px;
+        height: 8px;
+        border: 1px solid #87998d;
+        border-radius: 50%;
+      }
+      .view[aria-pressed='true'] {
+        background: #34483a;
+        color: #e2f6db;
+        border-color: #495f4c;
+      }
+      .view[aria-pressed='true'] .dot {
+        background: var(--accent);
+        border-color: var(--accent);
+      }
+      .view:hover {
+        background: #303d33;
+      }
+      .section {
+        display: grid;
+        gap: 8px;
+      }
+      #stats {
+        margin-top: auto;
+        padding-top: 13px;
+        border-top: 1px solid var(--line);
+        font: 12px/1.5 var(--mono);
+        color: var(--muted);
+      }
+      #stats span {
+        color: var(--ink);
+        font-variant-numeric: tabular-nums;
+      }
+      .timeline {
+        grid-column: 1/-1;
+        display: flex;
+        align-items: center;
+        gap: 20px;
+        padding: 16px 18px;
+        border-top: 1px solid var(--line);
+      }
+      #playing {
+        flex: none;
+        min-width: 92px;
+        padding: 8px 14px;
+        background: var(--accent);
+        color: #172419;
+        border-radius: 6px;
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+      }
+      #playing svg {
+        width: 14px;
+        height: 14px;
+        fill: currentColor;
+      }
+      #scrub {
+        width: 100%;
+        accent-color: var(--accent);
+        cursor: pointer;
+        min-width: 40px;
+      }
+      output {
+        font: 12px var(--mono);
+        color: var(--ink);
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+      }
+      @media (max-width: 780px) {
+        main {
+          padding-top: 17px;
+        }
+        .shell {
+          display: flex;
+          flex-direction: column;
+        }
+        .stage {
+          height: clamp(290px, 48vh, 480px);
+        }
+        aside {
+          border: 0;
+          border-top: 1px solid var(--line);
+          padding: 12px;
+          display: flex;
+          gap: 7px;
+        }
+        .section {
+          display: flex;
+          gap: 8px;
+          align-items: center;
+          flex-wrap: wrap;
+        }
+        .views {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 3px;
+        }
+        .view {
+          padding: 6px;
+          font-size: 12px;
+        }
+        .section h2 {
+          font-size: 12px;
+        }
+        .view-note {
+          font-size: 10px;
+        }
+        .timeline {
+          gap: 10px;
+          padding: 12px;
+        }
+        #stats {
+          display: none;
+        }
+        #playing {
+          min-width: 67px;
+        }
+        .title-row {
+          align-items: end;
+        }
+        .engine {
+          font-size: 10px;
+        }
+      }
+      @media (max-width: 440px) {
+        header {
+          padding: 10px 14px;
+        }
+        .app-name,
+        .divider {
+          display: none;
+        }
+        .title-row {
+          display: block;
+        }
+        .engine {
+          margin-top: 4px;
+        }
+        .timeline {
+          gap: 7px;
+        }
+        output {
+          font-size: 10px;
+        }
+        .view .dot {
+          display: none;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          scroll-behavior: auto;
+        }
+      }
+      #fileStatus {
+        font-size: 12px;
+        line-height: 1.4;
+        color: var(--muted);
+        overflow-wrap: anywhere;
+      }
+      #fileStatus[data-error] {
+        color: #ffb7ab;
+      }
+      .view[hidden] {
+        display: none;
+      }
+      #action {
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div>
+        <span class="wordmark">wendy</span><i class="divider"></i
+        ><span class="app-name">World simulator</span>
+      </div>
+    </header>
+    <main>
+      <div class="title-row">
+        <h1>Go2 inspection room</h1>
+        <div class="engine" id="engine">MuJoCo · 3D replay</div>
+      </div>
+      <div class="shell">
+        <section class="stage" aria-label="Interactive 3D scene">
+          <canvas
+            id="stage"
+            aria-label="MuJoCo scene with an articulated Unitree Go2, an IP camera and an ESP32 SensorLink camera"
+            >A browser with WebGL 2 is required.</canvas
+          >
+          <div class="stage-label">
+            <i class="indicator"></i><span id="viewname">Orbit Go2</span><span id="action" hidden></span>
+          </div>
+          <div class="view-note" id="hint">Drag to orbit · Scroll to zoom · Right-drag to pan</div>
+          <p hidden id="failure" role="alert"></p>
+        </section>
+        <aside aria-label="Scene viewpoints">
+          <div class="section">
+            <h2>Scene view</h2>
+            <div class="views">
+              <button class="view" type="button" data-view="follow" aria-pressed="true">
+                <i class="dot"></i>Orbit Go2</button
+              ><button class="view" type="button" data-view="room" aria-pressed="false">
+                <i class="dot"></i>Room overview
+              </button>
+            </div>
+          </div>
+          <div class="section">
+            <h2>Camera views</h2>
+            <div class="views" id="camera-menu"></div>
+          </div>
+          <div class="section">
+            <h2>Recording</h2>
+            <div class="views">
+              <button type="button" id="load" class="view">Load trial…</button
+              ><button type="button" id="walk" class="view" hidden>Restore inspection walk</button>
+            </div>
+            <input type="file" id="trialFile" accept=".json,application/json" hidden />
+            <p aria-live="polite" id="fileStatus">Inspection walk</p>
+          </div>
+          <div id="stats">
+            <div>Sample rate · <span id="rate">…</span></div>
+            <div>Distance traveled · <span id="distance">…</span></div>
+          </div>
+        </aside>
+        <div class="timeline">
+          <button id="playing" type="button" aria-label="Play replay">
+            <svg id="symbol" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2l9 6-9 6z" /></svg
+            ><span>Play</span>
+          </button>
+          <input id="scrub" type="range" aria-label="Simulation time" min="0" step=".001" value="0" />
+          <output id="clock" for="scrub">Loading</output>
+        </div>
+      </div>
+    </main>
+    <script type="application/json" id="scene-data">
+      __SCENE_DATA__
+    </script>
+    <script type="importmap">
+      __IMPORT_MAP__
+    </script>
+    <script type="module">
+      __VIEWER__
+    </script>
+  </body>
+</html>

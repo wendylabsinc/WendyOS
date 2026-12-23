@@ -805,6 +805,11 @@ for retention and export, and the
 [WendyRecording examples](https://github.com/wendylabsinc/WendyOS/tree/main/Examples/WendyRecording)
 for time-series schemas and senders.
 
+### `recording-audio`
+
+For the single-container `dev.wendy.room-transcripts` app, pair `episode-write` with `recording-audio` and set `campaign`, its exact `revision`, and an `allowlist` of one to three stable microphone source IDs.
+The app reads those inputs while the continuous recording runs and saves speech and sound events only to that campaign, following its upload settings.
+
 ### `admin`
 
 Grants the container the wendy-agent's **full gRPC over a local unix socket** (`/run/wendy/agent.sock`, exposed as `WENDY_AGENT_SOCKET`) — with **no authentication**.
