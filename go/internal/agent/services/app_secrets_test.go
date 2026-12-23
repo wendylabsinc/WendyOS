@@ -8,10 +8,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
+	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -171,4 +173,40 @@ func TestAppSecretsCapabilityRequiresRuntime(t *testing.T) {
 			t.Fatal("advertised unsupported secrets")
 		}
 	}
+}
+
+func TestPostboxPullAdvertisesLTESecretWriteWhenReady(t *testing.T) {
+	const assignment = "wendycloud.v2.DeviceAssignment.secrets"
+	const lteWrite = "wendycloud.v2.LteModemIntent.secret_write"
+	f := newPBFixture(t)
+	control := f.p.control
+	lte := NewLTE(f.dir, zap.NewNop())
+	lte.SetPrincipal(f.uri)
+	f.p.SetLTE(lte)
+
+	pull := func(enabled bool, want []string) {
+		t.Helper()
+		f.p.control = secretCapabilityControl{postboxControl: control, enabled: enabled}
+		seen := false
+		f.cloud.onPull = func(req *cloudpbv2.PullChangesRequest) {
+			seen = true
+			if got := req.GetAcceptedFields(); !slices.Equal(got, want) {
+				t.Errorf("pull advertised %v, want %v", got, want)
+			}
+			if slices.Contains(want, lteWrite) && !slices.Contains(req.GetAcceptedOperations(), lteSetOperation) {
+				t.Error("pull did not advertise SetLteIntent")
+			}
+		}
+		f.cycle()
+		if !seen {
+			t.Fatal("no PullChanges request was sent")
+		}
+	}
+
+	pull(true, []string{assignment})
+	if _, err := loadOrCreateDeviceEncryptionKey(zap.NewNop(), f.dir, f.uri); err != nil {
+		t.Fatal(err)
+	}
+	pull(false, nil)
+	pull(true, []string{assignment, lteWrite})
 }

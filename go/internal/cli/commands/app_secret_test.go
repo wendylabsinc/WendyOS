@@ -41,15 +41,16 @@ const secretApp = "sh.wendy.example"
 
 // secretStore is what the fake cloud keeps of secrets and sessions.
 type secretStore struct {
-	chain      [][]byte
-	versions   map[string]*cloudpb.SignedSecretVersion // scope -> the stored request
-	current    map[string]*cloudpb.SecretInfo          // name -> current version
-	wraps      []*cloudpb.KeyWrap
-	required   map[string][]string // release -> required_secret_names
-	failWraps  int                 // AddWraps calls to fail first
-	setErr     error
-	joined     int64                             // when the caller joined; versions are made at 100
-	substitute func(*cloudpb.GetMyWrapsResponse) // what a dishonest cloud serves
+	chain           [][]byte
+	versions        map[string]*cloudpb.SignedSecretVersion // scope -> the stored request
+	current         map[string]*cloudpb.SecretInfo          // name -> current version
+	wraps           []*cloudpb.KeyWrap
+	required        map[string][]string // release -> required_secret_names
+	failWraps       int                 // AddWraps calls to fail first
+	loseWrapReplies bool
+	setErr          error
+	joined          int64                             // when the caller joined; versions are made at 100
+	substitute      func(*cloudpb.GetMyWrapsResponse) // what a dishonest cloud serves
 }
 
 // carries is Cloud's check of a statement: exactly the revision's secrets,
@@ -59,8 +60,14 @@ func (f *fakeRegistry) carries(a *cloudpb.DeviceAssignment, refs []*cloudpb.Secr
 	for _, s := range a.GetSecrets() {
 		v := s.GetValue()
 		stored := f.secrets.versions[v.GetAppId()+"/"+v.GetName()+"/"+strconv.Itoa(int(v.GetVersion()))]
-		var set cloudpb.SetSecretRequest
-		if proto.Unmarshal(stored.GetSetRequest().GetPayload(), &set) != nil || !proto.Equal(set.GetValue(), v) {
+		var set interface {
+			proto.Message
+			GetValue() *cloudpb.SealedSecret
+		} = &cloudpb.SetSecretRequest{}
+		if stored.GetSetRequest().GetPayloadType() == registrycrypto.DeviceSecretPayloadType {
+			set = &cloudpb.SetDeviceSecretRequest{}
+		}
+		if proto.Unmarshal(stored.GetSetRequest().GetPayload(), set) != nil || !proto.Equal(set.GetValue(), v) {
 			return false
 		}
 		got = append(got, &cloudpb.SecretRef{Name: v.GetName(), Version: v.GetVersion()})
@@ -133,7 +140,14 @@ func (f fakeSecrets) AddWraps(_ context.Context, in *cloudpb.SignedRequest) (*cl
 			return nil, status.Error(codes.AlreadyExists, "a different wrap or sealed key is already stored there")
 		}
 	}
-	r.secrets.wraps = append(r.secrets.wraps, req.GetWraps()...)
+	for _, w := range req.GetWraps() {
+		if !slices.ContainsFunc(r.secrets.wraps, func(old *cloudpb.KeyWrap) bool { return proto.Equal(old, w) }) {
+			r.secrets.wraps = append(r.secrets.wraps, w)
+		}
+	}
+	if r.secrets.loseWrapReplies {
+		return nil, status.Error(codes.Unavailable, "wraps stored but response lost")
+	}
 	return &cloudpb.AddWrapsResponse{Stored: uint32(len(req.GetWraps()))}, nil
 }
 
@@ -276,7 +290,7 @@ func newSecretWorld(t *testing.T) *secretWorld {
 		t.Fatal(err)
 	}
 	device := certs.DeviceSPIFFEURI(op.org, vectorDevice)
-	fake.keys = append(fake.keys, &cloudpb.RecipientKey{Principal: device, ChainDer: fake.secrets.chain, Registration: w.deviceSigned(device, registrycrypto.Registration(op.org, w.deviceKey.PublicKey()))})
+	fake.keys = append(fake.keys, &cloudpb.RecipientKey{Principal: device, ChainDer: fake.secrets.chain, Registration: w.sign(device, "wendycloud.v2.KeyDirectoryService/RegisterDeviceEncryptionKey", device, registrycrypto.Registration(op.org, w.deviceKey.PublicKey()))})
 	prev := secretRetryDelay
 	secretRetryDelay = 0
 	t.Cleanup(func() { secretRetryDelay = prev })
@@ -347,23 +361,23 @@ func (w *secretWorld) session(base *config.AuthConfig, subject string, key hpke.
 	return &op
 }
 
-func (w *secretWorld) deviceSigned(device string, msg proto.Message) *cloudpb.SignedRequest {
+func (w *secretWorld) sign(principal, operation, resource string, msg proto.Message) *cloudpb.SignedRequest {
 	w.t.Helper()
 	key, _ := mldsa.GenerateKey(mldsa.MLDSA65())
 	payload, _ := proto.Marshal(msg)
 	sum := sha256.Sum256(payload)
-	header, _ := json.Marshal(map[string]any{"alg": "ML-DSA-65", "x5c": []string{base64.StdEncoding.EncodeToString(w.leaf(device, key.PublicKey()).Raw)}})
+	header, _ := json.Marshal(map[string]any{"alg": "ML-DSA-65", "x5c": []string{base64.StdEncoding.EncodeToString(w.leaf(principal, key.PublicKey()).Raw)}})
 	claims, _ := json.Marshal(map[string]any{
 		"aud": registrycrypto.BrokerAudience, "body_sha256": base64.RawURLEncoding.EncodeToString(sum[:]), "correlation_id": "c", "nonce": "n",
-		"operation": "wendycloud.v2.KeyDirectoryService/RegisterDeviceEncryptionKey", "iat": time.Now().Unix() - 5, "expiry": time.Now().Unix() + 300,
-		"target": map[string]any{"tenant": w.op.org, "resource": device},
+		"operation": operation, "iat": time.Now().Unix() - 5, "expiry": time.Now().Unix() + 300,
+		"target": map[string]any{"tenant": w.op.org, "resource": resource},
 	})
 	input := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(claims)
 	sig, err := key.Sign(rand.Reader, []byte(input), &mldsa.Options{})
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	return &cloudpb.SignedRequest{PayloadType: "wendycloud.v2.RegisterEncryptionKeyRequest", Payload: payload, Signature: []byte(input + "." + base64.RawURLEncoding.EncodeToString(sig))}
+	return &cloudpb.SignedRequest{PayloadType: string(msg.ProtoReflect().Descriptor().FullName()), Payload: payload, Signature: []byte(input + "." + base64.RawURLEncoding.EncodeToString(sig))}
 }
 
 // confirm answers every confirmation yes and returns the questions asked.
@@ -516,6 +530,57 @@ func TestSecretVersionsThroughDeployUpdateRollbackResumeRotate(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantValues(t, w.delivered(), nil)
+}
+
+func TestDeviceSecretVersionSurvivesDeployAndRollback(t *testing.T) {
+	w := approvedWorld(t)
+	ctx := context.Background()
+	const name = "MODEM_PASSWORD"
+	const original = "synthetic device password"
+	const grantID = "7dcabc55-788d-4c7a-b6d0-81d4dd3143ff"
+	device := certs.DeviceSPIFFEURI(w.op.org, vectorDevice)
+	readers := []*cloudpb.LteReader{{Principal: w.op.me, RecipientKeyId: w.op.keyID, PublicKey: w.op.key.PublicKey().Bytes()}}
+	target := &cloudpb.DeviceSecretWriteTarget{
+		OrganizationId: w.op.org, Device: device, AppId: secretApp, Name: name, GrantId: grantID, GrantRevision: 128,
+	}
+	write, err := registrycrypto.SealDeviceSecret(target, 1, []byte(original), readers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent := &cloudpb.LteModemIntent{
+		OrganizationId: w.op.org, Device: device, IntentId: grantID, Revision: target.GetGrantRevision(), Readers: readers,
+		SecretWrite: &cloudpb.DeviceSecretWriteGrant{AppId: secretApp, Name: name},
+	}
+	scope := registrycrypto.DeviceSecretScope(write.GetValue())
+	w.fake.secrets.versions[scope.GetSecretVersion()] = &cloudpb.SignedSecretVersion{
+		SetRequest: w.sign(device, strings.TrimPrefix(cloudpb.DeviceSecretService_SetSecret_FullMethodName, "/"), device, write),
+		ChainDer:   w.fake.secrets.chain,
+		WriterAuthorization: w.sign(w.op.me, strings.TrimPrefix(cloudpb.LteModemService_SetLteIntent_FullMethodName, "/"),
+			registrycrypto.LTEResource(w.op.org, vectorDevice, grantID), intent),
+		WriterAuthorizationChainDer: w.fake.secrets.chain,
+	}
+	w.fake.secrets.current[name] = &cloudpb.SecretInfo{AppId: secretApp, Name: name, Version: 1, SecretKeyId: scope.GetKeyId()}
+	w.fake.secrets.wraps = write.GetWraps()
+
+	check := func() {
+		t.Helper()
+		if !proto.Equal(w.fake.assigned[len(w.fake.assigned)-1].GetSecrets()[0].GetValue(), write.GetValue()) {
+			t.Fatal("assignment changed the device's signed sealed value")
+		}
+		wantValues(t, w.delivered(), map[string]string{name: original})
+	}
+	if out, err := w.deploy(w.op, name); err != nil {
+		t.Fatalf("deploy: %v\n%s", err, out)
+	}
+	check()
+	w.set(w.op, name, "synthetic operator password")
+	if out, err := w.update(w.op, changeFlags{secrets: []string{name}}); err != nil {
+		t.Fatalf("update: %v\n%s", err, out)
+	}
+	if err := runRollback(ctx, w.op, secretApp, "line-3", changeFlags{to: 1, yes: true}, io.Discard, false); err != nil {
+		t.Fatal(err)
+	}
+	check()
 }
 
 // Another machine of the user and a teammate get a secret once approved, and
@@ -962,8 +1027,16 @@ func TestSetSecretFailures(t *testing.T) {
 		t.Fatalf("a retried upload: %v", err)
 	}
 	w.fake.secrets.failWraps = 3
-	if err := set(); err == nil || !strings.Contains(err.Error(), "Set it again") || strings.Contains(err.Error(), "hunter2") {
+	if err := set(); err == nil || !strings.Contains(err.Error(), "key wraps are unconfirmed") || strings.Contains(err.Error(), "hunter2") {
 		t.Fatalf("a lost upload: %v", err)
+	}
+	w.fake.secrets.loseWrapReplies = true
+	if err := set(); err == nil || !strings.Contains(err.Error(), "Check whether that version opens") {
+		t.Fatalf("a lost reply: %v", err)
+	}
+	ref := registrycrypto.SecretRef{AppID: secretApp, Name: "A", Version: 3}
+	if _, err := w.op.openSecret(context.Background(), ref); err != nil {
+		t.Fatalf("the version whose response was lost must still open: %v", err)
 	}
 	askConfirm = func(string) (bool, error) { return false, nil }
 	n := len(w.fake.signed(cloudpb.ArtifactRegistryService_SetSecret_FullMethodName))

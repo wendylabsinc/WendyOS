@@ -251,12 +251,13 @@ func (s SecretSession) seal(r SecretRef, key, value []byte) (*cloudpbv2.SealedSe
 	}, nil
 }
 
-// VerifiedSecret is a secret version whose signed SetSecret request verified
-// and whose value opened. It holds neither the key nor the value.
+// VerifiedSecret holds the signed ciphertext and the session wrap that opened it.
 type VerifiedSecret struct {
 	KeyID    string
 	SetBy    string // the setter's SPIFFE URI
 	SignedAt time.Time
+	Sealed   *cloudpbv2.SealedSecret
+	Wrap     *cloudpbv2.KeyWrap
 }
 
 // verifySet runs the checks on a SignedSecretVersion that need no key:
@@ -364,38 +365,38 @@ func (s SecretSession) unseal(v *cloudpbv2.SealedSecret, r SecretRef, key []byte
 // (GetMyWraps at r's scope) and opens it with this session's wrap. A custodian
 // wrap refuses the version.
 func (s SecretSession) Verify(resp *cloudpbv2.GetMyWrapsResponse, r SecretRef) (*VerifiedSecret, error) {
-	v, key, _, err := s.open(resp, r)
+	v, key, err := s.open(resp, r)
 	clear(key)
 	return v, err
 }
 
 // open is Verify that also returns the secret key. The caller clears it.
-func (s SecretSession) open(resp *cloudpbv2.GetMyWrapsResponse, r SecretRef) (*VerifiedSecret, []byte, *cloudpbv2.SealedSecret, error) {
+func (s SecretSession) open(resp *cloudpbv2.GetMyWrapsResponse, r SecretRef) (*VerifiedSecret, []byte, error) {
 	if err := s.check(); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	if err := r.check(); err != nil {
-		return nil, nil, nil, refuse(CodeSecretInvalid, err.Error())
+		return nil, nil, refuse(CodeSecretInvalid, err.Error())
 	}
 	myKeyID := KeyID(s.Key.PublicKey().Bytes())
 	var mine []*cloudpbv2.KeyWrap
 	for _, w := range resp.GetWraps() {
 		if w.GetRecipientKind() == cloudpbv2.RecipientKind_RECIPIENT_KIND_CUSTODIAN {
-			return nil, nil, nil, r.invalid("it is wrapped to a custodian key. Report it and set the secret again")
+			return nil, nil, r.invalid("it is wrapped to a custodian key. Report it and set the secret again")
 		}
 		if w.GetRecipientKeyId() == myKeyID {
 			mine = append(mine, w)
 		}
 	}
 	if len(mine) == 0 {
-		return nil, nil, nil, refuse(CodeNoWrap, fmt.Sprintf("This session has no copy of secret %s version %d", r.Name, r.Version))
+		return nil, nil, refuse(CodeNoWrap, fmt.Sprintf("This session has no copy of secret %s version %d", r.Name, r.Version))
 	}
 	if len(resp.GetSecretVersions()) != 1 {
-		return nil, nil, nil, r.invalid("Cloud did not return exactly one signed version")
+		return nil, nil, r.invalid("Cloud did not return exactly one signed version")
 	}
 	v, sealed, err := s.verifySet(resp.GetSecretVersions()[0], r)
 	if err != nil {
-		return nil, nil, nil, r.invalid(err.Error())
+		return nil, nil, r.invalid(err.Error())
 	}
 	for _, w := range mine {
 		if w.GetScope().GetSecretVersion() != r.scopeID() || w.GetScope().GetKeyId() != v.KeyID {
@@ -407,11 +408,12 @@ func (s SecretSession) open(resp *cloudpbv2.GetMyWrapsResponse, r SecretRef) (*V
 		}
 		if err := s.openSealed(sealed, r, key); err != nil {
 			clear(key)
-			return nil, nil, nil, r.invalid(err.Error())
+			return nil, nil, r.invalid(err.Error())
 		}
-		return v, key, sealed, nil
+		v.Sealed, v.Wrap = sealed, w
+		return v, key, nil
 	}
-	return nil, nil, nil, r.invalid("this session's copy of the key is not the signed one")
+	return nil, nil, r.invalid("this session's copy of the key is not the signed one")
 }
 
 // SecretGrant gives reviewed sessions access to an existing secret version:
@@ -427,7 +429,7 @@ type SecretGrant struct {
 // be approved and hold the version, and held (GetMyWraps at r's scope) must
 // pass every check of Verify first. The version and its value stay unchanged.
 func (s SecretSession) Grant(held *cloudpbv2.GetMyWrapsResponse, keys *cloudpbv2.GetRecipientKeysResponse, r SecretRef, readerKeyIDs []string) (*SecretGrant, error) {
-	v, key, _, err := s.open(held, r)
+	v, key, err := s.open(held, r)
 	if err != nil {
 		return nil, err
 	}

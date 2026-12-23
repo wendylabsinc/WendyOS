@@ -22,3 +22,7 @@ them with `--reader <key-id>`.
 The app reads the value from the read-only file `/run/secrets/<NAME>` once a
 deployment selects it with [`--secret`](./deploy.md). A deployment keeps
 its version until you update it with `--secret NAME`.
+
+The native CLI signs app-secret requests and verifies readback with the
+`https://cloud.wendy.sh/broker` audience. Self-hosted brokers requiring a
+different audience are unsupported by these commands.

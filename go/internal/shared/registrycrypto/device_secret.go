@@ -164,7 +164,7 @@ func (s SecretSession) OpenDeviceSecret(resp *cloudpbv2.GetMyWrapsResponse, scop
 	if ref.scopeID() != path {
 		return nil, errors.New("noncanonical recovery secret scope")
 	}
-	v, key, sealed, err := s.open(resp, ref)
+	v, key, err := s.open(resp, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +172,7 @@ func (s SecretSession) OpenDeviceSecret(resp *cloudpbv2.GetMyWrapsResponse, scop
 	if v.SetBy != device || v.KeyID != scope.GetKeyId() {
 		return nil, ref.invalid("recovery version is for another device or key")
 	}
-	return s.unseal(sealed, ref, key)
+	return s.unseal(v.Sealed, ref, key)
 }
 
 func (s SecretSession) verifySecretStatement(req *cloudpbv2.SignedRequest, chain [][]byte, principal, payloadType, operation string, signedAt *time.Time) ([]byte, error) {

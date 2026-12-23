@@ -177,10 +177,14 @@ func secretStartContext(ctx context.Context, s ReleaseStart) (context.Context, e
 
 func (p *Postbox) acceptedSecretFields() []string {
 	c, ok := p.control.(interface{ SupportsAppSecrets() bool })
-	if ok && c.SupportsAppSecrets() {
-		return []string{"wendycloud.v2.DeviceAssignment.secrets"}
+	if !ok || !c.SupportsAppSecrets() {
+		return nil
 	}
-	return nil
+	fields := []string{"wendycloud.v2.DeviceAssignment.secrets"}
+	if p.lte != nil && p.lte.Store() != nil {
+		fields = append(fields, "wendycloud.v2.LteModemIntent.secret_write")
+	}
+	return fields
 }
 
 func (c containerControl) UpdateAppSecretWraps(ctx context.Context, a *cloudpbv2.DeviceAssignment) error {

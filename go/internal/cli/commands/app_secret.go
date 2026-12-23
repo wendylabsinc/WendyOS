@@ -18,7 +18,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
@@ -465,10 +464,10 @@ func (op *registryOp) setSecret(ctx context.Context, in secretInput, out io.Writ
 		return fmt.Errorf("setting %s: %w", in.name, err)
 	}
 	if err := op.addSecretWraps(ctx, made.Wraps); err != nil {
-		return fmt.Errorf("version %d of %s was recorded, but its key was not stored, so nobody can use it. Set it again: %w", ref.Version, in.name, err)
+		return fmt.Errorf("version %d of %s was recorded, but the key wraps are unconfirmed. Check whether that version opens before setting it again: %w", ref.Version, in.name, err)
 	}
 	if _, err := op.openSecret(ctx, ref); err != nil {
-		return fmt.Errorf("version %d of %s was recorded but does not verify. Set it again: %w", ref.Version, in.name, err)
+		return fmt.Errorf("version %d of %s was recorded, but this session could not verify it. Check the recorded version before setting it again: %w", ref.Version, in.name, err)
 	}
 	rememberRoots(roots, made.Readers, say)
 	say("Set %s of %s, version %d.", in.name, in.app, ref.Version)
@@ -550,32 +549,16 @@ func lockedSecret(m *cloudpb.MissingAccess, ref registrycrypto.SecretRef) error 
 // openSecret is heldSecret, keeping the signed value with a wrap this machine
 // opens.
 func (op *registryOp) openSecret(ctx context.Context, ref registrycrypto.SecretRef) (*deploySecret, error) {
-	resp, v, err := op.heldSecret(ctx, ref)
+	_, v, err := op.heldSecret(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
-	out := &deploySecret{SecretRef: ref}
-	// Verify accepted exactly this payload and its key id.
-	var set cloudpb.SetSecretRequest
-	if err := proto.Unmarshal(resp.GetSecretVersions()[0].GetSetRequest().GetPayload(), &set); err != nil {
-		return nil, err
-	}
-	out.setBy, out.signedAt, out.value = v.SetBy, v.SignedAt, set.GetValue()
+	out := &deploySecret{SecretRef: ref, setBy: v.SetBy, signedAt: v.SignedAt, value: v.Sealed, wrap: v.Wrap}
 	out.held = registrycrypto.Wrap{
 		OrganizationID: op.org, Scope: registrycrypto.ScopeSecret, ScopeID: out.scopeID(), KeyID: v.KeyID,
 		RecipientKind: registrycrypto.RecipientUser, Recipient: op.me, RecipientKeyID: op.keyID,
 	}
-	for _, w := range resp.GetWraps() {
-		if w.GetRecipientKeyId() != op.keyID || w.GetScope().GetKeyId() != v.KeyID {
-			continue
-		}
-		if key, err := out.held.Open(op.key, w.GetEnc(), w.GetCiphertext()); err == nil {
-			clear(key)
-			out.wrap = w
-			return out, nil
-		}
-	}
-	return nil, fmt.Errorf("this computer's key for secret %s version %d does not open", ref.Name, ref.Version)
+	return out, nil
 }
 
 // openSecrets verifies every secret of a deployment of appID with config,
