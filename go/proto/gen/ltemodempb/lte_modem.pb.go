@@ -219,7 +219,7 @@ type LteBinding struct {
 	State          LteBinding_State       `protobuf:"varint,1,opt,name=state,proto3,enum=wendy.agent.apps.v1.LteBinding_State" json:"state,omitempty"`
 	IntentId       string                 `protobuf:"bytes,2,opt,name=intent_id,json=intentId,proto3" json:"intent_id,omitempty"`
 	IntentRevision int32                  `protobuf:"varint,3,opt,name=intent_revision,json=intentRevision,proto3" json:"intent_revision,omitempty"`
-	// Plaintext, for this socket only. Empty when not held.
+	// Legacy inline factory value. Always empty with ordinary app-secret setup.
 	FactoryPassword string `protobuf:"bytes,4,opt,name=factory_password,json=factoryPassword,proto3" json:"factory_password,omitempty"`
 	// The learned modem's identity as the LTE service gave it, compared byte
 	// for byte. Empty: none learned in this generation.
@@ -230,9 +230,12 @@ type LteBinding struct {
 	RotatedPassword        string `protobuf:"bytes,7,opt,name=rotated_password,json=rotatedPassword,proto3" json:"rotated_password,omitempty"`
 	RotatedModemGeneration uint32 `protobuf:"varint,8,opt,name=rotated_modem_generation,json=rotatedModemGeneration,proto3" json:"rotated_modem_generation,omitempty"`
 	// The unresolved rotation, if any.
-	Pending       *PendingRotation `protobuf:"bytes,9,opt,name=pending,proto3" json:"pending,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Pending *PendingRotation `protobuf:"bytes,9,opt,name=pending,proto3" json:"pending,omitempty"`
+	// The filename in /run/secrets for the exact factory secret selected by
+	// this binding. Empty with STATE_NONE.
+	FactorySecretName string `protobuf:"bytes,10,opt,name=factory_secret_name,json=factorySecretName,proto3" json:"factory_secret_name,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *LteBinding) Reset() {
@@ -326,6 +329,13 @@ func (x *LteBinding) GetPending() *PendingRotation {
 		return x.Pending
 	}
 	return nil
+}
+
+func (x *LteBinding) GetFactorySecretName() string {
+	if x != nil {
+		return x.FactorySecretName
+	}
+	return ""
 }
 
 type PendingRotation struct {
@@ -912,7 +922,7 @@ var File_wendy_agent_apps_v1_lte_modem_proto protoreflect.FileDescriptor
 const file_wendy_agent_apps_v1_lte_modem_proto_rawDesc = "" +
 	"\n" +
 	"#wendy/agent/apps/v1/lte_modem.proto\x12\x13wendy.agent.apps.v1\"\x15\n" +
-	"\x13WatchBindingRequest\"\xf2\x03\n" +
+	"\x13WatchBindingRequest\"\xa2\x04\n" +
 	"\n" +
 	"LteBinding\x12;\n" +
 	"\x05state\x18\x01 \x01(\x0e2%.wendy.agent.apps.v1.LteBinding.StateR\x05state\x12\x1b\n" +
@@ -923,7 +933,9 @@ const file_wendy_agent_apps_v1_lte_modem_proto_rawDesc = "" +
 	"\x10modem_generation\x18\x06 \x01(\rR\x0fmodemGeneration\x12)\n" +
 	"\x10rotated_password\x18\a \x01(\tR\x0frotatedPassword\x128\n" +
 	"\x18rotated_modem_generation\x18\b \x01(\rR\x16rotatedModemGeneration\x12>\n" +
-	"\apending\x18\t \x01(\v2$.wendy.agent.apps.v1.PendingRotationR\apending\"A\n" +
+	"\apending\x18\t \x01(\v2$.wendy.agent.apps.v1.PendingRotationR\apending\x12.\n" +
+	"\x13factory_secret_name\x18\n" +
+	" \x01(\tR\x11factorySecretName\"A\n" +
 	"\x05State\x12\x15\n" +
 	"\x11STATE_UNSPECIFIED\x10\x00\x12\x0e\n" +
 	"\n" +

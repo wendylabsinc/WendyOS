@@ -406,17 +406,8 @@ func main() {
 	provisioningSvc := services.NewProvisioningService(logger, configPath, timesyncMgr)
 	// The device's sealed LTE store (WDY-4690): opened for the enrolled
 	// identity, retired by a reset before its file is removed.
-	lteHolder := services.NewLTE(configPath)
+	lteHolder := services.NewLTE(configPath, logger)
 	provisioningSvc.SetLTE(lteHolder)
-	if ctrdErr == nil {
-		ctrdClient.SetLTEAppVerifier(ctrdClient.NewLTEAppVerifier(configPath, func() string {
-			host, _, _, enrolled := provisioningSvc.ProvisioningInfo()
-			if !enrolled {
-				return ""
-			}
-			return host
-		}))
-	}
 
 	// Access shape of a device that is not enrolled: Open (no trusted-keys
 	// file, today's behaviour) or Closed (only trusted keys get in). Enrolled
@@ -620,8 +611,8 @@ func main() {
 	appDataSocketManager := services.NewAppDataSocketManager(ctx, logger, dataManager)
 	if ctrdClient != nil {
 		ctrdClient.SetAppSystemAPISocketProvider(systemAPISocketManager)
-		// No LTE app verifier is set: until one is, no app gets lte-modem.
 		systemAPISocketManager.SetLaunchPID(ctrdClient.LaunchPID)
+		systemAPISocketManager.SetLTEAssignment(ctrdClient.LTEAssignment)
 		ctrdClient.SetAppDataSocketProvider(appDataSocketManager)
 		ctrdClient.RestoreAppSystemAPISockets(ctx)
 	}

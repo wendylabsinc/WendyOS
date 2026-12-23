@@ -11,7 +11,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
-	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -59,37 +58,6 @@ func lteReaders(tenant string, readers []*cloudpbv2.LteReader) error {
 	return nil
 }
 
-// openLTEFactory opens the intent's factory password with this device's
-// encryption key. Every binding comes from the signed intent and this
-// device's identity, never from the served wrap's metadata.
-func (p *Postbox) openLTEFactory(id *postboxIdentity, r *cloudpbv2.LteModemIntent) ([]byte, error) {
-	fp, w := r.GetFactoryPassword(), r.GetFactoryWrap()
-	priv, err := p.encryptionKey(id.uri)
-	if err != nil {
-		return nil, errors.New("no device encryption key")
-	}
-	keyID := registrycrypto.KeyID(priv.PublicKey().Bytes())
-	scope := registrycrypto.LTEScopeID(id.uuid, r.GetIntentId(), uint64(r.GetRevision()))
-	if w.GetSuite() != cloudpbv2.KemSuite_KEM_SUITE_MLKEM768_X25519 || w.GetRecipientKind() != cloudpbv2.RecipientKind_RECIPIENT_KIND_DEVICE ||
-		w.GetRecipient() != id.uri || w.GetRecipientKeyId() != keyID || w.GetScope().GetLteFactory() != scope || w.GetScope().GetKeyId() != fp.GetKeyId() {
-		return nil, errors.New("factory wrap is not for this device's key, intent and revision")
-	}
-	key, err := registrycrypto.Wrap{
-		OrganizationID: id.tenant, Scope: registrycrypto.ScopeLTEFactory, ScopeID: scope, KeyID: fp.GetKeyId(),
-		RecipientKind: registrycrypto.RecipientDevice, Recipient: id.uri, RecipientKeyID: keyID,
-	}.Open(priv, w.GetEnc(), w.GetCiphertext())
-	if err != nil {
-		return nil, fmt.Errorf("factory wrap: %w", err)
-	}
-	defer clear(key)
-	pw, err := registrycrypto.LTESeal{OrganizationID: id.tenant, Device: id.uri, IntentID: r.GetIntentId(), Counter: uint64(r.GetRevision()), KeyID: fp.GetKeyId()}.
-		OpenFactory(key, fp.GetNonce(), fp.GetCiphertext())
-	if err != nil {
-		return nil, fmt.Errorf("factory password: %w", err)
-	}
-	return pw, nil
-}
-
 func (p *Postbox) applyLTEIntent(id *postboxIdentity, r *cloudpbv2.LteModemIntent) (cloudpbv2.ApplyOutcome, string, error) {
 	s := p.lte.Store()
 	if s == nil || s.Principal() != id.uri {
@@ -101,23 +69,14 @@ func (p *Postbox) applyLTEIntent(id *postboxIdentity, r *cloudpbv2.LteModemInten
 	if err := lteReaders(id.tenant, r.GetReaders()); err != nil {
 		return unwrap(err)
 	}
-	var factory []byte
-	switch {
-	case r.GetFactoryPassword() != nil && r.GetFactoryWrap() != nil:
-		pw, err := p.openLTEFactory(id, r)
-		if err != nil {
-			return unwrap(err)
-		}
-		defer clear(pw)
-		factory = pw
-	case r.GetFactoryPassword() != nil || r.GetFactoryWrap() != nil:
-		return unwrap(errors.New("factory password and wrap not both set"))
+	if r.GetFactoryPassword() != nil || r.GetFactoryWrap() != nil {
+		return unwrap(errors.New("LTE factory password must come from the app assignment"))
 	}
 	readers, err := proto.Marshal(&cloudpbv2.LteModemIntent{Readers: r.GetReaders()})
 	if err != nil {
 		return cloudpbv2.ApplyOutcome_APPLY_OUTCOME_APPLY_FAILED, "apply", err
 	}
-	dup, err := s.ApplyIntent(r.GetIntentId(), r.GetRevision(), factory, readers, r.GetReplaceModem())
+	dup, err := s.ApplyIntent(r.GetIntentId(), r.GetRevision(), r.GetFactorySecret(), r.GetSecretWrite(), readers, r.GetReplaceModem())
 	switch {
 	case dup:
 		// Consumed without effect; the wire has no duplicate outcome.

@@ -32,7 +32,7 @@ import (
 )
 
 const (
-	brokerAudience = "https://cloud.wendy.sh/broker"
+	brokerAudience = registrycrypto.BrokerAudience
 	// signatureTTL is a request descriptor's lifetime. Cloud admits iat within
 	// ±60 s of its clock and enforces expiry strictly, so 60 s, as the console
 	// signs, tolerates a clock up to a minute slow (WDY-3939 #11).

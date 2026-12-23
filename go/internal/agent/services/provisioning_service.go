@@ -568,11 +568,6 @@ func (s *ProvisioningService) clearStateFiles() error {
 // PKI reset keeps provisioning.json as its durable recovery record while
 // removing the same credentials and markers as the numeric legacy path.
 func (s *ProvisioningService) clearCredentialFiles() error {
-	// Retire the LTE store before its file goes: a late write (a delayed
-	// report answer, a handoff call, a postbox apply) cannot rewrite it.
-	if s.lte != nil {
-		s.lte.SetPrincipal("")
-	}
 	if err := ResetBuildHost(s.configPath); err != nil {
 		return fmt.Errorf("resetting the build host: %w", err)
 	}
@@ -590,6 +585,9 @@ func (s *ProvisioningService) clearCredentialFiles() error {
 		filepath.Join(s.configPath, lteCredentialsFile),
 	}
 	for _, f := range files {
+		if s.lte != nil && f == filepath.Join(s.configPath, deviceEncryptionKeyFile) {
+			s.lte.SetPrincipal("") // block late writes before removing the sealing key
+		}
 		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("removing %s: %w", f, err)
 		}

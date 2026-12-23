@@ -16,11 +16,14 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
+	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
+	"google.golang.org/protobuf/proto"
 )
 
 // lteCredentialsFile holds the LTE modem credentials of this appliance
-// (WDY-4690), one binding at a time: the factory password, the last confirmed
+// (WDY-4690), one binding at a time: the factory secret reference, the last confirmed
 // rotated password, the pending rotation, the learned modem, the report
 // sequence and the queued report. On disk there is only HPKE
 // ciphertext to the device's own enrollment-bound encryption key
@@ -38,7 +41,7 @@ var (
 	ErrLTEPrecondition = errors.New("lte: precondition failed")
 	ErrLTEInvalid      = errors.New("lte: invalid argument")
 	// Intent refusals: a removed or older intent, another binding current,
-	// no factory password.
+	// no factory secret.
 	ErrLTEStale  = errors.New("lte: stale intent")
 	ErrLTETarget = errors.New("lte: another binding is current")
 	ErrLTEUnwrap = errors.New("lte: no usable factory password")
@@ -101,8 +104,13 @@ type LTEState struct {
 	// ponytail: grows by one id per removal, prune if removals ever churn.
 	Removed []string `json:"removed,omitempty"`
 
-	// Factory is never reported and never leaves the device.
-	Factory []byte `json:"factory,omitempty"`
+	// Factory is the selection mounted through the normal app assignment.
+	Factory         *cloudpbv2.SecretRef              `json:"factorySecret,omitempty"`
+	Grant           *cloudpbv2.DeviceSecretWriteGrant `json:"secretWrite,omitempty"`
+	WritePayload    []byte                            `json:"writePayload,omitempty"`
+	WriteNeeded     bool                              `json:"writeNeeded,omitempty"`
+	WrittenModemGen uint32                            `json:"writtenModemGen,omitempty"`
+	WrittenSecret   []byte                            `json:"writtenSecret,omitempty"`
 	// Modem is the learned identity (empty: none in this generation), with
 	// the inventory the LTE service read when it learned it.
 	Modem     []byte        `json:"modem,omitempty"`
@@ -138,7 +146,9 @@ type LTEState struct {
 }
 
 func (c LTEState) clone() LTEState {
-	c.Readers, c.Factory, c.Modem, c.Rotated, c.Report = bytes.Clone(c.Readers), bytes.Clone(c.Factory), bytes.Clone(c.Modem), bytes.Clone(c.Rotated), bytes.Clone(c.Report)
+	c.Readers, c.Modem, c.Rotated, c.Report = bytes.Clone(c.Readers), bytes.Clone(c.Modem), bytes.Clone(c.Rotated), bytes.Clone(c.Report)
+	c.Factory, c.Grant = proto.CloneOf(c.Factory), proto.CloneOf(c.Grant)
+	c.WritePayload, c.WrittenSecret = bytes.Clone(c.WritePayload), bytes.Clone(c.WrittenSecret)
 	c.Removed = append([]string(nil), c.Removed...)
 	c.Finished = maps.Clone(c.Finished)
 	if c.Pending != nil {
@@ -150,7 +160,6 @@ func (c LTEState) clone() LTEState {
 }
 
 func (c LTEState) clear() {
-	clear(c.Factory)
 	clear(c.Rotated)
 	if c.Pending != nil {
 		clear(c.Pending.Password)
@@ -320,10 +329,10 @@ func (s *LTEStore) update(change func(*LTEState) error) error {
 }
 
 // ApplyIntent applies revision of intentID as one durable step. factory is
-// the opened factory password (nil keeps the configured one); readers is the
+// the assigned factory secret (nil retains the selection); readers is the
 // revision's reader list; replace is an explicit modem replacement.
 // duplicate reports an equal revision, consumed without effect.
-func (s *LTEStore) ApplyIntent(intentID string, revision int32, factory, readers []byte, replace bool) (duplicate bool, err error) {
+func (s *LTEStore) ApplyIntent(intentID string, revision int32, factory *cloudpbv2.SecretRef, grant *cloudpbv2.DeviceSecretWriteGrant, readers []byte, replace bool) (duplicate bool, err error) {
 	err = s.update(func(c *LTEState) error {
 		switch {
 		case intentID == "" || revision < 1:
@@ -337,10 +346,16 @@ func (s *LTEStore) ApplyIntent(intentID string, revision int32, factory, readers
 			return errLTEUnchanged
 		case c.IntentID == intentID && revision < c.Revision:
 			return ErrLTEStale
-		case factory != nil && !registrycrypto.ValidLTEPassword(factory):
+		case factory != nil && (factory.GetVersion() < 1 || !appconfig.IsEnvVarName(factory.GetName()) || appconfig.IsAgentEnvName(factory.GetName())):
 			return ErrLTEUnwrap
-		case factory == nil && c.IntentID == "":
+		case factory == nil && c.Factory == nil:
 			return ErrLTEUnwrap
+		case grant.GetAppId() == "" || !appconfig.IsEnvVarName(grant.GetName()) || appconfig.IsAgentEnvName(grant.GetName()):
+			return ErrLTEInvalid
+		case c.Grant != nil && !proto.Equal(c.Grant, grant):
+			return ErrLTETarget
+		case factory != nil && factory.GetName() == grant.GetName():
+			return ErrLTEInvalid
 		case replace && revision == 1:
 			return ErrLTEInvalid
 		}
@@ -349,11 +364,15 @@ func (s *LTEStore) ApplyIntent(intentID string, revision int32, factory, readers
 			c.clear()
 			*c = LTEState{IntentID: intentID, Removed: removed, ModemState: LTEModemNotFound}
 		}
+		if len(c.Rotated) > 0 && !bytes.Equal(c.Readers, readers) {
+			c.WriteNeeded = true
+		}
 		c.Revision, c.Readers = revision, bytes.Clone(readers)
 		if factory != nil {
-			clear(c.Factory)
-			c.Factory = bytes.Clone(factory)
+			c.Factory = proto.CloneOf(factory)
 		}
+		c.Grant = proto.CloneOf(grant)
+		c.WritePayload = nil
 		if replace {
 			c.Modem, c.Inventory = nil, nil
 			c.newModemGen()
@@ -465,7 +484,7 @@ func (s *LTEStore) LearnModem(intentID string, modemGen uint32, modem []byte, re
 // before the LTE service may send it to the modem. The same rotation with
 // the same password again is a no-op (a retry); another rotation is refused
 // until the pending one is finished, since the modem may already hold it.
-func (s *LTEStore) BeginRotation(intentID string, modemGen uint32, rotationID string, password []byte) error {
+func (s *LTEStore) BeginRotation(intentID string, modemGen uint32, rotationID string, password, factory []byte) error {
 	return s.update(func(c *LTEState) error {
 		if err := c.fence(intentID, modemGen); err != nil {
 			return err
@@ -480,7 +499,7 @@ func (s *LTEStore) BeginRotation(intentID string, modemGen uint32, rotationID st
 			return ErrLTEInvalid
 		case c.Pending != nil:
 			return fmt.Errorf("%w: rotation %s is unresolved", ErrLTEPrecondition, c.Pending.RotationID)
-		case rotationID == "" || !registrycrypto.ValidLTEPassword(password) || bytes.Equal(password, c.Factory) || bytes.Equal(password, c.Rotated):
+		case rotationID == "" || !registrycrypto.ValidLTEPassword(password) || bytes.Equal(password, factory) || bytes.Equal(password, c.Rotated):
 			return ErrLTEInvalid
 		}
 		if _, done := c.Finished[rotationID]; done {
@@ -512,6 +531,8 @@ func (s *LTEStore) FinishRotation(intentID string, modemGen uint32, rotationID s
 			clear(c.Rotated)
 			c.Rotated, c.RotatedModemGen = bytes.Clone(c.Pending.Password), c.Pending.ModemGen
 			c.ModemState = LTEModemRotated
+			c.WritePayload = nil
+			c.WriteNeeded = true
 			c.changed()
 		}
 		if c.Finished == nil {
@@ -535,6 +556,9 @@ func (s *LTEStore) ReportState(intentID string, modemGen uint32, state LTEModemS
 		case LTEModemFactory:
 			if c.Modem == nil || c.Pending != nil {
 				return fmt.Errorf("%w: no learned modem, or a rotation is pending", ErrLTEPrecondition)
+			}
+			if c.ModemGen > 1 && c.RotatedModemGen != c.ModemGen {
+				state = LTEModemReplaced
 			}
 		case LTEModemRotated:
 			if len(loggedIn) == 0 || !bytes.Equal(loggedIn, c.Modem) ||

@@ -2346,9 +2346,13 @@ type GetMyWrapsRequest struct {
 	// Listing only. 0 or less = 100. The server caps it at 500 wraps.
 	PageSize int32 `protobuf:"varint,5,opt,name=page_size,json=pageSize,proto3" json:"page_size,omitempty"`
 	// next_page_token of the previous page; empty = the first page.
-	PageToken     string `protobuf:"bytes,6,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	PageToken string `protobuf:"bytes,6,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
+	// Recovery only: the device SPIFFE URI from GetLteModem. Requires a
+	// recipient_key_id and the exact recovery_secret scope (including key_id)
+	// returned by that RPC. Uses the caller's verified organization.
+	LteRecoveryDevice string `protobuf:"bytes,7,opt,name=lte_recovery_device,json=lteRecoveryDevice,proto3" json:"lte_recovery_device,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *GetMyWrapsRequest) Reset() {
@@ -2419,6 +2423,13 @@ func (x *GetMyWrapsRequest) GetPageSize() int32 {
 func (x *GetMyWrapsRequest) GetPageToken() string {
 	if x != nil {
 		return x.PageToken
+	}
+	return ""
+}
+
+func (x *GetMyWrapsRequest) GetLteRecoveryDevice() string {
+	if x != nil {
+		return x.LteRecoveryDevice
 	}
 	return ""
 }
@@ -2508,12 +2519,14 @@ type GetMyWrapsResponse struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	Wraps             []*KeyWrap             `protobuf:"bytes,1,rep,name=wraps,proto3" json:"wraps,omitempty"`
 	SealedContentKeys []*SealedContentKey    `protobuf:"bytes,2,rep,name=sealed_content_keys,json=sealedContentKeys,proto3" json:"sealed_content_keys,omitempty"`
-	// Secret scope only: the setter's signed SetSecret request for that
+	// Secret scope only: the setter's signed request for that
 	// version, returned with the caller's wraps so it can wrap the secret key
 	// onward (another operator key, a device) and copy the sealed value into
 	// DeviceAssignment.secrets unchanged. The value exists only inside the
 	// signed request, never as a bare SealedSecret. Empty when the caller holds
-	// no wrap at that scope.
+	// no wrap at that scope. Device-written LTE versions, including retained
+	// versions, require `device:lte-credential-read` on the writing device and
+	// a live approved own wrap, in both scoped reads and listings.
 	SecretVersions []*SignedSecretVersion `protobuf:"bytes,3,rep,name=secret_versions,json=secretVersions,proto3" json:"secret_versions,omitempty"`
 	// Set only when scope and recipient_key_id are set, that key holds no wrap
 	// at the scope, and the caller may read the item (the gate of AddWraps'
@@ -2595,9 +2608,8 @@ func (x *GetMyWrapsResponse) GetNextPageToken() string {
 // signed key registration: Cloud is an untrusted courier and can withhold a
 // version, never plant one. HPKE base mode does not authenticate who made a
 // wrap, so the client trusts a secret version only through this signature.
-// Before it wraps the key onward or copies the value into a
-// DeviceAssignment, the client checks, refusing the version at the first
-// failure:
+// For an operator-written version, before it wraps the key onward or copies
+// the value into a DeviceAssignment, the client checks:
 //   - The JWS over set_request verifies with its `x5c` leaf (`kid` is refused),
 //     payload_type is "wendycloud.v2.SetSecretRequest", the JWS operation is
 //     "wendycloud.v2.ArtifactRegistryService/SetSecret", and body_sha256 matches
@@ -2622,15 +2634,42 @@ func (x *GetMyWrapsResponse) GetNextPageToken() string {
 // The setter need not still be a member (WDY-4375 round 2): a secret outlives
 // its setter's membership and is never retyped for it. The chain check at the
 // signed iat is the whole check on the signer.
-// Vectors: conformance/postbox-entry, secret_readback_vectors.
+// For a version written by a device:
+//   - Verify SetDeviceSecretRequest and operation
+//     "wendycloud.v2.DeviceSecretService/SetSecret" with the device-signer
+//     profile (conformance/reqsig): x5c, pinned device chain at iat, algorithm
+//     fixed by the issuing CA, configured broker audience and body hash. The
+//     leaf's tenant and SPIFFE URI must equal target.organization_id and
+//     target.device and the JWS target. A recovery client also checks the
+//     device against the device it is recovering for.
+//   - Verify writer_authorization as an operator request against its own chain
+//     and the pinned root at its iat. For LTE use the SetLteIntent operation,
+//     LteModemIntent payload type and its exact LTE intent resource, with the
+//     configured broker audience. Its tenant, device, intent_id, revision and
+//     secret_write app and name must equal the device request's target. Refuse
+//     missing proof, an unsupported operation or a mismatched scope.
+//   - Match value.app_id and value.name to the target, and check the requested
+//     scope, wrapped key and ciphertext as above. Refuse any custodian wrap.
+//     Only use the wrap returned for the caller's own approved key. The signed
+//     device payload includes wraps to the originally approved recipients;
+//     an embedded wrap is not a read grant.
+//
+// Historical verification uses the two signing times. Current grants and
+// recipient permissions are checked by Cloud when writing and reading,
+// respectively. A removed grant remains evidence for its accepted versions.
+// Operator vectors: conformance/postbox-entry, secret_readback_vectors.
 type SignedSecretVersion struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
 	SetRequest *SignedRequest         `protobuf:"bytes,1,opt,name=set_request,json=setRequest,proto3" json:"set_request,omitempty"` // verbatim as Cloud received it
 	// Intermediates from the signing leaf up to and including the tenant CA,
 	// DER. The leaf itself is the `x5c` in set_request.
-	ChainDer      [][]byte `protobuf:"bytes,2,rep,name=chain_der,json=chainDer,proto3" json:"chain_der,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ChainDer [][]byte `protobuf:"bytes,2,rep,name=chain_der,json=chainDer,proto3" json:"chain_der,omitempty"`
+	// Required for a DeviceSecretService/SetSecret version. The operator's
+	// original signed grant, even after it is superseded or revoked.
+	WriterAuthorization         *SignedRequest `protobuf:"bytes,3,opt,name=writer_authorization,json=writerAuthorization,proto3" json:"writer_authorization,omitempty"`
+	WriterAuthorizationChainDer [][]byte       `protobuf:"bytes,4,rep,name=writer_authorization_chain_der,json=writerAuthorizationChainDer,proto3" json:"writer_authorization_chain_der,omitempty"`
+	unknownFields               protoimpl.UnknownFields
+	sizeCache                   protoimpl.SizeCache
 }
 
 func (x *SignedSecretVersion) Reset() {
@@ -2673,6 +2712,20 @@ func (x *SignedSecretVersion) GetSetRequest() *SignedRequest {
 func (x *SignedSecretVersion) GetChainDer() [][]byte {
 	if x != nil {
 		return x.ChainDer
+	}
+	return nil
+}
+
+func (x *SignedSecretVersion) GetWriterAuthorization() *SignedRequest {
+	if x != nil {
+		return x.WriterAuthorization
+	}
+	return nil
+}
+
+func (x *SignedSecretVersion) GetWriterAuthorizationChainDer() [][]byte {
+	if x != nil {
+		return x.WriterAuthorizationChainDer
 	}
 	return nil
 }
@@ -2774,6 +2827,254 @@ func (x *SetSecretResponse) GetSecret() *SecretInfo {
 	return nil
 }
 
+type DeviceSecretWriteTarget struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	OrganizationId string                 `protobuf:"bytes,1,opt,name=organization_id,json=organizationId,proto3" json:"organization_id,omitempty"` // canonical lower-case UUID
+	Device         string                 `protobuf:"bytes,2,opt,name=device,proto3" json:"device,omitempty"`                                       // SPIFFE URI of the mTLS peer
+	AppId          string                 `protobuf:"bytes,3,opt,name=app_id,json=appId,proto3" json:"app_id,omitempty"`                            // exact app ID text
+	Name           string                 `protobuf:"bytes,4,opt,name=name,proto3" json:"name,omitempty"`                                           // follows the app-secret name rule
+	GrantId        string                 `protobuf:"bytes,5,opt,name=grant_id,json=grantId,proto3" json:"grant_id,omitempty"`                      // for LTE, the signed intent_id
+	GrantRevision  int32                  `protobuf:"varint,6,opt,name=grant_revision,json=grantRevision,proto3" json:"grant_revision,omitempty"`   // for LTE, the signed intent revision
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *DeviceSecretWriteTarget) Reset() {
+	*x = DeviceSecretWriteTarget{}
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[35]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeviceSecretWriteTarget) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeviceSecretWriteTarget) ProtoMessage() {}
+
+func (x *DeviceSecretWriteTarget) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[35]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeviceSecretWriteTarget.ProtoReflect.Descriptor instead.
+func (*DeviceSecretWriteTarget) Descriptor() ([]byte, []int) {
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{35}
+}
+
+func (x *DeviceSecretWriteTarget) GetOrganizationId() string {
+	if x != nil {
+		return x.OrganizationId
+	}
+	return ""
+}
+
+func (x *DeviceSecretWriteTarget) GetDevice() string {
+	if x != nil {
+		return x.Device
+	}
+	return ""
+}
+
+func (x *DeviceSecretWriteTarget) GetAppId() string {
+	if x != nil {
+		return x.AppId
+	}
+	return ""
+}
+
+func (x *DeviceSecretWriteTarget) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *DeviceSecretWriteTarget) GetGrantId() string {
+	if x != nil {
+		return x.GrantId
+	}
+	return ""
+}
+
+func (x *DeviceSecretWriteTarget) GetGrantRevision() int32 {
+	if x != nil {
+		return x.GrantRevision
+	}
+	return 0
+}
+
+type GetWriteStateResponse struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	CurrentVersion int32                  `protobuf:"varint,1,opt,name=current_version,json=currentVersion,proto3" json:"current_version,omitempty"` // 0 before the name has a version
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *GetWriteStateResponse) Reset() {
+	*x = GetWriteStateResponse{}
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetWriteStateResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetWriteStateResponse) ProtoMessage() {}
+
+func (x *GetWriteStateResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetWriteStateResponse.ProtoReflect.Descriptor instead.
+func (*GetWriteStateResponse) Descriptor() ([]byte, []int) {
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{36}
+}
+
+func (x *GetWriteStateResponse) GetCurrentVersion() int32 {
+	if x != nil {
+		return x.CurrentVersion
+	}
+	return 0
+}
+
+type SetDeviceSecretRequest struct {
+	state  protoimpl.MessageState   `protogen:"open.v1"`
+	Target *DeviceSecretWriteTarget `protobuf:"bytes,1,opt,name=target,proto3" json:"target,omitempty"`
+	// app_id and name match target. Uses the ordinary secret seal and limits.
+	Value *SealedSecret `protobuf:"bytes,2,opt,name=value,proto3" json:"value,omitempty"`
+	// Exactly one USER wrap per current approved recipient in the operator's
+	// signed grant. The tuple (recipient, recipient_key_id) and scope/key_id
+	// must match that grant and value. The device verifies the signed grant
+	// before making any wrap. Cloud checks that the sessions still qualify on
+	// commit. A wrap set that differs from the signed grant, or any device or
+	// custodian wrap, is INVALID_ARGUMENT.
+	Wraps         []*KeyWrap `protobuf:"bytes,3,rep,name=wraps,proto3" json:"wraps,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetDeviceSecretRequest) Reset() {
+	*x = SetDeviceSecretRequest{}
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetDeviceSecretRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetDeviceSecretRequest) ProtoMessage() {}
+
+func (x *SetDeviceSecretRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetDeviceSecretRequest.ProtoReflect.Descriptor instead.
+func (*SetDeviceSecretRequest) Descriptor() ([]byte, []int) {
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *SetDeviceSecretRequest) GetTarget() *DeviceSecretWriteTarget {
+	if x != nil {
+		return x.Target
+	}
+	return nil
+}
+
+func (x *SetDeviceSecretRequest) GetValue() *SealedSecret {
+	if x != nil {
+		return x.Value
+	}
+	return nil
+}
+
+func (x *SetDeviceSecretRequest) GetWraps() []*KeyWrap {
+	if x != nil {
+		return x.Wraps
+	}
+	return nil
+}
+
+// The scope of a device's write authority in its operator-signed setup.
+type DeviceSecretWriteGrant struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AppId         string                 `protobuf:"bytes,1,opt,name=app_id,json=appId,proto3" json:"app_id,omitempty"`
+	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeviceSecretWriteGrant) Reset() {
+	*x = DeviceSecretWriteGrant{}
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeviceSecretWriteGrant) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeviceSecretWriteGrant) ProtoMessage() {}
+
+func (x *DeviceSecretWriteGrant) ProtoReflect() protoreflect.Message {
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeviceSecretWriteGrant.ProtoReflect.Descriptor instead.
+func (*DeviceSecretWriteGrant) Descriptor() ([]byte, []int) {
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *DeviceSecretWriteGrant) GetAppId() string {
+	if x != nil {
+		return x.AppId
+	}
+	return ""
+}
+
+func (x *DeviceSecretWriteGrant) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
 type RemoveSecretRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	OrganizationId string                 `protobuf:"bytes,1,opt,name=organization_id,json=organizationId,proto3" json:"organization_id,omitempty"`
@@ -2785,7 +3086,7 @@ type RemoveSecretRequest struct {
 
 func (x *RemoveSecretRequest) Reset() {
 	*x = RemoveSecretRequest{}
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[35]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2797,7 +3098,7 @@ func (x *RemoveSecretRequest) String() string {
 func (*RemoveSecretRequest) ProtoMessage() {}
 
 func (x *RemoveSecretRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[35]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2810,7 +3111,7 @@ func (x *RemoveSecretRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveSecretRequest.ProtoReflect.Descriptor instead.
 func (*RemoveSecretRequest) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{35}
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *RemoveSecretRequest) GetOrganizationId() string {
@@ -2842,7 +3143,7 @@ type RemoveSecretResponse struct {
 
 func (x *RemoveSecretResponse) Reset() {
 	*x = RemoveSecretResponse{}
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[36]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2854,7 +3155,7 @@ func (x *RemoveSecretResponse) String() string {
 func (*RemoveSecretResponse) ProtoMessage() {}
 
 func (x *RemoveSecretResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[36]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2867,7 +3168,7 @@ func (x *RemoveSecretResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveSecretResponse.ProtoReflect.Descriptor instead.
 func (*RemoveSecretResponse) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{36}
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{40}
 }
 
 type ListSecretsRequest struct {
@@ -2884,7 +3185,7 @@ type ListSecretsRequest struct {
 
 func (x *ListSecretsRequest) Reset() {
 	*x = ListSecretsRequest{}
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[37]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2896,7 +3197,7 @@ func (x *ListSecretsRequest) String() string {
 func (*ListSecretsRequest) ProtoMessage() {}
 
 func (x *ListSecretsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[37]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2909,7 +3210,7 @@ func (x *ListSecretsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSecretsRequest.ProtoReflect.Descriptor instead.
 func (*ListSecretsRequest) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{37}
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *ListSecretsRequest) GetOrganizationId() string {
@@ -2952,7 +3253,7 @@ type ListSecretsResponse struct {
 
 func (x *ListSecretsResponse) Reset() {
 	*x = ListSecretsResponse{}
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[38]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2964,7 +3265,7 @@ func (x *ListSecretsResponse) String() string {
 func (*ListSecretsResponse) ProtoMessage() {}
 
 func (x *ListSecretsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[38]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2977,7 +3278,7 @@ func (x *ListSecretsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSecretsResponse.ProtoReflect.Descriptor instead.
 func (*ListSecretsResponse) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{38}
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ListSecretsResponse) GetSecrets() []*SecretInfo {
@@ -3001,9 +3302,9 @@ type SecretInfo struct {
 	Name        string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	Version     int32                  `protobuf:"varint,3,opt,name=version,proto3" json:"version,omitempty"`
 	SecretKeyId string                 `protobuf:"bytes,4,opt,name=secret_key_id,json=secretKeyId,proto3" json:"secret_key_id,omitempty"`
-	// The verified signer's SPIFFE URI on the SetSecret that made this version.
+	// The verified setter's SPIFFE URI.
 	SetBy string `protobuf:"bytes,5,opt,name=set_by,json=setBy,proto3" json:"set_by,omitempty"`
-	// Empty once that user is deleted.
+	// Empty for a device setter or once the user is deleted.
 	SetByUserId   string                 `protobuf:"bytes,6,opt,name=set_by_user_id,json=setByUserId,proto3" json:"set_by_user_id,omitempty"`
 	SetAt         *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=set_at,json=setAt,proto3" json:"set_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -3012,7 +3313,7 @@ type SecretInfo struct {
 
 func (x *SecretInfo) Reset() {
 	*x = SecretInfo{}
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[39]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3024,7 +3325,7 @@ func (x *SecretInfo) String() string {
 func (*SecretInfo) ProtoMessage() {}
 
 func (x *SecretInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[39]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3037,7 +3338,7 @@ func (x *SecretInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SecretInfo.ProtoReflect.Descriptor instead.
 func (*SecretInfo) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{39}
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *SecretInfo) GetAppId() string {
@@ -3112,7 +3413,7 @@ type SealedSecret struct {
 
 func (x *SealedSecret) Reset() {
 	*x = SealedSecret{}
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[40]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3124,7 +3425,7 @@ func (x *SealedSecret) String() string {
 func (*SealedSecret) ProtoMessage() {}
 
 func (x *SealedSecret) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[40]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3137,7 +3438,7 @@ func (x *SealedSecret) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SealedSecret.ProtoReflect.Descriptor instead.
 func (*SealedSecret) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{40}
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *SealedSecret) GetAppId() string {
@@ -3202,7 +3503,7 @@ type ArtifactManifest struct {
 
 func (x *ArtifactManifest) Reset() {
 	*x = ArtifactManifest{}
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[41]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3214,7 +3515,7 @@ func (x *ArtifactManifest) String() string {
 func (*ArtifactManifest) ProtoMessage() {}
 
 func (x *ArtifactManifest) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[41]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3227,7 +3528,7 @@ func (x *ArtifactManifest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArtifactManifest.ProtoReflect.Descriptor instead.
 func (*ArtifactManifest) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{41}
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *ArtifactManifest) GetManifestDigest() string {
@@ -3294,7 +3595,7 @@ type EncryptedBlob struct {
 
 func (x *EncryptedBlob) Reset() {
 	*x = EncryptedBlob{}
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[42]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3306,7 +3607,7 @@ func (x *EncryptedBlob) String() string {
 func (*EncryptedBlob) ProtoMessage() {}
 
 func (x *EncryptedBlob) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[42]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3319,7 +3620,7 @@ func (x *EncryptedBlob) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EncryptedBlob.ProtoReflect.Descriptor instead.
 func (*EncryptedBlob) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{42}
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *EncryptedBlob) GetPlaintextDigest() string {
@@ -3377,7 +3678,7 @@ type WrapScope struct {
 
 func (x *WrapScope) Reset() {
 	*x = WrapScope{}
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[43]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3389,7 +3690,7 @@ func (x *WrapScope) String() string {
 func (*WrapScope) ProtoMessage() {}
 
 func (x *WrapScope) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[43]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3402,7 +3703,7 @@ func (x *WrapScope) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WrapScope.ProtoReflect.Descriptor instead.
 func (*WrapScope) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{43}
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *WrapScope) GetScope() isWrapScope_Scope {
@@ -3523,7 +3824,7 @@ type KeyWrap struct {
 
 func (x *KeyWrap) Reset() {
 	*x = KeyWrap{}
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[44]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3535,7 +3836,7 @@ func (x *KeyWrap) String() string {
 func (*KeyWrap) ProtoMessage() {}
 
 func (x *KeyWrap) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[44]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3548,7 +3849,7 @@ func (x *KeyWrap) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KeyWrap.ProtoReflect.Descriptor instead.
 func (*KeyWrap) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{44}
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *KeyWrap) GetScope() *WrapScope {
@@ -3622,7 +3923,7 @@ type SealedContentKey struct {
 
 func (x *SealedContentKey) Reset() {
 	*x = SealedContentKey{}
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[45]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3634,7 +3935,7 @@ func (x *SealedContentKey) String() string {
 func (*SealedContentKey) ProtoMessage() {}
 
 func (x *SealedContentKey) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[45]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3647,7 +3948,7 @@ func (x *SealedContentKey) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SealedContentKey.ProtoReflect.Descriptor instead.
 func (*SealedContentKey) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{45}
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *SealedContentKey) GetDeploymentId() string {
@@ -3703,7 +4004,7 @@ type AddWrapsRequest struct {
 
 func (x *AddWrapsRequest) Reset() {
 	*x = AddWrapsRequest{}
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[46]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3715,7 +4016,7 @@ func (x *AddWrapsRequest) String() string {
 func (*AddWrapsRequest) ProtoMessage() {}
 
 func (x *AddWrapsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[46]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3728,7 +4029,7 @@ func (x *AddWrapsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddWrapsRequest.ProtoReflect.Descriptor instead.
 func (*AddWrapsRequest) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{46}
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *AddWrapsRequest) GetOrganizationId() string {
@@ -3761,7 +4062,7 @@ type AddWrapsResponse struct {
 
 func (x *AddWrapsResponse) Reset() {
 	*x = AddWrapsResponse{}
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[47]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3773,7 +4074,7 @@ func (x *AddWrapsResponse) String() string {
 func (*AddWrapsResponse) ProtoMessage() {}
 
 func (x *AddWrapsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[47]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3786,7 +4087,7 @@ func (x *AddWrapsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddWrapsResponse.ProtoReflect.Descriptor instead.
 func (*AddWrapsResponse) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{47}
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *AddWrapsResponse) GetStored() uint32 {
@@ -3807,7 +4108,7 @@ type RemoveWrapsRequest struct {
 
 func (x *RemoveWrapsRequest) Reset() {
 	*x = RemoveWrapsRequest{}
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[48]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3819,7 +4120,7 @@ func (x *RemoveWrapsRequest) String() string {
 func (*RemoveWrapsRequest) ProtoMessage() {}
 
 func (x *RemoveWrapsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[48]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3832,7 +4133,7 @@ func (x *RemoveWrapsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveWrapsRequest.ProtoReflect.Descriptor instead.
 func (*RemoveWrapsRequest) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{48}
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *RemoveWrapsRequest) GetOrganizationId() string {
@@ -3865,7 +4166,7 @@ type RemoveWrapsResponse struct {
 
 func (x *RemoveWrapsResponse) Reset() {
 	*x = RemoveWrapsResponse{}
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[49]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3877,7 +4178,7 @@ func (x *RemoveWrapsResponse) String() string {
 func (*RemoveWrapsResponse) ProtoMessage() {}
 
 func (x *RemoveWrapsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[49]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3890,7 +4191,7 @@ func (x *RemoveWrapsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveWrapsResponse.ProtoReflect.Descriptor instead.
 func (*RemoveWrapsResponse) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{49}
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *RemoveWrapsResponse) GetRemoved() uint32 {
@@ -3909,7 +4210,7 @@ type GetDeploymentMaterialRequest struct {
 
 func (x *GetDeploymentMaterialRequest) Reset() {
 	*x = GetDeploymentMaterialRequest{}
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[50]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3921,7 +4222,7 @@ func (x *GetDeploymentMaterialRequest) String() string {
 func (*GetDeploymentMaterialRequest) ProtoMessage() {}
 
 func (x *GetDeploymentMaterialRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[50]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3934,7 +4235,7 @@ func (x *GetDeploymentMaterialRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDeploymentMaterialRequest.ProtoReflect.Descriptor instead.
 func (*GetDeploymentMaterialRequest) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{50}
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *GetDeploymentMaterialRequest) GetDeploymentId() string {
@@ -3955,7 +4256,7 @@ type GetDeploymentMaterialResponse struct {
 
 func (x *GetDeploymentMaterialResponse) Reset() {
 	*x = GetDeploymentMaterialResponse{}
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[51]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3967,7 +4268,7 @@ func (x *GetDeploymentMaterialResponse) String() string {
 func (*GetDeploymentMaterialResponse) ProtoMessage() {}
 
 func (x *GetDeploymentMaterialResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[51]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3980,7 +4281,7 @@ func (x *GetDeploymentMaterialResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetDeploymentMaterialResponse.ProtoReflect.Descriptor instead.
 func (*GetDeploymentMaterialResponse) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{51}
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *GetDeploymentMaterialResponse) GetManifest() *ArtifactManifest {
@@ -4008,7 +4309,7 @@ type GetBlobRequest struct {
 
 func (x *GetBlobRequest) Reset() {
 	*x = GetBlobRequest{}
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[52]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4020,7 +4321,7 @@ func (x *GetBlobRequest) String() string {
 func (*GetBlobRequest) ProtoMessage() {}
 
 func (x *GetBlobRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[52]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4033,7 +4334,7 @@ func (x *GetBlobRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetBlobRequest.ProtoReflect.Descriptor instead.
 func (*GetBlobRequest) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{52}
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *GetBlobRequest) GetDeploymentId() string {
@@ -4066,7 +4367,7 @@ type GetBlobResponse struct {
 
 func (x *GetBlobResponse) Reset() {
 	*x = GetBlobResponse{}
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[53]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4078,7 +4379,7 @@ func (x *GetBlobResponse) String() string {
 func (*GetBlobResponse) ProtoMessage() {}
 
 func (x *GetBlobResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wendycloud_v2_registry_proto_msgTypes[53]
+	mi := &file_wendycloud_v2_registry_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4091,7 +4392,7 @@ func (x *GetBlobResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetBlobResponse.ProtoReflect.Descriptor instead.
 func (*GetBlobResponse) Descriptor() ([]byte, []int) {
-	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{53}
+	return file_wendycloud_v2_registry_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *GetBlobResponse) GetData() []byte {
@@ -4247,7 +4548,7 @@ const file_wendycloud_v2_registry_proto_rawDesc = "" +
 	"\x10deployment_count\x18\v \x01(\rR\x0fdeploymentCount\"|\n" +
 	"\x15ListArtifactsResponse\x12;\n" +
 	"\tartifacts\x18\x01 \x03(\v2\x1d.wendycloud.v2.StoredArtifactR\tartifacts\x12&\n" +
-	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\xe9\x01\n" +
+	"\x0fnext_page_token\x18\x02 \x01(\tR\rnextPageToken\"\x99\x02\n" +
 	"\x11GetMyWrapsRequest\x12'\n" +
 	"\x0forganization_id\x18\x01 \x01(\tR\x0eorganizationId\x12.\n" +
 	"\x05scope\x18\x02 \x01(\v2\x18.wendycloud.v2.WrapScopeR\x05scope\x12(\n" +
@@ -4255,7 +4556,8 @@ const file_wendycloud_v2_registry_proto_rawDesc = "" +
 	"\x06app_id\x18\x04 \x01(\tR\x05appId\x12\x1b\n" +
 	"\tpage_size\x18\x05 \x01(\x05R\bpageSize\x12\x1d\n" +
 	"\n" +
-	"page_token\x18\x06 \x01(\tR\tpageToken\"\xbd\x01\n" +
+	"page_token\x18\x06 \x01(\tR\tpageToken\x12.\n" +
+	"\x13lte_recovery_device\x18\a \x01(\tR\x11lteRecoveryDevice\"\xbd\x01\n" +
 	"\rMissingAccess\x12)\n" +
 	"\x10session_approved\x18\x01 \x01(\bR\x0fsessionApproved\x12B\n" +
 	"\x0fitem_created_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\ritemCreatedAt\x12=\n" +
@@ -4265,16 +4567,34 @@ const file_wendycloud_v2_registry_proto_rawDesc = "" +
 	"\x13sealed_content_keys\x18\x02 \x03(\v2\x1f.wendycloud.v2.SealedContentKeyR\x11sealedContentKeys\x12K\n" +
 	"\x0fsecret_versions\x18\x03 \x03(\v2\".wendycloud.v2.SignedSecretVersionR\x0esecretVersions\x126\n" +
 	"\amissing\x18\x04 \x01(\v2\x1c.wendycloud.v2.MissingAccessR\amissing\x12&\n" +
-	"\x0fnext_page_token\x18\x05 \x01(\tR\rnextPageToken\"q\n" +
+	"\x0fnext_page_token\x18\x05 \x01(\tR\rnextPageToken\"\x87\x02\n" +
 	"\x13SignedSecretVersion\x12=\n" +
 	"\vset_request\x18\x01 \x01(\v2\x1c.wendycloud.v2.SignedRequestR\n" +
 	"setRequest\x12\x1b\n" +
-	"\tchain_der\x18\x02 \x03(\fR\bchainDer\"n\n" +
+	"\tchain_der\x18\x02 \x03(\fR\bchainDer\x12O\n" +
+	"\x14writer_authorization\x18\x03 \x01(\v2\x1c.wendycloud.v2.SignedRequestR\x13writerAuthorization\x12C\n" +
+	"\x1ewriter_authorization_chain_der\x18\x04 \x03(\fR\x1bwriterAuthorizationChainDer\"n\n" +
 	"\x10SetSecretRequest\x12'\n" +
 	"\x0forganization_id\x18\x01 \x01(\tR\x0eorganizationId\x121\n" +
 	"\x05value\x18\x02 \x01(\v2\x1b.wendycloud.v2.SealedSecretR\x05value\"F\n" +
 	"\x11SetSecretResponse\x121\n" +
-	"\x06secret\x18\x01 \x01(\v2\x19.wendycloud.v2.SecretInfoR\x06secret\"i\n" +
+	"\x06secret\x18\x01 \x01(\v2\x19.wendycloud.v2.SecretInfoR\x06secret\"\xc7\x01\n" +
+	"\x17DeviceSecretWriteTarget\x12'\n" +
+	"\x0forganization_id\x18\x01 \x01(\tR\x0eorganizationId\x12\x16\n" +
+	"\x06device\x18\x02 \x01(\tR\x06device\x12\x15\n" +
+	"\x06app_id\x18\x03 \x01(\tR\x05appId\x12\x12\n" +
+	"\x04name\x18\x04 \x01(\tR\x04name\x12\x19\n" +
+	"\bgrant_id\x18\x05 \x01(\tR\agrantId\x12%\n" +
+	"\x0egrant_revision\x18\x06 \x01(\x05R\rgrantRevision\"@\n" +
+	"\x15GetWriteStateResponse\x12'\n" +
+	"\x0fcurrent_version\x18\x01 \x01(\x05R\x0ecurrentVersion\"\xb9\x01\n" +
+	"\x16SetDeviceSecretRequest\x12>\n" +
+	"\x06target\x18\x01 \x01(\v2&.wendycloud.v2.DeviceSecretWriteTargetR\x06target\x121\n" +
+	"\x05value\x18\x02 \x01(\v2\x1b.wendycloud.v2.SealedSecretR\x05value\x12,\n" +
+	"\x05wraps\x18\x03 \x03(\v2\x16.wendycloud.v2.KeyWrapR\x05wraps\"C\n" +
+	"\x16DeviceSecretWriteGrant\x12\x15\n" +
+	"\x06app_id\x18\x01 \x01(\tR\x05appId\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"i\n" +
 	"\x13RemoveSecretRequest\x12'\n" +
 	"\x0forganization_id\x18\x01 \x01(\tR\x0eorganizationId\x12\x15\n" +
 	"\x06app_id\x18\x02 \x01(\tR\x05appId\x12\x12\n" +
@@ -4402,7 +4722,10 @@ const file_wendycloud_v2_registry_proto_rawDesc = "" +
 	"\fRemoveSecret\x12\x1c.wendycloud.v2.SignedRequest\x1a#.wendycloud.v2.RemoveSecretResponse\"\x04\x88\xb5\x18\x01\x12T\n" +
 	"\vListSecrets\x12!.wendycloud.v2.ListSecretsRequest\x1a\".wendycloud.v2.ListSecretsResponse\x12W\n" +
 	"\fAssignDevice\x12\x1c.wendycloud.v2.SignedRequest\x1a#.wendycloud.v2.AssignDeviceResponse\"\x04\x88\xb5\x18\x01\x12[\n" +
-	"\x0eUnassignDevice\x12\x1c.wendycloud.v2.SignedRequest\x1a%.wendycloud.v2.UnassignDeviceResponse\"\x04\x88\xb5\x18\x012\xd7\x01\n" +
+	"\x0eUnassignDevice\x12\x1c.wendycloud.v2.SignedRequest\x1a%.wendycloud.v2.UnassignDeviceResponse\"\x04\x88\xb5\x18\x012\xc7\x01\n" +
+	"\x13DeviceSecretService\x12]\n" +
+	"\rGetWriteState\x12&.wendycloud.v2.DeviceSecretWriteTarget\x1a$.wendycloud.v2.GetWriteStateResponse\x12Q\n" +
+	"\tSetSecret\x12\x1c.wendycloud.v2.SignedRequest\x1a .wendycloud.v2.SetSecretResponse\"\x04\x90\xb5\x18\x012\xd7\x01\n" +
 	"\x15DeviceArtifactService\x12r\n" +
 	"\x15GetDeploymentMaterial\x12+.wendycloud.v2.GetDeploymentMaterialRequest\x1a,.wendycloud.v2.GetDeploymentMaterialResponse\x12J\n" +
 	"\aGetBlob\x12\x1d.wendycloud.v2.GetBlobRequest\x1a\x1e.wendycloud.v2.GetBlobResponse0\x01b\x06proto3"
@@ -4420,7 +4743,7 @@ func file_wendycloud_v2_registry_proto_rawDescGZIP() []byte {
 }
 
 var file_wendycloud_v2_registry_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_wendycloud_v2_registry_proto_msgTypes = make([]protoimpl.MessageInfo, 54)
+var file_wendycloud_v2_registry_proto_msgTypes = make([]protoimpl.MessageInfo, 58)
 var file_wendycloud_v2_registry_proto_goTypes = []any{
 	(AeadSuite)(0),                          // 0: wendycloud.v2.AeadSuite
 	(KemSuite)(0),                           // 1: wendycloud.v2.KemSuite
@@ -4460,119 +4783,131 @@ var file_wendycloud_v2_registry_proto_goTypes = []any{
 	(*SignedSecretVersion)(nil),             // 35: wendycloud.v2.SignedSecretVersion
 	(*SetSecretRequest)(nil),                // 36: wendycloud.v2.SetSecretRequest
 	(*SetSecretResponse)(nil),               // 37: wendycloud.v2.SetSecretResponse
-	(*RemoveSecretRequest)(nil),             // 38: wendycloud.v2.RemoveSecretRequest
-	(*RemoveSecretResponse)(nil),            // 39: wendycloud.v2.RemoveSecretResponse
-	(*ListSecretsRequest)(nil),              // 40: wendycloud.v2.ListSecretsRequest
-	(*ListSecretsResponse)(nil),             // 41: wendycloud.v2.ListSecretsResponse
-	(*SecretInfo)(nil),                      // 42: wendycloud.v2.SecretInfo
-	(*SealedSecret)(nil),                    // 43: wendycloud.v2.SealedSecret
-	(*ArtifactManifest)(nil),                // 44: wendycloud.v2.ArtifactManifest
-	(*EncryptedBlob)(nil),                   // 45: wendycloud.v2.EncryptedBlob
-	(*WrapScope)(nil),                       // 46: wendycloud.v2.WrapScope
-	(*KeyWrap)(nil),                         // 47: wendycloud.v2.KeyWrap
-	(*SealedContentKey)(nil),                // 48: wendycloud.v2.SealedContentKey
-	(*AddWrapsRequest)(nil),                 // 49: wendycloud.v2.AddWrapsRequest
-	(*AddWrapsResponse)(nil),                // 50: wendycloud.v2.AddWrapsResponse
-	(*RemoveWrapsRequest)(nil),              // 51: wendycloud.v2.RemoveWrapsRequest
-	(*RemoveWrapsResponse)(nil),             // 52: wendycloud.v2.RemoveWrapsResponse
-	(*GetDeploymentMaterialRequest)(nil),    // 53: wendycloud.v2.GetDeploymentMaterialRequest
-	(*GetDeploymentMaterialResponse)(nil),   // 54: wendycloud.v2.GetDeploymentMaterialResponse
-	(*GetBlobRequest)(nil),                  // 55: wendycloud.v2.GetBlobRequest
-	(*GetBlobResponse)(nil),                 // 56: wendycloud.v2.GetBlobResponse
-	(*SignedRequest)(nil),                   // 57: wendycloud.v2.SignedRequest
-	(Running)(0),                            // 58: wendycloud.v2.Running
-	(*timestamppb.Timestamp)(nil),           // 59: google.protobuf.Timestamp
-	(ReleaseType)(0),                        // 60: wendycloud.v2.ReleaseType
+	(*DeviceSecretWriteTarget)(nil),         // 38: wendycloud.v2.DeviceSecretWriteTarget
+	(*GetWriteStateResponse)(nil),           // 39: wendycloud.v2.GetWriteStateResponse
+	(*SetDeviceSecretRequest)(nil),          // 40: wendycloud.v2.SetDeviceSecretRequest
+	(*DeviceSecretWriteGrant)(nil),          // 41: wendycloud.v2.DeviceSecretWriteGrant
+	(*RemoveSecretRequest)(nil),             // 42: wendycloud.v2.RemoveSecretRequest
+	(*RemoveSecretResponse)(nil),            // 43: wendycloud.v2.RemoveSecretResponse
+	(*ListSecretsRequest)(nil),              // 44: wendycloud.v2.ListSecretsRequest
+	(*ListSecretsResponse)(nil),             // 45: wendycloud.v2.ListSecretsResponse
+	(*SecretInfo)(nil),                      // 46: wendycloud.v2.SecretInfo
+	(*SealedSecret)(nil),                    // 47: wendycloud.v2.SealedSecret
+	(*ArtifactManifest)(nil),                // 48: wendycloud.v2.ArtifactManifest
+	(*EncryptedBlob)(nil),                   // 49: wendycloud.v2.EncryptedBlob
+	(*WrapScope)(nil),                       // 50: wendycloud.v2.WrapScope
+	(*KeyWrap)(nil),                         // 51: wendycloud.v2.KeyWrap
+	(*SealedContentKey)(nil),                // 52: wendycloud.v2.SealedContentKey
+	(*AddWrapsRequest)(nil),                 // 53: wendycloud.v2.AddWrapsRequest
+	(*AddWrapsResponse)(nil),                // 54: wendycloud.v2.AddWrapsResponse
+	(*RemoveWrapsRequest)(nil),              // 55: wendycloud.v2.RemoveWrapsRequest
+	(*RemoveWrapsResponse)(nil),             // 56: wendycloud.v2.RemoveWrapsResponse
+	(*GetDeploymentMaterialRequest)(nil),    // 57: wendycloud.v2.GetDeploymentMaterialRequest
+	(*GetDeploymentMaterialResponse)(nil),   // 58: wendycloud.v2.GetDeploymentMaterialResponse
+	(*GetBlobRequest)(nil),                  // 59: wendycloud.v2.GetBlobRequest
+	(*GetBlobResponse)(nil),                 // 60: wendycloud.v2.GetBlobResponse
+	(*SignedRequest)(nil),                   // 61: wendycloud.v2.SignedRequest
+	(Running)(0),                            // 62: wendycloud.v2.Running
+	(*timestamppb.Timestamp)(nil),           // 63: google.protobuf.Timestamp
+	(ReleaseType)(0),                        // 64: wendycloud.v2.ReleaseType
 }
 var file_wendycloud_v2_registry_proto_depIdxs = []int32{
 	1,  // 0: wendycloud.v2.RegisterEncryptionKeyRequest.suite:type_name -> wendycloud.v2.KemSuite
-	57, // 1: wendycloud.v2.RecipientKey.registration:type_name -> wendycloud.v2.SignedRequest
+	61, // 1: wendycloud.v2.RecipientKey.registration:type_name -> wendycloud.v2.SignedRequest
 	9,  // 2: wendycloud.v2.RecipientKey.approval:type_name -> wendycloud.v2.SignedSessionApproval
 	6,  // 3: wendycloud.v2.GetRecipientKeysResponse.keys:type_name -> wendycloud.v2.RecipientKey
 	6,  // 4: wendycloud.v2.GetRecipientKeysResponse.approvers:type_name -> wendycloud.v2.RecipientKey
 	9,  // 5: wendycloud.v2.ApproveSessionRequest.approval:type_name -> wendycloud.v2.SignedSessionApproval
 	14, // 6: wendycloud.v2.RevokeUserEncryptionKeyRequest.revocation:type_name -> wendycloud.v2.SignedSessionRevocation
-	58, // 7: wendycloud.v2.DeviceAssignment.desired_state:type_name -> wendycloud.v2.Running
-	47, // 8: wendycloud.v2.DeviceAssignment.device_wrap:type_name -> wendycloud.v2.KeyWrap
-	59, // 9: wendycloud.v2.DeviceAssignment.expires_at:type_name -> google.protobuf.Timestamp
+	62, // 7: wendycloud.v2.DeviceAssignment.desired_state:type_name -> wendycloud.v2.Running
+	51, // 8: wendycloud.v2.DeviceAssignment.device_wrap:type_name -> wendycloud.v2.KeyWrap
+	63, // 9: wendycloud.v2.DeviceAssignment.expires_at:type_name -> google.protobuf.Timestamp
 	17, // 10: wendycloud.v2.DeviceAssignment.secrets:type_name -> wendycloud.v2.DeviceSecret
-	43, // 11: wendycloud.v2.DeviceSecret.value:type_name -> wendycloud.v2.SealedSecret
-	47, // 12: wendycloud.v2.DeviceSecret.device_wrap:type_name -> wendycloud.v2.KeyWrap
-	59, // 13: wendycloud.v2.UnassignDeviceRequest.valid_until:type_name -> google.protobuf.Timestamp
-	59, // 14: wendycloud.v2.DetachDeviceRequest.valid_until:type_name -> google.protobuf.Timestamp
-	44, // 15: wendycloud.v2.PublishArtifactRequest.manifest:type_name -> wendycloud.v2.ArtifactManifest
-	59, // 16: wendycloud.v2.PublishArtifactResponse.expires_at:type_name -> google.protobuf.Timestamp
+	47, // 11: wendycloud.v2.DeviceSecret.value:type_name -> wendycloud.v2.SealedSecret
+	51, // 12: wendycloud.v2.DeviceSecret.device_wrap:type_name -> wendycloud.v2.KeyWrap
+	63, // 13: wendycloud.v2.UnassignDeviceRequest.valid_until:type_name -> google.protobuf.Timestamp
+	63, // 14: wendycloud.v2.DetachDeviceRequest.valid_until:type_name -> google.protobuf.Timestamp
+	48, // 15: wendycloud.v2.PublishArtifactRequest.manifest:type_name -> wendycloud.v2.ArtifactManifest
+	63, // 16: wendycloud.v2.PublishArtifactResponse.expires_at:type_name -> google.protobuf.Timestamp
 	6,  // 17: wendycloud.v2.PublishArtifactResponse.auto_grant_keys:type_name -> wendycloud.v2.RecipientKey
 	25, // 18: wendycloud.v2.PutBlobRequest.header:type_name -> wendycloud.v2.PutBlobHeader
-	44, // 19: wendycloud.v2.GetArtifactResponse.manifest:type_name -> wendycloud.v2.ArtifactManifest
-	59, // 20: wendycloud.v2.StoredArtifact.published_at:type_name -> google.protobuf.Timestamp
+	48, // 19: wendycloud.v2.GetArtifactResponse.manifest:type_name -> wendycloud.v2.ArtifactManifest
+	63, // 20: wendycloud.v2.StoredArtifact.published_at:type_name -> google.protobuf.Timestamp
 	30, // 21: wendycloud.v2.ListArtifactsResponse.artifacts:type_name -> wendycloud.v2.StoredArtifact
-	46, // 22: wendycloud.v2.GetMyWrapsRequest.scope:type_name -> wendycloud.v2.WrapScope
-	59, // 23: wendycloud.v2.MissingAccess.item_created_at:type_name -> google.protobuf.Timestamp
-	59, // 24: wendycloud.v2.MissingAccess.member_since:type_name -> google.protobuf.Timestamp
-	47, // 25: wendycloud.v2.GetMyWrapsResponse.wraps:type_name -> wendycloud.v2.KeyWrap
-	48, // 26: wendycloud.v2.GetMyWrapsResponse.sealed_content_keys:type_name -> wendycloud.v2.SealedContentKey
+	50, // 22: wendycloud.v2.GetMyWrapsRequest.scope:type_name -> wendycloud.v2.WrapScope
+	63, // 23: wendycloud.v2.MissingAccess.item_created_at:type_name -> google.protobuf.Timestamp
+	63, // 24: wendycloud.v2.MissingAccess.member_since:type_name -> google.protobuf.Timestamp
+	51, // 25: wendycloud.v2.GetMyWrapsResponse.wraps:type_name -> wendycloud.v2.KeyWrap
+	52, // 26: wendycloud.v2.GetMyWrapsResponse.sealed_content_keys:type_name -> wendycloud.v2.SealedContentKey
 	35, // 27: wendycloud.v2.GetMyWrapsResponse.secret_versions:type_name -> wendycloud.v2.SignedSecretVersion
 	33, // 28: wendycloud.v2.GetMyWrapsResponse.missing:type_name -> wendycloud.v2.MissingAccess
-	57, // 29: wendycloud.v2.SignedSecretVersion.set_request:type_name -> wendycloud.v2.SignedRequest
-	43, // 30: wendycloud.v2.SetSecretRequest.value:type_name -> wendycloud.v2.SealedSecret
-	42, // 31: wendycloud.v2.SetSecretResponse.secret:type_name -> wendycloud.v2.SecretInfo
-	42, // 32: wendycloud.v2.ListSecretsResponse.secrets:type_name -> wendycloud.v2.SecretInfo
-	59, // 33: wendycloud.v2.SecretInfo.set_at:type_name -> google.protobuf.Timestamp
-	60, // 34: wendycloud.v2.ArtifactManifest.kind:type_name -> wendycloud.v2.ReleaseType
-	45, // 35: wendycloud.v2.ArtifactManifest.blobs:type_name -> wendycloud.v2.EncryptedBlob
-	0,  // 36: wendycloud.v2.ArtifactManifest.aead:type_name -> wendycloud.v2.AeadSuite
-	46, // 37: wendycloud.v2.KeyWrap.scope:type_name -> wendycloud.v2.WrapScope
-	2,  // 38: wendycloud.v2.KeyWrap.recipient_kind:type_name -> wendycloud.v2.RecipientKind
-	1,  // 39: wendycloud.v2.KeyWrap.suite:type_name -> wendycloud.v2.KemSuite
-	47, // 40: wendycloud.v2.AddWrapsRequest.wraps:type_name -> wendycloud.v2.KeyWrap
-	48, // 41: wendycloud.v2.AddWrapsRequest.sealed_content_keys:type_name -> wendycloud.v2.SealedContentKey
-	46, // 42: wendycloud.v2.RemoveWrapsRequest.scope:type_name -> wendycloud.v2.WrapScope
-	44, // 43: wendycloud.v2.GetDeploymentMaterialResponse.manifest:type_name -> wendycloud.v2.ArtifactManifest
-	48, // 44: wendycloud.v2.GetDeploymentMaterialResponse.sealed_content_key:type_name -> wendycloud.v2.SealedContentKey
-	57, // 45: wendycloud.v2.KeyDirectoryService.RegisterUserEncryptionKey:input_type -> wendycloud.v2.SignedRequest
-	57, // 46: wendycloud.v2.KeyDirectoryService.ApproveSession:input_type -> wendycloud.v2.SignedRequest
-	57, // 47: wendycloud.v2.KeyDirectoryService.RevokeUserEncryptionKey:input_type -> wendycloud.v2.SignedRequest
-	57, // 48: wendycloud.v2.KeyDirectoryService.RegisterDeviceEncryptionKey:input_type -> wendycloud.v2.SignedRequest
-	5,  // 49: wendycloud.v2.KeyDirectoryService.GetRecipientKeys:input_type -> wendycloud.v2.GetRecipientKeysRequest
-	57, // 50: wendycloud.v2.ArtifactRegistryService.PublishArtifact:input_type -> wendycloud.v2.SignedRequest
-	24, // 51: wendycloud.v2.ArtifactRegistryService.PutBlob:input_type -> wendycloud.v2.PutBlobRequest
-	57, // 52: wendycloud.v2.ArtifactRegistryService.AddWraps:input_type -> wendycloud.v2.SignedRequest
-	57, // 53: wendycloud.v2.ArtifactRegistryService.RemoveWraps:input_type -> wendycloud.v2.SignedRequest
-	27, // 54: wendycloud.v2.ArtifactRegistryService.GetArtifact:input_type -> wendycloud.v2.GetArtifactRequest
-	32, // 55: wendycloud.v2.ArtifactRegistryService.GetMyWraps:input_type -> wendycloud.v2.GetMyWrapsRequest
-	29, // 56: wendycloud.v2.ArtifactRegistryService.ListArtifacts:input_type -> wendycloud.v2.ListArtifactsRequest
-	57, // 57: wendycloud.v2.ArtifactRegistryService.SetSecret:input_type -> wendycloud.v2.SignedRequest
-	57, // 58: wendycloud.v2.ArtifactRegistryService.RemoveSecret:input_type -> wendycloud.v2.SignedRequest
-	40, // 59: wendycloud.v2.ArtifactRegistryService.ListSecrets:input_type -> wendycloud.v2.ListSecretsRequest
-	57, // 60: wendycloud.v2.ArtifactRegistryService.AssignDevice:input_type -> wendycloud.v2.SignedRequest
-	57, // 61: wendycloud.v2.ArtifactRegistryService.UnassignDevice:input_type -> wendycloud.v2.SignedRequest
-	53, // 62: wendycloud.v2.DeviceArtifactService.GetDeploymentMaterial:input_type -> wendycloud.v2.GetDeploymentMaterialRequest
-	55, // 63: wendycloud.v2.DeviceArtifactService.GetBlob:input_type -> wendycloud.v2.GetBlobRequest
-	4,  // 64: wendycloud.v2.KeyDirectoryService.RegisterUserEncryptionKey:output_type -> wendycloud.v2.RegisterEncryptionKeyResponse
-	11, // 65: wendycloud.v2.KeyDirectoryService.ApproveSession:output_type -> wendycloud.v2.ApproveSessionResponse
-	15, // 66: wendycloud.v2.KeyDirectoryService.RevokeUserEncryptionKey:output_type -> wendycloud.v2.RevokeUserEncryptionKeyResponse
-	4,  // 67: wendycloud.v2.KeyDirectoryService.RegisterDeviceEncryptionKey:output_type -> wendycloud.v2.RegisterEncryptionKeyResponse
-	7,  // 68: wendycloud.v2.KeyDirectoryService.GetRecipientKeys:output_type -> wendycloud.v2.GetRecipientKeysResponse
-	23, // 69: wendycloud.v2.ArtifactRegistryService.PublishArtifact:output_type -> wendycloud.v2.PublishArtifactResponse
-	26, // 70: wendycloud.v2.ArtifactRegistryService.PutBlob:output_type -> wendycloud.v2.PutBlobResponse
-	50, // 71: wendycloud.v2.ArtifactRegistryService.AddWraps:output_type -> wendycloud.v2.AddWrapsResponse
-	52, // 72: wendycloud.v2.ArtifactRegistryService.RemoveWraps:output_type -> wendycloud.v2.RemoveWrapsResponse
-	28, // 73: wendycloud.v2.ArtifactRegistryService.GetArtifact:output_type -> wendycloud.v2.GetArtifactResponse
-	34, // 74: wendycloud.v2.ArtifactRegistryService.GetMyWraps:output_type -> wendycloud.v2.GetMyWrapsResponse
-	31, // 75: wendycloud.v2.ArtifactRegistryService.ListArtifacts:output_type -> wendycloud.v2.ListArtifactsResponse
-	37, // 76: wendycloud.v2.ArtifactRegistryService.SetSecret:output_type -> wendycloud.v2.SetSecretResponse
-	39, // 77: wendycloud.v2.ArtifactRegistryService.RemoveSecret:output_type -> wendycloud.v2.RemoveSecretResponse
-	41, // 78: wendycloud.v2.ArtifactRegistryService.ListSecrets:output_type -> wendycloud.v2.ListSecretsResponse
-	18, // 79: wendycloud.v2.ArtifactRegistryService.AssignDevice:output_type -> wendycloud.v2.AssignDeviceResponse
-	20, // 80: wendycloud.v2.ArtifactRegistryService.UnassignDevice:output_type -> wendycloud.v2.UnassignDeviceResponse
-	54, // 81: wendycloud.v2.DeviceArtifactService.GetDeploymentMaterial:output_type -> wendycloud.v2.GetDeploymentMaterialResponse
-	56, // 82: wendycloud.v2.DeviceArtifactService.GetBlob:output_type -> wendycloud.v2.GetBlobResponse
-	64, // [64:83] is the sub-list for method output_type
-	45, // [45:64] is the sub-list for method input_type
-	45, // [45:45] is the sub-list for extension type_name
-	45, // [45:45] is the sub-list for extension extendee
-	0,  // [0:45] is the sub-list for field type_name
+	61, // 29: wendycloud.v2.SignedSecretVersion.set_request:type_name -> wendycloud.v2.SignedRequest
+	61, // 30: wendycloud.v2.SignedSecretVersion.writer_authorization:type_name -> wendycloud.v2.SignedRequest
+	47, // 31: wendycloud.v2.SetSecretRequest.value:type_name -> wendycloud.v2.SealedSecret
+	46, // 32: wendycloud.v2.SetSecretResponse.secret:type_name -> wendycloud.v2.SecretInfo
+	38, // 33: wendycloud.v2.SetDeviceSecretRequest.target:type_name -> wendycloud.v2.DeviceSecretWriteTarget
+	47, // 34: wendycloud.v2.SetDeviceSecretRequest.value:type_name -> wendycloud.v2.SealedSecret
+	51, // 35: wendycloud.v2.SetDeviceSecretRequest.wraps:type_name -> wendycloud.v2.KeyWrap
+	46, // 36: wendycloud.v2.ListSecretsResponse.secrets:type_name -> wendycloud.v2.SecretInfo
+	63, // 37: wendycloud.v2.SecretInfo.set_at:type_name -> google.protobuf.Timestamp
+	64, // 38: wendycloud.v2.ArtifactManifest.kind:type_name -> wendycloud.v2.ReleaseType
+	49, // 39: wendycloud.v2.ArtifactManifest.blobs:type_name -> wendycloud.v2.EncryptedBlob
+	0,  // 40: wendycloud.v2.ArtifactManifest.aead:type_name -> wendycloud.v2.AeadSuite
+	50, // 41: wendycloud.v2.KeyWrap.scope:type_name -> wendycloud.v2.WrapScope
+	2,  // 42: wendycloud.v2.KeyWrap.recipient_kind:type_name -> wendycloud.v2.RecipientKind
+	1,  // 43: wendycloud.v2.KeyWrap.suite:type_name -> wendycloud.v2.KemSuite
+	51, // 44: wendycloud.v2.AddWrapsRequest.wraps:type_name -> wendycloud.v2.KeyWrap
+	52, // 45: wendycloud.v2.AddWrapsRequest.sealed_content_keys:type_name -> wendycloud.v2.SealedContentKey
+	50, // 46: wendycloud.v2.RemoveWrapsRequest.scope:type_name -> wendycloud.v2.WrapScope
+	48, // 47: wendycloud.v2.GetDeploymentMaterialResponse.manifest:type_name -> wendycloud.v2.ArtifactManifest
+	52, // 48: wendycloud.v2.GetDeploymentMaterialResponse.sealed_content_key:type_name -> wendycloud.v2.SealedContentKey
+	61, // 49: wendycloud.v2.KeyDirectoryService.RegisterUserEncryptionKey:input_type -> wendycloud.v2.SignedRequest
+	61, // 50: wendycloud.v2.KeyDirectoryService.ApproveSession:input_type -> wendycloud.v2.SignedRequest
+	61, // 51: wendycloud.v2.KeyDirectoryService.RevokeUserEncryptionKey:input_type -> wendycloud.v2.SignedRequest
+	61, // 52: wendycloud.v2.KeyDirectoryService.RegisterDeviceEncryptionKey:input_type -> wendycloud.v2.SignedRequest
+	5,  // 53: wendycloud.v2.KeyDirectoryService.GetRecipientKeys:input_type -> wendycloud.v2.GetRecipientKeysRequest
+	61, // 54: wendycloud.v2.ArtifactRegistryService.PublishArtifact:input_type -> wendycloud.v2.SignedRequest
+	24, // 55: wendycloud.v2.ArtifactRegistryService.PutBlob:input_type -> wendycloud.v2.PutBlobRequest
+	61, // 56: wendycloud.v2.ArtifactRegistryService.AddWraps:input_type -> wendycloud.v2.SignedRequest
+	61, // 57: wendycloud.v2.ArtifactRegistryService.RemoveWraps:input_type -> wendycloud.v2.SignedRequest
+	27, // 58: wendycloud.v2.ArtifactRegistryService.GetArtifact:input_type -> wendycloud.v2.GetArtifactRequest
+	32, // 59: wendycloud.v2.ArtifactRegistryService.GetMyWraps:input_type -> wendycloud.v2.GetMyWrapsRequest
+	29, // 60: wendycloud.v2.ArtifactRegistryService.ListArtifacts:input_type -> wendycloud.v2.ListArtifactsRequest
+	61, // 61: wendycloud.v2.ArtifactRegistryService.SetSecret:input_type -> wendycloud.v2.SignedRequest
+	61, // 62: wendycloud.v2.ArtifactRegistryService.RemoveSecret:input_type -> wendycloud.v2.SignedRequest
+	44, // 63: wendycloud.v2.ArtifactRegistryService.ListSecrets:input_type -> wendycloud.v2.ListSecretsRequest
+	61, // 64: wendycloud.v2.ArtifactRegistryService.AssignDevice:input_type -> wendycloud.v2.SignedRequest
+	61, // 65: wendycloud.v2.ArtifactRegistryService.UnassignDevice:input_type -> wendycloud.v2.SignedRequest
+	38, // 66: wendycloud.v2.DeviceSecretService.GetWriteState:input_type -> wendycloud.v2.DeviceSecretWriteTarget
+	61, // 67: wendycloud.v2.DeviceSecretService.SetSecret:input_type -> wendycloud.v2.SignedRequest
+	57, // 68: wendycloud.v2.DeviceArtifactService.GetDeploymentMaterial:input_type -> wendycloud.v2.GetDeploymentMaterialRequest
+	59, // 69: wendycloud.v2.DeviceArtifactService.GetBlob:input_type -> wendycloud.v2.GetBlobRequest
+	4,  // 70: wendycloud.v2.KeyDirectoryService.RegisterUserEncryptionKey:output_type -> wendycloud.v2.RegisterEncryptionKeyResponse
+	11, // 71: wendycloud.v2.KeyDirectoryService.ApproveSession:output_type -> wendycloud.v2.ApproveSessionResponse
+	15, // 72: wendycloud.v2.KeyDirectoryService.RevokeUserEncryptionKey:output_type -> wendycloud.v2.RevokeUserEncryptionKeyResponse
+	4,  // 73: wendycloud.v2.KeyDirectoryService.RegisterDeviceEncryptionKey:output_type -> wendycloud.v2.RegisterEncryptionKeyResponse
+	7,  // 74: wendycloud.v2.KeyDirectoryService.GetRecipientKeys:output_type -> wendycloud.v2.GetRecipientKeysResponse
+	23, // 75: wendycloud.v2.ArtifactRegistryService.PublishArtifact:output_type -> wendycloud.v2.PublishArtifactResponse
+	26, // 76: wendycloud.v2.ArtifactRegistryService.PutBlob:output_type -> wendycloud.v2.PutBlobResponse
+	54, // 77: wendycloud.v2.ArtifactRegistryService.AddWraps:output_type -> wendycloud.v2.AddWrapsResponse
+	56, // 78: wendycloud.v2.ArtifactRegistryService.RemoveWraps:output_type -> wendycloud.v2.RemoveWrapsResponse
+	28, // 79: wendycloud.v2.ArtifactRegistryService.GetArtifact:output_type -> wendycloud.v2.GetArtifactResponse
+	34, // 80: wendycloud.v2.ArtifactRegistryService.GetMyWraps:output_type -> wendycloud.v2.GetMyWrapsResponse
+	31, // 81: wendycloud.v2.ArtifactRegistryService.ListArtifacts:output_type -> wendycloud.v2.ListArtifactsResponse
+	37, // 82: wendycloud.v2.ArtifactRegistryService.SetSecret:output_type -> wendycloud.v2.SetSecretResponse
+	43, // 83: wendycloud.v2.ArtifactRegistryService.RemoveSecret:output_type -> wendycloud.v2.RemoveSecretResponse
+	45, // 84: wendycloud.v2.ArtifactRegistryService.ListSecrets:output_type -> wendycloud.v2.ListSecretsResponse
+	18, // 85: wendycloud.v2.ArtifactRegistryService.AssignDevice:output_type -> wendycloud.v2.AssignDeviceResponse
+	20, // 86: wendycloud.v2.ArtifactRegistryService.UnassignDevice:output_type -> wendycloud.v2.UnassignDeviceResponse
+	39, // 87: wendycloud.v2.DeviceSecretService.GetWriteState:output_type -> wendycloud.v2.GetWriteStateResponse
+	37, // 88: wendycloud.v2.DeviceSecretService.SetSecret:output_type -> wendycloud.v2.SetSecretResponse
+	58, // 89: wendycloud.v2.DeviceArtifactService.GetDeploymentMaterial:output_type -> wendycloud.v2.GetDeploymentMaterialResponse
+	60, // 90: wendycloud.v2.DeviceArtifactService.GetBlob:output_type -> wendycloud.v2.GetBlobResponse
+	70, // [70:91] is the sub-list for method output_type
+	49, // [49:70] is the sub-list for method input_type
+	49, // [49:49] is the sub-list for extension type_name
+	49, // [49:49] is the sub-list for extension extendee
+	0,  // [0:49] is the sub-list for field type_name
 }
 
 func init() { file_wendycloud_v2_registry_proto_init() }
@@ -4587,7 +4922,7 @@ func file_wendycloud_v2_registry_proto_init() {
 		(*PutBlobRequest_Header)(nil),
 		(*PutBlobRequest_Data)(nil),
 	}
-	file_wendycloud_v2_registry_proto_msgTypes[43].OneofWrappers = []any{
+	file_wendycloud_v2_registry_proto_msgTypes[47].OneofWrappers = []any{
 		(*WrapScope_DeploymentId)(nil),
 		(*WrapScope_AppReleaseId)(nil),
 		(*WrapScope_SecretVersion)(nil),
@@ -4600,9 +4935,9 @@ func file_wendycloud_v2_registry_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_wendycloud_v2_registry_proto_rawDesc), len(file_wendycloud_v2_registry_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   54,
+			NumMessages:   58,
 			NumExtensions: 0,
-			NumServices:   3,
+			NumServices:   4,
 		},
 		GoTypes:           file_wendycloud_v2_registry_proto_goTypes,
 		DependencyIndexes: file_wendycloud_v2_registry_proto_depIdxs,

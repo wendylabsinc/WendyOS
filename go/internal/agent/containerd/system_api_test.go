@@ -20,7 +20,7 @@ func TestAppSystemAPIOwnersFromLabelsRestoresEntitledMultiServiceContainers(t *t
 		},
 	}
 
-	got := appSystemAPIOwnersFromLabels(labels, make([]string, len(labels)), make([]error, len(labels)))
+	got := appSystemAPIOwnersFromLabels(labels)
 	want := []appSystemAPIOwner{
 		{appID: "com.example.app", serviceName: "api", capabilities: []string{"notifications"}},
 		{appID: "com.example.app", serviceName: "worker", capabilities: []string{"notifications"}},

@@ -1,7 +1,6 @@
 package services
 
 import (
-	"crypto/hpke"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -20,7 +19,6 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -115,50 +113,6 @@ func lteIdentity(t *testing.T, uri string) *postboxIdentity {
 	return &postboxIdentity{tenant: tenant, uuid: uuid, uri: uri}
 }
 
-// factory_vectors through the agent's own open of a signed intent's factory
-// password: the wrap's served metadata and the seal are bound to the intent
-// and this device, never to what the wrap claims.
-func TestLTEVectorsFactory(t *testing.T) {
-	v := loadLTEVectors(t)
-	priv, err := registrycrypto.KEM.DeriveKeyPair(lteUnhex(t, v.Material.DeviceIKM))
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := NewPostbox(zap.NewNop(), nil, t.TempDir(), nil)
-	p.encryptionKey = func(string) (hpke.PrivateKey, error) { return priv, nil }
-	id := lteIdentity(t, v.Material.Device)
-	if len(v.Factory) == 0 {
-		t.Fatal("no factory vectors")
-	}
-	for _, f := range v.Factory {
-		scope := &cloudpbv2.WrapScope{KeyId: f.Wrap.KeyID, Scope: &cloudpbv2.WrapScope_LteFactory{LteFactory: f.Wrap.ScopeID}}
-		if f.Wrap.ScopeKind == int(registrycrypto.ScopeLTECredential) {
-			scope.Scope = &cloudpbv2.WrapScope_LteCredential{LteCredential: f.Wrap.ScopeID}
-		}
-		intent := &cloudpbv2.LteModemIntent{
-			// The bindings are what the receiver opens with: the intent's.
-			OrganizationId: id.tenant, Device: id.uri, IntentId: f.Seal.IntentID, Revision: f.Seal.Counter,
-			FactoryPassword: &cloudpbv2.LteSealedPassword{KeyId: f.Wrap.KeyID, Nonce: lteUnhex(t, f.Nonce), Ciphertext: lteUnhex(t, f.CT)},
-			FactoryWrap: &cloudpbv2.KeyWrap{
-				Suite: cloudpbv2.KemSuite_KEM_SUITE_MLKEM768_X25519, RecipientKind: cloudpbv2.RecipientKind_RECIPIENT_KIND_DEVICE,
-				Recipient: f.Wrap.Recipient, RecipientKeyId: f.Wrap.RecipKeyID, Scope: scope,
-				Enc: lteUnhex(t, f.Enc), Ciphertext: lteUnhex(t, f.WrapCT),
-			},
-		}
-		pw, err := p.openLTEFactory(id, intent)
-		switch f.Expect {
-		case "valid":
-			if err != nil || string(pw) != f.Password {
-				t.Errorf("%s: %q, %v", f.Name, pw, err)
-			}
-		default:
-			if err == nil {
-				t.Errorf("%s: opened, want %s refusal", f.Name, f.Expect)
-			}
-		}
-	}
-}
-
 // resource_vectors through the postbox's target check.
 func TestLTEVectorsResource(t *testing.T) {
 	v := loadLTEVectors(t)
@@ -196,11 +150,11 @@ func TestLTEVectorsDeviceIntentThroughPostbox(t *testing.T) {
 	for _, vec := range v.Intent {
 		t.Run(vec.Name, func(t *testing.T) {
 			f := newPBFixture(t)
-			devKey, err := loadOrCreateDeviceEncryptionKey(zap.NewNop(), f.dir, f.uri)
+			_, err := loadOrCreateDeviceEncryptionKey(zap.NewNop(), f.dir, f.uri)
 			if err != nil {
 				t.Fatal(err)
 			}
-			lte := NewLTE(f.dir)
+			lte := NewLTE(f.dir, zap.NewNop())
 			lte.SetPrincipal(f.uri)
 			if lte.Store() == nil {
 				t.Fatal("no store")
@@ -216,7 +170,7 @@ func TestLTEVectorsDeviceIntentThroughPostbox(t *testing.T) {
 			}
 			for i, s := range vec.Steps {
 				before := lte.Store().State()
-				f.lteEntry(t, devKey.PublicKey().Bytes(), s.Op, s.IntentID, s.Revision, s.Factory, s.Readers, s.Duplicate)
+				f.lteEntry(t, s.Op, s.IntentID, s.Revision, s.Factory, s.Readers, s.Duplicate)
 				f.cycle()
 				var entries []observer.LoggedEntry
 				for _, e := range logs.TakeAll() {
@@ -234,7 +188,7 @@ func TestLTEVectorsDeviceIntentThroughPostbox(t *testing.T) {
 				if s.Expect != "applied" && !reflect.DeepEqual(before, after) {
 					t.Fatalf("step %d: %s changed the store", i, s.Expect)
 				}
-				if s.Expect == "applied" && s.Op == "apply" && (after.IntentID != s.IntentID || after.Revision != s.Revision || string(after.Factory) != lteVectorFactory) {
+				if s.Expect == "applied" && s.Op == "apply" && (after.IntentID != s.IntentID || after.Revision != s.Revision || after.Factory.GetName() != lteFactoryName) {
 					t.Fatalf("step %d: store %s rev %d", i, after.IntentID, after.Revision)
 				}
 			}
@@ -248,11 +202,9 @@ func TestLTEVectorsDeviceIntentThroughPostbox(t *testing.T) {
 	}
 }
 
-const lteVectorFactory = "SYNTHETIC-VECTOR-FACTORY"
-
 // lteEntry signs a SetLteIntent or RemoveLteIntent as an operator would and
 // queues it in the fixture's Cloud.
-func (f *pbFixture) lteEntry(t *testing.T, devicePub []byte, op, intentID string, revision int32, factory string, readers int, duplicate bool) {
+func (f *pbFixture) lteEntry(t *testing.T, op, intentID string, revision int32, factory string, readers int, duplicate bool) {
 	t.Helper()
 	resource := "org/" + f.tenant + "/device/" + f.uuid + "/lte/" + intentID
 	validUntil := timestamppb.New(f.now.Add(time.Hour))
@@ -276,33 +228,12 @@ func (f *pbFixture) lteEntry(t *testing.T, devicePub []byte, op, intentID string
 			Principal: "spiffe://wendy.sh/tenant/" + f.tenant + "/operator/op-" + fmt.Sprint(i), PublicKey: key, RecipientKeyId: hex.EncodeToString(sum[:]),
 		})
 	}
-	if factory != "none" {
-		key := registrycrypto.NewKey()
-		keyID := registrycrypto.KeyID(key)
-		nonce, ct, err := registrycrypto.LTESeal{OrganizationID: f.tenant, Device: f.uri, IntentID: intentID, Counter: uint64(revision), KeyID: keyID}.
-			SealFactory(key, []byte(lteVectorFactory))
-		if err != nil {
-			t.Fatal(err)
-		}
-		scope := registrycrypto.LTEScopeID(f.uuid, intentID, uint64(revision))
-		devKeyID := registrycrypto.KeyID(devicePub)
-		enc, wct, err := registrycrypto.Wrap{
-			OrganizationID: f.tenant, Scope: registrycrypto.ScopeLTEFactory, ScopeID: scope, KeyID: keyID,
-			RecipientKind: registrycrypto.RecipientDevice, Recipient: f.uri, RecipientKeyID: devKeyID,
-		}.Seal(devicePub, key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if factory == "fails" {
-			wct[len(wct)-1] ^= 1
-		}
-		msg.FactoryPassword = &cloudpbv2.LteSealedPassword{KeyId: keyID, Nonce: nonce, Ciphertext: ct}
-		msg.FactoryWrap = &cloudpbv2.KeyWrap{
-			Suite: cloudpbv2.KemSuite_KEM_SUITE_MLKEM768_X25519, RecipientKind: cloudpbv2.RecipientKind_RECIPIENT_KIND_DEVICE,
-			Recipient: f.uri, RecipientKeyId: devKeyID,
-			Scope: &cloudpbv2.WrapScope{KeyId: keyID, Scope: &cloudpbv2.WrapScope_LteFactory{LteFactory: scope}},
-			Enc:   enc, Ciphertext: wct,
-		}
+	msg.SecretWrite = lteGrant
+	switch factory {
+	case "opens", "valid":
+		msg.FactorySecret = lteFactoryRef
+	case "fails":
+		msg.FactoryPassword = &cloudpbv2.LteSealedPassword{}
 	}
 	jws, payload, typ := f.sign(cloudpbv2.LteModemService_SetLteIntent_FullMethodName, msg, resource, x5c, f.opKey, nil)
 	f.cloud.add(jws, payload, typ)
@@ -326,7 +257,7 @@ func TestLTEVectorsRotation(t *testing.T) {
 			dir := t.TempDir()
 			s := lteTestStore(t, dir)
 			revision := int32(1)
-			if _, err := s.ApplyIntent(lteIntent, revision, []byte("FACTORY"), []byte("readers"), false); err != nil {
+			if _, err := s.ApplyIntent(lteIntent, revision, lteFactoryRef, lteGrant, []byte("readers"), false); err != nil {
 				t.Fatal(err)
 			}
 			for i, st := range vec.Steps {
@@ -340,11 +271,11 @@ func TestLTEVectorsRotation(t *testing.T) {
 					err = s.Remove(lteIntent)
 				case "explicit_replace":
 					revision++
-					_, err = s.ApplyIntent(lteIntent, revision, nil, []byte("readers"), true)
+					_, err = s.ApplyIntent(lteIntent, revision, nil, lteGrant, []byte("readers"), true)
 				case "learn":
 					_, err = s.LearnModem(lteIntent, gen(st, "generation"), []byte(str(st, "modem")), st["replace"].(bool), nil)
 				case "begin":
-					err = s.BeginRotation(lteIntent, gen(st, "generation"), str(st, "rotation_id"), []byte(str(st, "password")))
+					err = s.BeginRotation(lteIntent, gen(st, "generation"), str(st, "rotation_id"), []byte(str(st, "password")), []byte("FACTORY"))
 				case "finish":
 					err = s.FinishRotation(lteIntent, gen(st, "generation"), str(st, "rotation_id"), str(st, "outcome") == "committed", []byte(str(st, "logged_in_modem")))
 				case "report_state":
@@ -407,7 +338,7 @@ func TestLTEVectorsSelection(t *testing.T) {
 	}
 	for _, sv := range v.Selection {
 		s := lteTestStore(t, t.TempDir())
-		s.state = LTEState{IntentID: lteIntent, Revision: 1, Factory: []byte("FACTORY"), ModemGen: sv.Gen, RotatedModemGen: sv.RotGen}
+		s.state = LTEState{IntentID: lteIntent, Revision: 1, Factory: lteFactoryRef, ModemGen: sv.Gen, RotatedModemGen: sv.RotGen}
 		if sv.Learned != "" {
 			s.state.Modem = []byte(sv.Learned)
 		}

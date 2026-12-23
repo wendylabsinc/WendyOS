@@ -19,21 +19,20 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/devicesign"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
-	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
 // LTEReporter makes and sends the device's LTE reports (WDY-4690): one
-// LteModemReport per reportable change of the store, its credential sealed
-// to the applied revision's readers and kept, unsigned, in the sealed store;
+// LteModemReport per reportable change, kept unsigned in the sealed store;
 // signed afresh (nonce, iat, expiry) at every send. Offline it keeps the
 // newest unsent report; nothing is lost while it waits.
 type LTEReporter struct {
-	logger *zap.Logger
-	lte    *LTE
-	retry  time.Duration
-	now    func() time.Time
-	dial   func(cloudURL, certPEM, keyPEM, chainPEM string) (cloudpbv2.DeviceLteServiceClient, io.Closer, error)
+	logger     *zap.Logger
+	lte        *LTE
+	retry      time.Duration
+	now        func() time.Time
+	dial       func(cloudURL, certPEM, keyPEM, chainPEM string) (cloudpbv2.DeviceLteServiceClient, io.Closer, error)
+	dialSecret func(cloudURL, certPEM, keyPEM, chainPEM string) (cloudpbv2.DeviceSecretServiceClient, io.Closer, error)
 	// pull asks the postbox for a pull: an ABORTED report means a newer
 	// revision is waiting there.
 	pull func()
@@ -52,6 +51,13 @@ func NewLTEReporter(logger *zap.Logger, lte *LTE, pull func()) *LTEReporter {
 				return nil, nil, err
 			}
 			return cloudpbv2.NewDeviceLteServiceClient(conn), closer, nil
+		},
+		dialSecret: func(cloudURL, certPEM, keyPEM, chainPEM string) (cloudpbv2.DeviceSecretServiceClient, io.Closer, error) {
+			conn, closer, err := dialDeviceCloud(cloudURL, certPEM, keyPEM, chainPEM)
+			if err != nil {
+				return nil, nil, err
+			}
+			return cloudpbv2.NewDeviceSecretServiceClient(conn), closer, nil
 		},
 		identityChanged: make(chan struct{}, 1),
 	}
@@ -97,7 +103,7 @@ func (r *LTEReporter) Run(ctx context.Context) {
 		var retry <-chan time.Time
 		if s != nil {
 			changed = s.Changed()
-			if err := r.step(ctx, s); err != nil && ctx.Err() == nil {
+			if err := errors.Join(r.step(ctx, s), r.writeSecret(ctx, s)); err != nil && ctx.Err() == nil {
 				failures++
 				wait := min(r.retry<<min(failures-1, 6), 30*time.Minute)
 				wait = wait/2 + rand.N(wait/2+1)
@@ -210,9 +216,7 @@ var lteWireState = map[LTEModemState]cloudpbv2.LteModemState{
 	LTEModemFactoryPasswordRejected: cloudpbv2.LteModemState_LTE_MODEM_STATE_FACTORY_PASSWORD_REJECTED,
 }
 
-// build makes the unsigned report payload of basis: the last confirmed
-// rotated password, if any, sealed under a fresh key wrapped to each reader
-// of the applied revision. Never the factory or pending password.
+// build signs no secret material into inventory, only its committed scope.
 func (r *LTEReporter) build(s *LTEStore, basis LTEReportBasis, st LTEState) ([]byte, error) {
 	principal := s.Principal()
 	id, err := certs.ParsePrincipal(principal)
@@ -231,37 +235,13 @@ func (r *LTEReporter) build(s *LTEStore, basis LTEReportBasis, st LTEState) ([]b
 		}
 		rep.Inventory = inv
 	}
-	if st.Rotated != nil {
-		var readers cloudpbv2.LteModemIntent
-		if err := proto.Unmarshal(st.Readers, &readers); err != nil {
+	if len(st.WrittenSecret) != 0 {
+		rep.RotatedSecret = &cloudpbv2.WrapScope{}
+		if err := proto.Unmarshal(st.WrittenSecret, rep.RotatedSecret); err != nil {
 			return nil, err
 		}
-		key := registrycrypto.NewKey()
-		defer clear(key)
-		keyID := registrycrypto.KeyID(key)
-		nonce, ct, err := registrycrypto.LTESeal{OrganizationID: id.TenantUUID, Device: principal, IntentID: basis.IntentID, Counter: basis.Sequence, KeyID: keyID}.
-			SealCredential(key, st.Rotated)
-		if err != nil {
-			return nil, err
-		}
-		rep.Credential = &cloudpbv2.LteSealedPassword{KeyId: keyID, Nonce: nonce, Ciphertext: ct}
-		rep.CredentialModemGeneration = st.RotatedModemGen
-		scope := registrycrypto.LTEScopeID(id.EntityID, basis.IntentID, basis.Sequence)
-		for _, reader := range readers.GetReaders() {
-			enc, wct, err := registrycrypto.Wrap{
-				OrganizationID: id.TenantUUID, Scope: registrycrypto.ScopeLTECredential, ScopeID: scope, KeyID: keyID,
-				RecipientKind: registrycrypto.RecipientUser, Recipient: reader.GetPrincipal(), RecipientKeyID: reader.GetRecipientKeyId(),
-			}.Seal(reader.GetPublicKey(), key)
-			if err != nil {
-				return nil, fmt.Errorf("wrapping to reader %s: %w", reader.GetRecipientKeyId(), err)
-			}
-			rep.CredentialWraps = append(rep.CredentialWraps, &cloudpbv2.KeyWrap{
-				Suite: cloudpbv2.KemSuite_KEM_SUITE_MLKEM768_X25519, RecipientKind: cloudpbv2.RecipientKind_RECIPIENT_KIND_USER,
-				Recipient: reader.GetPrincipal(), RecipientKeyId: reader.GetRecipientKeyId(),
-				Scope: &cloudpbv2.WrapScope{Scope: &cloudpbv2.WrapScope_LteCredential{LteCredential: scope}, KeyId: keyID},
-				Enc:   enc, Ciphertext: wct,
-			})
-		}
+		rep.CredentialModemGeneration = st.WrittenModemGen
 	}
+
 	return proto.MarshalOptions{Deterministic: true}.Marshal(rep)
 }

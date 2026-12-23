@@ -34,30 +34,23 @@ const (
 // wendycloud/v2/lte.proto. The agent holds the binding and its passwords; the
 // LTE service, an app, drives the modem.
 //
-// Reach: the LTE service is an ordinary app on the appliance, not a built-in
-// OS service. This service is served only on the per-app private unix socket
-// that serves wendy.agent.apps.v1 to that app, and only once the agent has
-// verified the app is the Wendy-built LTE service, signed by Wendy. No other
-// app's socket serves it. No operator input and no field of this contract
-// selects the app; the socket, and how the agent verifies the signed app
-// (its release and image format), are WendyOS's, outside this contract.
-// Never on the agent's network listener, never public. Configuration never
-// travels as deployment settings or environment (WENDY_* is reserved to
-// WendyOS).
+// Served on the per-app private Unix socket for the app in the device's
+// operator-signed LTE intent. The agent checks the calling container's
+// verified device assignment for that app, device and exact factory secret
+// name/version before making the binding available. There is no image gate.
 //
-// Store, per binding: the factory password, the last confirmed rotated
+// Store, per binding: the factory secret selection, the last confirmed rotated
 // password and the generation of the modem that confirmed it, the pending
 // rotation, every rotation_id finished in the current modem generation (the
 // last one with its outcome), the learned modem with its inventory and its
 // generation, the
 // report sequence and the queued report. Device-only: sealed at rest with a
 // key that never leaves the device (the mechanism is WendyOS's), never written in clear,
-// never logged, never given to another app. Only the rotated password leaves
-// the device, sealed to the readers in a report; the factory password never
-// does. A write returns only after its change is durable, so a reboot or
-// power loss after the answer never loses it. The factory password stays for
-// the whole binding, next to the rotated and pending ones, so the LTE
-// service can recover a modem reset to factory, offline.
+// never logged, never given to another app. The rotated password leaves in an
+// ordinary device-signed app-secret write for the approved readers. A local
+// write returns only after its change is durable. The factory file comes
+// from the signed assignment's private read-only /run/secrets mount, so the
+// LTE service can recover a modem reset to factory while offline.
 //
 // Fencing: every write names intent_id and modem_generation, and is
 // FAILED_PRECONDITION unless both are current, so a write made for a removed
@@ -73,8 +66,10 @@ const (
 // learning (none learned) or replacing automatically. Never a managed
 // password of another generation.
 //
-// Reports: each state change makes one LteModemReport (sequence + 1) at the
-// applied intent revision, its credential sealed to that revision's readers.
+// Reports: each state change makes one password-free LteModemReport (sequence
+// + 1) at the applied intent revision. Publish a confirmed password through
+// DeviceSecretService before referencing its version in a report. A successful
+// publication can also make a new report when its scope becomes available.
 // The queue keeps the newest unsent report only, stored unsigned (the sealed
 // payload); the agent signs it with the device key at each send, with a fresh
 // nonce, iat and expiry (conformance/reqsig), and sends it when online
@@ -87,7 +82,7 @@ const (
 type LteModemHandoffServiceClient interface {
 	// The binding now, then again on every change (an intent revision, an
 	// explicit replacement, a removal, this service's own writes). After a
-	// removal: state NONE, every password gone.
+	// removal: state NONE with empty password and factory selection fields.
 	WatchBinding(ctx context.Context, in *WatchBindingRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[LteBinding], error)
 	// Seals `password` as the pending rotation, durably, before it answers.
 	// Only then may the LTE service send it to the modem.
@@ -224,30 +219,23 @@ func (c *lteModemHandoffServiceClient) ReportState(ctx context.Context, in *Repo
 // wendycloud/v2/lte.proto. The agent holds the binding and its passwords; the
 // LTE service, an app, drives the modem.
 //
-// Reach: the LTE service is an ordinary app on the appliance, not a built-in
-// OS service. This service is served only on the per-app private unix socket
-// that serves wendy.agent.apps.v1 to that app, and only once the agent has
-// verified the app is the Wendy-built LTE service, signed by Wendy. No other
-// app's socket serves it. No operator input and no field of this contract
-// selects the app; the socket, and how the agent verifies the signed app
-// (its release and image format), are WendyOS's, outside this contract.
-// Never on the agent's network listener, never public. Configuration never
-// travels as deployment settings or environment (WENDY_* is reserved to
-// WendyOS).
+// Served on the per-app private Unix socket for the app in the device's
+// operator-signed LTE intent. The agent checks the calling container's
+// verified device assignment for that app, device and exact factory secret
+// name/version before making the binding available. There is no image gate.
 //
-// Store, per binding: the factory password, the last confirmed rotated
+// Store, per binding: the factory secret selection, the last confirmed rotated
 // password and the generation of the modem that confirmed it, the pending
 // rotation, every rotation_id finished in the current modem generation (the
 // last one with its outcome), the learned modem with its inventory and its
 // generation, the
 // report sequence and the queued report. Device-only: sealed at rest with a
 // key that never leaves the device (the mechanism is WendyOS's), never written in clear,
-// never logged, never given to another app. Only the rotated password leaves
-// the device, sealed to the readers in a report; the factory password never
-// does. A write returns only after its change is durable, so a reboot or
-// power loss after the answer never loses it. The factory password stays for
-// the whole binding, next to the rotated and pending ones, so the LTE
-// service can recover a modem reset to factory, offline.
+// never logged, never given to another app. The rotated password leaves in an
+// ordinary device-signed app-secret write for the approved readers. A local
+// write returns only after its change is durable. The factory file comes
+// from the signed assignment's private read-only /run/secrets mount, so the
+// LTE service can recover a modem reset to factory while offline.
 //
 // Fencing: every write names intent_id and modem_generation, and is
 // FAILED_PRECONDITION unless both are current, so a write made for a removed
@@ -263,8 +251,10 @@ func (c *lteModemHandoffServiceClient) ReportState(ctx context.Context, in *Repo
 // learning (none learned) or replacing automatically. Never a managed
 // password of another generation.
 //
-// Reports: each state change makes one LteModemReport (sequence + 1) at the
-// applied intent revision, its credential sealed to that revision's readers.
+// Reports: each state change makes one password-free LteModemReport (sequence
+// + 1) at the applied intent revision. Publish a confirmed password through
+// DeviceSecretService before referencing its version in a report. A successful
+// publication can also make a new report when its scope becomes available.
 // The queue keeps the newest unsent report only, stored unsigned (the sealed
 // payload); the agent signs it with the device key at each send, with a fresh
 // nonce, iat and expiry (conformance/reqsig), and sends it when online
@@ -277,7 +267,7 @@ func (c *lteModemHandoffServiceClient) ReportState(ctx context.Context, in *Repo
 type LteModemHandoffServiceServer interface {
 	// The binding now, then again on every change (an intent revision, an
 	// explicit replacement, a removal, this service's own writes). After a
-	// removal: state NONE, every password gone.
+	// removal: state NONE with empty password and factory selection fields.
 	WatchBinding(*WatchBindingRequest, grpc.ServerStreamingServer[LteBinding]) error
 	// Seals `password` as the pending rotation, durably, before it answers.
 	// Only then may the LTE service send it to the modem.

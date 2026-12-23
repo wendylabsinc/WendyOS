@@ -760,9 +760,9 @@ on their next call without a redeploy.
 
 ### `lte-modem`
 
-Lets the device's LTE app read and update the LTE modem binding, modem
-passwords included, through the same private System API socket as
-`notifications`.
+Lets the assigned LTE app recover and rotate modem passwords through its
+private System API socket. The assignment mounts the factory password as an
+ordinary app secret under `/run/secrets`.
 
 ```json
 { "type": "lte-modem" }

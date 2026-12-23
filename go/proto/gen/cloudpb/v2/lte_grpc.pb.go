@@ -34,30 +34,26 @@ const (
 // the modem's factory password (LteModemIntent). Nobody enters a serial, MAC,
 // address or modem choice, and nothing here is a deployment. On the device
 // the LTE service (an app) finds the modem, learns its identity, rotates the
-// password and reports. The agent seals the last confirmed rotated password
-// to the intent's readers, who open it with their own wrap.
+// password and reports. The operator sets the factory password and selects
+// its version through the ordinary app-secret and device assignment paths.
+// The device stores confirmed rotated passwords through DeviceSecretService.
 //
 // Invariants:
-//   - Wendy never decrypts. The factory password is sealed to the device's
-//     registered key, a rotated password to the intent's readers, both with
-//     the registry's wrap format (KeyWrap, scope kinds 5 and 4). No CUSTODIAN
-//     wrap and no Cloud key exists at either scope. Byte layouts and vectors:
-//     conformance/lte.
-//   - The factory password stays on the device. It is never in a report, so
-//     no reader receives it from Wendy; the operator who entered it knows it.
+//   - Wendy never decrypts. The factory password reaches the device in its
+//     signed assignment, and the rotated password is sealed to the intent's
+//     approved readers, both at ordinary registry secret scope. Neither
+//     password travels on the LTE intent, report or readback.
 //   - Modem inventory (sem 2026-12-21) is signed by the device in clear
 //     (LteModemReport.inventory) and visible to device viewers (`device:read`,
 //     GetLteModem). Passwords stay sealed.
 //   - A reader needs the permission AND a wrap: `device:lte-credential-read`
 //     on the device (Cloud's gate) and a wrap the device made to one of its
 //     approved sessions (the cryptography). Neither alone reads anything.
-//   - A device writes only its own current binding: the machine permission
-//     `device:lte-report` (DeviceLteService.ReportLteModem).
-//   - This is separate from app secrets (ArtifactRegistryService.SetSecret,
-//     DeviceAssignment.secrets): no SealedSecret, no secret scope, no
-//     /run/secrets file, no deployment configuration. Passwords reach the LTE
-//     service only through the agent's private handoff
-//     (wendy/agent/apps/v1/lte_modem.proto).
+//   - A device reports only for its own current binding (`device:lte-report`)
+//     and writes only the app and secret name authorized by that binding.
+//   - Rotation is local and durable, including current and pending passwords
+//     and every completed rotation ID of the learned modem. Publication does
+//     not advance rotation or change which modem may receive a managed password.
 //
 // Permissions (sem 2026-12-21): `device:lte-manage` (set, change and remove
 // the intent) and `device:lte-credential-read` (read reports) are
@@ -95,10 +91,12 @@ type LteModemServiceClient interface {
 	// explicit replacement. Postbox-relayed verbatim to the device, `x5c` only.
 	// Gate: `device:lte-manage` on the device.
 	// Cloud refuses, INVALID_ARGUMENT unless named: a device of another tenant
-	// or not found (NOT_FOUND); factory_password unset on revision 1;
-	// factory_password and factory_wrap not both set or both unset; a
-	// factory_wrap not to the device's live encryption key at scope kind 5
-	// (FAILED_PRECONDITION; also no live key); replace_modem on revision 1;
+	// or not found (NOT_FOUND); factory_secret unset on revision 1; either
+	// legacy factory field present; secret_write unset; a factory selection
+	// outside the operator's per-device assignment for this app
+	// (FAILED_PRECONDITION); changing secret_write in a revision or reserving
+	// a name already in use for a new binding (FAILED_PRECONDITION);
+	// replace_modem on revision 1;
 	// readers outside 1..32, a reader principal that is not an operator
 	// SPIFFE URI of the device's tenant (LteReader.principal), not a live
 	// approved session (RecipientKey.approval) of a member who
@@ -116,7 +114,8 @@ type LteModemServiceClient interface {
 	// showed its operator in the review, from GetRecipientKeys, after
 	// verifying each (RecipientKey). It never lists a custodian.
 	// Cloud holds the entry until the device's pull lists this method in
-	// PullChangesRequest.accepted_operations.
+	// PullChangesRequest.accepted_operations and lists
+	// "wendycloud.v2.LteModemIntent.secret_write" in accepted_fields.
 	// JWS operation "wendycloud.v2.LteModemService/SetLteIntent", target.resource
 	// "org/<organization_id>/device/<device_uuid>/lte/<intent_id>" from the
 	// payload (lower-case UUIDs; device_uuid from `device`). Cloud refuses
@@ -126,11 +125,17 @@ type LteModemServiceClient interface {
 	// Signed; payload_type "wendycloud.v2.LteModemIntent".
 	SetLteIntent(ctx context.Context, in *SignedRequest, opts ...grpc.CallOption) (*SetLteIntentResponse, error)
 	// Ends the binding. At accept, before the device hears of it, Cloud
-	// refuses every later report for intent_id, queued offline ones included.
-	// It keeps the last sealed password it received (GetLteModem, report or
-	// recovery_report) as the only copy for authorized recovery, also after a
-	// later binding of the device starts. Postbox-relayed verbatim to the
-	// device, `x5c` only; held until the pull lists this method.
+	// revokes the write grant and refuses every later write and report for
+	// intent_id, including queued offline writes and retries of accepted writes.
+	// Cloud retains one recovery copy per device: the last committed signed
+	// version, its signer proof and its matching approved wraps. This copy
+	// survives binding removal, a later binding and ordinary secret or app
+	// deletion. Ordinary deletion still removes the ordinary versions and
+	// wraps. Explicit wrap removal and recipient revocation still apply to
+	// retained access. The next accepted device write replaces the recovery
+	// copy atomically with its version and wraps. Status and failed writes
+	// leave the copy in place. Postbox-relayed verbatim, `x5c` only; held until
+	// the pull lists this method.
 	// Gate: `device:lte-manage` on the device. NOT_FOUND unless intent_id is
 	// the device's current binding.
 	// JWS operation "wendycloud.v2.LteModemService/RemoveLteIntent", target.resource
@@ -147,14 +152,13 @@ type LteModemServiceClient interface {
 	// alike. state, inventory, modem_state and observed_at are returned under
 	// the gate: everyone who can see the device sees setup failures and when
 	// the device last reported (sem 2026-12-21). The other
-	// binding fields (intent_id, revision, reader_key_ids, removed_at,
+	// binding fields (intent_id, revision, reader_key_ids, secret_write, removed_at,
 	// revoked_reader_key_ids) need `device:lte-manage` or
-	// `device:lte-credential-read`. The report is returned only when the caller holds
-	// `device:lte-credential-read` on the device AND recipient_key_id is a
-	// live approved session of the caller (RecipientKey.approval; revoked or
-	// waiting keys never qualify) to which the report carries a wrap.
-	// Otherwise report is unset; the binding fields are still returned.
-	// recovery_report follows the same rule, with its own wraps.
+	// `device:lte-credential-read`. Device viewers receive the signed report
+	// and its chain. Recovery needs `device:lte-credential-read` on the device
+	// AND a live, approved own wrap at the retained secret scope; the client
+	// opens it through GetMyWraps with lte_recovery_device and recovery_secret
+	// under the same gate.
 	GetLteModem(ctx context.Context, in *GetLteModemRequest, opts ...grpc.CallOption) (*GetLteModemResponse, error)
 }
 
@@ -206,30 +210,26 @@ func (c *lteModemServiceClient) GetLteModem(ctx context.Context, in *GetLteModem
 // the modem's factory password (LteModemIntent). Nobody enters a serial, MAC,
 // address or modem choice, and nothing here is a deployment. On the device
 // the LTE service (an app) finds the modem, learns its identity, rotates the
-// password and reports. The agent seals the last confirmed rotated password
-// to the intent's readers, who open it with their own wrap.
+// password and reports. The operator sets the factory password and selects
+// its version through the ordinary app-secret and device assignment paths.
+// The device stores confirmed rotated passwords through DeviceSecretService.
 //
 // Invariants:
-//   - Wendy never decrypts. The factory password is sealed to the device's
-//     registered key, a rotated password to the intent's readers, both with
-//     the registry's wrap format (KeyWrap, scope kinds 5 and 4). No CUSTODIAN
-//     wrap and no Cloud key exists at either scope. Byte layouts and vectors:
-//     conformance/lte.
-//   - The factory password stays on the device. It is never in a report, so
-//     no reader receives it from Wendy; the operator who entered it knows it.
+//   - Wendy never decrypts. The factory password reaches the device in its
+//     signed assignment, and the rotated password is sealed to the intent's
+//     approved readers, both at ordinary registry secret scope. Neither
+//     password travels on the LTE intent, report or readback.
 //   - Modem inventory (sem 2026-12-21) is signed by the device in clear
 //     (LteModemReport.inventory) and visible to device viewers (`device:read`,
 //     GetLteModem). Passwords stay sealed.
 //   - A reader needs the permission AND a wrap: `device:lte-credential-read`
 //     on the device (Cloud's gate) and a wrap the device made to one of its
 //     approved sessions (the cryptography). Neither alone reads anything.
-//   - A device writes only its own current binding: the machine permission
-//     `device:lte-report` (DeviceLteService.ReportLteModem).
-//   - This is separate from app secrets (ArtifactRegistryService.SetSecret,
-//     DeviceAssignment.secrets): no SealedSecret, no secret scope, no
-//     /run/secrets file, no deployment configuration. Passwords reach the LTE
-//     service only through the agent's private handoff
-//     (wendy/agent/apps/v1/lte_modem.proto).
+//   - A device reports only for its own current binding (`device:lte-report`)
+//     and writes only the app and secret name authorized by that binding.
+//   - Rotation is local and durable, including current and pending passwords
+//     and every completed rotation ID of the learned modem. Publication does
+//     not advance rotation or change which modem may receive a managed password.
 //
 // Permissions (sem 2026-12-21): `device:lte-manage` (set, change and remove
 // the intent) and `device:lte-credential-read` (read reports) are
@@ -267,10 +267,12 @@ type LteModemServiceServer interface {
 	// explicit replacement. Postbox-relayed verbatim to the device, `x5c` only.
 	// Gate: `device:lte-manage` on the device.
 	// Cloud refuses, INVALID_ARGUMENT unless named: a device of another tenant
-	// or not found (NOT_FOUND); factory_password unset on revision 1;
-	// factory_password and factory_wrap not both set or both unset; a
-	// factory_wrap not to the device's live encryption key at scope kind 5
-	// (FAILED_PRECONDITION; also no live key); replace_modem on revision 1;
+	// or not found (NOT_FOUND); factory_secret unset on revision 1; either
+	// legacy factory field present; secret_write unset; a factory selection
+	// outside the operator's per-device assignment for this app
+	// (FAILED_PRECONDITION); changing secret_write in a revision or reserving
+	// a name already in use for a new binding (FAILED_PRECONDITION);
+	// replace_modem on revision 1;
 	// readers outside 1..32, a reader principal that is not an operator
 	// SPIFFE URI of the device's tenant (LteReader.principal), not a live
 	// approved session (RecipientKey.approval) of a member who
@@ -288,7 +290,8 @@ type LteModemServiceServer interface {
 	// showed its operator in the review, from GetRecipientKeys, after
 	// verifying each (RecipientKey). It never lists a custodian.
 	// Cloud holds the entry until the device's pull lists this method in
-	// PullChangesRequest.accepted_operations.
+	// PullChangesRequest.accepted_operations and lists
+	// "wendycloud.v2.LteModemIntent.secret_write" in accepted_fields.
 	// JWS operation "wendycloud.v2.LteModemService/SetLteIntent", target.resource
 	// "org/<organization_id>/device/<device_uuid>/lte/<intent_id>" from the
 	// payload (lower-case UUIDs; device_uuid from `device`). Cloud refuses
@@ -298,11 +301,17 @@ type LteModemServiceServer interface {
 	// Signed; payload_type "wendycloud.v2.LteModemIntent".
 	SetLteIntent(context.Context, *SignedRequest) (*SetLteIntentResponse, error)
 	// Ends the binding. At accept, before the device hears of it, Cloud
-	// refuses every later report for intent_id, queued offline ones included.
-	// It keeps the last sealed password it received (GetLteModem, report or
-	// recovery_report) as the only copy for authorized recovery, also after a
-	// later binding of the device starts. Postbox-relayed verbatim to the
-	// device, `x5c` only; held until the pull lists this method.
+	// revokes the write grant and refuses every later write and report for
+	// intent_id, including queued offline writes and retries of accepted writes.
+	// Cloud retains one recovery copy per device: the last committed signed
+	// version, its signer proof and its matching approved wraps. This copy
+	// survives binding removal, a later binding and ordinary secret or app
+	// deletion. Ordinary deletion still removes the ordinary versions and
+	// wraps. Explicit wrap removal and recipient revocation still apply to
+	// retained access. The next accepted device write replaces the recovery
+	// copy atomically with its version and wraps. Status and failed writes
+	// leave the copy in place. Postbox-relayed verbatim, `x5c` only; held until
+	// the pull lists this method.
 	// Gate: `device:lte-manage` on the device. NOT_FOUND unless intent_id is
 	// the device's current binding.
 	// JWS operation "wendycloud.v2.LteModemService/RemoveLteIntent", target.resource
@@ -319,14 +328,13 @@ type LteModemServiceServer interface {
 	// alike. state, inventory, modem_state and observed_at are returned under
 	// the gate: everyone who can see the device sees setup failures and when
 	// the device last reported (sem 2026-12-21). The other
-	// binding fields (intent_id, revision, reader_key_ids, removed_at,
+	// binding fields (intent_id, revision, reader_key_ids, secret_write, removed_at,
 	// revoked_reader_key_ids) need `device:lte-manage` or
-	// `device:lte-credential-read`. The report is returned only when the caller holds
-	// `device:lte-credential-read` on the device AND recipient_key_id is a
-	// live approved session of the caller (RecipientKey.approval; revoked or
-	// waiting keys never qualify) to which the report carries a wrap.
-	// Otherwise report is unset; the binding fields are still returned.
-	// recovery_report follows the same rule, with its own wraps.
+	// `device:lte-credential-read`. Device viewers receive the signed report
+	// and its chain. Recovery needs `device:lte-credential-read` on the device
+	// AND a live, approved own wrap at the retained secret scope; the client
+	// opens it through GetMyWraps with lte_recovery_device and recovery_secret
+	// under the same gate.
 	GetLteModem(context.Context, *GetLteModemRequest) (*GetLteModemResponse, error)
 	mustEmbedUnimplementedLteModemServiceServer()
 }
@@ -468,18 +476,13 @@ type DeviceLteServiceClient interface {
 	// FAILED_PRECONDITION (stale): sequence not above the last accepted one
 	// for intent_id. The same sequence with byte-identical payload is
 	// accepted again without effect (a retried upload).
-	// INVALID_ARGUMENT: credential set without exactly one wrap per reader of
-	// the current revision, each to that reader at scope kind 4 with key_id =
-	// credential.key_id; wraps without a credential; an inventory field over
-	// 128 bytes; no credential when an
-	// earlier accepted report of this binding carried one (a status-only
-	// report never displaces the last confirmed password); state UNSPECIFIED.
-	// Cloud keeps, per device, the last accepted report and, while that one
-	// carries no credential, the last accepted report that does (of an
-	// earlier, removed binding: within a binding, once one is confirmed every
-	// later report carries it). Nothing older: a report with a credential
-	// replaces both. So the last sealed password received stays recoverable
-	// (sem 2026-12-21), and no historical copies are kept.
+	// INVALID_ARGUMENT: either legacy credential field present; an inventory
+	// field over 128 bytes; state UNSPECIFIED; rotated_secret whose scope and
+	// key ID do not match a committed device write of this binding; a
+	// credential_modem_generation outside 1..modem_generation with a scope,
+	// or nonzero without one. The last report and recovery scope are tracked
+	// independently. A later report without a reference never discards a
+	// committed password.
 	// payload_type "wendycloud.v2.LteModemReport".
 	ReportLteModem(ctx context.Context, in *SignedRequest, opts ...grpc.CallOption) (*ReportLteModemResponse, error)
 }
@@ -520,18 +523,13 @@ type DeviceLteServiceServer interface {
 	// FAILED_PRECONDITION (stale): sequence not above the last accepted one
 	// for intent_id. The same sequence with byte-identical payload is
 	// accepted again without effect (a retried upload).
-	// INVALID_ARGUMENT: credential set without exactly one wrap per reader of
-	// the current revision, each to that reader at scope kind 4 with key_id =
-	// credential.key_id; wraps without a credential; an inventory field over
-	// 128 bytes; no credential when an
-	// earlier accepted report of this binding carried one (a status-only
-	// report never displaces the last confirmed password); state UNSPECIFIED.
-	// Cloud keeps, per device, the last accepted report and, while that one
-	// carries no credential, the last accepted report that does (of an
-	// earlier, removed binding: within a binding, once one is confirmed every
-	// later report carries it). Nothing older: a report with a credential
-	// replaces both. So the last sealed password received stays recoverable
-	// (sem 2026-12-21), and no historical copies are kept.
+	// INVALID_ARGUMENT: either legacy credential field present; an inventory
+	// field over 128 bytes; state UNSPECIFIED; rotated_secret whose scope and
+	// key ID do not match a committed device write of this binding; a
+	// credential_modem_generation outside 1..modem_generation with a scope,
+	// or nonzero without one. The last report and recovery scope are tracked
+	// independently. A later report without a reference never discards a
+	// committed password.
 	// payload_type "wendycloud.v2.LteModemReport".
 	ReportLteModem(context.Context, *SignedRequest) (*ReportLteModemResponse, error)
 	mustEmbedUnimplementedDeviceLteServiceServer()

@@ -12,8 +12,12 @@ import (
 
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -56,14 +60,14 @@ func lteEnroll(t *testing.T, dir, principal string, lte *LTE, r *LTEReporter) *L
 	if s == nil || s.Principal() != principal {
 		t.Fatalf("no store for %s", principal)
 	}
-	if _, err := s.ApplyIntent(lteIntent, 1, []byte(lteFactory), []byte("readers"), false); err != nil {
+	if _, err := s.ApplyIntent(lteIntent, 1, lteFactoryRef, lteGrant, []byte("readers"), false); err != nil {
 		t.Fatal(err)
 	}
 	return s
 }
 
 func lteTestReporter(t *testing.T, dir string, cloud *lteFakeCloud) (*LTE, *LTEReporter) {
-	lte := NewLTE(dir)
+	lte := NewLTE(dir, zap.NewNop())
 	r := NewLTEReporter(zap.NewNop(), lte, nil)
 	r.dial = func(string, string, string, string) (cloudpbv2.DeviceLteServiceClient, io.Closer, error) {
 		return cloud, lteNopCloser{}, nil
@@ -153,14 +157,149 @@ func TestLTEStoreBeginRefusesUnsealablePasswords(t *testing.T) {
 		"257 bytes": []byte(strings.Repeat("x", 257)), "258 bytes": []byte(strings.Repeat("x", 258)),
 		"NUL": []byte("pass\x00word"), "not UTF-8": {0xff, 0xfe},
 	} {
-		if err := s.BeginRotation(lteIntent, 1, "r-"+name, pw); !errors.Is(err, ErrLTEInvalid) {
+		if err := s.BeginRotation(lteIntent, 1, "r-"+name, pw, nil); !errors.Is(err, ErrLTEInvalid) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
 	if s.State().Pending != nil {
 		t.Fatal("an invalid password was saved")
 	}
-	if err := s.BeginRotation(lteIntent, 1, "r-ok", []byte(strings.Repeat("x", 256))); err != nil {
+	if err := s.BeginRotation(lteIntent, 1, "r-ok", []byte(strings.Repeat("x", 256)), nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type lteWriteCloud struct {
+	version        int32
+	writes         [][]byte
+	beforeResponse func()
+	loseResponse   bool
+}
+
+func (c *lteWriteCloud) GetWriteState(context.Context, *cloudpbv2.DeviceSecretWriteTarget, ...grpc.CallOption) (*cloudpbv2.GetWriteStateResponse, error) {
+	return &cloudpbv2.GetWriteStateResponse{CurrentVersion: c.version}, nil
+}
+
+func (c *lteWriteCloud) SetSecret(_ context.Context, signed *cloudpbv2.SignedRequest, _ ...grpc.CallOption) (*cloudpbv2.SetSecretResponse, error) {
+	var req cloudpbv2.SetDeviceSecretRequest
+	if err := proto.Unmarshal(signed.GetPayload(), &req); err != nil {
+		return nil, err
+	}
+	c.writes = append(c.writes, bytes.Clone(signed.GetPayload()))
+	v := req.GetValue()
+	c.version = max(c.version, v.GetVersion())
+	if c.beforeResponse != nil {
+		c.beforeResponse()
+	}
+	if c.loseResponse {
+		c.loseResponse = false
+		return nil, status.Error(codes.Unavailable, "synthetic response loss")
+	}
+	return &cloudpbv2.SetSecretResponse{Secret: &cloudpbv2.SecretInfo{
+		AppId: v.GetAppId(), Name: v.GetName(), Version: v.GetVersion(), SecretKeyId: v.GetSecretKeyId(),
+	}}, nil
+}
+
+func TestLTEWritebackRetriesAndRepublishesAfterReaderRevision(t *testing.T) {
+	dir := t.TempDir()
+	lte, reporter := lteTestReporter(t, dir, &lteFakeCloud{})
+	s := lteEnroll(t, dir, lteDeviceA, lte, reporter)
+	identity, err := certs.ParseDevicePrincipal(lteDeviceA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := func(name string) ([]byte, *cloudpbv2.LteReader) {
+		t.Helper()
+		key, err := registrycrypto.KEM.GenerateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		public := key.PublicKey().Bytes()
+		r := &cloudpbv2.LteReader{Principal: "spiffe://wendy.sh/tenant/" + identity.TenantUUID + "/operator/" + name, PublicKey: public, RecipientKeyId: registrycrypto.KeyID(public)}
+		raw, err := proto.Marshal(&cloudpbv2.LteModemIntent{Readers: []*cloudpbv2.LteReader{r}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw, r
+	}
+	first, _ := reader("first")
+	newReaders, next := reader("second")
+	thirdReaders, third := reader("third")
+	apply := func(store *LTEStore, rev int32, readers []byte) {
+		t.Helper()
+		if _, err := store.ApplyIntent(lteIntent, rev, nil, lteGrant, readers, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(s, 2, first)
+	if _, err := s.LearnModem(lteIntent, 0, []byte("A"), false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BeginRotation(lteIntent, 1, "r1", []byte(lteNext), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishRotation(lteIntent, 1, "r1", true, []byte("A")); err != nil {
+		t.Fatal(err)
+	}
+	cloud := &lteWriteCloud{loseResponse: true}
+	reporter.dialSecret = func(string, string, string, string) (cloudpbv2.DeviceSecretServiceClient, io.Closer, error) {
+		return cloud, lteNopCloser{}, nil
+	}
+	ctx := context.Background()
+	if err := reporter.writeSecret(ctx, s); status.Code(err) != codes.Unavailable {
+		t.Fatalf("expected the first response to be lost: %v", err)
+	}
+	s, err = OpenLTEStore(dir, lteDeviceA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reporter.writeSecret(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if len(cloud.writes) != 2 || !bytes.Equal(cloud.writes[0], cloud.writes[1]) {
+		t.Fatal("restart did not retry the same sealed payload")
+	}
+	confirmed := s.State()
+	defer confirmed.clear()
+	apply(s, 3, newReaders)
+	queued := s.State()
+	defer queued.clear()
+	if !queued.WriteNeeded || !bytes.Equal(confirmed.WrittenSecret, queued.WrittenSecret) {
+		t.Fatal("reader update discarded the last recovery reference or skipped the write")
+	}
+	cloud.beforeResponse = func() { apply(s, 4, thirdReaders) }
+	if err := reporter.writeSecret(ctx, s); !errors.Is(err, ErrLTEPrecondition) {
+		t.Fatalf("stale acknowledgment was not fenced: %v", err)
+	}
+	cloud.beforeResponse = nil
+	if err := reporter.writeSecret(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	st := s.State()
+	defer st.clear()
+	if st.WriteNeeded || st.RotatedModemGen != confirmed.RotatedModemGen || st.LastFinished != confirmed.LastFinished ||
+		!bytes.Equal(st.Rotated, confirmed.Rotated) || bytes.Equal(st.WrittenSecret, confirmed.WrittenSecret) {
+		t.Fatal("reader publication altered the modem rotation or did not record its new reference")
+	}
+	checkWrite := func(payload []byte, rev int32, r *cloudpbv2.LteReader) {
+		t.Helper()
+		var write cloudpbv2.SetDeviceSecretRequest
+		if err := proto.Unmarshal(payload, &write); err != nil {
+			t.Fatal(err)
+		}
+		if write.GetTarget().GetGrantRevision() != rev || len(write.GetWraps()) != 1 ||
+			write.GetWraps()[0].GetRecipientKeyId() != r.GetRecipientKeyId() {
+			t.Fatal("write did not bind the new revision to exactly its approved recipient")
+		}
+	}
+	checkWrite(cloud.writes[2], 3, next)
+	checkWrite(cloud.writes[3], 4, third)
+	if _, err := s.ApplyIntent(lteIntent, 5, nil, lteGrant, thirdReaders, true); err != nil {
+		t.Fatal(err)
+	}
+	replaced := s.State()
+	defer replaced.clear()
+	if replaced.WriteNeeded || !bytes.Equal(st.WrittenSecret, replaced.WrittenSecret) {
+		t.Fatal("replacement before confirmed rotation lost the prior recovery reference")
 	}
 }

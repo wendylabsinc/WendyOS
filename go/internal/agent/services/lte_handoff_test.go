@@ -32,22 +32,23 @@ func TestLTEHandoffOnAppSystemAPISocket(t *testing.T) {
 
 	dir := t.TempDir()
 	lteBound(t, dir)
-	lte := NewLTE(dir)
+	lte := NewLTE(dir, zap.NewNop())
 	lte.SetPrincipal(ltePrincipal)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	manager := NewAppSystemAPISocketManager(ctx, zap.NewNop(), &recordingNotificationSender{})
 	manager.SetLTE(lte)
+	manager.SetLTEAssignment(lteTestAssignment)
 	peers := newLTEPeers()
 	peers.install(manager)
 	peers.fallback = 100
-	peers.process(100, "com.example.lte", "modem", 50, true)
-	lteDir, err := manager.Ensure("com.example.lte", "modem", []string{SystemAPICapabilityLTEModem})
+	peers.process(100, "wendy-lte-service", "modem", 50, true)
+	lteDir, err := manager.Ensure("wendy-lte-service", "modem", []string{SystemAPICapabilityLTEModem})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.Ensure("com.example.lte", "ui", []string{SystemAPICapabilityNotifications}); err != nil {
+	if _, err := manager.Ensure("wendy-lte-service", "ui", []string{SystemAPICapabilityNotifications}); err != nil {
 		t.Fatal(err)
 	}
 	otherDir, err := manager.Ensure("com.example.other", "", []string{SystemAPICapabilityNotifications})
@@ -82,7 +83,7 @@ func TestLTEHandoffOnAppSystemAPISocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, err := watch.Recv()
-	if err != nil || b.GetState() != ltemodempb.LteBinding_STATE_CURRENT || b.GetFactoryPassword() != lteFactory {
+	if err != nil || b.GetState() != ltemodempb.LteBinding_STATE_CURRENT || b.GetFactorySecretName() != lteFactoryName {
 		t.Fatalf("binding %v, %v", b, err)
 	}
 	if _, err := client.LearnModem(callCtx, &ltemodempb.LearnModemRequest{IntentId: lteIntent, Modem: []byte("A"),
@@ -104,7 +105,7 @@ func TestLTEHandoffOnAppSystemAPISocket(t *testing.T) {
 	}
 
 	// Redeployed without lte-modem: the live stream ends, calls are refused.
-	if _, err := manager.Ensure("com.example.lte", "modem", []string{SystemAPICapabilityNotifications}); err != nil {
+	if _, err := manager.Ensure("wendy-lte-service", "modem", []string{SystemAPICapabilityNotifications}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := watch.Recv(); status.Code(err) != codes.PermissionDenied {
@@ -129,18 +130,19 @@ func TestLTEHandoffIdleWatcherDoesNotBlockSwitch(t *testing.T) {
 
 	dir := t.TempDir()
 	lteBound(t, dir)
-	lte := NewLTE(dir)
+	lte := NewLTE(dir, zap.NewNop())
 	lte.SetPrincipal(ltePrincipal)
 	s := lte.Store()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	manager := NewAppSystemAPISocketManager(ctx, zap.NewNop(), &recordingNotificationSender{})
 	manager.SetLTE(lte)
+	manager.SetLTEAssignment(lteTestAssignment)
 	peers := newLTEPeers()
 	peers.install(manager)
 	peers.fallback = 100
-	peers.process(100, "com.example.lte", "", 50, true)
-	sockDir, err := manager.Ensure("com.example.lte", "", []string{SystemAPICapabilityLTEModem})
+	peers.process(100, "wendy-lte-service", "", 50, true)
+	sockDir, err := manager.Ensure("wendy-lte-service", "", []string{SystemAPICapabilityLTEModem})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +219,7 @@ func TestLTEHandoffIdleWatcherDoesNotBlockSwitch(t *testing.T) {
 		if err != nil {
 			break
 		}
-		if b.GetState() != ltemodempb.LteBinding_STATE_NONE && b.GetFactoryPassword() != lteFactory {
+		if b.GetState() != ltemodempb.LteBinding_STATE_NONE && b.GetFactorySecretName() != lteFactoryName {
 			t.Fatalf("unexpected binding %v", b)
 		}
 	}
@@ -231,7 +233,7 @@ func TestLTEHandoffReconnect(t *testing.T) {
 	if _, err := s.LearnModem(lteIntent, 0, modem, false, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.BeginRotation(lteIntent, 1, "r1", []byte("P1")); err != nil {
+	if err := s.BeginRotation(lteIntent, 1, "r1", []byte("P1"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.FinishRotation(lteIntent, 1, "r1", true, modem); err != nil {

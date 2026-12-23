@@ -3,12 +3,17 @@ package services
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"sync"
 	"time"
 
+	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
+
+	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"github.com/wendylabsinc/wendy/go/proto/gen/ltemodempb"
 )
 
@@ -20,12 +25,14 @@ type LTE struct {
 	ltemodempb.UnimplementedLteModemHandoffServiceServer
 
 	configPath string
+	logger     *zap.Logger
 
 	// mu guards the holder; it is never held across stream I/O.
-	mu        sync.Mutex
-	principal string
-	store     *LTEStore
-	swapped   chan struct{} // closed and replaced when the store is swapped
+	mu            sync.Mutex
+	principal     string
+	store         *LTEStore
+	lastOpenError string
+	swapped       chan struct{} // closed and replaced when the store is swapped
 
 	// watchMu guards epoch and watchers. epoch counts enrollment switches;
 	// a watcher sends a binding only while marked as sending at the epoch
@@ -40,8 +47,8 @@ type lteWatcher struct {
 	sending   uint64 // the epoch of the binding being sent, 0: none
 }
 
-func NewLTE(configPath string) *LTE {
-	return &LTE{configPath: configPath, swapped: make(chan struct{})}
+func NewLTE(configPath string, logger *zap.Logger) *LTE {
+	return &LTE{configPath: configPath, logger: logger, swapped: make(chan struct{})}
 }
 
 // SetPrincipal names the enrolled device the store belongs to ("" when not
@@ -61,7 +68,7 @@ func (l *LTE) SetPrincipal(principal string) {
 	if l.store != nil {
 		l.store.Retire() // waits for a write in progress, refuses later ones
 	}
-	l.principal, l.store = principal, nil
+	l.principal, l.store, l.lastOpenError = principal, nil, ""
 	close(l.swapped)
 	l.swapped = make(chan struct{})
 	l.watchMu.Lock()
@@ -105,6 +112,10 @@ func (l *LTE) current() (*LTEStore, <-chan struct{}) {
 			l.store = s
 			close(l.swapped)
 			l.swapped = make(chan struct{})
+			l.lastOpenError = ""
+		} else if !errors.Is(err, fs.ErrNotExist) && err.Error() != l.lastOpenError {
+			l.logger.Warn("LTE credential store unavailable", zap.Error(err))
+			l.lastOpenError = err.Error()
 		}
 	}
 	return l.store, l.swapped
@@ -116,7 +127,7 @@ func lteStatus(err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, ErrLTEPrecondition):
+	case errors.Is(err, ErrLTEPrecondition), errors.Is(err, ErrLTEUnwrap):
 		return status.Error(codes.FailedPrecondition, err.Error())
 	case errors.Is(err, ErrLTEInvalid):
 		return status.Error(codes.InvalidArgument, err.Error())
@@ -126,10 +137,32 @@ func lteStatus(err error) error {
 	return status.Error(codes.Internal, "lte: the store could not be written")
 }
 
-func (l *LTE) write(f func(*LTEStore) error) error {
+func lteAssigned(ctx context.Context, principal string, st LTEState) bool {
+	a, fromSocket := ctx.Value(lteAssignmentKey{}).(*cloudpbv2.DeviceAssignment)
+	if !fromSocket {
+		return true // in-process callers
+	}
+	if st.Factory == nil || st.Grant == nil || a.GetDevice() != principal || a.GetAppId() != st.Grant.GetAppId() {
+		return false
+	}
+	for _, secret := range a.GetSecrets() {
+		v := secret.GetValue()
+		if v.GetAppId() == a.GetAppId() && v.GetName() == st.Factory.GetName() && v.GetVersion() == st.Factory.GetVersion() {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *LTE) write(ctx context.Context, f func(*LTEStore) error) error {
 	s := l.Store()
 	if s == nil {
 		return status.Error(codes.FailedPrecondition, "lte: no binding")
+	}
+	st := s.State()
+	defer st.clear()
+	if !lteAssigned(ctx, s.Principal(), st) {
+		return status.Error(codes.FailedPrecondition, "LTE binding does not match the caller's secret assignment")
 	}
 	return lteStatus(f(s))
 }
@@ -142,7 +175,7 @@ func lteBinding(c LTEState) *ltemodempb.LteBinding {
 	}
 	b := &ltemodempb.LteBinding{
 		State: ltemodempb.LteBinding_STATE_CURRENT, IntentId: c.IntentID, IntentRevision: c.Revision,
-		FactoryPassword: string(c.Factory), LearnedModem: c.Modem, ModemGeneration: c.ModemGen,
+		FactorySecretName: c.Factory.GetName(), LearnedModem: c.Modem, ModemGeneration: c.ModemGen,
 		RotatedPassword: string(c.Rotated), RotatedModemGeneration: c.RotatedModemGen,
 	}
 	if p := c.Pending; p != nil {
@@ -177,6 +210,10 @@ func (l *LTE) WatchBinding(_ *ltemodempb.WatchBindingRequest, stream ltemodempb.
 		if s != nil {
 			changed = s.Changed() // taken before the read, so no change is missed
 			c = s.State()
+			if !lteAssigned(stream.Context(), s.Principal(), c) {
+				c.clear()
+				c = LTEState{}
+			}
 		}
 		// Send only to the launch the stream was opened from, still running:
 		// a stop, an exit or a restart ends the stream before it sends again.
@@ -213,13 +250,27 @@ func (l *LTE) WatchBinding(_ *ltemodempb.WatchBindingRequest, stream ltemodempb.
 	}
 }
 
-func (l *LTE) BeginRotation(_ context.Context, r *ltemodempb.BeginRotationRequest) (*ltemodempb.BeginRotationResponse, error) {
-	return &ltemodempb.BeginRotationResponse{}, l.write(func(s *LTEStore) error {
-		return s.BeginRotation(r.GetIntentId(), r.GetModemGeneration(), r.GetRotationId(), []byte(r.GetPassword()))
+func (l *LTE) BeginRotation(ctx context.Context, r *ltemodempb.BeginRotationRequest) (*ltemodempb.BeginRotationResponse, error) {
+	return &ltemodempb.BeginRotationResponse{}, l.write(ctx, func(s *LTEStore) error {
+		var factory []byte
+		if a, fromSocket := ctx.Value(lteAssignmentKey{}).(*cloudpbv2.DeviceAssignment); fromSocket {
+			values, err := openAppSecrets(a, s.key)
+			if err != nil {
+				return ErrLTEUnwrap
+			}
+			defer ClearAppSecrets(values)
+			st := s.State()
+			factory = values[st.Factory.GetName()]
+			st.clear()
+			if !registrycrypto.ValidLTEPassword(factory) {
+				return ErrLTEUnwrap
+			}
+		}
+		return s.BeginRotation(r.GetIntentId(), r.GetModemGeneration(), r.GetRotationId(), []byte(r.GetPassword()), factory)
 	})
 }
 
-func (l *LTE) FinishRotation(_ context.Context, r *ltemodempb.FinishRotationRequest) (*ltemodempb.FinishRotationResponse, error) {
+func (l *LTE) FinishRotation(ctx context.Context, r *ltemodempb.FinishRotationRequest) (*ltemodempb.FinishRotationResponse, error) {
 	var committed bool
 	switch r.GetOutcome() {
 	case ltemodempb.FinishRotationRequest_OUTCOME_COMMITTED:
@@ -228,18 +279,18 @@ func (l *LTE) FinishRotation(_ context.Context, r *ltemodempb.FinishRotationRequ
 	default:
 		return nil, status.Error(codes.InvalidArgument, "lte: outcome unspecified")
 	}
-	return &ltemodempb.FinishRotationResponse{}, l.write(func(s *LTEStore) error {
+	return &ltemodempb.FinishRotationResponse{}, l.write(ctx, func(s *LTEStore) error {
 		return s.FinishRotation(r.GetIntentId(), r.GetModemGeneration(), r.GetRotationId(), committed, r.GetLoggedInModem())
 	})
 }
 
-func (l *LTE) LearnModem(_ context.Context, r *ltemodempb.LearnModemRequest) (*ltemodempb.LearnModemResponse, error) {
+func (l *LTE) LearnModem(ctx context.Context, r *ltemodempb.LearnModemRequest) (*ltemodempb.LearnModemResponse, error) {
 	var inv *LTEInventory
 	if i := r.GetInventory(); i != nil {
 		inv = &LTEInventory{Serial: i.GetSerial(), Manufacturer: i.GetManufacturer(), Model: i.GetModel(), FirmwareRevision: i.GetFirmwareRevision()}
 	}
 	var gen uint32
-	err := l.write(func(s *LTEStore) (err error) {
+	err := l.write(ctx, func(s *LTEStore) (err error) {
 		gen, err = s.LearnModem(r.GetIntentId(), r.GetModemGeneration(), r.GetModem(), r.GetReplace(), inv)
 		return err
 	})
@@ -249,7 +300,7 @@ func (l *LTE) LearnModem(_ context.Context, r *ltemodempb.LearnModemRequest) (*l
 	return &ltemodempb.LearnModemResponse{ModemGeneration: gen}, nil
 }
 
-func (l *LTE) ReportState(_ context.Context, r *ltemodempb.ReportStateRequest) (*ltemodempb.ReportStateResponse, error) {
+func (l *LTE) ReportState(ctx context.Context, r *ltemodempb.ReportStateRequest) (*ltemodempb.ReportStateResponse, error) {
 	state := map[ltemodempb.LteReportedState]LTEModemState{
 		ltemodempb.LteReportedState_LTE_REPORTED_STATE_NOT_FOUND:                 LTEModemNotFound,
 		ltemodempb.LteReportedState_LTE_REPORTED_STATE_ROTATED:                   LTEModemRotated,
@@ -260,7 +311,7 @@ func (l *LTE) ReportState(_ context.Context, r *ltemodempb.ReportStateRequest) (
 	if state == 0 {
 		return nil, status.Error(codes.InvalidArgument, "lte: state unspecified")
 	}
-	return &ltemodempb.ReportStateResponse{}, l.write(func(s *LTEStore) error {
+	return &ltemodempb.ReportStateResponse{}, l.write(ctx, func(s *LTEStore) error {
 		return s.ReportState(r.GetIntentId(), r.GetModemGeneration(), state, r.GetLoggedInModem())
 	})
 }

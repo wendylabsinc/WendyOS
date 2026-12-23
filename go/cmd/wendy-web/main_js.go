@@ -19,7 +19,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall/js"
@@ -915,18 +914,23 @@ func (b *bridge) registry(r request) (any, error) {
 		Nonce              []byte                   `json:"nonce"`
 		Ciphertext         []byte                   `json:"ciphertext"`
 		// Sessions and LTE (WDY-4375 subset, WDY-4690).
-		MachineName     string            `json:"machineName"`
-		KeyID           string            `json:"keyId"`
-		Response        []byte            `json:"response"`
-		KeptRoots       map[string]string `json:"keptRoots"`
-		Device          string            `json:"device"`
-		IntentID        string            `json:"intentId"`
-		Revision        int32             `json:"revision"`
-		ReaderKeyIDs    []string          `json:"readerKeyIds"`
-		Recipients      []byte            `json:"recipients"`
-		FactoryPassword string            `json:"factoryPassword"`
-		ReplaceModem    bool              `json:"replaceModem"`
-		ValidUntil      int64             `json:"validUntil"`
+		MachineName   string               `json:"machineName"`
+		KeyID         string               `json:"keyId"`
+		Response      []byte               `json:"response"`
+		KeptRoots     map[string]string    `json:"keptRoots"`
+		Device        string               `json:"device"`
+		IntentID      string               `json:"intentId"`
+		Revision      int32                `json:"revision"`
+		ReaderKeyIDs  []string             `json:"readerKeyIds"`
+		Recipients    []byte               `json:"recipients"`
+		FactorySecret *cloudpbv2.SecretRef `json:"factorySecret"`
+		SecretWrite   struct {
+			AppID string `json:"appId"`
+			Name  string `json:"name"`
+		} `json:"secretWrite"`
+		WrapsResponse []byte `json:"wrapsResponse"`
+		ReplaceModem  bool   `json:"replaceModem"`
+		ValidUntil    int64  `json:"validUntil"`
 		// App secrets (WDY-4691).
 		secretParams
 	}
@@ -945,7 +949,7 @@ func (b *bridge) registry(r request) (any, error) {
 	case "registry-open":
 		key, err := p.Sealed.Open(p.DeploymentKey, p.Nonce, p.Ciphertext)
 		return map[string]any{"key": key}, err
-	case "registry-key", "registry-key-prepare", "registry-unwrap", "registry-recipients", "registry-approve", "lte-intent", "lte-report-open", "secret-set", "secret-verify", "secret-grant":
+	case "registry-key", "registry-key-prepare", "registry-unwrap", "registry-recipients", "registry-approve", "lte-intent", "lte-status", "lte-recovery-open", "secret-set", "secret-verify", "secret-grant":
 	default:
 		return nil, fmt.Errorf("Unknown operation %q", r.Method)
 	}
@@ -958,8 +962,11 @@ func (b *bridge) registry(r request) (any, error) {
 	if r.Method == "registry-recipients" || r.Method == "registry-approve" || r.Method == "lte-intent" {
 		return sessionOp(r.Method, saved, p.KeyID, p.Response, p.Recipients, p.KeptRoots, lteIntentParams{
 			Device: p.Device, IntentID: p.IntentID, Revision: p.Revision, ReaderKeyIDs: p.ReaderKeyIDs,
-			FactoryPassword: p.FactoryPassword, ReplaceModem: p.ReplaceModem, ValidUntil: p.ValidUntil,
+			FactorySecret: p.FactorySecret, SecretWrite: &cloudpbv2.DeviceSecretWriteGrant{AppId: p.SecretWrite.AppID, Name: p.SecretWrite.Name}, ReplaceModem: p.ReplaceModem, ValidUntil: p.ValidUntil,
 		})
+	}
+	if r.Method == "lte-status" {
+		return browserLTEStatus(saved, p.Device, p.Response)
 	}
 	prepare := r.Method == "registry-key-prepare"
 	if prepare && (len(p.MachineName) > registrycrypto.MaxMachineName || !utf8.ValidString(p.MachineName)) {
@@ -974,12 +981,13 @@ func (b *bridge) registry(r request) (any, error) {
 	case "registry-unwrap":
 		key, err := p.Wrap.Open(priv, p.Enc, p.Ciphertext)
 		return map[string]any{"key": key}, err
-	case "lte-report-open":
-		return lteReportOpen(saved, priv, p.Device, p.Response)
-	case "secret-set", "secret-verify", "secret-grant":
+	case "lte-recovery-open", "secret-set", "secret-verify", "secret-grant":
 		audience := registrycrypto.BrokerAudience
 		if b.auth.Settings != nil && b.auth.Settings.BrokerAudience != "" {
 			audience = b.auth.Settings.BrokerAudience
+		}
+		if r.Method == "lte-recovery-open" {
+			return browserLTERecovery(saved, priv, audience, p.Device, p.Response, p.WrapsResponse)
 		}
 		return secretOp(r.Method, saved, priv, audience, p.Response, p.Recipients, p.ReaderKeyIDs, p.secretParams)
 	}
@@ -1191,13 +1199,14 @@ func sessionTrust(saved savedRecord) (string, []*x509.Certificate, error) {
 }
 
 type lteIntentParams struct {
-	Device          string
-	IntentID        string
-	Revision        int32
-	ReaderKeyIDs    []string
-	FactoryPassword string
-	ReplaceModem    bool
-	ValidUntil      int64
+	Device        string
+	IntentID      string
+	Revision      int32
+	ReaderKeyIDs  []string
+	FactorySecret *cloudpbv2.SecretRef
+	SecretWrite   *cloudpbv2.DeviceSecretWriteGrant
+	ReplaceModem  bool
+	ValidUntil    int64
 }
 
 // sessionOp runs registry-recipients, registry-approve and lte-intent.
@@ -1229,7 +1238,7 @@ func sessionOp(method string, saved savedRecord, keyID string, response, recipie
 	case "lte-intent":
 		payload, readers, err := registrycrypto.BuildLTEIntent(&resp, anchors, tenant, registrycrypto.LTEIntent{
 			Device: in.Device, IntentID: in.IntentID, Revision: in.Revision, ReaderKeyIDs: in.ReaderKeyIDs,
-			FactoryPassword: in.FactoryPassword, ReplaceModem: in.ReplaceModem, ValidUntil: time.Unix(in.ValidUntil, 0),
+			FactorySecret: in.FactorySecret, SecretWrite: in.SecretWrite, ReplaceModem: in.ReplaceModem, ValidUntil: time.Unix(in.ValidUntil, 0),
 		})
 		if err != nil {
 			return nil, err
@@ -1269,11 +1278,8 @@ func sessionOp(method string, saved savedRecord, keyID string, response, recipie
 	return map[string]any{"self": self, "keys": list}, nil
 }
 
-// lteReportOpen verifies the served report (and, after a removal, the
-// recovery report) and opens this browser's credential, keeping the last
-// report shown per device and intent_id in the sign-in's record.
-func lteReportOpen(saved savedRecord, priv hpke.PrivateKey, device string, response []byte) (any, error) {
-	me, anchors, err := sessionTrust(saved)
+func browserLTEStatus(saved savedRecord, device string, response []byte) (any, error) {
+	_, anchors, err := sessionTrust(saved)
 	if err != nil {
 		return nil, err
 	}
@@ -1290,48 +1296,45 @@ func lteReportOpen(saved savedRecord, priv hpke.PrivateKey, device string, respo
 			return nil, errors.New("Saved LTE report state is invalid")
 		}
 	}
-	open := func(signed *cloudpbv2.SignedRequest) (*cloudpbv2.LteModemReport, map[string]any, error) {
-		report, entry, err := registrycrypto.VerifyLTEReport(signed, &resp, anchors, device, saved.Profile.Tenant, kept)
-		if err != nil || report == nil {
-			return nil, nil, err
-		}
-		password, err := registrycrypto.OpenLTECredential(report, priv, me)
+	out, err := registrycrypto.ReadLTEStatus(&resp, anchors, device, saved.Profile.Tenant, kept)
+	if err != nil {
+		return nil, err
+	}
+	if out.Verified {
+		raw, err := json.Marshal(kept)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		kept[entry.IntentID] = entry
-		out := map[string]any{
-			"intentId": report.GetIntentId(), "revision": report.GetIntentRevision(),
-			"sequence": strconv.FormatUint(report.GetSequence(), 10), "state": report.GetState().String(),
-			"modemGeneration": report.GetModemGeneration(), "credentialModemGeneration": report.GetCredentialModemGeneration(),
-			"observedAt": report.GetObservedAt().AsTime().Format(time.RFC3339),
+		if _, err := storageCall("saveLteKept", aad, device, string(raw)); err != nil {
+			return nil, err
 		}
-		if inv := report.GetInventory(); inv != nil {
-			out["inventory"] = map[string]string{"serial": inv.GetSerial(), "manufacturer": inv.GetManufacturer(), "model": inv.GetModel(), "firmwareRevision": inv.GetFirmwareRevision()}
-		}
-		if password != nil {
-			out["password"] = string(password)
-		}
-		return report, out, nil
-	}
-	report, reportOut, err := open(resp.GetReport())
-	if err != nil {
-		return nil, err
-	}
-	recovery, recoveryOut, err := open(resp.GetRecoveryReport())
-	if err != nil {
-		return nil, err
-	}
-	if err := registrycrypto.CheckLTEServed(report, recovery); err != nil {
-		return nil, err
-	}
-	out := map[string]any{"report": reportOut, "recoveryReport": recoveryOut}
-	if raw, err := json.Marshal(kept); err != nil {
-		return nil, err
-	} else if _, err := storageCall("saveLteKept", aad, device, string(raw)); err != nil {
-		return nil, err
 	}
 	return out, nil
+}
+
+func browserLTERecovery(saved savedRecord, key hpke.PrivateKey, audience, device string, response, wrapsResponse []byte) (any, error) {
+	me, anchors, err := sessionTrust(saved)
+	if err != nil {
+		return nil, err
+	}
+	var resp cloudpbv2.GetLteModemResponse
+	if err := proto.Unmarshal(response, &resp); err != nil {
+		return nil, errors.New("Invalid LTE modem response")
+	}
+	if resp.GetRecoverySecret() == nil {
+		return nil, &registrycrypto.Refusal{Code: registrycrypto.CodeNoWrap, Text: "No LTE recovery secret is available to this session"}
+	}
+	var wraps cloudpbv2.GetMyWrapsResponse
+	if err := proto.Unmarshal(wrapsResponse, &wraps); err != nil {
+		return nil, errors.New("Invalid wraps response")
+	}
+	s := registrycrypto.SecretSession{OrganizationID: saved.Profile.Tenant, Principal: me, Audience: audience, Anchors: anchors, Key: key}
+	password, err := s.OpenDeviceSecret(&wraps, resp.GetRecoverySecret(), device)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(password)
+	return map[string]any{"password": string(password)}, nil
 }
 
 type secretParams struct {

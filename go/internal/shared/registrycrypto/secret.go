@@ -21,7 +21,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
-	"google.golang.org/protobuf/proto"
 )
 
 // App secrets (WDY-4691, service-protos registry.proto SignedSecretVersion;
@@ -229,17 +228,27 @@ func (s SecretSession) Create(resp *cloudpbv2.GetRecipientKeysResponse, r Secret
 	if err != nil {
 		return nil, err
 	}
-	out := &NewSecret{KeyID: KeyID(key), Wraps: wraps, Readers: readers}
-	gcm, aad, err := r.gcm(s.OrganizationID, out.KeyID, key)
+	sealed, err := s.seal(r, key, value)
+	if err != nil {
+		return nil, err
+	}
+	return &NewSecret{
+		KeyID: sealed.GetSecretKeyId(), Wraps: wraps, Readers: readers,
+		Set: &cloudpbv2.SetSecretRequest{OrganizationId: s.OrganizationID, Value: sealed},
+	}, nil
+}
+
+func (s SecretSession) seal(r SecretRef, key, value []byte) (*cloudpbv2.SealedSecret, error) {
+	keyID := KeyID(key)
+	gcm, aad, err := r.gcm(s.OrganizationID, keyID, key)
 	if err != nil {
 		return nil, err
 	}
 	nonce := make([]byte, nonceSize)
 	rand.Read(nonce)
-	out.Set = &cloudpbv2.SetSecretRequest{OrganizationId: s.OrganizationID, Value: &cloudpbv2.SealedSecret{
-		AppId: r.AppID, Name: r.Name, Version: r.Version, SecretKeyId: out.KeyID, Nonce: nonce, Ciphertext: gcm.Seal(nil, nonce, value, aad),
-	}}
-	return out, nil
+	return &cloudpbv2.SealedSecret{
+		AppId: r.AppID, Name: r.Name, Version: r.Version, SecretKeyId: keyID, Nonce: nonce, Ciphertext: gcm.Seal(nil, nonce, value, aad),
+	}, nil
 }
 
 // VerifiedSecret is a secret version whose signed SetSecret request verified
@@ -257,29 +266,28 @@ func (s SecretSession) verifySet(v *cloudpbv2.SignedSecretVersion, r SecretRef) 
 	if err != nil {
 		return nil, nil, err
 	}
-	// A device never sets a secret; verifySigned holds the principal to the
-	// verified leaf and to the organization.
-	if id, err := certs.ParsePrincipal(principal); err != nil || id.EntityType != certs.EntityUser {
-		return nil, nil, errors.New("the signer is not an operator")
+	id, err := certs.ParsePrincipal(principal)
+	if err != nil {
+		return nil, nil, errors.New("invalid secret signer")
+	}
+	if id.EntityType == certs.EntityAsset {
+		return s.verifyDeviceSet(v, r, principal, resource)
+	}
+	if id.EntityType != certs.EntityUser {
+		return nil, nil, errors.New("invalid secret signer")
 	}
 	out := &VerifiedSecret{SetBy: principal}
-	payload, err := anchored(s.Anchors, func(a *x509.Certificate) ([]byte, error) {
-		p, iat, err := verifySignedFor(s.Audience, v.GetSetRequest(), v.GetChainDer(), a, principal, s.OrganizationID, setSecretPayloadType, setSecretOperation, time.Now())
-		out.SignedAt = iat
-		return p, err
-	})
+	payload, err := s.verifySecretStatement(v.GetSetRequest(), v.GetChainDer(), principal, setSecretPayloadType, setSecretOperation, &out.SignedAt)
 	if err != nil {
 		return nil, nil, err
 	}
-	// One canonical reading, as for registrations.
 	var req cloudpbv2.SetSecretRequest
-	if err := proto.Unmarshal(payload, &req); err != nil {
-		return nil, nil, errors.New("the signed request is malformed")
+	if err := decodeSecretStatement(payload, &req); err != nil {
+		return nil, nil, err
 	}
 	value := req.GetValue()
-	if again, err := (proto.MarshalOptions{Deterministic: true}).Marshal(&req); err != nil || !bytes.Equal(again, payload) ||
-		len(req.ProtoReflect().GetUnknown()) != 0 || value == nil || len(value.ProtoReflect().GetUnknown()) != 0 {
-		return nil, nil, errors.New("the signed request is not canonically encoded")
+	if value == nil || len(value.ProtoReflect().GetUnknown()) != 0 {
+		return nil, nil, errors.New("the signed request has no canonical secret value")
 	}
 	if req.GetOrganizationId() != s.OrganizationID {
 		return nil, nil, errors.New("the signed request is for another organization")
@@ -328,60 +336,66 @@ func setterOf(req *cloudpbv2.SignedRequest, audience string) (principal, resourc
 // openSealed checks that key is the signed secret key and that the value
 // opens with it.
 func (s SecretSession) openSealed(v *cloudpbv2.SealedSecret, r SecretRef, key []byte) error {
+	value, err := s.unseal(v, r, key)
+	clear(value)
+	return err
+}
+
+func (s SecretSession) unseal(v *cloudpbv2.SealedSecret, r SecretRef, key []byte) ([]byte, error) {
 	if len(key) != KeySize || KeyID(key) != v.GetSecretKeyId() {
-		return errors.New("the key is not the signed one")
+		return nil, errors.New("the key is not the signed one")
 	}
 	gcm, aad, err := r.gcm(s.OrganizationID, v.GetSecretKeyId(), key)
 	if err != nil || len(v.GetNonce()) != nonceSize {
-		return errors.New("the value does not open")
+		return nil, errors.New("the value does not open")
 	}
 	value, err := gcm.Open(nil, v.GetNonce(), v.GetCiphertext(), aad)
 	if err != nil {
-		return errors.New("the value does not open")
+		return nil, errors.New("the value does not open")
 	}
-	defer clear(value)
 	if !validSecretValue(value) {
-		return errors.New("the value is not allowed")
+		clear(value)
+		return nil, errors.New("the value is not allowed")
 	}
-	return nil
+	return value, nil
 }
 
 // Verify runs every check of SignedSecretVersion on the one version in resp
 // (GetMyWraps at r's scope) and opens it with this session's wrap. A custodian
 // wrap refuses the version.
 func (s SecretSession) Verify(resp *cloudpbv2.GetMyWrapsResponse, r SecretRef) (*VerifiedSecret, error) {
-	v, key, err := s.open(resp, r)
+	v, key, _, err := s.open(resp, r)
 	clear(key)
 	return v, err
 }
 
 // open is Verify that also returns the secret key. The caller clears it.
-func (s SecretSession) open(resp *cloudpbv2.GetMyWrapsResponse, r SecretRef) (*VerifiedSecret, []byte, error) {
+func (s SecretSession) open(resp *cloudpbv2.GetMyWrapsResponse, r SecretRef) (*VerifiedSecret, []byte, *cloudpbv2.SealedSecret, error) {
 	if err := s.check(); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if err := r.check(); err != nil {
-		return nil, nil, refuse(CodeSecretInvalid, err.Error())
+		return nil, nil, nil, refuse(CodeSecretInvalid, err.Error())
 	}
 	myKeyID := KeyID(s.Key.PublicKey().Bytes())
 	var mine []*cloudpbv2.KeyWrap
 	for _, w := range resp.GetWraps() {
 		if w.GetRecipientKind() == cloudpbv2.RecipientKind_RECIPIENT_KIND_CUSTODIAN {
-			return nil, nil, r.invalid("it is wrapped to a custodian key. Report it and set the secret again")
+			return nil, nil, nil, r.invalid("it is wrapped to a custodian key. Report it and set the secret again")
 		}
 		if w.GetRecipientKeyId() == myKeyID {
 			mine = append(mine, w)
 		}
 	}
 	if len(mine) == 0 {
-		return nil, nil, refuse(CodeNoWrap, fmt.Sprintf("This session has no copy of secret %s version %d", r.Name, r.Version))
+		return nil, nil, nil, refuse(CodeNoWrap, fmt.Sprintf("This session has no copy of secret %s version %d", r.Name, r.Version))
 	}
 	if len(resp.GetSecretVersions()) != 1 {
-		return nil, nil, r.invalid("Cloud did not return exactly one signed version")
+		return nil, nil, nil, r.invalid("Cloud did not return exactly one signed version")
 	}
 	v, sealed, err := s.verifySet(resp.GetSecretVersions()[0], r)
 	if err != nil {
-		return nil, nil, r.invalid(err.Error())
+		return nil, nil, nil, r.invalid(err.Error())
 	}
 	for _, w := range mine {
 		if w.GetScope().GetSecretVersion() != r.scopeID() || w.GetScope().GetKeyId() != v.KeyID {
@@ -393,11 +407,11 @@ func (s SecretSession) open(resp *cloudpbv2.GetMyWrapsResponse, r SecretRef) (*V
 		}
 		if err := s.openSealed(sealed, r, key); err != nil {
 			clear(key)
-			return nil, nil, r.invalid(err.Error())
+			return nil, nil, nil, r.invalid(err.Error())
 		}
-		return v, key, nil
+		return v, key, sealed, nil
 	}
-	return nil, nil, r.invalid("this session's copy of the key is not the signed one")
+	return nil, nil, nil, r.invalid("this session's copy of the key is not the signed one")
 }
 
 // SecretGrant gives reviewed sessions access to an existing secret version:
@@ -413,7 +427,7 @@ type SecretGrant struct {
 // be approved and hold the version, and held (GetMyWraps at r's scope) must
 // pass every check of Verify first. The version and its value stay unchanged.
 func (s SecretSession) Grant(held *cloudpbv2.GetMyWrapsResponse, keys *cloudpbv2.GetRecipientKeysResponse, r SecretRef, readerKeyIDs []string) (*SecretGrant, error) {
-	v, key, err := s.open(held, r)
+	v, key, _, err := s.open(held, r)
 	if err != nil {
 		return nil, err
 	}

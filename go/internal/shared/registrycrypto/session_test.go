@@ -240,55 +240,20 @@ func mustPub(t *testing.T, k *cloudpbv2.RecipientKey, p *testPKI) []byte {
 	return req.GetPublicKey()
 }
 
-func TestLTEReportRoundTrip(t *testing.T) {
+func TestLTESignedStatus(t *testing.T) {
 	p := newTestPKI(t)
-	deviceUUID := "7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f"
-	device := "spiffe://wendy.sh/tenant/" + p.tenant + "/device/" + deviceUUID
-	reader := "spiffe://wendy.sh/tenant/" + p.tenant + "/operator/alice"
-	readerKEM, _ := KEM.GenerateKey()
-	devKEM, _ := KEM.GenerateKey()
-	intent := "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f"
-
-	// Factory seal opens on the device.
-	sealed, wrap, err := SealLTEFactory(p.tenant, device, deviceUUID, intent, 2, devKEM.PublicKey().Bytes(), []byte("factory"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	fw := Wrap{p.tenant, ScopeLTEFactory, wrap.GetScope().GetLteFactory(), sealed.GetKeyId(), RecipientDevice, device, wrap.GetRecipientKeyId()}
-	key, err := fw.Open(devKEM, wrap.GetEnc(), wrap.GetCiphertext())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pw, err := (LTESeal{p.tenant, device, intent, 2, sealed.GetKeyId()}).OpenFactory(key, sealed.GetNonce(), sealed.GetCiphertext()); err != nil || string(pw) != "factory" {
-		t.Fatalf("factory: %q %v", pw, err)
-	}
-
-	report := func(seq uint64, password string) *cloudpbv2.GetLteModemResponse {
-		key := NewKey()
-		s := LTESeal{p.tenant, device, intent, seq, KeyID(key)}
-		nonce, ct, err := s.SealCredential(key, []byte(password))
-		if err != nil {
-			t.Fatal(err)
-		}
-		w := Wrap{p.tenant, ScopeLTECredential, LTEScopeID(deviceUUID, intent, seq), s.KeyID, RecipientUser, reader, KeyID(readerKEM.PublicKey().Bytes())}
-		enc, wct, err := w.Seal(readerKEM.PublicKey().Bytes(), key)
-		if err != nil {
-			t.Fatal(err)
-		}
+	device := "spiffe://wendy.sh/tenant/" + p.tenant + "/device/7c1d3e5f-2a4b-4c6d-8e9f-0a1b2c3d4e5f"
+	const intent = "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f"
+	report := func(seq uint64, serial string) *cloudpbv2.GetLteModemResponse {
 		r := &cloudpbv2.LteModemReport{OrganizationId: p.tenant, Device: device, IntentId: intent, IntentRevision: 2, Sequence: seq,
-			State: cloudpbv2.LteModemState_LTE_MODEM_STATE_ROTATED, Credential: &cloudpbv2.LteSealedPassword{KeyId: s.KeyID, Nonce: nonce, Ciphertext: ct},
-			CredentialWraps: []*cloudpbv2.KeyWrap{{RecipientKeyId: w.RecipientKeyID, Enc: enc, Ciphertext: wct}},
-			Inventory:       &cloudpbv2.LteModemInventory{Serial: "123"}}
-		return &cloudpbv2.GetLteModemResponse{Report: p.sign(t, device, lteReportOperation, r), ChainDer: p.chain, Inventory: &cloudpbv2.LteModemInventory{Serial: "123"}}
+			State: cloudpbv2.LteModemState_LTE_MODEM_STATE_ROTATED, Inventory: &cloudpbv2.LteModemInventory{Serial: serial}}
+		return &cloudpbv2.GetLteModemResponse{Report: p.sign(t, device, lteReportOperation, r), ChainDer: p.chain, Inventory: proto.CloneOf(r.Inventory)}
 	}
-	resp := report(7, "rotated")
-	got, kept, err := VerifyLTEReport(resp.GetReport(), resp, p.anchors, device, p.tenant, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keep := map[string]LTEKept{kept.IntentID: kept}
-	if pw, err := OpenLTECredential(got, readerKEM, reader); err != nil || string(pw) != "rotated" {
-		t.Fatalf("credential: %q %v", pw, err)
+	resp := report(7, "123")
+	keep := map[string]LTEKept{}
+	got, err := ReadLTEStatus(resp, p.anchors, device, p.tenant, keep)
+	if err != nil || !got.Verified || got.Inventory["serial"] != "123" {
+		t.Fatalf("signed status: %v, %v", got, err)
 	}
 	if _, _, err := VerifyLTEReport(resp.GetReport(), resp, p.anchors, device, p.tenant, keep); err != nil {
 		t.Errorf("same report again: %v", err)
@@ -309,10 +274,7 @@ func TestLTEReportRoundTrip(t *testing.T) {
 	if _, _, err := VerifyLTEReport(resp.GetReport(), resp, p.anchors, device, p.tenant, nil); err == nil {
 		t.Error("cloud inventory differing from the signed one accepted")
 	}
-	other, _ := KEM.GenerateKey()
-	if _, err := OpenLTECredential(got, other, reader); err == nil {
-		t.Error("credential opened without a wrap")
-	}
+
 }
 
 func TestApproveSessionAndLTEIntent(t *testing.T) {
@@ -359,7 +321,8 @@ func TestApproveSessionAndLTEIntent(t *testing.T) {
 	devKey := &cloudpbv2.RecipientKey{Principal: device, Registration: p.sign(t, device, registerDeviceKey, Registration(p.tenant, devKEM.PublicKey())), ChainDer: p.chain}
 	_, waiting := p.session(t, alice)
 	resp.Keys = append(resp.Keys, devKey, waiting)
-	in := LTEIntent{Device: device, IntentID: "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f", Revision: 1, ReaderKeyIDs: []string{first.keyID, second.keyID}, FactoryPassword: "factory", ValidUntil: time.Now().Add(time.Hour)}
+	in := LTEIntent{Device: device, IntentID: "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f", Revision: 1, ReaderKeyIDs: []string{first.keyID, second.keyID}, FactorySecret: &cloudpbv2.SecretRef{Name: "LTE_FACTORY_PASSWORD", Version: 1},
+		SecretWrite: &cloudpbv2.DeviceSecretWriteGrant{AppId: "wendy-lte-service", Name: "LTE_ROTATED_PASSWORD"}, ValidUntil: time.Now().Add(time.Hour)}
 	payload, readers, err := BuildLTEIntent(resp, p.anchors, p.tenant, in)
 	if err != nil || len(readers) != 2 {
 		t.Fatalf("intent: %v", err)
@@ -368,13 +331,9 @@ func TestApproveSessionAndLTEIntent(t *testing.T) {
 	if err := proto.Unmarshal(payload, &intent); err != nil {
 		t.Fatal(err)
 	}
-	w := Wrap{p.tenant, ScopeLTEFactory, LTEScopeID(deviceUUID, in.IntentID, 1), intent.GetFactoryPassword().GetKeyId(), RecipientDevice, device, KeyID(devKEM.PublicKey().Bytes())}
-	key, err := w.Open(devKEM, intent.GetFactoryWrap().GetEnc(), intent.GetFactoryWrap().GetCiphertext())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pw, err := (LTESeal{p.tenant, device, in.IntentID, 1, w.KeyID}).OpenFactory(key, intent.GetFactoryPassword().GetNonce(), intent.GetFactoryPassword().GetCiphertext()); err != nil || string(pw) != "factory" {
-		t.Fatalf("factory: %q %v", pw, err)
+	if !proto.Equal(intent.GetFactorySecret(), in.FactorySecret) || !proto.Equal(intent.GetSecretWrite(), in.SecretWrite) ||
+		intent.GetFactoryPassword() != nil || intent.GetFactoryWrap() != nil {
+		t.Fatal("intent did not carry the ordinary secret reference and write grant")
 	}
 
 	for name, edit := range map[string]func(*LTEIntent){
@@ -382,7 +341,7 @@ func TestApproveSessionAndLTEIntent(t *testing.T) {
 		"device as reader": func(i *LTEIntent) { i.ReaderKeyIDs = []string{KeyID(devKEM.PublicKey().Bytes())} },
 		"reader twice":     func(i *LTEIntent) { i.ReaderKeyIDs = []string{first.keyID, first.keyID} },
 		"no reader":        func(i *LTEIntent) { i.ReaderKeyIDs = nil },
-		"no factory":       func(i *LTEIntent) { i.FactoryPassword = "" },
+		"no factory":       func(i *LTEIntent) { i.FactorySecret = nil },
 		"replace at 1":     func(i *LTEIntent) { i.ReplaceModem = true },
 		"upper-case id":    func(i *LTEIntent) { i.IntentID = strings.ToUpper(i.IntentID) },
 		"expired":          func(i *LTEIntent) { i.ValidUntil = time.Now().Add(-time.Second) },
@@ -394,7 +353,7 @@ func TestApproveSessionAndLTEIntent(t *testing.T) {
 		}
 	}
 	// A reader-only revision needs no device key.
-	in.Revision, in.FactoryPassword = 2, ""
+	in.Revision, in.FactorySecret = 2, nil
 	resp.Keys = []*cloudpbv2.RecipientKey{firstKey, secondKey}
 	if _, _, err := BuildLTEIntent(resp, p.anchors, p.tenant, in); err != nil {
 		t.Errorf("reader-only revision: %v", err)
@@ -414,7 +373,7 @@ func TestKeptSessionKeyAfterRelogin(t *testing.T) {
 	approve(t, p.tenant, alice, kept, otherKey, other.keyID)
 	_, waitingKey := p.session(t, alice)
 	waiting := KeyID(mustPub(t, waitingKey, p))
-	in := LTEIntent{Device: device, IntentID: "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f", Revision: 2, ReaderKeyIDs: []string{kept.keyID}, ValidUntil: time.Now().Add(time.Hour)}
+	in := LTEIntent{Device: device, IntentID: "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f", Revision: 2, ReaderKeyIDs: []string{kept.keyID}, SecretWrite: &cloudpbv2.DeviceSecretWriteGrant{AppId: "wendy-lte-service", Name: "LTE_ROTATED_PASSWORD"}, ValidUntil: time.Now().Add(time.Hour)}
 
 	status := func(resp *cloudpbv2.GetRecipientKeysResponse, keyID string) string {
 		keys, conflicted := VerifyRecipients(resp, p.anchors, p.tenant)

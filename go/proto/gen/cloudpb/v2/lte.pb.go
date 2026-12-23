@@ -31,12 +31,12 @@ const (
 	// The learned modem accepts the factory password (new, or reset to
 	// factory); rotation is still to come.
 	LteModemState_LTE_MODEM_STATE_FACTORY LteModemState = 2
-	// The learned modem accepts the confirmed rotated password, and
-	// credential_modem_generation equals modem_generation.
+	// The learned modem accepts the confirmed rotated password. If a scope for
+	// that password has been published, its generation equals modem_generation.
 	LteModemState_LTE_MODEM_STATE_ROTATED LteModemState = 3
 	// A modem was learned by replacement (modem_generation above 1, explicit
 	// or automatic) and accepts the factory password; rotation is still to
-	// come. Any credential is the previous modem's.
+	// come. Any rotated_secret is the previous modem's.
 	LteModemState_LTE_MODEM_STATE_REPLACED LteModemState = 4
 	// A modem other than the learned one is attached and not taken as the
 	// bound modem: it refused the factory password, or the LTE service did
@@ -163,26 +163,30 @@ func (LteBindingState) EnumDescriptor() ([]byte, []int) {
 //   - Another intent_id is current (REJECTED_TARGET).
 //   - For the current intent_id, revision is above the applied one
 //     (REJECTED_STALE; equal is a duplicate, consumed without effect).
-//   - If factory_password is set, factory_wrap opens with the device's key
-//     and factory_password under it, to 1..256 bytes of UTF-8 without NUL. If
-//     unset, the device already holds a factory password of this binding
-//     (it applied an earlier revision that carried one). Else
-//     REJECTED_UNWRAP: nothing applies, and the recovery is a new revision of
-//     the same binding that carries the factory password (a revision 1 that
-//     expired or did not open leaves the device without one).
+//   - The binding is available only in the calling container whose verified
+//     assignment supplies the selected factory secret for this app and device.
+//     A revision with factory_secret unset retains the last applied selection;
+//     a device without one waits for a revision carrying the selection.
 //   - readers: 1..32, each principal an operator SPIFFE URI of the device's
 //     own tenant (LteReader.principal), public_key of 1216 bytes with
 //     SHA-256 = recipient_key_id, no recipient_key_id twice (REJECTED_UNWRAP).
 //   - No current binding (none yet applied, e.g. revision 1 expired): any
 //     revision of an intent_id never removed here may start it, if it
-//     carries the factory password.
+//     carries the factory selection.
 //
-// Applying, as one durable step: replace the readers; replace the factory
-// password if set; with replace_modem, the explicit replacement
+// Applying, as one durable step: replace the readers and factory selection
+// if set; with replace_modem, the explicit replacement
 // (LteModemIntent.replace_modem). The learned modem, rotated and pending
 // passwords and the report sequence stay otherwise. A queued report sealed
 // to the previous revision is discarded and the agent reports again at this
 // revision.
+// When the signed reader set changes, durably queue the latest confirmed
+// password for publication at the new revision, even if its old write was
+// acknowledged. Use a fresh ordinary secret version and key for exactly the
+// new approved readers. Publication leaves the password's confirming modem
+// generation and rotation state as they were. A stale acknowledgment cannot
+// clear the new work. With no confirmed password, wait for a confirmation.
+// Cloud keeps the previous recovery copy until the replacement write commits.
 type LteModemIntent struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	OrganizationId string                 `protobuf:"bytes,1,opt,name=organization_id,json=organizationId,proto3" json:"organization_id,omitempty"`
@@ -193,14 +197,9 @@ type LteModemIntent struct {
 	IntentId string `protobuf:"bytes,3,opt,name=intent_id,json=intentId,proto3" json:"intent_id,omitempty"`
 	// From 1.
 	Revision int32 `protobuf:"varint,4,opt,name=revision,proto3" json:"revision,omitempty"`
-	// The factory password, sealed under a fresh key (conformance/lte,
-	// factory seal). Required on revision 1; unset on a later revision keeps
-	// the configured one, so changing readers needs no password. A client sets
-	// it again when the device refused a revision with REJECTED_UNWRAP.
+	// Legacy factory field. Unset for ordinary app-secret setup.
 	FactoryPassword *LteSealedPassword `protobuf:"bytes,5,opt,name=factory_password,json=factoryPassword,proto3" json:"factory_password,omitempty"`
-	// With factory_password: recipient_kind DEVICE, recipient = `device`,
-	// scope lte_factory = "<device_uuid>/<intent_id>/<revision>", key_id =
-	// factory_password.key_id.
+	// Legacy factory wrap. Unset for ordinary app-secret setup.
 	FactoryWrap *KeyWrap `protobuf:"bytes,6,opt,name=factory_wrap,json=factoryWrap,proto3" json:"factory_wrap,omitempty"`
 	// Who the device seals rotated passwords to. Signed here, so Cloud cannot
 	// add a reader. Every revision lists the full set.
@@ -215,7 +214,19 @@ type LteModemIntent struct {
 	// generation (LTE_MODEM_STATE_REPLACED), also if it is the old modem reset
 	// to factory. The old modem, no longer learned, gets only the factory
 	// password.
-	ReplaceModem  bool `protobuf:"varint,9,opt,name=replace_modem,json=replaceModem,proto3" json:"replace_modem,omitempty"`
+	ReplaceModem bool `protobuf:"varint,9,opt,name=replace_modem,json=replaceModem,proto3" json:"replace_modem,omitempty"`
+	// The active operator-signed assignment to this device supplies this exact
+	// factory secret version of secret_write.app_id, as a file in /run/secrets.
+	// Required to start the binding. Omitted on a revision to retain the factory
+	// selection. The legacy factory_password and factory_wrap must be absent.
+	FactorySecret *SecretRef `protobuf:"bytes,10,opt,name=factory_secret,json=factorySecret,proto3" json:"factory_secret,omitempty"`
+	// The sole app and secret name this intent authorizes the target device to
+	// write through DeviceSecretService. Uses this intent's readers as the
+	// approved recipient set, and intent_id and revision as the grant identity.
+	// App ID is exact text. Choose an unused valid app-secret name in that app,
+	// distinct from the factory secret. Reserve it for this device binding and
+	// keep app/name fixed across revisions.
+	SecretWrite   *DeviceSecretWriteGrant `protobuf:"bytes,11,opt,name=secret_write,json=secretWrite,proto3" json:"secret_write,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -313,6 +324,20 @@ func (x *LteModemIntent) GetReplaceModem() bool {
 	return false
 }
 
+func (x *LteModemIntent) GetFactorySecret() *SecretRef {
+	if x != nil {
+		return x.FactorySecret
+	}
+	return nil
+}
+
+func (x *LteModemIntent) GetSecretWrite() *DeviceSecretWriteGrant {
+	if x != nil {
+		return x.SecretWrite
+	}
+	return nil
+}
+
 // One approved operator session (RecipientKey) the device wraps to.
 type LteReader struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -377,7 +402,7 @@ func (x *LteReader) GetPublicKey() []byte {
 	return nil
 }
 
-// AES-256-GCM under a fresh 32-byte key. AAD: conformance/lte.
+// Legacy sealed password format (conformance/lte).
 type LteSealedPassword struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	KeyId         string                 `protobuf:"bytes,1,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"` // SHA-256 (hex) of the key
@@ -603,12 +628,10 @@ func (x *RemoveLteIntentResponse) GetPostboxEntryId() int64 {
 }
 
 // What the device knows now. The status (state, modem_generation) is about
-// the modem attached now; the credential is the last rotated password a
-// modem confirmed, labeled with that modem's generation, and may be about an
-// earlier modem.
+// the modem attached now. A rotated_secret can refer to an earlier modem
+// generation.
 //
-// The learned modem's inventory travels signed in clear (inventory); the
-// password only sealed (credential).
+// The learned modem's inventory travels signed in clear (inventory).
 type LteModemReport struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	OrganizationId string                 `protobuf:"bytes,1,opt,name=organization_id,json=organizationId,proto3" json:"organization_id,omitempty"`
@@ -626,18 +649,12 @@ type LteModemReport struct {
 	// each replacement (explicit at apply, automatic at learning). 0 while no
 	// modem was ever learned.
 	ModemGeneration uint32 `protobuf:"varint,7,opt,name=modem_generation,json=modemGeneration,proto3" json:"modem_generation,omitempty"`
-	// The last rotated password a modem confirmed, sealed under a fresh key
-	// per report (conformance/lte, credential seal). Never the factory
-	// password. The agent keeps it through replacements, factory resets and
-	// mismatches until a newer one is confirmed or the binding is removed, so
-	// every report carries it once one exists. Unset while none was ever
-	// confirmed in this binding.
+	// Legacy credential field. Unset on accepted reports.
 	Credential *LteSealedPassword `protobuf:"bytes,8,opt,name=credential,proto3" json:"credential,omitempty"`
-	// With credential, one per reader of intent_revision: recipient_kind
-	// USER, scope lte_credential = "<device_uuid>/<intent_id>/<sequence>",
-	// key_id = credential.key_id. Empty without credential.
+	// Legacy credential wraps. Empty on accepted reports.
 	CredentialWraps []*KeyWrap `protobuf:"bytes,9,rep,name=credential_wraps,json=credentialWraps,proto3" json:"credential_wraps,omitempty"`
-	// The generation of the modem that confirmed `credential`. 0 without one.
+	// The generation of the modem that confirmed rotated_secret, which may
+	// differ from modem_generation. 0 without rotated_secret.
 	CredentialModemGeneration uint32 `protobuf:"varint,10,opt,name=credential_modem_generation,json=credentialModemGeneration,proto3" json:"credential_modem_generation,omitempty"`
 	// Device clock when the report was made. Display only.
 	ObservedAt *timestamppb.Timestamp `protobuf:"bytes,11,opt,name=observed_at,json=observedAt,proto3" json:"observed_at,omitempty"`
@@ -645,7 +662,12 @@ type LteModemReport struct {
 	// learned the modem (LteModemHandoffService.LearnModem). Set exactly when
 	// a modem is learned in modem_generation; never about a modem that is not
 	// the bound one (MISMATCH reports the learned modem's).
-	Inventory     *LteModemInventory `protobuf:"bytes,12,opt,name=inventory,proto3" json:"inventory,omitempty"`
+	Inventory *LteModemInventory `protobuf:"bytes,12,opt,name=inventory,proto3" json:"inventory,omitempty"`
+	// The last reported confirmed password's committed app-secret scope
+	// (secret_version and key_id). Retain the reference through replacement,
+	// a reset or a mismatch until a newer confirmed password is published.
+	// Set credential_modem_generation to the generation that confirmed it.
+	RotatedSecret *WrapScope `protobuf:"bytes,13,opt,name=rotated_secret,json=rotatedSecret,proto3" json:"rotated_secret,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -764,6 +786,13 @@ func (x *LteModemReport) GetInventory() *LteModemInventory {
 	return nil
 }
 
+func (x *LteModemReport) GetRotatedSecret() *WrapScope {
+	if x != nil {
+		return x.RotatedSecret
+	}
+	return nil
+}
+
 // What the LTE service read from the modem. Each field at most 128 bytes of
 // UTF-8 (Cloud refuses more with INVALID_ARGUMENT); empty when the modem did
 // not tell.
@@ -876,7 +905,7 @@ type GetLteModemRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	OrganizationId string                 `protobuf:"bytes,1,opt,name=organization_id,json=organizationId,proto3" json:"organization_id,omitempty"`
 	Device         string                 `protobuf:"bytes,2,opt,name=device,proto3" json:"device,omitempty"` // SPIFFE URI
-	// The calling session's key. Empty: binding fields only.
+	// The calling session's key for recovery_secret. Empty omits that field.
 	RecipientKeyId string `protobuf:"bytes,3,opt,name=recipient_key_id,json=recipientKeyId,proto3" json:"recipient_key_id,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
@@ -933,23 +962,16 @@ func (x *GetLteModemRequest) GetRecipientKeyId() string {
 	return ""
 }
 
-// The report comes back verbatim, every reader's wrap included (the device
-// signed them all; Cloud cannot strip one), but only to a live approved
-// session that is one of its readers (GetLteModem). The other wraps are
-// sealed to other keys and open nothing for it. A wrap in a stored report
-// outlives a later revocation of its key; the read gate is what keeps that
-// key out, and revoked_reader_key_ids shows that the binding needs a new
-// revision without it.
-//
-// The client checks the report, refusing at the first failure: the JWS
-// over the payload with its `x5c` device leaf, through chain_der to its own
+// The client checks the password-free report: the JWS over the payload
+// with its `x5c` device leaf, through chain_der to its own
 // pinned platform root at the signed iat (algorithm by issuing CA, as the
 // conformance/reqsig device-signer profile); operation
-// "wendycloud.v2.DeviceLteService/ReportLteModem"; payload_type; the leaf
+// "wendycloud.v2.DeviceLteService/ReportLteModem"; payload_type
+// "wendycloud.v2.LteModemReport"; the leaf
 // identity equals the requested device and LteModemReport.device, its
-// tenant organization_id; then its wrap and the credential open
-// (conformance/lte). Monotonicity: per (device, intent_id) it keeps the
-// highest sequence accepted and refuses a lower one (a replayed older
+// tenant organization_id, JWS target and configured broker audience.
+// Monotonicity: per (device, intent_id) it keeps the highest sequence
+// accepted and refuses a lower one (a replayed older
 // report); an equal sequence must be the same payload.
 type GetLteModemResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -966,37 +988,37 @@ type GetLteModemResponse struct {
 	// of an earlier intent_id than the current binding, until the current one
 	// reports.
 	Report *SignedRequest `protobuf:"bytes,6,opt,name=report,proto3" json:"report,omitempty"`
-	// Intermediates from the signing leaves of report and recovery_report up
-	// to and including the tenant CA, DER.
+	// Intermediates from the report's signing leaf up to and including the
+	// tenant CA, DER.
 	ChainDer [][]byte `protobuf:"bytes,7,rep,name=chain_der,json=chainDer,proto3" json:"chain_der,omitempty"`
 	// Readers of the current revision whose key is no longer a live approved
-	// session (revoked, or the member left or lost the permission). The device
-	// keeps sealing to them until a new revision drops them; Cloud still
-	// accepts those reports (refusing would stop recovery) and never serves
-	// them to such a key. A client that sees any offers the new revision.
+	// session (revoked, or the member left or lost the permission). A client
+	// that sees any offers a new revision with eligible readers. Status reports
+	// continue while a pending secret write waits for the new reader set.
 	RevokedReaderKeyIds []string `protobuf:"bytes,8,rep,name=revoked_reader_key_ids,json=revokedReaderKeyIds,proto3" json:"revoked_reader_key_ids,omitempty"`
 	// The inventory of the last accepted report, as Cloud verified it at
-	// accept (device signature). Unset: no report, or the report has none. A
-	// caller that also gets `report` checks it equals the signed one; a
-	// device viewer without the report sees Cloud's copy, because the signed
-	// report also carries the readers' wraps (above).
+	// accept (device signature). Unset: no report, or the report has none. The
+	// client checks it against the signed report.
 	Inventory *LteModemInventory `protobuf:"bytes,9,opt,name=inventory,proto3" json:"inventory,omitempty"`
 	// The modem_generation of that report, which tells modems apart.
 	InventoryModemGeneration uint32 `protobuf:"varint,10,opt,name=inventory_modem_generation,json=inventoryModemGeneration,proto3" json:"inventory_modem_generation,omitempty"`
-	// Set only while `report` carries no credential: the last accepted report
-	// that does, of an earlier, removed binding (the last sealed password
-	// received, kept for authorized recovery). Served under the same rule as
-	// `report`: a live approved session of the caller with a wrap in it.
-	// Checked as `report`, against its own intent_id.
+	// Legacy recovery report. Ordinary app-secret recovery uses recovery_secret.
 	RecoveryReport *SignedRequest `protobuf:"bytes,11,opt,name=recovery_report,json=recoveryReport,proto3" json:"recovery_report,omitempty"`
 	// Projected by Cloud from the last accepted report, after verifying its
 	// device signature at accept, only when that report is of the current
-	// binding (also before any credential exists). Only these two fields are
-	// projected: never the raw report, a credential, a wrap, a key id or any
-	// other field. Unset: no current binding, or it has not reported yet.
+	// binding (also before any rotated_secret exists). Unset: no current
+	// binding, or it has not reported yet.
 	ModemState LteModemState `protobuf:"varint,12,opt,name=modem_state,json=modemState,proto3,enum=wendycloud.v2.LteModemState" json:"modem_state,omitempty"`
 	// That report's observed_at (the device clock when it was made).
-	ObservedAt    *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=observed_at,json=observedAt,proto3" json:"observed_at,omitempty"`
+	ObservedAt *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=observed_at,json=observedAt,proto3" json:"observed_at,omitempty"`
+	// The last committed ordinary app-secret scope retained for recovery, even
+	// if the device lost connectivity before sending the corresponding report.
+	// Returned only under the recovery read permission and live own-wrap gate.
+	RecoverySecret *WrapScope `protobuf:"bytes,14,opt,name=recovery_secret,json=recoverySecret,proto3" json:"recovery_secret,omitempty"`
+	// The accepted app and secret name of the current binding. The signing
+	// client copies both into every revision. Unset without a current grant
+	// or the permission required for reader_key_ids.
+	SecretWrite   *DeviceSecretWriteGrant `protobuf:"bytes,15,opt,name=secret_write,json=secretWrite,proto3" json:"secret_write,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1122,11 +1144,25 @@ func (x *GetLteModemResponse) GetObservedAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *GetLteModemResponse) GetRecoverySecret() *WrapScope {
+	if x != nil {
+		return x.RecoverySecret
+	}
+	return nil
+}
+
+func (x *GetLteModemResponse) GetSecretWrite() *DeviceSecretWriteGrant {
+	if x != nil {
+		return x.SecretWrite
+	}
+	return nil
+}
+
 var File_wendycloud_v2_lte_proto protoreflect.FileDescriptor
 
 const file_wendycloud_v2_lte_proto_rawDesc = "" +
 	"\n" +
-	"\x17wendycloud/v2/lte.proto\x12\rwendycloud.v2\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x13wendy/options.proto\x1a\x1cwendycloud/v2/registry.proto\x1a\"wendycloud/v2/signed_request.proto\"\xa8\x03\n" +
+	"\x17wendycloud/v2/lte.proto\x12\rwendycloud.v2\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x13wendy/options.proto\x1a\x1fwendycloud/v2/deployments.proto\x1a\x1cwendycloud/v2/registry.proto\x1a\"wendycloud/v2/signed_request.proto\"\xb3\x04\n" +
 	"\x0eLteModemIntent\x12'\n" +
 	"\x0forganization_id\x18\x01 \x01(\tR\x0eorganizationId\x12\x16\n" +
 	"\x06device\x18\x02 \x01(\tR\x06device\x12\x1b\n" +
@@ -1137,7 +1173,10 @@ const file_wendycloud_v2_lte_proto_rawDesc = "" +
 	"\areaders\x18\a \x03(\v2\x18.wendycloud.v2.LteReaderR\areaders\x12;\n" +
 	"\vvalid_until\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"validUntil\x12#\n" +
-	"\rreplace_modem\x18\t \x01(\bR\freplaceModem\"r\n" +
+	"\rreplace_modem\x18\t \x01(\bR\freplaceModem\x12?\n" +
+	"\x0efactory_secret\x18\n" +
+	" \x01(\v2\x18.wendycloud.v2.SecretRefR\rfactorySecret\x12H\n" +
+	"\fsecret_write\x18\v \x01(\v2%.wendycloud.v2.DeviceSecretWriteGrantR\vsecretWrite\"r\n" +
 	"\tLteReader\x12\x1c\n" +
 	"\tprincipal\x18\x01 \x01(\tR\tprincipal\x12(\n" +
 	"\x10recipient_key_id\x18\x02 \x01(\tR\x0erecipientKeyId\x12\x1d\n" +
@@ -1158,7 +1197,7 @@ const file_wendycloud_v2_lte_proto_rawDesc = "" +
 	"\vvalid_until\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"validUntil\"C\n" +
 	"\x17RemoveLteIntentResponse\x12(\n" +
-	"\x10postbox_entry_id\x18\x01 \x01(\x03R\x0epostboxEntryId\"\xd4\x04\n" +
+	"\x10postbox_entry_id\x18\x01 \x01(\x03R\x0epostboxEntryId\"\x95\x05\n" +
 	"\x0eLteModemReport\x12'\n" +
 	"\x0forganization_id\x18\x01 \x01(\tR\x0eorganizationId\x12\x16\n" +
 	"\x06device\x18\x02 \x01(\tR\x06device\x12\x1b\n" +
@@ -1175,7 +1214,8 @@ const file_wendycloud_v2_lte_proto_rawDesc = "" +
 	" \x01(\rR\x19credentialModemGeneration\x12;\n" +
 	"\vobserved_at\x18\v \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"observedAt\x12>\n" +
-	"\tinventory\x18\f \x01(\v2 .wendycloud.v2.LteModemInventoryR\tinventory\"\x92\x01\n" +
+	"\tinventory\x18\f \x01(\v2 .wendycloud.v2.LteModemInventoryR\tinventory\x12?\n" +
+	"\x0erotated_secret\x18\r \x01(\v2\x18.wendycloud.v2.WrapScopeR\rrotatedSecret\"\x92\x01\n" +
 	"\x11LteModemInventory\x12\x16\n" +
 	"\x06serial\x18\x01 \x01(\tR\x06serial\x12\"\n" +
 	"\fmanufacturer\x18\x02 \x01(\tR\fmanufacturer\x12\x14\n" +
@@ -1185,7 +1225,7 @@ const file_wendycloud_v2_lte_proto_rawDesc = "" +
 	"\x12GetLteModemRequest\x12'\n" +
 	"\x0forganization_id\x18\x01 \x01(\tR\x0eorganizationId\x12\x16\n" +
 	"\x06device\x18\x02 \x01(\tR\x06device\x12(\n" +
-	"\x10recipient_key_id\x18\x03 \x01(\tR\x0erecipientKeyId\"\xae\x05\n" +
+	"\x10recipient_key_id\x18\x03 \x01(\tR\x0erecipientKeyId\"\xbb\x06\n" +
 	"\x13GetLteModemResponse\x124\n" +
 	"\x05state\x18\x01 \x01(\x0e2\x1e.wendycloud.v2.LteBindingStateR\x05state\x12\x1b\n" +
 	"\tintent_id\x18\x02 \x01(\tR\bintentId\x12\x1a\n" +
@@ -1203,7 +1243,9 @@ const file_wendycloud_v2_lte_proto_rawDesc = "" +
 	"\vmodem_state\x18\f \x01(\x0e2\x1c.wendycloud.v2.LteModemStateR\n" +
 	"modemState\x12;\n" +
 	"\vobserved_at\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"observedAt*\xf4\x01\n" +
+	"observedAt\x12A\n" +
+	"\x0frecovery_secret\x18\x0e \x01(\v2\x18.wendycloud.v2.WrapScopeR\x0erecoverySecret\x12H\n" +
+	"\fsecret_write\x18\x0f \x01(\v2%.wendycloud.v2.DeviceSecretWriteGrantR\vsecretWrite*\xf4\x01\n" +
 	"\rLteModemState\x12\x1f\n" +
 	"\x1bLTE_MODEM_STATE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19LTE_MODEM_STATE_NOT_FOUND\x10\x01\x12\x1b\n" +
@@ -1254,39 +1296,47 @@ var file_wendycloud_v2_lte_proto_goTypes = []any{
 	(*GetLteModemResponse)(nil),     // 12: wendycloud.v2.GetLteModemResponse
 	(*KeyWrap)(nil),                 // 13: wendycloud.v2.KeyWrap
 	(*timestamppb.Timestamp)(nil),   // 14: google.protobuf.Timestamp
-	(*SignedRequest)(nil),           // 15: wendycloud.v2.SignedRequest
+	(*SecretRef)(nil),               // 15: wendycloud.v2.SecretRef
+	(*DeviceSecretWriteGrant)(nil),  // 16: wendycloud.v2.DeviceSecretWriteGrant
+	(*WrapScope)(nil),               // 17: wendycloud.v2.WrapScope
+	(*SignedRequest)(nil),           // 18: wendycloud.v2.SignedRequest
 }
 var file_wendycloud_v2_lte_proto_depIdxs = []int32{
 	4,  // 0: wendycloud.v2.LteModemIntent.factory_password:type_name -> wendycloud.v2.LteSealedPassword
 	13, // 1: wendycloud.v2.LteModemIntent.factory_wrap:type_name -> wendycloud.v2.KeyWrap
 	3,  // 2: wendycloud.v2.LteModemIntent.readers:type_name -> wendycloud.v2.LteReader
 	14, // 3: wendycloud.v2.LteModemIntent.valid_until:type_name -> google.protobuf.Timestamp
-	14, // 4: wendycloud.v2.LteModemRemoval.valid_until:type_name -> google.protobuf.Timestamp
-	0,  // 5: wendycloud.v2.LteModemReport.state:type_name -> wendycloud.v2.LteModemState
-	4,  // 6: wendycloud.v2.LteModemReport.credential:type_name -> wendycloud.v2.LteSealedPassword
-	13, // 7: wendycloud.v2.LteModemReport.credential_wraps:type_name -> wendycloud.v2.KeyWrap
-	14, // 8: wendycloud.v2.LteModemReport.observed_at:type_name -> google.protobuf.Timestamp
-	9,  // 9: wendycloud.v2.LteModemReport.inventory:type_name -> wendycloud.v2.LteModemInventory
-	1,  // 10: wendycloud.v2.GetLteModemResponse.state:type_name -> wendycloud.v2.LteBindingState
-	14, // 11: wendycloud.v2.GetLteModemResponse.removed_at:type_name -> google.protobuf.Timestamp
-	15, // 12: wendycloud.v2.GetLteModemResponse.report:type_name -> wendycloud.v2.SignedRequest
-	9,  // 13: wendycloud.v2.GetLteModemResponse.inventory:type_name -> wendycloud.v2.LteModemInventory
-	15, // 14: wendycloud.v2.GetLteModemResponse.recovery_report:type_name -> wendycloud.v2.SignedRequest
-	0,  // 15: wendycloud.v2.GetLteModemResponse.modem_state:type_name -> wendycloud.v2.LteModemState
-	14, // 16: wendycloud.v2.GetLteModemResponse.observed_at:type_name -> google.protobuf.Timestamp
-	15, // 17: wendycloud.v2.LteModemService.SetLteIntent:input_type -> wendycloud.v2.SignedRequest
-	15, // 18: wendycloud.v2.LteModemService.RemoveLteIntent:input_type -> wendycloud.v2.SignedRequest
-	11, // 19: wendycloud.v2.LteModemService.GetLteModem:input_type -> wendycloud.v2.GetLteModemRequest
-	15, // 20: wendycloud.v2.DeviceLteService.ReportLteModem:input_type -> wendycloud.v2.SignedRequest
-	5,  // 21: wendycloud.v2.LteModemService.SetLteIntent:output_type -> wendycloud.v2.SetLteIntentResponse
-	7,  // 22: wendycloud.v2.LteModemService.RemoveLteIntent:output_type -> wendycloud.v2.RemoveLteIntentResponse
-	12, // 23: wendycloud.v2.LteModemService.GetLteModem:output_type -> wendycloud.v2.GetLteModemResponse
-	10, // 24: wendycloud.v2.DeviceLteService.ReportLteModem:output_type -> wendycloud.v2.ReportLteModemResponse
-	21, // [21:25] is the sub-list for method output_type
-	17, // [17:21] is the sub-list for method input_type
-	17, // [17:17] is the sub-list for extension type_name
-	17, // [17:17] is the sub-list for extension extendee
-	0,  // [0:17] is the sub-list for field type_name
+	15, // 4: wendycloud.v2.LteModemIntent.factory_secret:type_name -> wendycloud.v2.SecretRef
+	16, // 5: wendycloud.v2.LteModemIntent.secret_write:type_name -> wendycloud.v2.DeviceSecretWriteGrant
+	14, // 6: wendycloud.v2.LteModemRemoval.valid_until:type_name -> google.protobuf.Timestamp
+	0,  // 7: wendycloud.v2.LteModemReport.state:type_name -> wendycloud.v2.LteModemState
+	4,  // 8: wendycloud.v2.LteModemReport.credential:type_name -> wendycloud.v2.LteSealedPassword
+	13, // 9: wendycloud.v2.LteModemReport.credential_wraps:type_name -> wendycloud.v2.KeyWrap
+	14, // 10: wendycloud.v2.LteModemReport.observed_at:type_name -> google.protobuf.Timestamp
+	9,  // 11: wendycloud.v2.LteModemReport.inventory:type_name -> wendycloud.v2.LteModemInventory
+	17, // 12: wendycloud.v2.LteModemReport.rotated_secret:type_name -> wendycloud.v2.WrapScope
+	1,  // 13: wendycloud.v2.GetLteModemResponse.state:type_name -> wendycloud.v2.LteBindingState
+	14, // 14: wendycloud.v2.GetLteModemResponse.removed_at:type_name -> google.protobuf.Timestamp
+	18, // 15: wendycloud.v2.GetLteModemResponse.report:type_name -> wendycloud.v2.SignedRequest
+	9,  // 16: wendycloud.v2.GetLteModemResponse.inventory:type_name -> wendycloud.v2.LteModemInventory
+	18, // 17: wendycloud.v2.GetLteModemResponse.recovery_report:type_name -> wendycloud.v2.SignedRequest
+	0,  // 18: wendycloud.v2.GetLteModemResponse.modem_state:type_name -> wendycloud.v2.LteModemState
+	14, // 19: wendycloud.v2.GetLteModemResponse.observed_at:type_name -> google.protobuf.Timestamp
+	17, // 20: wendycloud.v2.GetLteModemResponse.recovery_secret:type_name -> wendycloud.v2.WrapScope
+	16, // 21: wendycloud.v2.GetLteModemResponse.secret_write:type_name -> wendycloud.v2.DeviceSecretWriteGrant
+	18, // 22: wendycloud.v2.LteModemService.SetLteIntent:input_type -> wendycloud.v2.SignedRequest
+	18, // 23: wendycloud.v2.LteModemService.RemoveLteIntent:input_type -> wendycloud.v2.SignedRequest
+	11, // 24: wendycloud.v2.LteModemService.GetLteModem:input_type -> wendycloud.v2.GetLteModemRequest
+	18, // 25: wendycloud.v2.DeviceLteService.ReportLteModem:input_type -> wendycloud.v2.SignedRequest
+	5,  // 26: wendycloud.v2.LteModemService.SetLteIntent:output_type -> wendycloud.v2.SetLteIntentResponse
+	7,  // 27: wendycloud.v2.LteModemService.RemoveLteIntent:output_type -> wendycloud.v2.RemoveLteIntentResponse
+	12, // 28: wendycloud.v2.LteModemService.GetLteModem:output_type -> wendycloud.v2.GetLteModemResponse
+	10, // 29: wendycloud.v2.DeviceLteService.ReportLteModem:output_type -> wendycloud.v2.ReportLteModemResponse
+	26, // [26:30] is the sub-list for method output_type
+	22, // [22:26] is the sub-list for method input_type
+	22, // [22:22] is the sub-list for extension type_name
+	22, // [22:22] is the sub-list for extension extendee
+	0,  // [0:22] is the sub-list for field type_name
 }
 
 func init() { file_wendycloud_v2_lte_proto_init() }
@@ -1295,6 +1345,7 @@ func file_wendycloud_v2_lte_proto_init() {
 		return
 	}
 	file_wendy_options_proto_init()
+	file_wendycloud_v2_deployments_proto_init()
 	file_wendycloud_v2_registry_proto_init()
 	file_wendycloud_v2_signed_request_proto_init()
 	type x struct{}

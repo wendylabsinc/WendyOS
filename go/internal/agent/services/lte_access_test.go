@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -134,7 +135,7 @@ func lteSocketRoot(t *testing.T) {
 }
 
 const (
-	lteApp     = "dev.example.lte"
+	lteApp     = "wendy-lte-service"
 	lteService = "wendy-lte-service"
 )
 
@@ -147,7 +148,7 @@ func TestLTEAccessIsTheVerifiedLaunchOnly(t *testing.T) {
 	lteSocketRoot(t)
 	dir := t.TempDir()
 	lteBound(t, dir)
-	lte := NewLTE(dir)
+	lte := NewLTE(dir, zap.NewNop())
 	lte.SetPrincipal(ltePrincipal)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -155,10 +156,11 @@ func TestLTEAccessIsTheVerifiedLaunchOnly(t *testing.T) {
 	sender := &recordingNotificationSender{}
 	manager := NewAppSystemAPISocketManager(ctx, zap.NewNop(), sender)
 	manager.SetLTE(lte)
+	manager.SetLTEAssignment(lteTestAssignment)
 	peers := newLTEPeers()
 	peers.install(manager)
 
-	// The containerd side granted lte-modem to the verified service only.
+	// Only the modem service holds the lte-modem entitlement.
 	sockDir, err := manager.Ensure(lteApp, lteService, []string{SystemAPICapabilityLTEModem})
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +201,7 @@ func TestLTEAccessIsTheVerifiedLaunchOnly(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if b, err := w.Recv(); err != nil || b.GetFactoryPassword() != lteFactory {
+		if b, err := w.Recv(); err != nil || b.GetFactorySecretName() != lteFactoryName {
 			t.Fatalf("%s: %v, %v", name, b, err)
 		}
 		return w
@@ -255,12 +257,13 @@ func TestLTEAccessFailsClosedWithoutLaunchCheck(t *testing.T) {
 	lteSocketRoot(t)
 	dir := t.TempDir()
 	lteBound(t, dir)
-	lte := NewLTE(dir)
+	lte := NewLTE(dir, zap.NewNop())
 	lte.SetPrincipal(ltePrincipal)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	manager := NewAppSystemAPISocketManager(ctx, zap.NewNop(), &recordingNotificationSender{})
 	manager.SetLTE(lte)
+	manager.SetLTEAssignment(lteTestAssignment)
 	peers := newLTEPeers()
 	peers.install(manager)
 	manager.launchPID = nil
@@ -285,12 +288,13 @@ func TestLTEStopEndsTheServicesStreams(t *testing.T) {
 	lteSocketRoot(t)
 	dir := t.TempDir()
 	lteBound(t, dir)
-	lte := NewLTE(dir)
+	lte := NewLTE(dir, zap.NewNop())
 	lte.SetPrincipal(ltePrincipal)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	manager := NewAppSystemAPISocketManager(ctx, zap.NewNop(), &recordingNotificationSender{})
 	manager.SetLTE(lte)
+	manager.SetLTEAssignment(lteTestAssignment)
 	peers := newLTEPeers()
 	peers.install(manager)
 	sockDir, err := manager.Ensure(lteApp, lteService, []string{SystemAPICapabilityLTEModem})
@@ -341,5 +345,31 @@ func TestLTEStopEndsTheServicesStreams(t *testing.T) {
 	}
 	if _, err := w.Recv(); err != nil {
 		t.Fatalf("restarted launch: %v", err)
+	}
+}
+
+func lteTestAssignment(_ context.Context, app, _ string) (*cloudpbv2.DeviceAssignment, error) {
+	return &cloudpbv2.DeviceAssignment{
+		Device: ltePrincipal, AppId: app,
+		Secrets: []*cloudpbv2.DeviceSecret{{Value: &cloudpbv2.SealedSecret{AppId: app, Name: lteFactoryName, Version: 1}}},
+	}, nil
+}
+
+func TestLTEAssignmentMustMatchBothDeviceAndFactoryVersion(t *testing.T) {
+	a, err := lteTestAssignment(context.Background(), lteGrant.GetAppId(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.WithValue(context.Background(), lteAssignmentKey{}, a)
+	st := LTEState{Grant: lteGrant, Factory: lteFactoryRef}
+	if !lteAssigned(ctx, ltePrincipal, st) {
+		t.Fatal("refused the assigned factory input")
+	}
+	if lteAssigned(ctx, lteDeviceB, st) {
+		t.Fatal("allowed another device to use the factory input")
+	}
+	a.Secrets[0].Value.Version++
+	if lteAssigned(ctx, ltePrincipal, st) {
+		t.Fatal("allowed the wrong factory version")
 	}
 }

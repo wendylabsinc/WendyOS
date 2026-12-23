@@ -22,6 +22,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/localsocket"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"github.com/wendylabsinc/wendy/go/proto/gen/ltemodempb"
 	systempb "github.com/wendylabsinc/wendy/go/proto/gen/systempb"
 )
@@ -88,8 +89,9 @@ type AppSystemAPISocketManager struct {
 	cgroupOfPID func(pid int32) (string, error)
 	parentOfPID func(pid int32) (int32, error)
 	// launchPID is the init process of an app service's running container,
-	// the verified launch; nil refuses every LTE caller.
-	launchPID func(appID, serviceName string) (int32, error)
+	// nil refuses every LTE caller.
+	launchPID     func(appID, serviceName string) (int32, error)
+	lteAssignment func(context.Context, string, string) (*cloudpbv2.DeviceAssignment, error)
 }
 
 func NewAppSystemAPISocketManager(
@@ -314,7 +316,7 @@ func (m *AppSystemAPISocketManager) authorize(socket *appSystemAPISocket) grpc.U
 		if capability == "" {
 			return nil, status.Error(codes.PermissionDenied, "System API method is not authorized")
 		}
-		owner, _, err := m.callerOwner(ctx, socket, capability)
+		owner, launch, err := m.callerOwner(ctx, socket, capability)
 		if err != nil {
 			return nil, err
 		}
@@ -323,6 +325,10 @@ func (m *AppSystemAPISocketManager) authorize(socket *appSystemAPISocket) grpc.U
 		m.mu.RUnlock()
 		if !allowed {
 			return nil, status.Error(codes.PermissionDenied, "System API capability is not authorized for this app")
+		}
+		ctx, err = m.withLTEAssignment(ctx, socket.appID, owner, launch)
+		if err != nil {
+			return nil, err
 		}
 		return handler(ctx, req)
 	}
@@ -368,6 +374,10 @@ func (m *AppSystemAPISocketManager) authorizeStream(socket *appSystemAPISocket) 
 				cancel()
 				return false
 			})
+		}
+		ctx, err = m.withLTEAssignment(ctx, socket.appID, owner, launch)
+		if err != nil {
+			return err
 		}
 		err = handler(srv, &systemAPIServerStream{ServerStream: ss, ctx: ctx})
 		if ctx.Err() != nil && ss.Context().Err() == nil {
@@ -581,6 +591,30 @@ func (m *AppSystemAPISocketManager) RecheckLaunches(appID string) {
 // SetLaunchPID gives the init process of an app service's running container.
 func (m *AppSystemAPISocketManager) SetLaunchPID(f func(appID, serviceName string) (int32, error)) {
 	m.launchPID = f
+}
+
+type lteAssignmentKey struct{}
+
+func (m *AppSystemAPISocketManager) SetLTEAssignment(f func(context.Context, string, string) (*cloudpbv2.DeviceAssignment, error)) {
+	m.lteAssignment = f
+}
+
+func (m *AppSystemAPISocketManager) withLTEAssignment(ctx context.Context, appID, owner string, launch int32) (context.Context, error) {
+	if owner == "" {
+		return ctx, nil
+	}
+	if m.lteAssignment == nil {
+		return nil, status.Error(codes.PermissionDenied, "LTE caller's secret assignment is unavailable")
+	}
+	service := owner
+	if owner == systemAPIOwner("") {
+		service = ""
+	}
+	a, err := m.lteAssignment(ctx, appID, service)
+	if err != nil || !m.stillLaunched(appID, owner, launch) {
+		return nil, status.Error(codes.PermissionDenied, "LTE caller's secret assignment is unavailable")
+	}
+	return context.WithValue(ctx, lteAssignmentKey{}, a), nil
 }
 
 func systemAPICapabilityForMethod(method string) string {

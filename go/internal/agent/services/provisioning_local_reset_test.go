@@ -52,7 +52,7 @@ func TestLocalResetErasesCredentialsWithoutCloudEvidence(t *testing.T) {
 	// (a delayed report answer) cannot bring it back.
 	lteDir := t.TempDir()
 	lteBound(t, lteDir)
-	lte := NewLTE(lteDir)
+	lte := NewLTE(lteDir, zap.NewNop())
 	lte.SetPrincipal(ltePrincipal)
 	lteStore := lte.Store()
 	if lteStore == nil {

@@ -27,12 +27,13 @@ func TestReviewLTEKernel(t *testing.T) {
 			lteSocketRoot(t)
 			dir := t.TempDir()
 			lteBound(t, dir)
-			lte := NewLTE(dir)
+			lte := NewLTE(dir, zap.NewNop())
 			lte.SetPrincipal(ltePrincipal)
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			manager := NewAppSystemAPISocketManager(ctx, zap.NewNop(), &recordingNotificationSender{})
 			manager.SetLTE(lte)
+			manager.SetLTEAssignment(lteTestAssignment)
 			peers := newLTEPeers()
 			peers.install(manager)
 			manager.peerCred = readPeerCredentials
@@ -48,7 +49,7 @@ func TestReviewLTEKernel(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if b, err := w.Recv(); err != nil || b.GetFactoryPassword() != lteFactory {
+			if b, err := w.Recv(); err != nil || b.GetFactorySecretName() != lteFactoryName {
 				t.Fatal("failed valid launch")
 			}
 			t.Log("verified active launch")
@@ -68,7 +69,7 @@ func TestReviewLTEKernel(t *testing.T) {
 				t.Fatal(err)
 			}
 			b, err := w.Recv()
-			if err == nil && b.GetFactoryPassword() == lteFactory {
+			if err == nil && b.GetFactorySecretName() == lteFactoryName {
 				t.Fatal("old WatchBinding delivered synthetic password after launch ended")
 			}
 			if status.Code(err) != codes.PermissionDenied {
@@ -82,12 +83,13 @@ func TestReviewLTEOpeningAtStop(t *testing.T) {
 	lteSocketRoot(t)
 	dir := t.TempDir()
 	lteBound(t, dir)
-	lte := NewLTE(dir)
+	lte := NewLTE(dir, zap.NewNop())
 	lte.SetPrincipal(ltePrincipal)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	manager := NewAppSystemAPISocketManager(ctx, zap.NewNop(), &recordingNotificationSender{})
 	manager.SetLTE(lte)
+	manager.SetLTEAssignment(lteTestAssignment)
 	peers := newLTEPeers()
 	peers.install(manager)
 	manager.peerCred = readPeerCredentials
@@ -129,7 +131,7 @@ func TestReviewLTEOpeningAtStop(t *testing.T) {
 	manager.RecheckLaunches(lteApp)
 	close(resume)
 	b, err := w.Recv()
-	if err == nil && b.GetFactoryPassword() == lteFactory {
+	if err == nil && b.GetFactorySecretName() == lteFactoryName {
 		t.Fatal("WatchBinding overlapping stop delivered synthetic password after stop returned")
 	}
 	if status.Code(err) != codes.PermissionDenied {

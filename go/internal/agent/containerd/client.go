@@ -137,7 +137,6 @@ type Client struct {
 	recoveredOutput         map[string]*recoveredTaskOutput
 	outputClosed            bool
 	systemAPISocketProvider AppSystemAPISocketProvider
-	lteAppVerifier          LTEAppVerifier
 	dataSocketProvider      AppDataSocketProvider
 
 	// cameraLoopbackProvider is the VideoService camera-loopback API (Task
@@ -337,12 +336,6 @@ func (c *Client) SetAppSystemAPISocketProvider(provider AppSystemAPISocketProvid
 	c.systemAPISocketProvider = provider
 }
 
-// SetLTEAppVerifier sets what proves an image is the Wendy-built LTE app.
-// Without one no app is granted the lte-modem capability.
-func (c *Client) SetLTEAppVerifier(v LTEAppVerifier) {
-	c.lteAppVerifier = v
-}
-
 func (c *Client) SetAppDataSocketProvider(provider AppDataSocketProvider) {
 	c.dataSocketProvider = provider
 }
@@ -351,12 +344,6 @@ type appSystemAPIOwner struct {
 	appID        string
 	serviceName  string
 	capabilities []string
-	// createdDigest is the image the container was created from, by its
-	// label; installedDigest the image it resolves to now; launch what is
-	// wrong with how it was launched for LTE, nil if nothing.
-	createdDigest   string
-	installedDigest string
-	launch          error
 }
 
 // systemAPICapabilities are the System API capabilities a container's
@@ -372,20 +359,16 @@ func systemAPICapabilities(entitlements []appconfig.Entitlement) []string {
 	return capabilities
 }
 
-// appSystemAPIOwnersFromLabels reads the owners from the containers' labels;
-// installed[i] is the digest container i's image resolves to now, launch[i]
-// what restoredLTELaunch finds in its spec.
-func appSystemAPIOwnersFromLabels(labelSets []map[string]string, installed []string, launch []error) []appSystemAPIOwner {
+func appSystemAPIOwnersFromLabels(labelSets []map[string]string) []appSystemAPIOwner {
 	owners := make([]appSystemAPIOwner, 0, len(labelSets))
-	for i, labels := range labelSets {
+	for _, labels := range labelSets {
 		appID := labels[labelKeyAppID]
 		serviceName := labels[labelKeyServiceName]
 		if appconfig.ValidateAppID(appID) != nil || (serviceName != "" && appconfig.ValidateServiceName(serviceName) != nil) {
 			continue
 		}
 		if capabilities := systemAPICapabilities(parseEntitlementsFromAnnotations(labels)); len(capabilities) > 0 {
-			owners = append(owners, appSystemAPIOwner{appID: appID, serviceName: serviceName, capabilities: capabilities,
-				createdDigest: labels[labelKeyImageDigest], installedDigest: installed[i], launch: launch[i]})
+			owners = append(owners, appSystemAPIOwner{appID: appID, serviceName: serviceName, capabilities: capabilities})
 		}
 	}
 	return owners
@@ -405,8 +388,6 @@ func (c *Client) RestoreAppSystemAPISockets(ctx context.Context) {
 		return
 	}
 	labelSets := make([]map[string]string, 0, len(ctrs))
-	installed := make([]string, 0, len(ctrs))
-	launches := make([]error, 0, len(ctrs))
 	for _, ctr := range ctrs {
 		info, err := ctr.Info(ctx)
 		if err != nil {
@@ -414,14 +395,10 @@ func (c *Client) RestoreAppSystemAPISockets(ctx context.Context) {
 			continue
 		}
 		labelSets = append(labelSets, info.Labels)
-		digest, launch := c.restoredLTELaunch(ctx, ctr, info.Labels)
-		installed = append(installed, digest)
-		launches = append(launches, launch)
 	}
-	for _, owner := range appSystemAPIOwnersFromLabels(labelSets, installed, launches) {
-		capabilities := c.gateLTE(ctx, owner.appID, owner.serviceName, owner.createdDigest, owner.installedDigest, owner.launch, owner.capabilities)
-		if c.systemAPISocketProvider != nil && len(capabilities) > 0 {
-			if _, err := c.systemAPISocketProvider.Ensure(owner.appID, owner.serviceName, capabilities); err != nil {
+	for _, owner := range appSystemAPIOwnersFromLabels(labelSets) {
+		if c.systemAPISocketProvider != nil {
+			if _, err := c.systemAPISocketProvider.Ensure(owner.appID, owner.serviceName, owner.capabilities); err != nil {
 				c.logger.Warn("restore app System API socket failed", zap.String(logfields.AppID, owner.appID), zap.Error(err))
 			}
 		}
@@ -1818,11 +1795,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		}
 	}
 	labels := wendyLabels(appID, serviceName, version, req.GetRestartPolicy(), appCfg.Entitlements, appCfg.Isolation, dependsOn)
-	imageDigest := image.Target().Digest.String()
-	addReleaseIdentity(labels, imageDigest, req.ReleaseId)
-	systemAPIGranted := c.gateLTE(ctx, appID, serviceName, imageDigest, imageDigest,
-		lteLaunchAtCreate(req, appCfg, spec, imageSpec.Config), systemAPICapabilities(appCfg.Entitlements))
-	markLTEWithheld(labels, appCfg.Entitlements, systemAPIGranted)
+	addReleaseIdentity(labels, image.Target().Digest.String(), req.ReleaseId)
 	if identities := captureSerialIdentities(appCfg.Entitlements); len(identities) > 0 {
 		encoded, err := json.Marshal(identities)
 		if err != nil {
@@ -2159,7 +2132,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	systemAPIRefOwned := false
 	var dataSocketDir string
 	dataRefOwned := false
-	if capabilities := systemAPIGranted; len(capabilities) > 0 {
+	if capabilities := systemAPICapabilities(appCfg.Entitlements); len(capabilities) > 0 {
 		systemAPISocketDir, err = c.systemAPISocketProvider.Ensure(appID, serviceName, capabilities)
 		if err != nil {
 			return fmt.Errorf("preparing app System API socket: %w", err)
@@ -4312,11 +4285,6 @@ func (c *Client) recreateContainer(ctx context.Context, ctr containerd.Container
 		}
 	}
 
-	// The recreated container runs the image ctr.Image resolves to now, from a
-	// fresh snapshot: an LTE grant must hold for that, not only for what was
-	// verified at launch.
-	labels := c.recreatedLTELabels(ctx, info.Labels, image, launchOfSpec(spec, info.Labels))
-
 	// Delete the container (cascades to orphaned task).
 	if err := ctr.Delete(ctx, containerd.WithSnapshotCleanup); err != nil {
 		return fmt.Errorf("deleting container: %w", err)
@@ -4326,7 +4294,7 @@ func (c *Client) recreateContainer(ctx context.Context, ctr containerd.Container
 		containerd.WithImage(image),
 		containerd.WithSnapshotter(c.snapshotter),
 		containerd.WithNewSnapshot(snapshotKey, image),
-		containerd.WithContainerLabels(labels),
+		containerd.WithContainerLabels(info.Labels),
 		copyContainerExtensions(info.Extensions),
 		containerd.WithNewSpec(
 			oci.WithSpecFromBytes(specJSON),

@@ -68,13 +68,13 @@ func TestLTEFactoryPasswordRejected(t *testing.T) {
 	if _, err := s.LearnModem(lteIntent, 0, []byte("A"), false, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.BeginRotation(lteIntent, 1, "r1", []byte("P1")); err != nil {
+	if err := s.BeginRotation(lteIntent, 1, "r1", []byte("P1"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.FinishRotation(lteIntent, 1, "r1", true, []byte("A")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.BeginRotation(lteIntent, 1, "r2", []byte("P2")); err != nil {
+	if err := s.BeginRotation(lteIntent, 1, "r2", []byte("P2"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := reject(0); err == nil {

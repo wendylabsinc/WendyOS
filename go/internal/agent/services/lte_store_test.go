@@ -13,17 +13,22 @@ import (
 	"testing"
 	"time"
 
+	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"go.uber.org/zap"
 )
 
 // Synthetic values only.
 const (
-	ltePrincipal = "spiffe://wendy.sh/tenant/11111111-1111-1111-1111-111111111111/device/d1"
-	lteIntent    = "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f"
-	lteOther     = "a1b2c3d4-0000-4000-8000-000000000000"
-	lteFactory   = "SYNTHETIC-FACTORY"
-	lteNext      = "SYNTHETIC-ROTATED"
+	ltePrincipal   = "spiffe://wendy.sh/tenant/11111111-1111-1111-1111-111111111111/device/d1"
+	lteIntent      = "0f8b6c1e-4d2a-4e7b-9c3f-1a2b3c4d5e6f"
+	lteOther       = "a1b2c3d4-0000-4000-8000-000000000000"
+	lteFactoryName = "LTE_FACTORY_PASSWORD"
+	lteFactory     = "SYNTHETIC-FACTORY"
+	lteNext        = "SYNTHETIC-ROTATED"
 )
+
+var lteFactoryRef = &cloudpbv2.SecretRef{Name: lteFactoryName, Version: 1}
+var lteGrant = &cloudpbv2.DeviceSecretWriteGrant{AppId: "wendy-lte-service", Name: "LTE_ROTATED_PASSWORD"}
 
 func lteTestStore(t *testing.T, dir string) *LTEStore {
 	t.Helper()
@@ -46,7 +51,7 @@ func lteReopen(t *testing.T, dir string) *LTEStore {
 func lteBound(t *testing.T, dir string) *LTEStore {
 	t.Helper()
 	s := lteTestStore(t, dir)
-	if _, err := s.ApplyIntent(lteIntent, 1, []byte(lteFactory), []byte("readers-1"), false); err != nil {
+	if _, err := s.ApplyIntent(lteIntent, 1, lteFactoryRef, lteGrant, []byte("readers-1"), false); err != nil {
 		t.Fatal(err)
 	}
 	return s
@@ -275,7 +280,7 @@ func TestLTEStoreRotationVectors(t *testing.T) {
 				case "learn":
 					_, err = s.LearnModem(lteIntent, step.gen, []byte(step.modem), step.replace, nil)
 				case "begin":
-					err = s.BeginRotation(lteIntent, step.gen, step.id, []byte(step.pw))
+					err = s.BeginRotation(lteIntent, step.gen, step.id, []byte(step.pw), []byte(lteFactory))
 				case "commit", "abandon":
 					login := []byte(step.login)
 					if step.login == "" {
@@ -287,7 +292,7 @@ func TestLTEStoreRotationVectors(t *testing.T) {
 				case "mismatch":
 					err = s.ReportState(lteIntent, step.gen, LTEModemMismatch, nil)
 				case "replace":
-					_, err = s.ApplyIntent(lteIntent, s.State().Revision+1, nil, []byte("readers-1"), true)
+					_, err = s.ApplyIntent(lteIntent, s.State().Revision+1, nil, lteGrant, []byte("readers-1"), true)
 				case "remove":
 					err = s.Remove(lteIntent)
 				case "restart":
@@ -338,7 +343,7 @@ func TestLTEStoreAttempts(t *testing.T) {
 		{"after-replacement-old-modem-back", "B", 2, 1, 0, "A", false, nil},
 	} {
 		t.Run(v.name, func(t *testing.T) {
-			s := &LTEStore{state: LTEState{IntentID: lteIntent, Factory: []byte(lteFactory), ModemGen: v.gen}}
+			s := &LTEStore{state: LTEState{IntentID: lteIntent, Factory: lteFactoryRef, ModemGen: v.gen}}
 			if v.learned != "" {
 				s.state.Modem = []byte(v.learned)
 			}
@@ -407,8 +412,8 @@ func TestLTEStoreIntentVectors(t *testing.T) {
 				if st.op == "remove" {
 					err = s.Remove(st.intent)
 				} else {
-					factory := map[string][]byte{"opens": []byte(lteFactory), "none": nil, "fails": {}}[st.factory]
-					dup, err = s.ApplyIntent(st.intent, st.revision, factory, []byte("readers"), st.replace)
+					factory := map[string]*cloudpbv2.SecretRef{"opens": lteFactoryRef, "fails": {Name: lteFactoryName}}[st.factory]
+					dup, err = s.ApplyIntent(st.intent, st.revision, factory, lteGrant, []byte("readers"), st.replace)
 				}
 				if !errors.Is(err, st.want) || (err != nil) != (st.want != nil) || dup != st.duplicate {
 					t.Fatalf("step %d: err %v dup %v, want %v %v", i, err, dup, st.want, st.duplicate)
@@ -503,7 +508,7 @@ func TestLTEStoreReportQueue(t *testing.T) {
 
 	// A new revision discards the queued report (sealed to the old readers).
 	lteQueue(t, s, "sealed-3")
-	if _, err := s.ApplyIntent(lteIntent, 2, nil, []byte("readers-2"), false); err != nil {
+	if _, err := s.ApplyIntent(lteIntent, 2, nil, lteGrant, []byte("readers-2"), false); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, p := s.QueuedReport(); p != nil {
@@ -522,7 +527,7 @@ func TestLTEStoreRemovalFencesReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := lteQueue(t, s, "sealed-1")
-	if _, err := s.ApplyIntent(lteIntent, 2, nil, []byte("readers-2"), false); err != nil {
+	if _, err := s.ApplyIntent(lteIntent, 2, nil, lteGrant, []byte("readers-2"), false); err != nil {
 		t.Fatal(err)
 	}
 	owedBasis, _, _ := s.NextReport()
@@ -551,7 +556,7 @@ func TestLTEStoreRemovalFencesReports(t *testing.T) {
 	}
 	// A new binding starts its own sequence; the old one's basis stays fenced.
 	s = lteReopen(t, dir)
-	if _, err := s.ApplyIntent(lteOther, 1, []byte(lteFactory), []byte("readers"), false); err != nil {
+	if _, err := s.ApplyIntent(lteOther, 1, lteFactoryRef, lteGrant, []byte("readers"), false); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.QueueReport(old, []byte("sealed-1")); !errors.Is(err, ErrLTEPrecondition) {
@@ -614,7 +619,7 @@ func runLTECrashChild(t *testing.T, dir, phase, action string) {
 		if modemTookNext {
 			wantRotated = lteNext
 		}
-		if string(c.Rotated) != wantRotated || c.Pending != nil || string(c.Modem) != "A" || string(c.Factory) != lteFactory {
+		if string(c.Rotated) != wantRotated || c.Pending != nil || string(c.Modem) != "A" || c.Factory.GetName() != lteFactoryName {
 			t.Fatalf("recovered to rotated=%q pending=%v, modem took next: %v", c.Rotated, c.Pending, modemTookNext)
 		}
 		return
@@ -637,7 +642,7 @@ func runLTECrashChild(t *testing.T, dir, phase, action string) {
 		return nil
 	}
 	s := lteReopen(t, dir)
-	if err := s.BeginRotation(lteIntent, 1, "r1", []byte(lteNext)); err != nil {
+	if err := s.BeginRotation(lteIntent, 1, "r1", []byte(lteNext), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.FinishRotation(lteIntent, 1, "r1", true, []byte("A")); err != nil {
@@ -654,7 +659,7 @@ func TestLTEStoreFinishedRotationsClearWithTheGeneration(t *testing.T) {
 	}
 	for i := range 3 {
 		id := fmt.Sprintf("r%d", i)
-		if err := s.BeginRotation(lteIntent, 1, id, []byte("P"+id)); err != nil {
+		if err := s.BeginRotation(lteIntent, 1, id, []byte("P"+id), nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.FinishRotation(lteIntent, 1, id, i%2 == 0, []byte("A")); err != nil {
@@ -669,20 +674,60 @@ func TestLTEStoreFinishedRotationsClearWithTheGeneration(t *testing.T) {
 	if err := s.FinishRotation(lteIntent, 1, "r0", true, []byte("A")); !errors.Is(err, ErrLTEPrecondition) {
 		t.Fatalf("finish of an older finished rotation: %v", err)
 	}
-	if err := s.BeginRotation(lteIntent, 1, "r0", []byte("Pnew")); !errors.Is(err, ErrLTEInvalid) {
+	if err := s.BeginRotation(lteIntent, 1, "r0", []byte("Pnew"), nil); !errors.Is(err, ErrLTEInvalid) {
 		t.Fatalf("finished r0 reopened: %v", err)
 	}
 	gen, err := s.LearnModem(lteIntent, 1, []byte("B"), true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.BeginRotation(lteIntent, 1, "r0", []byte("Pnew")); !errors.Is(err, ErrLTEPrecondition) {
+	if err := s.BeginRotation(lteIntent, 1, "r0", []byte("Pnew"), nil); !errors.Is(err, ErrLTEPrecondition) {
 		t.Fatalf("old generation's begin accepted: %v", err)
 	}
 	if c := lteReopen(t, dir).State(); len(c.Finished) != 0 || c.LastFinished != "" {
 		t.Fatalf("new generation remembers %d rotations, last %q", len(c.Finished), c.LastFinished)
 	}
-	if err := s.BeginRotation(lteIntent, gen, "r-new", []byte("Pnew")); err != nil {
+	if err := s.BeginRotation(lteIntent, gen, "r-new", []byte("Pnew"), nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLTEFactoryStatusPreservesReplacementUntilConfirmedRotation(t *testing.T) {
+	s := lteBound(t, t.TempDir())
+	learn := func(generation uint32, modem string) uint32 {
+		t.Helper()
+		gen, err := s.LearnModem(lteIntent, generation, []byte(modem), false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return gen
+	}
+	rotate := func(gen uint32, modem, password string) {
+		t.Helper()
+		if err := s.BeginRotation(lteIntent, gen, "rotation", []byte(password), nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.FinishRotation(lteIntent, gen, "rotation", true, []byte(modem)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gen := learn(0, "A")
+	rotate(gen, "A", "first")
+	if _, err := s.ApplyIntent(lteIntent, 2, nil, lteGrant, []byte("readers-1"), true); err != nil {
+		t.Fatal(err)
+	}
+	gen = learn(gen+1, "B")
+	if err := s.ReportState(lteIntent, gen, LTEModemFactory, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.State().ModemState; got != LTEModemReplaced {
+		t.Fatalf("factory login after replacement reported %v", got)
+	}
+	rotate(gen, "B", "second")
+	if err := s.ReportState(lteIntent, gen, LTEModemFactory, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.State().ModemState; got != LTEModemFactory {
+		t.Fatalf("factory reset of the same modem reported %v", got)
 	}
 }

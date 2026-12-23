@@ -1,7 +1,7 @@
 package registrycrypto
 
 import (
-	"crypto/hpke"
+	"bytes"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
@@ -14,157 +14,25 @@ import (
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/protobuf/proto"
 
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
 	"errors"
-	"strconv"
-	"strings"
 	"unicode/utf8"
 )
-
-// LTE modem passwords (WDY-4690, service-protos wendycloud/v2/lte.proto;
-// layouts and vectors: conformance/lte). A password is sealed under a fresh
-// 32-byte key, and the key reaches its recipients as a Wrap at
-// ScopeLTEFactory (to the device) or ScopeLTECredential (to readers).
 
 // RecipientKind values a wrap names.
 const (
 	RecipientDevice byte = 1
 	RecipientUser   byte = 2
+	MaxLTEPassword       = 256
 )
 
-const (
-	lteFactoryLabel    = "wendy-lte-factory-v1"
-	lteCredentialLabel = "wendy-lte-credential-v1"
-	// MaxLTEPassword is the longest password a seal accepts, in bytes.
-	MaxLTEPassword = 256
-)
-
-// LTEScopeID is the wrap scope id "<device_uuid>/<intent_id>/<counter>":
-// counter is the intent revision at ScopeLTEFactory, the report sequence at
-// ScopeLTECredential.
-func LTEScopeID(deviceUUID, intentID string, counter uint64) string {
-	return deviceUUID + "/" + intentID + "/" + strconv.FormatUint(counter, 10)
-}
-
-// LTESeal binds one LteSealedPassword. Counter is the intent revision for a
-// factory seal, the report sequence for a credential seal; KeyID is the
-// sealing key's id (LteSealedPassword.key_id).
-type LTESeal struct {
-	OrganizationID string `json:"organizationId"`
-	Device         string `json:"device"` // SPIFFE URI
-	IntentID       string `json:"intentId"`
-	Counter        uint64 `json:"counter"`
-	KeyID          string `json:"keyId"`
-}
-
-// aad = label ‖ lp(org) ‖ lp(device) ‖ lp(intent_id) ‖ lp(decimal counter) ‖ lp(key_id).
-func (s LTESeal) aad(label string) ([]byte, error) {
-	return appendAll([]byte(label), s.OrganizationID, s.Device, s.IntentID, strconv.FormatUint(s.Counter, 10), s.KeyID)
-}
-
-// ValidLTEPassword reports whether p is 1..256 bytes of UTF-8 without NUL.
 func ValidLTEPassword(p []byte) bool {
-	return len(p) > 0 && len(p) <= MaxLTEPassword && utf8.Valid(p) && !strings.ContainsRune(string(p), 0)
-}
-
-func (s LTESeal) seal(label string, key, password []byte) (nonce, ciphertext []byte, err error) {
-	if !ValidLTEPassword(password) {
-		return nil, nil, errors.New("LTE password must be 1..256 bytes of UTF-8 without NUL")
-	}
-	gcm, aad, err := s.gcm(label, key)
-	if err != nil {
-		return nil, nil, err
-	}
-	nonce = make([]byte, nonceSize)
-	rand.Read(nonce)
-	return nonce, gcm.Seal(nil, nonce, password, aad), nil
-}
-
-func (s LTESeal) open(label string, key, nonce, ciphertext []byte) ([]byte, error) {
-	gcm, aad, err := s.gcm(label, key)
-	if err != nil {
-		return nil, err
-	}
-	if len(nonce) != nonceSize {
-		return nil, ErrOpen
-	}
-	password, err := gcm.Open(nil, nonce, ciphertext, aad)
-	if err != nil || !ValidLTEPassword(password) {
-		return nil, ErrOpen
-	}
-	return password, nil
-}
-
-func (s LTESeal) gcm(label string, key []byte) (cipher.AEAD, []byte, error) {
-	if len(key) != KeySize || KeyID(key) != s.KeyID {
-		return nil, nil, errors.New("LTE seal key does not match key_id")
-	}
-	aad, err := s.aad(label)
-	if err != nil {
-		return nil, nil, err
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, nil, err
-	}
-	gcm, err := cipher.NewGCM(block)
-	return gcm, aad, err
-}
-
-// SealFactory seals an intent's factory password; it returns
-// LteSealedPassword.nonce and .ciphertext.
-func (s LTESeal) SealFactory(key, password []byte) (nonce, ciphertext []byte, err error) {
-	return s.seal(lteFactoryLabel, key, password)
-}
-
-// OpenFactory opens an intent's factory password.
-func (s LTESeal) OpenFactory(key, nonce, ciphertext []byte) ([]byte, error) {
-	return s.open(lteFactoryLabel, key, nonce, ciphertext)
-}
-
-// SealCredential seals a report's last confirmed rotated password.
-func (s LTESeal) SealCredential(key, password []byte) (nonce, ciphertext []byte, err error) {
-	return s.seal(lteCredentialLabel, key, password)
-}
-
-// OpenCredential opens a report's credential.
-func (s LTESeal) OpenCredential(key, nonce, ciphertext []byte) ([]byte, error) {
-	return s.open(lteCredentialLabel, key, nonce, ciphertext)
+	return len(p) > 0 && len(p) <= MaxLTEPassword && utf8.Valid(p) && bytes.IndexByte(p, 0) < 0
 }
 
 const (
 	lteReportPayloadType = "wendycloud.v2.LteModemReport"
 	lteReportOperation   = "wendycloud.v2.DeviceLteService/ReportLteModem"
 )
-
-// SealLTEFactory seals an intent's factory password under a fresh key and
-// wraps that key to the device's verified registration (ScopeLTEFactory).
-// deviceUUID is the UUID in device's SPIFFE URI.
-func SealLTEFactory(organizationID, device, deviceUUID, intentID string, revision int32, devicePublicKey, password []byte) (*cloudpbv2.LteSealedPassword, *cloudpbv2.KeyWrap, error) {
-	if revision < 1 {
-		return nil, nil, errors.New("intent revision must be 1 or more")
-	}
-	key := NewKey()
-	defer clear(key)
-	s := LTESeal{OrganizationID: organizationID, Device: device, IntentID: intentID, Counter: uint64(revision), KeyID: KeyID(key)}
-	nonce, ciphertext, err := s.SealFactory(key, password)
-	if err != nil {
-		return nil, nil, err
-	}
-	w := Wrap{OrganizationID: organizationID, Scope: ScopeLTEFactory, ScopeID: LTEScopeID(deviceUUID, intentID, uint64(revision)), KeyID: s.KeyID, RecipientKind: RecipientDevice, Recipient: device, RecipientKeyID: KeyID(devicePublicKey)}
-	enc, wrapped, err := w.Seal(devicePublicKey, key)
-	if err != nil {
-		return nil, nil, err
-	}
-	return &cloudpbv2.LteSealedPassword{KeyId: s.KeyID, Nonce: nonce, Ciphertext: ciphertext},
-		&cloudpbv2.KeyWrap{
-			Scope:         &cloudpbv2.WrapScope{Scope: &cloudpbv2.WrapScope_LteFactory{LteFactory: w.ScopeID}, KeyId: w.KeyID},
-			RecipientKind: cloudpbv2.RecipientKind(w.RecipientKind), Recipient: device, RecipientKeyId: w.RecipientKeyID,
-			Suite: cloudpbv2.KemSuite_KEM_SUITE_MLKEM768_X25519, Enc: enc, Ciphertext: wrapped,
-		}, nil
-}
 
 // LTEKept is what a reader keeps per (device, intent_id) from the last report
 // it accepted, to refuse a replayed older one.
@@ -200,6 +68,9 @@ func VerifyLTEReport(signed *cloudpbv2.SignedRequest, resp *cloudpbv2.GetLteMode
 	if err := proto.Unmarshal(payload, &report); err != nil {
 		return nil, none, refuse(CodeReportInvalid, "LTE report is malformed")
 	}
+	if report.GetCredential() != nil || len(report.GetCredentialWraps()) != 0 {
+		return nil, none, refuse(CodeReportInvalid, "LTE report contains a legacy credential")
+	}
 	if report.GetDevice() != device || report.GetOrganizationId() != organizationID {
 		return nil, none, refuse(CodeReportInvalid, "LTE report is for another device")
 	}
@@ -220,55 +91,25 @@ func VerifyLTEReport(signed *cloudpbv2.SignedRequest, resp *cloudpbv2.GetLteMode
 	return &report, LTEKept{IntentID: report.GetIntentId(), Sequence: report.GetSequence(), PayloadSHA256: digest}, nil
 }
 
-// OpenLTECredential opens a verified report's credential with this reader's
-// key: its wrap (ScopeLTECredential, to recipient) and the credential seal.
-// It returns nil when the report has no credential.
-func OpenLTECredential(report *cloudpbv2.LteModemReport, priv hpke.PrivateKey, recipient string) ([]byte, error) {
-	c := report.GetCredential()
-	if c == nil {
-		return nil, nil
-	}
-	id, err := certs.ParseDevicePrincipal(report.GetDevice())
-	if err != nil {
-		return nil, err
-	}
-	pub := priv.PublicKey().Bytes()
-	keyID := KeyID(pub)
-	for _, kw := range report.GetCredentialWraps() {
-		if kw.GetRecipientKeyId() != keyID {
-			continue
-		}
-		w := Wrap{OrganizationID: report.GetOrganizationId(), Scope: ScopeLTECredential, ScopeID: LTEScopeID(id.EntityID, report.GetIntentId(), report.GetSequence()), KeyID: c.GetKeyId(), RecipientKind: RecipientUser, Recipient: recipient, RecipientKeyID: keyID}
-		key, err := w.Open(priv, kw.GetEnc(), kw.GetCiphertext())
-		if err != nil {
-			return nil, err
-		}
-		defer clear(key)
-		s := LTESeal{OrganizationID: report.GetOrganizationId(), Device: report.GetDevice(), IntentID: report.GetIntentId(), Counter: report.GetSequence(), KeyID: c.GetKeyId()}
-		return s.OpenCredential(key, c.GetNonce(), c.GetCiphertext())
-	}
-	return nil, refuse(CodeNoWrap, "The LTE report has no wrap for this browser's key")
-}
-
 // MaxLTEReaders bounds LteModemIntent.readers.
 const MaxLTEReaders = 32
 
 // LTEIntent is what an operator chose for one LteModemIntent revision.
 type LTEIntent struct {
-	Device          string // SPIFFE URI
-	IntentID        string // lower-case UUID
-	Revision        int32
-	ReaderKeyIDs    []string
-	FactoryPassword string // empty keeps the configured one (revision 2 and up)
-	ReplaceModem    bool
-	ValidUntil      time.Time
+	Device        string // SPIFFE URI
+	IntentID      string // lower-case UUID
+	Revision      int32
+	ReaderKeyIDs  []string
+	FactorySecret *cloudpbv2.SecretRef
+	SecretWrite   *cloudpbv2.DeviceSecretWriteGrant
+	ReplaceModem  bool
+	ValidUntil    time.Time
 }
 
 // BuildLTEIntent verifies resp (GetRecipientKeys for the device and the
 // readers) against anchors and returns the LteModemIntent payload for the
 // caller to sign, with the readers it lists. Every reader must verify as an
-// approved session; with a factory password, the device's one verified key
-// is wrapped to.
+// approved session. The factory version is delivered by an app deployment.
 func BuildLTEIntent(resp *cloudpbv2.GetRecipientKeysResponse, anchors []*x509.Certificate, organizationID string, in LTEIntent) ([]byte, []Recipient, error) {
 	id, err := certs.ParseDevicePrincipal(in.Device)
 	if err != nil || id.TenantUUID != organizationID {
@@ -280,8 +121,8 @@ func BuildLTEIntent(resp *cloudpbv2.GetRecipientKeysResponse, anchors []*x509.Ce
 	switch {
 	case in.Revision < 1:
 		return nil, nil, errors.New("intent revision must be 1 or more")
-	case in.Revision == 1 && in.FactoryPassword == "":
-		return nil, nil, errors.New("the first revision needs the factory password")
+	case in.Revision == 1 && in.FactorySecret == nil:
+		return nil, nil, errors.New("the first revision needs a factory secret assignment")
 	case in.Revision == 1 && in.ReplaceModem:
 		return nil, nil, errors.New("a replacement needs an existing binding")
 	case !in.ValidUntil.After(time.Now()):
@@ -289,18 +130,27 @@ func BuildLTEIntent(resp *cloudpbv2.GetRecipientKeysResponse, anchors []*x509.Ce
 	case len(in.ReaderKeyIDs) < 1 || len(in.ReaderKeyIDs) > MaxLTEReaders:
 		return nil, nil, fmt.Errorf("choose 1 to %d password readers", MaxLTEReaders)
 	}
+	grant := SecretRef{AppID: in.SecretWrite.GetAppId(), Name: in.SecretWrite.GetName(), Version: 1}
+	if err := grant.check(); err != nil {
+		return nil, nil, err
+	}
+	if in.FactorySecret != nil {
+		factory := SecretRef{AppID: grant.AppID, Name: in.FactorySecret.GetName(), Version: in.FactorySecret.GetVersion()}
+		if err := factory.check(); err != nil {
+			return nil, nil, err
+		}
+		if factory.Name == grant.Name {
+			return nil, nil, errors.New("factory and rotated secrets require distinct names")
+		}
+	}
 	keys, conflicted := VerifyRecipients(resp, anchors, organizationID)
 	byID := map[string]Recipient{}
-	var devices []Recipient
 	for _, k := range keys {
-		if k.Device && k.Principal == in.Device {
-			devices = append(devices, k)
-		}
 		if !k.Device {
 			byID[k.KeyID] = k
 		}
 	}
-	intent := &cloudpbv2.LteModemIntent{OrganizationId: organizationID, Device: in.Device, IntentId: in.IntentID, Revision: in.Revision, ValidUntil: timestamppb.New(in.ValidUntil), ReplaceModem: in.ReplaceModem}
+	intent := &cloudpbv2.LteModemIntent{OrganizationId: organizationID, Device: in.Device, IntentId: in.IntentID, Revision: in.Revision, ValidUntil: timestamppb.New(in.ValidUntil), ReplaceModem: in.ReplaceModem, FactorySecret: in.FactorySecret, SecretWrite: in.SecretWrite}
 	var readers []Recipient
 	seen := map[string]bool{}
 	for _, keyID := range in.ReaderKeyIDs {
@@ -312,15 +162,6 @@ func BuildLTEIntent(resp *cloudpbv2.GetRecipientKeysResponse, anchors []*x509.Ce
 		readers = append(readers, r)
 		intent.Readers = append(intent.Readers, &cloudpbv2.LteReader{Principal: r.Principal, RecipientKeyId: r.KeyID, PublicKey: r.PublicKey})
 	}
-	if in.FactoryPassword != "" {
-		if len(devices) != 1 {
-			return nil, nil, refuse(CodeDeviceKey, "The device has no single verified encryption key")
-		}
-		intent.FactoryPassword, intent.FactoryWrap, err = SealLTEFactory(organizationID, in.Device, id.EntityID, in.IntentID, in.Revision, devices[0].PublicKey, []byte(in.FactoryPassword))
-		if err != nil {
-			return nil, nil, err
-		}
-	}
 	payload, err := proto.Marshal(intent)
 	return payload, readers, err
 }
@@ -331,16 +172,57 @@ func LTEResource(organizationID, deviceUUID, intentID string) string {
 	return "org/" + organizationID + "/device/" + deviceUUID + "/lte/" + intentID
 }
 
-// CheckLTEServed checks the verified reports Cloud served (nil when unset):
-// a served report always carries a credential (a report without one has no
-// wraps and is never served), and a recovery report, of another binding, is
-// served only while no current report is.
-func CheckLTEServed(report, recovery *cloudpbv2.LteModemReport) error {
-	if report != nil && report.GetCredential() == nil || recovery != nil && recovery.GetCredential() == nil {
-		return refuse(CodeReportInvalid, "LTE report was served without a password")
+// LTEStatus is the same status shown by the native CLI and browser.
+type LTEStatus struct {
+	State                     string            `json:"state"`
+	IntentID                  string            `json:"intentId,omitempty"`
+	Revision                  int32             `json:"revision,omitempty"`
+	ModemState                string            `json:"modemState,omitempty"`
+	ObservedAt                string            `json:"observedAt,omitempty"`
+	Inventory                 map[string]string `json:"inventory,omitempty"`
+	ModemGeneration           uint32            `json:"modemGeneration,omitempty"`
+	CredentialModemGeneration uint32            `json:"credentialModemGeneration,omitempty"`
+	Verified                  bool              `json:"verified"`
+}
+
+func ReadLTEStatus(resp *cloudpbv2.GetLteModemResponse, anchors []*x509.Certificate, device, org string, kept map[string]LTEKept) (*LTEStatus, error) {
+	out := &LTEStatus{State: resp.GetState().String(), IntentID: resp.GetIntentId(), Revision: resp.GetRevision(), ModemGeneration: resp.GetInventoryModemGeneration()}
+	state, observed, inventory := resp.GetModemState(), resp.GetObservedAt(), resp.GetInventory()
+	if resp.GetReport() == nil && (inventory != nil || observed != nil || state != cloudpbv2.LteModemState_LTE_MODEM_STATE_UNSPECIFIED) {
+		return nil, refuse(CodeReportInvalid, "LTE status was served without its signed report")
 	}
-	if report != nil && recovery != nil {
-		return refuse(CodeReportInvalid, "LTE recovery report was served beside a current report")
+	report, entry, err := VerifyLTEReport(resp.GetReport(), resp, anchors, device, org, kept)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	if report != nil {
+		if !proto.Equal(inventory, report.GetInventory()) || (out.ModemGeneration != 0 && out.ModemGeneration != report.GetModemGeneration()) {
+			return nil, refuse(CodeReportInvalid, "LTE inventory differs from the signed report")
+		}
+		if state != cloudpbv2.LteModemState_LTE_MODEM_STATE_UNSPECIFIED || observed != nil {
+			if state != report.GetState() || !proto.Equal(observed, report.GetObservedAt()) ||
+				(out.IntentID != "" && out.IntentID != report.GetIntentId()) {
+				return nil, refuse(CodeReportInvalid, "LTE status differs from the signed report")
+			}
+		}
+		if out.State == cloudpbv2.LteBindingState_LTE_BINDING_STATE_CURRENT.String() && out.IntentID == report.GetIntentId() {
+			state, observed = report.GetState(), report.GetObservedAt()
+		}
+		out.Verified = true
+		out.ModemGeneration = report.GetModemGeneration()
+		out.CredentialModemGeneration = report.GetCredentialModemGeneration()
+		if kept != nil {
+			kept[entry.IntentID] = entry
+		}
+	}
+	if state != cloudpbv2.LteModemState_LTE_MODEM_STATE_UNSPECIFIED {
+		out.ModemState = state.String()
+	}
+	if observed != nil && observed.IsValid() {
+		out.ObservedAt = observed.AsTime().UTC().Format(time.RFC3339)
+	}
+	if inventory != nil {
+		out.Inventory = map[string]string{"serial": inventory.GetSerial(), "manufacturer": inventory.GetManufacturer(), "model": inventory.GetModel(), "firmwareRevision": inventory.GetFirmwareRevision()}
+	}
+	return out, nil
 }
