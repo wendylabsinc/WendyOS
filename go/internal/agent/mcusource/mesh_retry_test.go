@@ -3,8 +3,10 @@ package mcusource
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -540,15 +542,52 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 	earlyLAN := dial{43 * time.Second, lan}
 	earlyFallback := dial{43 * time.Second, original}
 	scheduledLAN := dial{56 * time.Second, lan}
+	lateLAN := dial{55 * time.Second, lan}
+	retryLAN := dial{57 * time.Second, lan}
+	boundedFallback := dial{lateLAN.at + wendycomConnectTimeout, original}
+	handshakeEOF := fmt.Errorf("SensorLink handshake: WendyCom protocol exchange: reading header: %w", io.EOF)
 	for _, tc := range []struct {
 		name                          string
 		change, lanAt, setup, stop    time.Duration
 		refuseLANUntil, lanDelay      time.Duration // LAN keeps advertising while it refuses connections
-		serviceBusyUntil              time.Duration
+		serviceBusyUntil, retryDelay  time.Duration
+		confirmDelay                  time.Duration
+		handshakeErr                  error
 		timeout, manifestEOF, keepLAN bool
 		want                          []dial
 		frame                         time.Duration
 	}{
+		{name: "handshake closes after scheduled LAN confirmation", lanAt: lateLAN.at, keepLAN: true,
+			serviceBusyUntil: 57500 * time.Millisecond, handshakeErr: handshakeEOF, setup: 33 * time.Second,
+			want: []dial{lateLAN, retryLAN}, frame: 59 * time.Second},
+		{name: "brief LAN reset", lanAt: lateLAN.at, keepLAN: true,
+			serviceBusyUntil: 57500 * time.Millisecond, handshakeErr: syscall.ECONNRESET, setup: 33 * time.Second,
+			want: []dial{lateLAN, retryLAN}, frame: 59 * time.Second},
+		{name: "handshake closes just before scheduled lookup", lanAt: 54 * time.Second, keepLAN: true,
+			serviceBusyUntil: 56500 * time.Millisecond, lanDelay: 1900 * time.Millisecond, handshakeErr: io.ErrUnexpectedEOF,
+			setup: 33 * time.Second, retryDelay: 33 * time.Second,
+			want: []dial{{54 * time.Second, lan}, {55900 * time.Millisecond, original}, scheduledLAN}, frame: 89 * time.Second},
+		{name: "handshake closes while LAN confirmation is in flight", lanAt: lateLAN.at, keepLAN: true, confirmDelay: 500 * time.Millisecond,
+			serviceBusyUntil: 56500 * time.Millisecond, lanDelay: 1250 * time.Millisecond, handshakeErr: io.ErrUnexpectedEOF,
+			retryDelay: 80 * time.Second, setup: 33 * time.Second,
+			want: []dial{lateLAN, {56500 * time.Millisecond, lan}, boundedFallback}, frame: boundedFallback.at + 33*time.Second},
+		{name: "handshake closes without LAN confirmation", lanAt: lateLAN.at,
+			serviceBusyUntil: time.Hour, lanDelay: 1250 * time.Millisecond, handshakeErr: handshakeEOF, setup: 33 * time.Second,
+			want: []dial{lateLAN, {57 * time.Second, original}}, frame: 90 * time.Second},
+		{name: "repeated handshake EOF falls back once to current mesh", lanAt: lateLAN.at, keepLAN: true, change: 58 * time.Second,
+			serviceBusyUntil: time.Hour, handshakeErr: handshakeEOF, setup: 33 * time.Second,
+			want: []dial{lateLAN, retryLAN, {59 * time.Second, replacement}}, frame: 92 * time.Second},
+		{name: "canceled during LAN handshake retry", lanAt: lateLAN.at, keepLAN: true, stop: 58 * time.Second,
+			serviceBusyUntil: time.Hour, handshakeErr: handshakeEOF, want: []dial{lateLAN, retryLAN}},
+		{name: "stalled LAN handshake retry preserves mesh setup budget", lanAt: lateLAN.at, keepLAN: true,
+			serviceBusyUntil: 57500 * time.Millisecond, handshakeErr: handshakeEOF, retryDelay: 80 * time.Second, setup: 33 * time.Second,
+			want: []dial{lateLAN, retryLAN, boundedFallback}, frame: boundedFallback.at + 33*time.Second},
+		{name: "slow handshake EOF goes straight to mesh", lanAt: lateLAN.at, keepLAN: true,
+			serviceBusyUntil: time.Hour, lanDelay: 18 * time.Second, handshakeErr: handshakeEOF, setup: 33 * time.Second,
+			want: []dial{lateLAN, {73 * time.Second, original}}, frame: 106 * time.Second},
+		{name: "rejected certificate goes straight to mesh", lanAt: lateLAN.at, keepLAN: true,
+			serviceBusyUntil: time.Hour, handshakeErr: ErrSourceRejectedCertificate, setup: 33 * time.Second,
+			want: []dial{lateLAN, {57 * time.Second, original}}, frame: 90 * time.Second},
 		{name: "manifest closes after scheduled LAN confirmation", lanAt: 55 * time.Second, keepLAN: true,
 			serviceBusyUntil: 57500 * time.Millisecond, manifestEOF: true, setup: 33 * time.Second,
 			want: []dial{{55 * time.Second, lan}, {57 * time.Second, lan}}, frame: 59 * time.Second},
@@ -599,9 +638,16 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 				p := SensorPairing{SourcePrincipalURI: meshSourcePrincipal, Transport: "wendycom"}
 				saved := browseContinuousFn
 				defer func() { browseContinuousFn = saved }()
+				var lookups int
 				browseContinuousFn = func(ctx context.Context, serviceType string) (<-chan discovery.MDNSService, error) {
 					var sightings []discovery.MDNSService
 					now := time.Since(start)
+					if tc.handshakeErr != nil && now >= tc.lanAt {
+						lookups++
+						if lookups == 2 {
+							time.Sleep(tc.confirmDelay)
+						}
+					}
 					if tc.lanAt != 0 && (now == tc.lanAt || (tc.keepLAN || tc.refuseLANUntil > 0) && now > tc.lanAt) {
 						sightings = append(sightings, discovery.MDNSService{IPAddress: "192.0.2.99", Port: 9000, TXTRecords: map[string]string{
 							"principal": p.SourcePrincipalURI, "tenant": "11111111-2222-4333-8444-555555555555", "mtls": "true", "caps": "sensors",
@@ -639,8 +685,22 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 							return client, nil
 						}
 						if tc.serviceBusyUntil > 0 && addr == lan {
-							time.Sleep(2 * time.Second)
+							delay := tc.lanDelay
+							if delay == 0 {
+								delay = 2 * time.Second
+							}
+							if len(dials) > 1 && tc.retryDelay > 0 {
+								delay = tc.retryDelay
+							}
+							select {
+							case <-ctx.Done():
+								return nil, ctx.Err()
+							case <-time.After(delay):
+							}
 							if time.Since(start) < tc.serviceBusyUntil {
+								if tc.handshakeErr != nil {
+									return nil, tc.handshakeErr
+								}
 								if tc.manifestEOF {
 									failed = nativeVideoClient()
 									failed.manifestFn = func(time.Duration) (*sensorpb.SensorManifest, error) { return nil, io.EOF }
@@ -704,6 +764,9 @@ func TestMeshRetryPendingSetup(t *testing.T) {
 				}
 				if !slices.Equal(dials, tc.want) || frame != tc.frame || previous == nil || !previous.closed {
 					t.Fatalf("dials %v, frame at %v, want %v and %v", dials, frame, tc.want, tc.frame)
+				}
+				if tc.handshakeErr != nil && lookups != 2 {
+					t.Fatalf("got %d lookups after route recovery, want one early and one scheduled", lookups)
 				}
 				if tc.manifestEOF && (failed == nil || failed.closeCount() != 1 || failed.listenerCount() != 0) {
 					t.Fatal("failed manifest did not release its LAN connection")

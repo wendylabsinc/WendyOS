@@ -16,6 +16,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/ipcam"
 	"github.com/wendylabsinc/wendy/go/internal/agent/ros2camera"
 	"github.com/wendylabsinc/wendy/go/internal/agent/sensorlink"
+	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 	sensorlinkpb "github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
 	"go.uber.org/zap"
 )
@@ -344,14 +345,14 @@ func (s *Supervisor) runPairing(ctx context.Context, p SensorPairing, addr strin
 		if !scheduledRetry.IsZero() {
 			pending = &meshRetry{at: scheduledRetry}
 		}
-		delivered, err := s.streamAddresses(ctx, p, dialAddrs, pending)
+		delivered, err := s.streamAddresses(ctx, p, dialAddrs, pending, time.Time{})
 		if pending != nil && pending.retry && ctx.Err() == nil {
 			if len(pending.replacement) == 0 {
 				// Discovery found no current target or setup outlasted the lookup.
 				continue
 			}
 			scheduledRetry = time.Time{}
-			delivered, err = s.streamAddresses(ctx, p, pending.replacement, nil)
+			delivered, err = s.streamAddresses(ctx, p, pending.replacement, nil, pending.connectBy)
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -388,12 +389,19 @@ func (s *Supervisor) runPairing(ctx context.Context, p SensorPairing, addr strin
 // A principal-based LAN browse returns at most one address. After that
 // attempt, any remaining candidates must come from the live signed projection:
 // the first handshake may have occupied the entire native setup budget.
-func (s *Supervisor) streamAddresses(ctx context.Context, p SensorPairing, addresses []string, pending *meshRetry) (delivered bool, err error) {
+func (s *Supervisor) streamAddresses(ctx context.Context, p SensorPairing, addresses []string, pending *meshRetry, connectBy time.Time) (delivered bool, err error) {
 	refreshMesh := len(addresses) > 1 && s.meshSources.supports(p)
 	for len(addresses) > 0 {
 		address := addresses[0]
 		if pending != nil && !pending.at.IsZero() {
 			delivered, err = s.streamEarly(ctx, p, address, pending)
+		} else if !connectBy.IsZero() {
+			// Limit only the repeated LAN handshake. A successful stream
+			// and any subsequent mesh candidate keep their own lifetimes.
+			setup, cancel := context.WithDeadline(ctx, connectBy)
+			delivered, err = s.streamWithSetup(ctx, setup, p, address)
+			cancel()
+			connectBy = time.Time{}
 		} else {
 			delivered, err = s.streamOnce(ctx, p, address)
 		}
@@ -419,7 +427,8 @@ func (s *Supervisor) streamAddresses(ctx context.Context, p SensorPairing, addre
 type meshRetry struct {
 	at          time.Time
 	retry       bool
-	replacement []string // nil if the scheduled result is too old to dial
+	replacement []string  // nil if the scheduled result is too old to dial
+	connectBy   time.Time // optional deadline for a repeated LAN handshake
 }
 
 // Match the loopback camera startup window in ros2camera.Manager.Acquire.
@@ -474,13 +483,12 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 		if watch.Err() != nil {
 			return
 		}
-		// A missed LAN announcement can make mesh preferred again.
-		// An empty result gives us no better address yet. Keep pending
-		// setup, but resume discovery if the subscription stays silent.
-		// If Stop succeeds, a subscription was already waiting for data
-		// when discovery finished. Otherwise let setup finish and wait
-		// for a timeout belonging to the actual live subscription.
-		if (len(current) == 0 || current[0] == addr) && attempt.Err() == nil && !early.firstSample.Stop() {
+		// With no better address, keep setup unless a subscription was
+		// already waiting for data when discovery finished (Stop succeeds).
+		// A confirmed LAN failure belongs to the pairing loop even if setup
+		// ended mid-browse, so both orderings use the same retry budget.
+		unchanged := len(current) == 0 || current[0] == addr
+		if unchanged && (confirmedLAN || attempt.Err() == nil) && !early.firstSample.Stop() {
 			select {
 			case <-watch.Done():
 				return
@@ -499,7 +507,8 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 	// A temporary refusal or EOF can arrive even after discovery finishes.
 	// Preserve one full subscription attempt before streamOnce can fall
 	// back to media only.
-	delivered, err := s.streamPairing(attempt, p, addr, s.generic, early)
+	started := time.Now()
+	delivered, err := s.streamPairing(attempt, attempt, p, addr, s.generic, early)
 	// Any sample reports a connected pairing, but a partial stream closing
 	// during discovery must not cancel the retry or reset the backoff.
 	delivered = delivered && len(early.waiting) == 0
@@ -510,12 +519,19 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 	}
 	cancel()
 	<-done
-	// A connected source can go away while we fetch its manifest or
-	// subscribe. Preserve one confirmed LAN retry for the entire setup,
-	// unless the stream or the scheduled lookup already won the decision.
-	// A failed dial alone must not restart a potentially long handshake.
-	if confirmedLAN && early.connected && ctx.Err() == nil {
+	// A recovering source can drop the handshake as well as the manifest
+	// or subscription. Only repeat an interrupted connection on confirmed
+	// LAN, within one ordinary WendyCom connect budget from the first dial.
+	// Never shorten the original routed setup or restart a long failed dial.
+	if confirmedLAN && ctx.Err() == nil {
 		decide.Do(func() {
+			if !early.connected {
+				deadline := started.Add(wendycomConnectTimeout)
+				if !time.Now().Before(deadline) || failure.Describe(err).Remedy != failure.Retry {
+					return
+				}
+				pending.connectBy = deadline
+			}
 			pending.retry = true
 			pending.replacement = append([]string{addr}, s.meshSources.addresses(p)...)
 		})
@@ -528,18 +544,22 @@ var errMixedSensorStartup = errors.New("combined media and generic sensor stream
 // streamOnce tries the combined subscription, then preserves media on a clean
 // connection if the combined stream fails to start.
 func (s *Supervisor) streamOnce(ctx context.Context, p SensorPairing, addr string) (bool, error) {
-	delivered, err := s.streamPairing(ctx, p, addr, s.generic, nil)
+	return s.streamWithSetup(ctx, ctx, p, addr)
+}
+
+func (s *Supervisor) streamWithSetup(ctx, setup context.Context, p SensorPairing, addr string) (bool, error) {
+	delivered, err := s.streamPairing(ctx, setup, p, addr, s.generic, nil)
 	if !errors.Is(err, errMixedSensorStartup) || ctx.Err() != nil {
 		return delivered, err
 	}
 	s.logger.Warn("Retrying sensor source with media only", zap.String("source", p.Key()), zap.Error(err))
-	return s.streamPairing(ctx, p, addr, nil, nil)
+	return s.streamPairing(ctx, ctx, p, addr, nil, nil)
 }
 
 // streamPairing connects, mounts supported channels and copies frames.
 // delivered reports whether at least one frame was written, so the caller
 // can reset its reconnect backoff after a stream that was actually healthy.
-func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr string, genericSink GenericSink, early *earlyStream) (delivered bool, err error) {
+func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, addr string, genericSink GenericSink, early *earlyStream) (delivered bool, err error) {
 	s.setConnected(p, false)
 	defer s.setConnected(p, false)
 	tr, err := s.transportFor(p, addr)
@@ -551,7 +571,7 @@ func (s *Supervisor) streamPairing(ctx context.Context, p SensorPairing, addr st
 	// protocol handshakes have their own timeout, separate from the manifest
 	// round trip, which starts once the connection is ready.
 	if connector, ok := tr.(interface{ Connect(context.Context) error }); ok {
-		if err := connector.Connect(ctx); err != nil {
+		if err := connector.Connect(setup); err != nil {
 			return false, err
 		}
 		if early != nil {
