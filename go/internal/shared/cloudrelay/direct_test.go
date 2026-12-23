@@ -38,6 +38,33 @@ func TestDirectSTUNResponses(t *testing.T) {
 	}
 }
 
+func TestDirectPendingExpiryReportsSetupFailure(t *testing.T) {
+	session := &Session{ctx: t.Context()}
+	join := &directTestJoin{status: make(chan *pb.DirectSetupStatus, 1)}
+	session.stream = join
+	attempt := &directAttempt{start: &pb.DirectSetupStart{AttemptId: []byte("16-byte-attempt!")}}
+	expiry, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	decision := make(chan directResponse, 1)
+	go func() {
+		status := <-join.status
+		if !status.GetFailed() || !bytes.Equal(status.GetAttemptId(), attempt.start.AttemptId) {
+			decision <- directResponse{err: io.ErrUnexpectedEOF}
+			return
+		}
+		decision <- directResponse{msg: &pb.JoinSessionResponse{Message: &pb.JoinSessionResponse_DirectRoute{
+			DirectRoute: &pb.DirectRouteSelection{AttemptId: attempt.start.AttemptId, Route: pb.DirectRoute_DIRECT_ROUTE_RELAY},
+		}}}
+	}()
+	msg, err := session.awaitDirectResponse(attempt, expiry, decision, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := attempt.validateRoute(msg.GetDirectRoute(), false); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDirectQUICFrames(t *testing.T) {
 	sessions := func(t *testing.T) (callerSession *Session, agentSession *Session, path *directPath) {
 		t.Helper()
@@ -199,10 +226,16 @@ func attachDirectTestJoin(t *testing.T, s *Session, path *directPath, expires ti
 
 type directTestJoin struct {
 	pb.TunnelBrokerV2Service_JoinSessionClient
-	ended <-chan struct{}
+	ended  <-chan struct{}
+	status chan *pb.DirectSetupStatus
 }
 
 func (s *directTestJoin) Recv() (*pb.JoinSessionResponse, error) {
 	<-s.ended
 	return nil, io.EOF
+}
+
+func (s *directTestJoin) Send(msg *pb.JoinSessionRequest) error {
+	s.status <- msg.GetDirectStatus()
+	return nil
 }

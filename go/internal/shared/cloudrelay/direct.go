@@ -25,13 +25,24 @@ type directAttempt struct {
 	grantHash          []byte
 }
 
+type directResponse struct {
+	msg *pb.JoinSessionResponse
+	err error
+}
+
 func (s *Session) selectRoute(a *directAttempt) error {
 	if len(a.start.AttemptId) != 16 {
 		return fmt.Errorf("invalid Cloud direct attempt")
 	}
 	timer := time.AfterFunc(4*time.Second, s.cancel)
 	defer timer.Stop()
-	ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+	expires := time.Unix(a.claims.RelayExp, 0)
+	expiry, cancelExpiry := context.WithDeadline(s.ctx, expires)
+	defer cancelExpiry()
+	if expiry.Err() != nil {
+		return s.failDirect(a, true)
+	}
+	ctx, cancel := context.WithTimeout(expiry, 3*time.Second)
 	defer cancel()
 
 	stun, err := directEndpoint(a.start.StunServer)
@@ -46,6 +57,8 @@ func (s *Session) selectRoute(a *directAttempt) error {
 	if err != nil {
 		return s.failDirect(a, true)
 	}
+	stopExpiry := context.AfterFunc(expiry, func() { _ = socket.Close() })
+	defer stopExpiry()
 	keepSocket := false
 	defer func() {
 		if !keepSocket {
@@ -57,7 +70,7 @@ func (s *Session) selectRoute(a *directAttempt) error {
 	if err != nil {
 		return s.failDirect(a, true)
 	}
-	first, err := s.stream.Recv()
+	first, err := s.awaitDirectResponse(a, expiry, s.recvDirectResponse(), true)
 	stopProbe()
 	if err != nil {
 		return fmt.Errorf("awaiting Cloud direct setup: %w", err)
@@ -69,6 +82,9 @@ func (s *Session) selectRoute(a *directAttempt) error {
 	if envelope == nil {
 		return fmt.Errorf("expected Cloud direct setup response")
 	}
+	if expiry.Err() != nil {
+		return s.failDirect(a, false)
+	}
 	peer, err := a.peerEndpoint(envelope, stun.Addr().BitLen())
 	if err != nil {
 		return s.failDirect(a, false)
@@ -78,23 +94,14 @@ func (s *Session) selectRoute(a *directAttempt) error {
 		path    *directPath
 		binding []byte
 	}
-	type routeResult struct {
-		msg *pb.JoinSessionResponse
-		err error
-	}
 	setup := make(chan setupResult, 1)
-	decision := make(chan routeResult, 1)
+	decision := s.recvDirectResponse()
 	go func() {
 		path, binding := a.openQUIC(ctx, socket, peer)
 		setup <- setupResult{path, binding}
 	}()
-	go func() {
-		msg, err := s.stream.Recv()
-		decision <- routeResult{msg, err}
-	}()
-
 	var result setupResult
-	var selected routeResult
+	var selected directResponse
 	select {
 	case result = <-setup:
 		if result.path != nil {
@@ -104,10 +111,17 @@ func (s *Session) selectRoute(a *directAttempt) error {
 				}
 			}()
 		}
+		if expiry.Err() != nil {
+			result.binding = nil
+		}
 		if err := s.sendDirectStatus(a, result.binding); err != nil {
 			return err
 		}
-		selected = <-decision
+		if len(result.binding) == 0 {
+			selected = <-decision
+		} else {
+			selected.msg, selected.err = s.awaitDirectResponse(a, expiry, decision, false)
+		}
 	case selected = <-decision:
 		cancel()
 		if result = <-setup; result.path != nil {
@@ -122,7 +136,7 @@ func (s *Session) selectRoute(a *directAttempt) error {
 		return selected.err
 	}
 	route := selected.msg.GetDirectRoute()
-	if err := a.validateRoute(route, result.path != nil); err != nil {
+	if err := a.validateRoute(route, len(result.binding) != 0); err != nil {
 		return err
 	}
 	if route.Route == pb.DirectRoute_DIRECT_ROUTE_RELAY {
@@ -131,7 +145,6 @@ func (s *Session) selectRoute(a *directAttempt) error {
 	if err := s.ctx.Err(); err != nil {
 		return err
 	}
-	expires := time.Unix(a.claims.RelayExp, 0)
 	if !time.Now().Before(expires) {
 		return context.DeadlineExceeded
 	}
@@ -139,6 +152,34 @@ func (s *Session) selectRoute(a *directAttempt) error {
 	keepSocket = true
 	s.useDirect(result.path, expires, a.role == "agent")
 	return nil
+}
+
+func (s *Session) recvDirectResponse() <-chan directResponse {
+	received := make(chan directResponse, 1)
+	go func() {
+		msg, err := s.stream.Recv()
+		received <- directResponse{msg, err}
+	}()
+	return received
+}
+
+func (s *Session) awaitDirectResponse(a *directAttempt, expiry context.Context, received <-chan directResponse, awaitingEnvelope bool) (*pb.JoinSessionResponse, error) {
+	select {
+	case result := <-received:
+		return result.msg, result.err
+	case <-expiry.Done():
+		if err := s.ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := s.sendDirectStatus(a, nil); err != nil {
+			return nil, err
+		}
+		result := <-received
+		if peer := result.msg.GetDirectPeer(); awaitingEnvelope && peer != nil && bytes.Equal(peer.AttemptId, a.start.AttemptId) {
+			return s.stream.Recv()
+		}
+		return result.msg, result.err
+	}
 }
 
 func (s *Session) useDirect(path *directPath, expires time.Time, agent bool) {
