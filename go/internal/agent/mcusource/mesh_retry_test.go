@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"io"
 	"slices"
+	"sync"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -209,6 +210,7 @@ type retryCamera struct {
 	selectionCamera
 	first     time.Time
 	firstData []byte
+	lastData  []byte
 }
 
 func (c *retryCamera) WriteFrame(frame ros2camera.Frame) error {
@@ -216,8 +218,19 @@ func (c *retryCamera) WriteFrame(frame ros2camera.Frame) error {
 		c.first = time.Now()
 		c.firstData = frame.Data
 	}
+	c.lastData = frame.Data
 	return c.selectionCamera.WriteFrame(frame)
 }
+
+func grayRetryJPEG(width, height int) []byte {
+	var data bytes.Buffer
+	if err := jpeg.Encode(&data, image.NewGray(image.Rect(0, 0, width, height)), nil); err != nil {
+		panic(err)
+	}
+	return data.Bytes()
+}
+
+var largeRetryJPEG = sync.OnceValue(func() []byte { return grayRetryJPEG(4097, 2160) })
 
 // Subscribe can succeed before a recovering board is ready to send samples.
 // Only the speculative session gets the original scheduled retry.
@@ -233,14 +246,18 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 		t.Fatal("expected a Huffman table followed by a scan")
 	}
 	abbreviated := append(bytes.Clone(picture[:dht]), picture[sos:]...)
-	scan := sos + 2 + int(binary.BigEndian.Uint16(picture[sos+2:]))
+	scanStart := func(data []byte) int {
+		i := bytes.Index(data, []byte{0xff, 0xda}) + 2
+		return i + int(binary.BigEndian.Uint16(data[i:]))
+	}
 	cutScan := func(n int) []byte {
-		return append(bytes.Clone(picture[:scan+n]), 0xff, 0xd9)
+		return append(bytes.Clone(picture[:scanStart(picture)+n]), 0xff, 0xd9)
 	}
-	var wide bytes.Buffer
-	if err := jpeg.Encode(&wide, image.NewGray(image.Rect(0, 0, 4097, 48)), nil); err != nil {
-		t.Fatal(err)
+	halfScan := func(data []byte) []byte {
+		start := scanStart(data)
+		return append(bytes.Clone(data[:start+(len(data)-2-start)/2]), 0xff, 0xd9)
 	}
+	wide, portrait, large := grayRetryJPEG(4097, 48), grayRetryJPEG(48, 4097), largeRetryJPEG()
 	if _, err := jpeg.DecodeConfig(bytes.NewReader(truncated)); err != nil {
 		t.Fatal("expected a readable header on the incomplete frame", err)
 	}
@@ -251,23 +268,31 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 		setup, sampleDelay time.Duration
 		change, stop       time.Duration
 		loseRoute          bool
-		brokenPicture      []byte
+		firstPicture       []byte // unconfirmed initial picture on the early subscription
+		provisional        bool   // forwarded while the scheduled retry stays armed
 		validPicture       []byte
 		sendOn             int // session that supplies a sample, or zero for none
 		want               []time.Duration
 	}{
 		{name: "silent camera", sendOn: 2, want: retried},
-		{name: "truncated header then silence", brokenPicture: picture[:12], sendOn: 2, want: retried},
-		{name: "complete scan without image dimensions", brokenPicture: scanWithoutHeader, sendOn: 2, want: retried},
-		{name: "truncated scan then silence", brokenPicture: truncated, sendOn: 2, want: retried},
-		{name: "empty scan before end marker", brokenPicture: cutScan(0), sendOn: 2, want: retried},
-		{name: "one scan byte before end marker", brokenPicture: cutScan(1), sendOn: 2, want: retried},
-		{name: "half scan before end marker", brokenPicture: cutScan((len(truncated) - scan) / 2), sendOn: 2, want: retried},
+		{name: "truncated header then silence", firstPicture: picture[:12], sendOn: 2, want: retried},
+		{name: "complete scan without image dimensions", firstPicture: scanWithoutHeader, sendOn: 2, want: retried},
+		{name: "truncated scan then silence", firstPicture: truncated, sendOn: 2, want: retried},
+		{name: "empty scan before end marker", firstPicture: cutScan(0), sendOn: 2, want: retried},
+		{name: "one scan byte before end marker", firstPicture: cutScan(1), sendOn: 2, want: retried},
+		{name: "half scan before end marker", firstPicture: halfScan(picture), sendOn: 2, want: retried},
 		{name: "abbreviated MJPEG", validPicture: abbreviated, sendOn: 1, want: early},
 		{name: "padded MJPEG", validPicture: append(bytes.Clone(picture), 0, 0, 0), sendOn: 1, want: early},
-		{name: "wide MJPEG", validPicture: wide.Bytes(), sendOn: 1, want: early},
-		{name: "good picture follows a broken one", brokenPicture: truncated, sampleDelay: 2 * time.Second, sendOn: 1, want: early},
-		{name: "broken picture then both sessions silent", brokenPicture: truncated, want: retried},
+		{name: "wide MJPEG", validPicture: wide, sendOn: 1, want: early},
+		{name: "wide half scan then silence", firstPicture: halfScan(wide), sendOn: 2, want: retried},
+		{name: "portrait MJPEG", validPicture: portrait, sendOn: 1, want: early},
+		{name: "portrait half scan then silence", firstPicture: halfScan(portrait), sendOn: 2, want: retried},
+		{name: "large half scan then silence", firstPicture: halfScan(large), provisional: true, sendOn: 2, want: retried},
+		{name: "one large picture then silence", firstPicture: large, provisional: true, sendOn: 2, want: retried},
+		{name: "continuous large MJPEG", firstPicture: large, provisional: true, validPicture: large, sampleDelay: 2 * time.Second, sendOn: 1, want: early},
+		{name: "verified picture after a large one", firstPicture: large, provisional: true, sampleDelay: 2 * time.Second, sendOn: 1, want: early},
+		{name: "good picture follows a broken one", firstPicture: truncated, sampleDelay: 2 * time.Second, sendOn: 1, want: early},
+		{name: "broken picture then both sessions silent", firstPicture: truncated, want: retried},
 		// The empty lookup ends at 57s. A five-second browse without a
 		// route, one poll and the LAN preference window finish at 64s.
 		{name: "route withdrawn during scheduled lookup", loseRoute: true, sendOn: 2,
@@ -331,10 +356,10 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 						client.manifest.Sensors = append(client.manifest.Sensors, ch)
 					}
 					client.onSubscribe = func() {
-						if tc.brokenPicture != nil && len(sessions) == 1 {
-							broken := wholeFrame(1, 1)
-							broken.Payload = tc.brokenPicture
-							client.send(broken)
+						if tc.firstPicture != nil && len(sessions) == 1 {
+							first := wholeFrame(1, 1)
+							first.Payload = tc.firstPicture
+							client.send(first)
 						}
 						if tc.mixed && len(sessions) == 1 {
 							client.dropOff() // acknowledged, then closed before the first sample
@@ -389,10 +414,17 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 					}
 					return []models.LANDevice{{PrincipalURI: meshSourcePrincipal, WendyLite: true, Sensorlink: true, IsMTLS: true, IPAddress: "fd45:b891:567f::5", Port: port}}
 				})
-				if tc.brokenPicture != nil {
+				if tc.firstPicture != nil {
 					time.AfterFunc(45*time.Second, func() {
 						if sup.IsPairingConnected(p) {
-							t.Error("a truncated JPEG marked the pairing connected")
+							t.Error("one unverified JPEG marked the pairing connected")
+						}
+					})
+				}
+				if tc.provisional && tc.sendOn == 1 {
+					time.AfterFunc(45*time.Second+tc.sampleDelay, func() {
+						if !sup.IsPairingConnected(p) {
+							t.Error("second picture did not confirm camera delivery")
 						}
 					})
 				}
@@ -412,21 +444,27 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 						wantSamples = 2
 					}
 				}
+				if tc.provisional {
+					wantSamples++
+					if !bytes.Equal(camera.firstData, tc.firstPicture) || camera.first.Sub(start) != early[0] {
+						t.Error("large first picture was changed or delayed")
+					}
+				}
 				if !slices.Equal(dials, tc.want) || camera.frames+len(sink.frames) != wantSamples || sup.IsPairingConnected(p) {
 					t.Fatalf("dials %v, camera frames %d, generic samples %v", dials, camera.frames, sink.frames)
 				}
-				if tc.validPicture != nil && !bytes.Equal(camera.firstData, tc.validPicture) {
+				if tc.validPicture != nil && !bytes.Equal(camera.lastData, tc.validPicture) {
 					t.Fatal("readiness check changed the camera payload")
 				}
-				if tc.brokenPicture != nil && tc.sendOn > 0 {
-					got, err := jpeg.Decode(bytes.NewReader(camera.firstData))
+				if tc.firstPicture != nil && tc.sendOn > 0 && tc.validPicture == nil {
+					got, err := jpeg.Decode(bytes.NewReader(camera.lastData))
 					if err != nil {
-						t.Fatal("first delivered picture did not decode", err)
+						t.Fatal("recovered picture did not decode", err)
 					}
 					_, green, _, _ := got.At(16, 24).RGBA()
 					_, _, blue, _ := got.At(48, 24).RGBA()
 					if green < 200*257 || blue < 200*257 {
-						t.Fatal("first picture is missing the expected green and blue pixels")
+						t.Fatal("recovered picture is missing the expected green and blue pixels")
 					}
 				}
 				for i, client := range sessions {
@@ -458,6 +496,7 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 		name             string
 		rate             uint32
 		first            []uint32 // camera 1, generic sensor 3
+		largePicture     bool
 		drop             bool
 		busyUntil, setup time.Duration
 		lanAt            time.Duration
@@ -469,6 +508,7 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 		{name: "camera before periodic sensor", rate: 10, first: []uint32{1, 1}, want: retry, frames: 3, samples: 1},
 		{name: "periodic sensor before camera", rate: 10, first: []uint32{3}, want: retry, frames: 1, samples: 2},
 		{name: "both ready", rate: 10, first: []uint32{1, 3}, want: early, frames: 1, samples: 1},
+		{name: "other sensor cannot confirm a large picture", rate: 10, first: []uint32{1, 3}, largePicture: true, want: retry, frames: 2, samples: 2},
 		{name: "periodic sensor temporarily busy", rate: 10, busyUntil: 45 * time.Second, want: retry, frames: 1, samples: 1},
 		{name: "button temporarily busy", busyUntil: 45 * time.Second, want: retry, frames: 1, samples: 1},
 		{name: "scheduled LAN confirmation survives refusal", rate: 10, lanAt: 54750 * time.Millisecond,
@@ -539,6 +579,9 @@ func TestMeshRetryPartialSubscription(t *testing.T) {
 							frame.Payload = []byte{1}
 							if id == 1 {
 								frame.Payload = picture
+								if tc.largePicture && len(sessions) == 1 {
+									frame.Payload = largeRetryJPEG()
+								}
 							}
 							client.send(frame)
 						}

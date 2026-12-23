@@ -441,11 +441,18 @@ type meshRetry struct {
 // routed handshake can cost another 30 seconds before a frame can arrive.
 const earlyFirstSampleTimeout = 15 * time.Second
 
+type sampleWait uint8
+
+const (
+	awaitingFirstSample sampleWait = iota + 1
+	awaitingNextPicture
+)
+
 type earlyStream struct {
-	firstSample *time.Timer     // armed only while a continuous subscription is open
-	waiting     map[uint32]bool // continuous channels still missing a usable sample
-	connected   bool            // transport connected, channel setup may still fail
-	keep        func()          // disarm the scheduled retry
+	firstSample *time.Timer           // armed only while a continuous subscription is open
+	waiting     map[uint32]sampleWait // continuous channels still missing a usable sample
+	connected   bool                  // transport connected, channel setup may still fail
+	keep        func()                // disarm the scheduled retry
 }
 
 // Keep the scheduled discovery until every continuous channel has delivered
@@ -708,9 +715,9 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 	}
 	mediaCount := len(subs)
 	if early != nil {
-		early.waiting = make(map[uint32]bool, mediaCount)
+		early.waiting = make(map[uint32]sampleWait, mediaCount)
 		for _, id := range subs {
-			early.waiting[id] = true
+			early.waiting[id] = awaitingFirstSample
 		}
 	}
 	selectedGeneric := make([]*sensorlinkpb.SensorDescriptor, 0, len(generic))
@@ -745,7 +752,7 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 			if _, ok := genericSamples[ch.ChannelId]; ok {
 				genericSamples[ch.ChannelId] = ch.GetSensor().GetSampleBytes()
 				if early != nil && ch.GetSensor().GetRateHz() > 0 {
-					early.waiting[ch.ChannelId] = true
+					early.waiting[ch.ChannelId] = awaitingFirstSample
 				}
 			}
 		}
@@ -813,8 +820,13 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 			if !ok {
 				continue
 			}
-			if early != nil && early.waiting[f.ChannelID] && frame.Codec == ros2camera.CodecMJPEG && !usableFirstJPEG(frame.Data) {
-				continue
+			provisional := false
+			if early != nil && early.waiting[f.ChannelID] != 0 && frame.Codec == ros2camera.CodecMJPEG {
+				forward, verified := checkFirstJPEG(frame.Data)
+				if !forward {
+					continue
+				}
+				provisional = !verified && early.waiting[f.ChannelID] == awaitingFirstSample
 			}
 			frame.Captured = arrival
 			if clock := clocks[f.ChannelID]; clock != nil {
@@ -829,6 +841,12 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 			}
 			if err := w.WriteFrame(frame); err != nil {
 				return delivered, err
+			}
+			if provisional {
+				// Forward large pictures immediately, but keep recovery armed
+				// until the same camera sends another complete picture.
+				early.waiting[f.ChannelID] = awaitingNextPicture
+				continue
 			}
 		} else if aw := audioWriters[f.ChannelID]; aw != nil {
 			if err := aw.WritePCM(f.Payload); err != nil {
@@ -904,24 +922,24 @@ func cameraCodec(v *sensorlinkpb.VideoFormat) (ros2camera.Codec, bool) {
 
 // A camera can close a truncated scan with an end marker. Decode only
 // while the early subscription still needs its first usable picture.
-func usableFirstJPEG(data []byte) bool {
+func checkFirstJPEG(data []byte) (forward, verified bool) {
 	picture, complete := camera.JPEGFrameInBuffer(data)
 	if !complete {
-		return false
+		return false, false
 	}
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(picture))
 	if err != nil || cfg.Width == 0 || cfg.Height == 0 {
-		return false
+		return false, false
 	}
-	// Match the shared camera's decode budget. Larger SensorLink pictures
-	// keep the framing and header checks without allocating a pixel buffer.
-	if cfg.Width > 4096 || cfg.Height > 2160 {
-		return true
+	// Use the shared camera's pixel budget in any orientation. Above it,
+	// only framing and headers are checked to avoid allocating the image.
+	if uint64(cfg.Width)*uint64(cfg.Height) > 4096*2160 {
+		return true, false
 	}
 	// Abbreviated MJPEG can omit the standard Huffman tables. Supply them
 	// just after SOI for this check only. The frame's own tables override them.
 	_, err = jpeg.Decode(io.MultiReader(bytes.NewReader(picture[:2]), bytes.NewReader(mjpegHuffmanTables()), bytes.NewReader(picture[2:])))
-	return err == nil
+	return err == nil, err == nil
 }
 
 // The Go JPEG encoder writes the standard Annex K.3 tables for color images.
