@@ -1,6 +1,7 @@
 package ros2camera
 
 import (
+	"bytes"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -466,6 +467,179 @@ func TestManagerResumesDisplacedWriterAfterShortBurst(t *testing.T) {
 	})
 }
 
+func (f *publisherFixture) checkTrialLimit(t *testing.T) {
+	t.Helper()
+	synctest.Wait()
+	f.lease.mu.Lock()
+	defer f.lease.mu.Unlock()
+	if n := len(f.lease.subs); n > 3 {
+		t.Fatalf("got %d subscriptions, want original and at most two trials", n)
+	}
+}
+
+func TestManagerRecoversWithCompetingPackets(t *testing.T) {
+	// One backup sends a single packet. Another sends three good pictures.
+	// Their first packets can appear in the same or adjacent snapshots.
+	jpeg := testJPEG(t, 16, 12)
+	sample := compressedSample(jpeg)
+	stale := compressedSample(jpeg[:len(jpeg)-2])
+	for _, tc := range []struct {
+		name                 string
+		playing              bool
+		writers, stale, live byte
+		first, lead          time.Duration
+	}{
+		{"opening alone", false, 4, 0, 3, 12 * time.Second, 0},
+		{"opening together", false, 4, 2, 3, 12 * time.Second, 0},
+		{"opening early burst", false, 4, 2, 3, 11550 * time.Millisecond, 0},
+		{"opening fresher sample", false, 4, 2, 3, 11010 * time.Millisecond, 0},
+		{"opening across polls", false, 4, 2, 3, 12510 * time.Millisecond, 180 * time.Millisecond},
+		{"opening across polls reversed", false, 4, 3, 2, 12510 * time.Millisecond, 180 * time.Millisecond},
+		{"opening stale first", false, 4, 2, 3, 12 * time.Second, 100 * time.Millisecond},
+		{"opening live first", false, 4, 2, 3, 12 * time.Second, -100 * time.Millisecond},
+		{"opening reversed IDs", false, 4, 3, 2, 12 * time.Second, 100 * time.Millisecond},
+		{"opening delayed competitor", false, 6, 5, 4, 12250 * time.Millisecond, -180 * time.Millisecond},
+		{"playing through rotation", true, 15, 14, 2, 7940 * time.Millisecond, 700 * time.Millisecond},
+		{"playing alone", true, 4, 0, 3, 7900 * time.Millisecond, 0},
+		{"playing together", true, 4, 2, 3, 7900 * time.Millisecond, 0},
+		{"playing stale first", true, 4, 2, 3, 7900 * time.Millisecond, 100 * time.Millisecond},
+		{"playing reversed IDs", true, 4, 3, 2, 7900 * time.Millisecond, 100 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old := imagePublisher(1)
+				f := newPublisherFixture(t, old)
+				endpoints := []rtps.Endpoint{old}
+				for id := tc.writers; id > 1; id-- {
+					endpoints = append(endpoints, imagePublisher(id))
+				}
+				f.announce(endpoints...)
+				view := f.open(t.Context())
+				first, deadline := tc.first, firstFrameTimeout
+				if tc.playing {
+					defer f.streamBeforeSilence(t, old, view)()
+					deadline = writerIdleLimit
+				}
+				start, before := time.Now(), f.writer.frames
+				send := func(at time.Duration, id byte, payload []byte) {
+					time.Sleep(at - time.Since(start))
+					f.checkTrialLimit(t)
+					f.publish(imagePublisher(id), payload)
+				}
+				if tc.stale != 0 && tc.lead >= 0 {
+					send(first-tc.lead, tc.stale, stale)
+				}
+				for at := first; at < first+3*time.Second && f.writer.frames == before; at += time.Second {
+					send(at, tc.live, sample)
+					if at == first && tc.lead < 0 {
+						send(first-tc.lead, tc.stale, stale)
+					}
+				}
+				if !tc.playing {
+					defer f.requireView(t, view)()
+				}
+				if f.writer.frames != before+1 || !bytes.Equal(f.writer.data, jpeg) {
+					t.Fatalf("did not receive the live publisher's JPEG before %s", deadline)
+				}
+				f.checkSubscriptions(t, imagePublisher(tc.live))
+			})
+		})
+	}
+}
+
+func TestManagerRejectedCompetitorYieldsToLiveCamera(t *testing.T) {
+	// Do not let a damaged publisher reclaim the slot immediately, but
+	// give it another chance if it starts sending good pictures again.
+	jpeg := testJPEG(t, 16, 12)
+	good, broken := compressedSample(jpeg), compressedSample(jpeg[:len(jpeg)-2])
+	for _, tc := range []struct {
+		name              string
+		playing, recovers bool
+		first, period     time.Duration
+	}{
+		{"opening", false, false, 12210 * time.Millisecond, time.Second},
+		{"playing", true, false, 8420 * time.Millisecond, 100 * time.Millisecond},
+		{"opening slow recovered sender", false, true, 12210 * time.Millisecond, time.Second},
+		{"opening recovered sender", false, true, 12300 * time.Millisecond, 100 * time.Millisecond},
+		{"playing recovered sender", true, true, 8500 * time.Millisecond, 100 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, damaged, live := imagePublisher(1), imagePublisher(3), imagePublisher(4)
+				f := newPublisherFixture(t, old)
+				if tc.recovers {
+					live = imagePublisher(2)
+					f.announce(old, live, damaged, imagePublisher(4))
+				} else {
+					f.announce(imagePublisher(5), damaged, old, live, imagePublisher(2))
+				}
+				view := f.open(t.Context())
+				deadline := firstFrameTimeout
+				if tc.playing {
+					defer f.streamBeforeSilence(t, old, view)()
+					deadline = writerIdleLimit
+				}
+				start, before := time.Now(), f.writer.frames
+				for at := tc.first; at < deadline && f.writer.frames == before; at += 100 * time.Millisecond {
+					time.Sleep(at - time.Since(start))
+					f.checkTrialLimit(t)
+					if !tc.recovers || at == tc.first {
+						f.publish(damaged, broken)
+					}
+					if tc.recovers && at < tc.first+700*time.Millisecond {
+						f.publish(live, broken)
+						continue
+					}
+					if (at-tc.first)%tc.period == 0 {
+						f.publish(live, good)
+					}
+				}
+				if !tc.playing {
+					defer f.requireView(t, view)()
+				}
+				if f.writer.frames != before+1 || !bytes.Equal(f.writer.data, jpeg) {
+					t.Fatalf("no valid replacement picture before %s", deadline)
+				}
+				f.checkSubscriptions(t, live)
+			})
+		})
+	}
+}
+
+func TestManagerBrokenCompetitorsBackOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old, a, b := imagePublisher(1), imagePublisher(2), imagePublisher(3)
+		f := newPublisherFixture(t, old)
+		f.announce(old, a, b, imagePublisher(4))
+		view := f.open(t.Context())
+		jpeg := testJPEG(t, 16, 12)
+		broken := compressedSample(jpeg[:len(jpeg)-2])
+		time.Sleep(time.Second)
+		admitted := 0
+		for range 400 {
+			time.Sleep(time.Second / 30)
+			f.checkTrialLimit(t)
+			for _, ep := range []rtps.Endpoint{a, b} {
+				f.lease.mu.Lock()
+				if f.lease.subs[ep.GUID] {
+					admitted++
+				}
+				f.lease.mu.Unlock()
+				f.publish(ep, broken)
+			}
+		}
+		// Each writer gets at most three early trials plus one normal
+		// rotation in this window. Check both work and output.
+		const budget = 2 * (3 + 1) * maxProbeFailures
+		if admitted == 0 || admitted > budget || f.writer.frames != 0 {
+			t.Fatalf("handled %d of 800 damaged packets, wrote %d pictures", admitted, f.writer.frames)
+		}
+		f.publish(old, f.frame)
+		defer f.requireView(t, view)()
+		f.checkSubscriptions(t, old)
+	})
+}
+
 // A lone packet or a batch of announcements can occupy both trial slots.
 // The next active publisher still needs a turn before the viewer gives up.
 func TestManagerTracksTrafficWithTwoTrials(t *testing.T) {
@@ -509,12 +683,7 @@ func TestManagerTracksTrafficWithTwoTrials(t *testing.T) {
 				for at := tc.first; at < deadline && f.writer.frames == before; at += tc.period {
 					time.Sleep(at - time.Since(start))
 					f.publish(live, f.frame)
-					f.lease.mu.Lock()
-					n := len(f.lease.subs)
-					f.lease.mu.Unlock()
-					if n > 3 {
-						t.Fatalf("got %d subscriptions, want original and at most two trials", n)
-					}
+					f.checkTrialLimit(t)
 				}
 				if f.writer.frames == before {
 					t.Fatalf("no frame by %s", deadline)
