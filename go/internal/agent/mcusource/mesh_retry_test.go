@@ -271,6 +271,7 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
 		generic, mixed     bool
+		silentSibling      bool
 		rate               uint32
 		setup, sampleDelay time.Duration
 		change, stop       time.Duration
@@ -302,10 +303,24 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 			repeats: []time.Duration{2 * time.Second}, sendOn: 2, want: retried},
 		{name: "large burst then silence", firstPicture: halfScan(large), provisional: true, rate: 1, repeats: oncePerSecond(5), sendOn: 2, want: retried},
 		{name: "continuous large MJPEG", firstPicture: large, provisional: true, rate: 1, repeats: oncePerSecond(15), want: early},
-		{name: "large picture during lookup", firstPicture: large, provisional: true, rate: 25,
-			repeats: []time.Duration{12500 * time.Millisecond}, want: early},
+		{name: "late large burst then silence", firstPicture: halfScan(large), provisional: true,
+			firstDelay: 9500 * time.Millisecond, repeats: oncePerSecond(1), sendOn: 2, want: retried},
+		{name: "large burst ends during lookup", firstPicture: halfScan(large), provisional: true,
+			firstDelay: 11500 * time.Millisecond, repeats: oncePerSecond(1), sendOn: 2, want: []time.Duration{44 * time.Second, 59 * time.Second}},
+		{name: "large stream ends during lookup", firstPicture: large, provisional: true,
+			firstDelay: 9500 * time.Millisecond, repeats: oncePerSecond(3), sendOn: 2, want: []time.Duration{44 * time.Second, 59 * time.Second}},
+		{name: "cancel during large camera confirmation", firstPicture: large, provisional: true,
+			firstDelay: 12500 * time.Millisecond, stop: 58 * time.Second, want: early},
+		{name: "continuous large MJPEG starts during lookup", firstPicture: large, provisional: true, rate: 30,
+			firstDelay: 12500 * time.Millisecond, repeats: oncePerSecond(3), want: early},
+		{name: "active large camera cannot mask missing sensor", firstPicture: large, provisional: true,
+			silentSibling: true, repeats: oncePerSecond(12), sendOn: 2, want: retried},
+		{name: "large camera cannot delay endpoint change", firstPicture: large, provisional: true,
+			change: 55 * time.Second, repeats: oncePerSecond(12), sendOn: 2, want: retried},
 		{name: "slow setup then large burst and silence", setup: 33 * time.Second, firstPicture: halfScan(large), provisional: true,
 			rate: 1, repeats: oncePerSecond(5), sendOn: 2, want: []time.Duration{44 * time.Second, 93 * time.Second}},
+		{name: "slow setup then burst just before timeout", setup: 33 * time.Second, firstPicture: halfScan(large), provisional: true,
+			firstDelay: 13500 * time.Millisecond, repeats: oncePerSecond(1), sendOn: 2, want: []time.Duration{44 * time.Second, 95 * time.Second}},
 		{name: "slow setup then continuous large MJPEG", setup: 33 * time.Second, firstPicture: large, provisional: true,
 			rate: 1, repeats: oncePerSecond(17), want: early},
 		{name: "slow setup then 1 FPS large MJPEG advertised as 30 FPS", setup: 33 * time.Second, firstPicture: large, provisional: true,
@@ -371,9 +386,12 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 						ds[0].GetSensor().RateHz = tc.rate
 						ds[1].InputId, ds[1].GetSensor().RateHz = 2, 20
 						client.manifest.Sensors = ds
-					} else if tc.mixed {
+					} else if tc.mixed || tc.silentSibling {
 						ch := genericDescriptors(3)[0]
 						ch.InputId = 3
+						if tc.silentSibling {
+							ch.GetSensor().RateHz = 10
+						}
 						client.manifest.Sensors = append(client.manifest.Sensors, ch)
 					}
 					client.onSubscribe = func() {
@@ -452,7 +470,7 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 					})
 				}
 				if len(tc.repeats) > 0 {
-					time.AfterFunc(45*time.Second+tc.setup+tc.repeats[len(tc.repeats)-1], func() {
+					time.AfterFunc(early[0]+tc.setup+tc.firstDelay+tc.repeats[len(tc.repeats)-1]+500*time.Millisecond, func() {
 						if sup.IsPairingConnected(p) != (tc.sendOn == 0) {
 							t.Error("pairing status did not reflect large camera activity")
 						}
@@ -477,7 +495,7 @@ func TestMeshRetrySilentSubscription(t *testing.T) {
 				wantSamples := 0
 				if tc.sendOn > 0 {
 					wantSamples = 1
-					if tc.mixed {
+					if tc.mixed || tc.silentSibling {
 						wantSamples = 2
 					}
 				}

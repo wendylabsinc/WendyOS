@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/audioloop"
@@ -442,20 +441,49 @@ type meshRetry struct {
 // routed handshake can cost another 30 seconds before a frame can arrive.
 const earlyFirstSampleTimeout = 15 * time.Second
 
-type sampleWait uint8
-
-const (
-	awaitingFirstSample sampleWait = iota + 1
-	awaitingActivity
-)
+// A camera can deliver at 1 FPS even if it advertises a higher rate.
+// Allow one missed picture when checking activity across a retry.
+const cameraConfirmationWindow = 2 * time.Second
 
 type earlyStream struct {
-	firstSample *time.Timer           // armed only while a continuous subscription is open
-	lookupDone  atomic.Bool           // set when the scheduled lookup finishes
-	checkAt     time.Time             // camera activity checkpoint owned by the frame loop
-	waiting     map[uint32]sampleWait // continuous channels still missing a usable sample
-	connected   bool                  // transport connected, channel setup may still fail
-	keep        func()                // disarm the scheduled retry
+	firstSample *time.Timer // armed only while a continuous subscription is open
+	connected   bool        // transport connected, channel setup may still fail
+	keep        func()      // disarm the scheduled retry
+
+	mu           sync.Mutex
+	waiting      map[uint32]time.Time // latest unverified picture per pending channel, zero if silent
+	confirmAfter time.Time
+}
+
+// Only the retry watcher calls this, once at the actual decision. A burst
+// before discovery finished cannot by itself establish camera readiness.
+func (e *earlyStream) confirmCameras() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := time.Now()
+	for _, last := range e.waiting {
+		if last.IsZero() || now.Sub(last) > cameraConfirmationWindow {
+			return false
+		}
+	}
+	e.confirmAfter = now
+	return len(e.waiting) > 0
+}
+
+// The frame loop is the only writer to waiting. A verified sample counts
+// immediately. Each unverified camera must deliver again after the decision.
+func (e *earlyStream) recordSample(id uint32, provisional time.Time) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !provisional.IsZero() && (e.confirmAfter.IsZero() || !provisional.After(e.confirmAfter)) {
+		e.waiting[id] = provisional
+		return false
+	}
+	delete(e.waiting, id)
+	if len(e.waiting) == 0 {
+		e.keep()
+	}
+	return true
 }
 
 // Keep the scheduled discovery until every continuous channel has delivered
@@ -472,7 +500,6 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 	var decide sync.Once
 	early := &earlyStream{
 		firstSample: time.NewTimer(0),
-		checkAt:     due,
 		keep:        func() { decide.Do(stop) },
 	}
 	early.firstSample.Stop()
@@ -503,9 +530,8 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 		// already waiting for data when discovery finished (Stop succeeds).
 		// A confirmed LAN failure belongs to the pairing loop even if setup
 		// ended mid-browse, so both orderings use the same retry budget.
-		unchanged := len(current) == 0 || current[0] == addr
-		early.lookupDone.Store(true)
-		if unchanged && (confirmedLAN || attempt.Err() == nil) && !early.firstSample.Stop() {
+		unchanged := len(current) > 0 && current[0] == addr
+		if (len(current) == 0 || unchanged) && (confirmedLAN || attempt.Err() == nil) && !early.firstSample.Stop() {
 			select {
 			case <-watch.Done():
 				return
@@ -513,6 +539,18 @@ func (s *Supervisor) streamEarly(ctx context.Context, p SensorPairing, addr stri
 				return
 			case <-early.firstSample.C:
 				current = nil
+			}
+		}
+		if unchanged && attempt.Err() == nil && early.confirmCameras() {
+			// One fixed window for all pending cameras. Individual pictures
+			// cannot extend it or conceal a silent sibling.
+			timer := time.NewTimer(cameraConfirmationWindow)
+			defer timer.Stop()
+			select {
+			case <-watch.Done():
+				return
+			case <-attempt.Done():
+			case <-timer.C:
 			}
 		}
 		decide.Do(func() {
@@ -719,10 +757,11 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 		usedInputs[ch.InputId] = true
 	}
 	mediaCount := len(subs)
+	var waiting map[uint32]time.Time
 	if early != nil {
-		early.waiting = make(map[uint32]sampleWait, mediaCount)
+		waiting = make(map[uint32]time.Time, mediaCount)
 		for _, id := range subs {
-			early.waiting[id] = awaitingFirstSample
+			waiting[id] = time.Time{}
 		}
 	}
 	selectedGeneric := make([]*sensorlinkpb.SensorDescriptor, 0, len(generic))
@@ -757,7 +796,7 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 			if _, ok := genericSamples[ch.ChannelId]; ok {
 				genericSamples[ch.ChannelId] = ch.GetSensor().GetSampleBytes()
 				if early != nil && ch.GetSensor().GetRateHz() > 0 {
-					early.waiting[ch.ChannelId] = awaitingFirstSample
+					waiting[ch.ChannelId] = time.Time{}
 				}
 			}
 		}
@@ -792,16 +831,14 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 	closeStream = sync.OnceValue(closeStream)
 	defer closeStream()
 	if early != nil {
-		if len(early.waiting) > 0 {
+		if len(waiting) > 0 {
 			// A mixed stream can close before its first sample. Its
 			// timeout belongs only to this subscription.
+			early.mu.Lock()
+			early.waiting = waiting
 			early.firstSample.Reset(earlyFirstSampleTimeout)
+			early.mu.Unlock()
 			defer early.firstSample.Stop()
-			if early.lookupDone.Load() {
-				// Setup outlasted discovery. The existing first-sample
-				// timeout is now the next opportunity for recovery.
-				early.checkAt = time.Now().Add(earlyFirstSampleTimeout)
-			}
 		} else {
 			// A zero-rate event source can legitimately stay quiet.
 			early.keep()
@@ -823,6 +860,7 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 		if !ok {
 			break
 		}
+		var provisional time.Time
 		if w := writers[f.ChannelID]; w != nil {
 			// Read the clock first: the frame is placed by when it arrived.
 			arrival := time.Now()
@@ -830,13 +868,16 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 			if !ok {
 				continue
 			}
-			provisional := false
-			if early != nil && early.waiting[f.ChannelID] != 0 && frame.Codec == ros2camera.CodecMJPEG {
-				forward, verified := checkFirstJPEG(frame.Data)
-				if !forward {
-					continue
+			if len(waiting) > 0 && frame.Codec == ros2camera.CodecMJPEG {
+				if _, pending := waiting[f.ChannelID]; pending {
+					forward, verified := checkFirstJPEG(frame.Data)
+					if !forward {
+						continue
+					}
+					if !verified {
+						provisional = arrival
+					}
 				}
-				provisional = !verified
 			}
 			frame.Captured = arrival
 			if clock := clocks[f.ChannelID]; clock != nil {
@@ -852,17 +893,6 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 			if err := w.WriteFrame(frame); err != nil {
 				return delivered, err
 			}
-			if provisional {
-				// An early burst of unchecked scans can be followed by silence.
-				// Require activity on this camera near the scheduled decision.
-				// Even a camera advertising 30 FPS may deliver only 1 FPS.
-				// Allow one missed frame at that rate.
-				const grace = 2 * time.Second
-				if early.waiting[f.ChannelID] == awaitingFirstSample || arrival.Add(grace).Before(early.checkAt) {
-					early.waiting[f.ChannelID] = awaitingActivity
-					continue
-				}
-			}
 		} else if aw := audioWriters[f.ChannelID]; aw != nil {
 			if err := aw.WritePCM(f.Payload); err != nil {
 				return delivered, err
@@ -870,11 +900,8 @@ func (s *Supervisor) streamPairing(ctx, setup context.Context, p SensorPairing, 
 		} else if publishGeneric == nil || !publishGeneric(f) {
 			continue
 		}
-		if early != nil && len(early.waiting) > 0 {
-			delete(early.waiting, f.ChannelID)
-			if len(early.waiting) == 0 {
-				early.keep()
-			}
+		if len(waiting) > 0 && !early.recordSample(f.ChannelID, provisional) {
+			continue
 		}
 		if !delivered {
 			s.setConnected(p, true)
