@@ -867,7 +867,7 @@ func (a *Agent) admitOffer(ctx context.Context, o *pb.SessionOffer, lease claims
 }
 
 func (a *Agent) serve(ctx context.Context, broker *pb.BrokerInstance, o *pb.SessionOffer, c claims, d *pb.DialInstruction) error {
-	session, err := join(ctx, broker, o.SessionGrantJws, c, a.signing, pb.JoinRole_JOIN_ROLE_AGENT, a.Verifier.dialRelay)
+	session, err := join(ctx, broker, o.SessionGrantJws, c, a.signing, a.encryption, pb.JoinRole_JOIN_ROLE_AGENT, a.Verifier.dialRelay)
 	if err != nil {
 		return err
 	}
@@ -893,7 +893,7 @@ func (a *Agent) serve(ctx context.Context, broker *pb.BrokerInstance, o *pb.Sess
 			return session.ctx.Err()
 		}
 	}
-	local, err := a.dialInstruction(ctx, d)
+	local, err := a.dialInstruction(session.ctx, d)
 	if err != nil {
 		return err
 	}
@@ -912,6 +912,11 @@ func (a *Agent) serve(ctx context.Context, broker *pb.BrokerInstance, o *pb.Sess
 			if e != nil {
 				if e == io.EOF {
 					if e = session.Send(nil, true); e == nil {
+						if session.negotiated {
+							if e := session.rawTCPFIN(); e != nil {
+								done <- e
+							}
+						}
 						// The caller closes the join after receiving the response.
 						// Closing here could discard frames still queued at the broker.
 						return
@@ -944,6 +949,12 @@ func (a *Agent) serve(ctx context.Context, broker *pb.BrokerInstance, o *pb.Sess
 			if half {
 				if tcp, ok := local.(*net.TCPConn); ok {
 					if e = tcp.CloseWrite(); e != nil {
+						done <- e
+						return
+					}
+				}
+				if session.negotiated {
+					if e := session.rawTCPFIN(); e != nil {
 						done <- e
 						return
 					}

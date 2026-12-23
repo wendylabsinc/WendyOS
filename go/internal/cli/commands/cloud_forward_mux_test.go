@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,7 +15,10 @@ import (
 
 	"golang.org/x/net/http2"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -61,7 +65,7 @@ func fakeMuxTunnel(t *testing.T, expires time.Time) (c *cloudrelay.MuxClient, cl
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err = cloudrelay.NewMuxClient(caller, expires)
+	c, err = cloudrelay.NewMuxClient(caller, expires, cloudrelay.RouteRelay)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,6 +135,77 @@ func TestCloudTunnelForwardCarriesConnectionsInOneTunnel(t *testing.T) {
 	wg.Wait()
 	if n := opens.Load(); n != 1 {
 		t.Fatalf("5 connections opened %d tunnels, want 1", n)
+	}
+}
+
+func TestCloudTunnelForwardStopsOnMuxDenial(t *testing.T) {
+	m := &forwardMux{
+		open: func() (*cloudrelay.MuxClient, error) {
+			return nil, status.Error(codes.PermissionDenied, "denied")
+		},
+		fallback: func(context.Context) (net.Conn, error) {
+			t.Fatal("attempted fallback on denial")
+			return nil, nil
+		},
+	}
+	if _, err := m.dial(t.Context()); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("want permission denial, got %v", err)
+	}
+}
+
+func TestCloudTunnelReportsRouteAfterPayload(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		name := "sent"
+		if fail {
+			name = "first send failed"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			ctx = context.WithValue(ctx, forwardRoutesKey{}, &forwardRoutes{})
+			client, local := net.Pipe()
+			defer client.Close()
+			ended := make(chan struct{})
+			uplinkDone := make(chan struct{})
+			sent := make(chan string, 2)
+			tunnel := clouddefaults.PipeBrokerTunnel(
+				func() ([]byte, bool, error) { <-ended; return nil, false, io.EOF },
+				func(data []byte, _ bool) error {
+					sent <- string(data)
+					if fail {
+						return io.ErrClosedPipe
+					}
+					return nil
+				}, func() error { close(uplinkDone); return nil },
+			)
+			out, stderr := captureBoth(t, func() {
+				// Opening a tunnel and selecting its route produces no line.
+				_ = forwardedVia(ctx, tunnel)
+				done := make(chan struct{})
+				go func() { relayTunnel(ctx, local, tunnel); close(done) }()
+				if _, err := io.WriteString(client, "payload"); err != nil {
+					t.Error(err)
+				}
+				select {
+				case got := <-sent:
+					if got != "payload" {
+						t.Errorf("sent %q", got)
+					}
+				case <-ctx.Done():
+					t.Error("TCP send did not run")
+				}
+				close(ended)
+				<-done
+				<-uplinkDone
+			})
+			want := 1
+			if fail {
+				want = 0
+			}
+			if out != "" || strings.Count(stderr, "Tunnel route: relay") != want {
+				t.Fatalf("incorrect route output: stdout=%q stderr=%q", out, stderr)
+			}
+		})
 	}
 }
 

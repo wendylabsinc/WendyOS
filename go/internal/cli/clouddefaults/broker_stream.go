@@ -70,7 +70,15 @@ func PipeBrokerTunnel(recv func() ([]byte, bool, error), send func([]byte, bool)
 			}
 		}
 	}()
-	go RunTunnelUplink(remote, send, closeSend)
+	go RunTunnelUplink(remote, func(payload []byte, halfClose bool) error {
+		err := send(payload, halfClose)
+		if err == nil && len(payload) != 0 {
+			if observe := tunnel.onPayloadSent.Load(); observe != nil {
+				(*observe)()
+			}
+		}
+		return err
+	}, closeSend)
 	return tunnel
 }
 

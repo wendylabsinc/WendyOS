@@ -122,6 +122,8 @@ func (d mcpCloudDevice) openTunnelFlow(ctx context.Context, brokerConn *grpc.Cli
 	open := openPlainTCP
 	if flow.Mux {
 		open = openRawTCP
+	} else if flow.HalfClose {
+		open = cloudrelay.OpenTCPWithHalfClose
 	}
 	return open(ctx, cloudCtx, conn, &cloudrelay.Verifier{Issuer: issuer}, d.key, service, signer)
 }

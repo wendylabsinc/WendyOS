@@ -196,7 +196,22 @@ func OpenTCP(ctx, authCtx context.Context, cloudConn *grpc.ClientConn, verifier 
 	if err != nil {
 		return nil, err
 	}
-	return struct{ net.Conn }{conn}, nil
+	raw := conn.(*tcpSessionConn)
+	if raw.waitReceipt {
+		return conn, nil
+	}
+	return rawSessionConn{raw}, nil
+}
+
+// Preserve the historical write-side behavior for peers with unknown relay support.
+type rawSessionConn struct{ rawTCPConn }
+
+type rawTCPConn interface {
+	net.Conn
+	Route() Route
+	Done() <-chan struct{}
+	ObservePayloadSent(func())
+	cleanReadEnd() bool
 }
 
 // OpenTCPWithHalfClose also exposes CloseWrite. Use it for a device whose
@@ -248,7 +263,7 @@ func openPortSession(ctx, authCtx context.Context, cloudConn *grpc.ClientConn, v
 	if c.Request != binding(descriptor) || c.Caller != binding(publicDER(key)) {
 		return nil, fmt.Errorf("Cloud tunnel grant request/key mismatch")
 	}
-	s, err := join(ctx, response.Broker, response.SessionGrantJws, c, key, pb.JoinRole_JOIN_ROLE_CALLER, verifier.dialRelay)
+	s, err := join(ctx, response.Broker, response.SessionGrantJws, c, key, nil, pb.JoinRole_JOIN_ROLE_CALLER, verifier.dialRelay)
 	if err != nil {
 		return nil, err
 	}
