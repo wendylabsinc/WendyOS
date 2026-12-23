@@ -260,6 +260,7 @@ func TestGetAgentVersionReportsTheOSBuildStamp(t *testing.T) {
 	const missing = "<no file>"
 	for _, tc := range []struct {
 		name       string
+		fromImage  bool
 		notWendyOS bool
 		release    string
 		issue      string
@@ -289,9 +290,9 @@ func TestGetAgentVersionReportsTheOSBuildStamp(t *testing.T) {
 		{name: "commit too short", issue: "Build: pr-375\n", commit: "4db35\n", wantBuild: "pr-375"},
 		{name: "commit too long", issue: "Build: pr-375\n", commit: strings.Repeat("a", 65), wantBuild: "pr-375"},
 		{name: "commit followed by other lines", issue: "Build: pr-375\n", commit: sha + "\nextra\n", wantBuild: "pr-375"},
-		{name: "os-release BUILD_ID wins over a stale issue", release: osReleaseWith(`BUILD_ID="nightly-20261218T081500"`),
+		{name: "os-release BUILD_ID wins over a stale issue", fromImage: true, release: osReleaseWith(`BUILD_ID="nightly-20261218T081500"`),
 			issue: osIssueBanner + "Build: 0.22.1\n", commit: sha, wantBuild: "nightly-20261218T081500", wantCommit: sha},
-		{name: "unquoted BUILD_ID", release: osReleaseWith("BUILD_ID=pr-411"), issue: missing, commit: missing, wantBuild: "pr-411"},
+		{name: "unquoted BUILD_ID", fromImage: true, release: osReleaseWith("BUILD_ID=pr-411"), issue: missing, commit: missing, wantBuild: "pr-411"},
 		{name: "os-release without BUILD_ID falls back to the issue", release: osReleaseWith(""),
 			issue: osIssueBanner + "Build: pr-375\n", commit: missing, wantBuild: "pr-375"},
 		{name: "BUILD_ID that is not a plain label falls back to the issue", release: osReleaseWith(`BUILD_ID="my own build"`),
@@ -321,6 +322,9 @@ func TestGetAgentVersionReportsTheOSBuildStamp(t *testing.T) {
 			resp, err := s.GetAgentVersion(context.Background(), &agentpb.GetAgentVersionRequest{})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if slices.Contains(resp.GetFeatureset(), "wendyos-build-id") != tc.fromImage {
+				t.Errorf("unexpected build source: %v", resp.GetFeatureset())
 			}
 			// An absent stamp leaves the field unset, never set and empty.
 			if resp.GetOsBuild() != tc.wantBuild || (resp.OsBuild != nil) != (tc.wantBuild != "") {

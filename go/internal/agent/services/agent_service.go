@@ -153,6 +153,10 @@ func (s *AgentService) GetAgentVersion(ctx context.Context, _ *agentpb.GetAgentV
 	build := s.osBuildStamp()
 	if build.label != "" {
 		resp.OsBuild = &build.label
+		// Older agents and shared /etc/issue labels remain useful for display.
+		if build.fromImage {
+			resp.Featureset = append(resp.Featureset, "wendyos-build-id")
+		}
 	}
 	if build.commit != "" {
 		resp.OsCommit = &build.commit
@@ -1104,6 +1108,7 @@ func readWendyOSVersionFrom(paths ...string) (string, bool) {
 // osBuildStamp is what the WendyOS Builder writes into an image to say which
 // build it is. Either part is empty when the image has none.
 type osBuildStamp struct {
+	fromImage bool
 	// "pr-<N>" for an image built from a Builder pull request,
 	// "nightly-<timestamp>" for a nightly, and the release version for a
 	// release and for an image built outside CI.
@@ -1143,10 +1148,11 @@ func (s *AgentService) osBuildStamp() osBuildStamp {
 	}
 	release := parseKeyValues(strings.NewReader(readOSBuildStampFile(cmp.Or(s.osReleasePath, osReleasePath))))
 	label := plainOSBuildLabel(release["BUILD_ID"])
-	if label == "" {
+	fromImage := label != ""
+	if !fromImage {
 		label = readOSBuildLabel(cmp.Or(s.osIssuePath, osIssuePath))
 	}
-	return osBuildStamp{label: label, commit: readOSBuildCommit(cmp.Or(s.osCommitPath, osCommitPath))}
+	return osBuildStamp{fromImage: fromImage, label: label, commit: readOSBuildCommit(cmp.Or(s.osCommitPath, osCommitPath))}
 }
 
 // readOSBuildLabel returns the label on the last "Build:" line of the issue

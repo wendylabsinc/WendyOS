@@ -214,6 +214,16 @@ func osBuildOf(versionResp *agentpb.GetAgentVersionResponse) osBuild {
 	return osBuild{label: versionResp.GetOsBuild(), commit: versionResp.GetOsCommit()}
 }
 
+// A banner from the shared /etc overlay can describe the other slot.
+// Only the image's own label and commit can establish update identity.
+func updateBuildOf(resp *agentpb.GetAgentVersionResponse) osBuild {
+	build := osBuildOf(resp)
+	if !agentVersionHasFeature(resp, "wendyos-build-id") {
+		build.label = ""
+	}
+	return build
+}
+
 // osVersionWithBuild names the build beside the OS version, as in
 // "WendyOS-0.21.0 (pr-343, a1b2c3d)". A release is stamped with its own
 // version, which adds nothing, so it stays "WendyOS-0.21.0", as does a device
@@ -264,18 +274,22 @@ func installedOSBuild(pr int, manifestKey string) string {
 // with the build that was asked for. want is empty when no particular build
 // was asked for, and nothing is checked. It returns a line to print, empty
 // when there is nothing to add, and an error when the device runs another
-// build. A device that reports no build is not an error: its agent may
-// predate the report, and the update's own outcome stands.
-func checkRequestedOSBuild(want string, running osBuild) (string, error) {
+// build. An absent label on older agents only warns. A PR manifest that
+// supplies an exact revision requires a matching image commit.
+func checkRequestedOSBuild(want, running osBuild) (string, error) {
 	switch {
-	case want == "" || running.label == want:
+	case want.commit != "" && running.commit == "":
+		return fmt.Sprintf("Could not verify the Builder commit for %s. The agent did not report a commit.", want.label), errors.New("requested OS commit unverified")
+	case want.commit != "" && running.commit != want.commit:
+		return fmt.Sprintf("Expected Builder commit %q for %s, but the device reports %q.", want.commit, want.label, running.commit), errors.New("device is not running the requested OS commit")
+	case want.label == "" || running.label == want.label:
 		return "", nil
 	case running.label == "":
 		return fmt.Sprintf("Could not confirm that the device is running build %s: the device did not report its OS build. "+
-			"Its agent may be too old to report it. The build is on the device's boot screen and in /etc/issue.", want), nil
+			"Its agent may be too old to report it. Check BUILD_ID in /usr/lib/os-release.", want.label), nil
 	default:
 		return fmt.Sprintf("The device is not running build %s: it reports build %s. "+
-				"Check `wendy os update-status` for the slot it booted.", want, running.label),
+				"Check `wendy os update-status` for the slot it booted.", want.label, running.label),
 			errors.New("device is not running the requested OS build")
 	}
 }
@@ -284,8 +298,8 @@ func checkRequestedOSBuild(want string, running osBuild) (string, error) {
 // judges it against want with checkRequestedOSBuild, printing the line that
 // returns. A device that cannot be reached fails the check: the build was asked
 // for and nothing confirms it, unlike an agent that answers without a build.
-func reportRunningOSBuild(ctx context.Context, prior *grpcclient.AgentConnection, want string) error {
-	if want == "" {
+func reportRunningOSBuild(ctx context.Context, prior *grpcclient.AgentConnection, want osBuild) error {
+	if want == (osBuild{}) {
 		return nil
 	}
 	running, err := readRunningOSBuild(ctx, prior)
@@ -294,7 +308,7 @@ func reportRunningOSBuild(ctx context.Context, prior *grpcclient.AgentConnection
 			return err
 		}
 		fmt.Printf("Could not confirm that the device is running build %s: the device could not be reached (%v). "+
-			"Run `wendy device info` once it is back to see its build.\n", want, err)
+			"Run `wendy device info` once it is back to see its build.\n", want.label, err)
 		return errors.New("could not reach the device to confirm the requested OS build")
 	}
 	note, err := checkRequestedOSBuild(want, running)
@@ -319,7 +333,7 @@ func readRunningOSBuild(ctx context.Context, prior *grpcclient.AgentConnection) 
 		}
 		cancel()
 		if err == nil {
-			return osBuildOf(ver), nil
+			return updateBuildOf(ver), nil
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return osBuild{}, ctxErr
@@ -465,29 +479,20 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 
 			// Step 3: Show current OS version. It is also the baseline for
 			// detecting a post-reboot rollback.
-			preUpdateOSVersion, preUpdateOSBuild := versionResp.GetOsVersion(), osBuildOf(versionResp)
+			preUpdateOSVersion, preUpdateOSBuild := versionResp.GetOsVersion(), updateBuildOf(versionResp)
 			if preUpdateOSVersion != "" {
 				fmt.Printf("Current OS version: %s\n", osVersionWithBuild(preUpdateOSVersion, preUpdateOSBuild))
 			}
 
 			// Only set when the manifest resolved the target; a local artifact or
 			// --artifact-url leaves it empty and limits the pre-flight to a warning.
-			var targetVersion string
+			var targetVersion, targetCommit string
 
 			// No artifact provided — auto-detect from the reported device type.
 			if len(args) == 0 && artifactURL == "" {
 				deviceType := versionResp.GetDeviceType()
 				storageMedium := versionResp.GetStorageMedium()
-				otaURL, latestVer, autoErr := func() (string, string, error) {
-					if deviceType == "" {
-						return "", "", fmt.Errorf("device type not reported")
-					}
-					if prNumber > 0 {
-						return getPROTAInfoForDeviceType(prNumber, deviceType, storageMedium)
-					}
-					return getLatestOTAInfoForDeviceType(deviceType, storageMedium, nightly)
-				}()
-
+				otaURL, latestVer, commit, autoErr := resolveOTA(prNumber, deviceType, storageMedium, nightly)
 				if autoErr != nil {
 					// A --pr update must resolve to that PR's build or fail outright —
 					// falling back to the interactive (non-PR) device picker below would
@@ -519,7 +524,7 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 					}
 					fmt.Printf("Latest OS version: %s\n", latestVer)
 				}
-				artifactURL, targetVersion = otaURL, latestVer
+				artifactURL, targetVersion, targetCommit = otaURL, latestVer, commit
 			}
 
 			// If a local path is provided, resolve and serve it.
@@ -593,7 +598,7 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 
 			baseline := readOSUpdateBaseline(ctx, conn)
 			baseline.preVersion = preUpdateOSVersion
-			baseline.wantBuild = installedOSBuild(prNumber, targetVersion)
+			baseline.wantBuild = osBuild{label: installedOSBuild(prNumber, targetVersion), commit: targetCommit}
 			recordCleared, err := applyOSUpdate(ctx, conn, artifactURL)
 			baseline.recordCleared = recordCleared
 			if err != nil {
@@ -908,9 +913,9 @@ type osUpdateBaseline struct {
 	preVersion    string
 	resultAtUnix  int64
 	bootedSlot    string
-	// The installed image's build label, which its OS version cannot show. Empty
+	// The expected image label and optional Builder commit. Empty
 	// when none is known or `device update` checks it after a --binary re-apply.
-	wantBuild string
+	wantBuild osBuild
 }
 
 // The agent's engine probe can take ten seconds. Leave room for the RPC
@@ -961,7 +966,7 @@ func reportOSUpdateOutcome(ctx context.Context, prior *grpcclient.AgentConnectio
 			resp, rpcErr = readOSUpdateStatus(ctx, conn)
 			versionCtx, versionCancel := context.WithTimeout(ctx, 5*time.Second)
 			if ver, verErr := conn.AgentService.GetAgentVersion(versionCtx, &agentpb.GetAgentVersionRequest{}); verErr == nil {
-				postUpdateOSVersion, postUpdateOSBuild, buildRead = ver.GetOsVersion(), osBuildOf(ver), true
+				postUpdateOSVersion, postUpdateOSBuild, buildRead = ver.GetOsVersion(), updateBuildOf(ver), true
 			}
 			versionCancel()
 			conn.Close()

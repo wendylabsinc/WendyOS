@@ -2267,9 +2267,9 @@ type osUpdateOutcome struct {
 	// It is only ever set on the LAN path; the cloud path returns without
 	// waiting for the reboot, so the caller cannot re-apply inline there.
 	online bool
-	// wantBuild is the installed image's build label, for the caller to check
+	// wantBuild holds the label and optional commit for the caller to check
 	// once the --binary agent is back. Empty when there is nothing left to check.
-	wantBuild string
+	wantBuild osBuild
 }
 
 // maybeCheckOSUpdate runs the OS-update step for `device update` after the
@@ -2337,7 +2337,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 	preUpdateOSVersion := preUpdateVersion.GetOsVersion()
 
 	var otaURL string
-	var wantBuild string
+	var wantBuild osBuild
 	var backToRelease bool
 	if artifactURLOverride != "" {
 		// Explicit artifact: apply it as-is, no manifest lookup or version
@@ -2378,12 +2378,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 			return osUpdateOutcome{}, nil
 		}
 
-		u, latestVer, err := func() (string, string, error) {
-			if prNumber > 0 {
-				return getPROTAInfoForDeviceType(prNumber, deviceType, versionResp.GetStorageMedium())
-			}
-			return getLatestOTAInfoForDeviceType(deviceType, versionResp.GetStorageMedium(), nightly)
-		}()
+		u, latestVer, commit, err := resolveOTA(prNumber, deviceType, versionResp.GetStorageMedium(), nightly)
 		if err != nil {
 			// A --pr update must resolve to that PR's build or fail outright.
 			if prNumber > 0 {
@@ -2393,7 +2388,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 			return osUpdateOutcome{}, nil
 		}
 
-		currentOS, currentBuild := versionResp.GetOsVersion(), osBuildOf(versionResp)
+		currentOS, currentBuild := versionResp.GetOsVersion(), updateBuildOf(versionResp)
 		preUpdateOSVersion = currentOS
 		fromVer := strings.TrimPrefix(osVersionWithBuild(currentOS, currentBuild), "WendyOS-")
 		if currentOS == "" {
@@ -2450,7 +2445,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 			}
 		}
 		otaURL = u
-		wantBuild = installedOSBuild(prNumber, latestVer)
+		wantBuild = osBuild{label: installedOSBuild(prNumber, latestVer), commit: commit}
 	}
 
 	if osUpdateThroughCloud(ctx, conn) {
@@ -2463,7 +2458,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 	baseline := readOSUpdateBaseline(ctx, conn)
 	baseline.preVersion = preUpdateOSVersion
 	if !reapplyBinary {
-		baseline.wantBuild, wantBuild = wantBuild, ""
+		baseline.wantBuild, wantBuild = wantBuild, osBuild{}
 	}
 	recordCleared, err := applyOSUpdate(ctx, conn, otaURL)
 	baseline.recordCleared = recordCleared

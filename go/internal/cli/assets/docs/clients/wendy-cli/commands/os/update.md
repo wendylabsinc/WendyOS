@@ -198,6 +198,8 @@ passwordless, and the serial console is active. They are for testing the PR on
 hardware — **never install a PR image on a production device.** Artifacts are
 deleted when the PR is closed.
 
+When the CLI waits for reboot, it checks the running image against the full Builder commit if the PR manifest supplies one. A missing or different commit fails verification. Older manifests only support a build label check. The CLI uses labels from the image’s `BUILD_ID` for update decisions because the shared `/etc/issue` banner can describe a previous image. Older agents that cannot identify the label source fall back to OS version comparisons.
+
 `--pr` is supported for Linux disk-image devices (Raspberry Pi, Jetson Orin
 Nano, Jetson AGX Orin) with OTA support. It is not supported for Jetson AGX
 Thor or ESP32 targets. `--pr` is mutually exclusive with `--nightly`,

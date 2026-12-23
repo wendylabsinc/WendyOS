@@ -160,6 +160,7 @@ func TestOSUpdateOutcomeNamesTheBuild(t *testing.T) {
 			v := osVersion
 			version := &agentpb.GetAgentVersionResponse{OsVersion: &v}
 			if tc.build.label != "" {
+				version.Featureset = []string{"wendyos-build-id"}
 				version.OsBuild = &tc.build.label
 			}
 			if tc.build.commit != "" {
@@ -172,7 +173,7 @@ func TestOSUpdateOutcomeNamesTheBuild(t *testing.T) {
 					return &grpcclient.AgentConnection{AgentService: agent, DriverService: &osReconnectDriverClient{}}, nil
 				},
 			}
-			baseline := osUpdateBaseline{preVersion: osVersion, recordCleared: true, bootedSlot: "A", wantBuild: tc.wantBuild}
+			baseline := osUpdateBaseline{preVersion: osVersion, recordCleared: true, bootedSlot: "A", wantBuild: osBuild{label: tc.wantBuild}}
 			var err error
 			out := captureStdout(t, func() {
 				err = reportOSUpdateOutcome(context.Background(), prior, osVersion, baseline)
