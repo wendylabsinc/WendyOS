@@ -984,9 +984,9 @@ func cameraCodec(v *sensorlinkpb.VideoFormat) (ros2camera.Codec, bool) {
 	}
 }
 
-// A camera can close a truncated scan with an end marker. Decode it
-// before disarming recovery. An unverified picture can be written like
-// ordinary MJPEG, but must keep recovery armed.
+// A camera can close a truncated scan with an end marker. Only a
+// full decode clears the startup guard. A compressed-only check must
+// consume every coded block before the picture can renew the deadline.
 func usableFirstJPEG(ctx context.Context, data []byte, late bool) (usable, unverified bool) {
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
 	if err != nil || cfg.Width == 0 || cfg.Height == 0 {
@@ -1006,14 +1006,20 @@ func usableFirstJPEG(ctx context.Context, data []byte, late bool) (usable, unver
 		if cfg.Width > 8192 || cfg.Height > 8192 {
 			return false, false
 		}
-		if size > largeJPEGBufferBytes {
-			// A new handshake cannot reduce the cost of this picture.
-			return true, true
+		scanOnly := size > largeJPEGBufferBytes
+		if scanOnly {
+			size = camera.JPEGScanBufferBytes(cfg.Width, cfg.Height)
 		}
 		if largeJPEGDecodes.Acquire(ctx, size) != nil {
 			return false, false
 		}
 		defer largeJPEGDecodes.Release(size)
+		if scanOnly {
+			// A complete scan permits forwarding. Keep the per-camera
+			// silence guard until a picture can be fully decoded.
+			complete := camera.JPEGScansComplete(ctx, picture, mjpegHuffmanTables())
+			return complete, complete
+		}
 	}
 	// Abbreviated MJPEG can omit the standard Huffman tables. Supply them
 	// just after SOI for this check only. The frame's own tables override them.

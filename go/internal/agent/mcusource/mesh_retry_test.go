@@ -310,13 +310,24 @@ func (s *retrySensor) Mount(_ SensorPairing, ds []*sensorpb.SensorDescriptor) ([
 func TestMeshRetrySlowStart(t *testing.T) {
 	color := retryJPEG(image.NewYCbCr(image.Rect(0, 0, 4000, 3000), image.YCbCrSubsampleRatio420))
 	wide := grayRetryJPEG(4096, 2304)
+	progressive, err := overBudgetRetryJPEG()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut := func(picture []byte, at int) []byte {
+		return append(bytes.Clone(picture[:at]), 0xff, 0xd9)
+	}
+	// Leave the end marker intact, losing only the last 11 bytes of the scan.
+	cut5K := cut(progressive, len(progressive)-2-11)
+	retry := []time.Duration{44 * time.Second, 93 * time.Second}
 	const ordinary = 57*time.Second + 33*time.Second
 	for _, tc := range []struct {
-		name                           string
-		picture                        []byte
-		understated, damaged, periodic bool
-		transient                      bool
-		setup, by                      time.Duration
+		name                  string
+		picture, damaged      []byte
+		understated, periodic bool
+		transient, repeat     bool
+		setup, by, stop       time.Duration
+		wantDials             []time.Duration
 	}{
 		{name: "periodic sensor", periodic: true, setup: 23 * time.Second, by: 67 * time.Second},
 		{name: "small camera", picture: nativeVideoPicture(), setup: 33 * time.Second, by: 77 * time.Second},
@@ -326,9 +337,15 @@ func TestMeshRetrySlowStart(t *testing.T) {
 		{name: "4096x2304 understated with sensor", picture: wide, understated: true, periodic: true, setup: 33 * time.Second, by: ordinary},
 		{name: "4000x3000 color with sensor", picture: color, periodic: true, setup: 33 * time.Second, by: ordinary},
 		{name: "4000x3000 color understated", picture: color, understated: true, setup: 33 * time.Second, by: ordinary},
-		{name: "4000x3000 good frame after a cut scan", picture: color, transient: true, setup: 33 * time.Second, by: ordinary + time.Second},
-		{name: "4000x3000 cut scan then silence", picture: color, damaged: true, setup: 33 * time.Second, by: 126 * time.Second},
-		{name: "4096x2304 understated cut scan then silence", picture: wide, understated: true, damaged: true, setup: 33 * time.Second, by: 126 * time.Second},
+		{name: "4000x3000 good frame after a cut scan", picture: color, damaged: cut(color, len(color)/2), transient: true, setup: 33 * time.Second, by: ordinary + time.Second},
+		{name: "4000x3000 cut scan then silence", picture: color, damaged: cut(color, len(color)/2), setup: 33 * time.Second, by: 126 * time.Second},
+		{name: "4096x2304 understated cut scan then silence", picture: wide, understated: true, damaged: cut(wide, len(wide)/2), setup: 33 * time.Second, by: 126 * time.Second},
+		{name: "5K repeated cut scans", picture: progressive, damaged: cut5K, repeat: true, setup: 33 * time.Second, by: 126 * time.Second, wantDials: retry},
+		{name: "5K understated repeated cut scans", picture: progressive, damaged: cut5K, repeat: true, understated: true,
+			setup: 33 * time.Second, by: 126 * time.Second, wantDials: retry},
+		// Stop after four good frames, before the quiet camera could time out.
+		{name: "5K good frame after a cut scan", picture: progressive, damaged: cut5K, transient: true,
+			setup: 33 * time.Second, by: 78 * time.Second, stop: 82 * time.Second, wantDials: []time.Duration{44 * time.Second}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -341,6 +358,10 @@ func TestMeshRetrySlowStart(t *testing.T) {
 				}
 				p := SensorPairing{SourcePrincipalURI: meshSourcePrincipal, Transport: "wendycom"}
 				camera, sensor := &retryCamera{}, &retrySensor{}
+				stop := tc.stop
+				if stop == 0 {
+					stop = 130 * time.Second
+				}
 				var clients []*fakeWendycomClient
 				var dials []time.Duration
 				sup := NewSupervisor(zap.NewNop(), camera, func(pair SensorPairing, addr string) (SensorTransport, error) {
@@ -369,10 +390,17 @@ func TestMeshRetrySlowStart(t *testing.T) {
 						client.manifest.Sensors = append(client.manifest.Sensors, ch)
 					}
 					client.onSubscribe = func() {
-						if tc.transient || (tc.damaged && dial < 57*time.Second) {
+						if tc.damaged != nil && (tc.transient || dial < 57*time.Second) {
 							frame := wholeFrame(1, 1)
-							frame.Payload = append(bytes.Clone(tc.picture[:len(tc.picture)/2]), 0xff, 0xd9)
+							frame.Payload = tc.damaged
 							client.send(frame)
+							if tc.repeat {
+								for delay := time.Second; dial+tc.setup+delay < stop; delay += time.Second {
+									next := wholeFrame(1, uint32(delay/time.Second)+1)
+									next.Payload = tc.damaged
+									time.AfterFunc(delay, func() { client.send(next) })
+								}
+							}
 							if !tc.transient {
 								return
 							}
@@ -391,6 +419,7 @@ func TestMeshRetrySlowStart(t *testing.T) {
 								frame.Payload = tc.picture
 								delay := time.Duration(i) * time.Second
 								if tc.transient {
+									frame.FrameSeq++
 									delay += time.Second
 								}
 								time.AfterFunc(delay, func() { client.send(frame) })
@@ -415,7 +444,7 @@ func TestMeshRetrySlowStart(t *testing.T) {
 					}
 					return []models.LANDevice{{PrincipalURI: p.SourcePrincipalURI, WendyLite: true, Sensorlink: true, IsMTLS: true, IPAddress: "fd45:b891:567f::5", Port: 5054}}
 				})
-				ctx, cancel := context.WithTimeout(context.Background(), 130*time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), stop)
 				defer cancel()
 				if err := sup.RunPairing(ctx, p, ""); !errors.Is(err, context.DeadlineExceeded) || sup.IsPairingConnected(p) {
 					t.Fatalf("pairing did not stop cleanly: %v", err)
@@ -436,6 +465,9 @@ func TestMeshRetrySlowStart(t *testing.T) {
 					first := camera.first.Sub(start)
 					_, err := jpeg.Decode(bytes.NewReader(camera.firstData))
 					t.Logf("dials %v, first picture %v, frames %d", dials, first, camera.frames)
+					if tc.wantDials != nil && (!slices.Equal(dials, tc.wantDials) || first != tc.by) {
+						t.Errorf("want dials %v and first intact picture at %v", tc.wantDials, tc.by)
+					}
 					if camera.first.IsZero() || first > tc.by || camera.frames != 4 || !bytes.Equal(camera.firstData, tc.picture) || err != nil {
 						t.Errorf("expected four intact pictures starting by %v, first decode error %v", tc.by, err)
 					}
