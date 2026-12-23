@@ -131,15 +131,31 @@ func (s *Session) selectRoute(a *directAttempt) error {
 	if err := s.ctx.Err(); err != nil {
 		return err
 	}
+	expires := time.Unix(a.claims.RelayExp, 0)
+	if !time.Now().Before(expires) {
+		return context.DeadlineExceeded
+	}
 
 	keepSocket = true
-	s.useDirect(result.path, a.role == "agent")
+	s.useDirect(result.path, expires, a.role == "agent")
 	return nil
 }
 
-func (s *Session) useDirect(path *directPath, agent bool) {
+func (s *Session) useDirect(path *directPath, expires time.Time, agent bool) {
+	// The QUIC path ends at the signed expiry even if the join is still open.
+	ctx, cancel := context.WithDeadline(s.ctx, expires)
+	joinCancel := s.cancel
+	s.ctx = ctx
+	s.cancel = func() {
+		cancel()
+		joinCancel()
+	}
+	_ = path.stream.SetDeadline(expires)
 	s.direct = &directFrames{stream: path.stream}
-	context.AfterFunc(s.ctx, path.close)
+	context.AfterFunc(ctx, func() {
+		_ = s.Close()
+		path.close()
+	})
 	context.AfterFunc(path.connection.Context(), func() { _ = s.Close() })
 	// The join stays open for revocation, peer disconnect and expiry.
 	go func() {
@@ -148,7 +164,7 @@ func (s *Session) useDirect(path *directPath, agent bool) {
 	}()
 	if agent {
 		go func() {
-			if _, err := path.connection.AcceptStream(s.ctx); err == nil {
+			if _, err := path.connection.AcceptStream(ctx); err == nil {
 				_ = s.Close()
 			}
 		}()

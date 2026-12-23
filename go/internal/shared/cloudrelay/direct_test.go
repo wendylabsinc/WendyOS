@@ -133,15 +133,8 @@ func TestDirectQUICFrames(t *testing.T) {
 	})
 	t.Run("join closed", func(t *testing.T) {
 		caller, peer, path := sessions(t)
-		caller.ctx, caller.cancel = context.WithCancel(caller.ctx)
-		t.Cleanup(caller.cancel)
-		conn, err := grpc.NewClient("passthrough:///unused", grpc.WithTransportCredentials(insecure.NewCredentials()))
-		if err != nil {
-			t.Fatal(err)
-		}
 		ended := make(chan struct{})
-		caller.conn, caller.stream = conn, &directTestJoin{ended: ended}
-		caller.useDirect(path, false)
+		attachDirectTestJoin(t, caller, path, time.Now().Add(time.Minute), ended)
 		close(ended)
 		select {
 		case <-caller.ctx.Done():
@@ -159,6 +152,49 @@ func TestDirectQUICFrames(t *testing.T) {
 			t.Fatal("QUIC path remained open after broker join closed")
 		}
 	})
+	t.Run("signed expiry while join is open", func(t *testing.T) {
+		caller, peer, path := sessions(t)
+		expires := time.Now().Add(150 * time.Millisecond)
+		ended := make(chan struct{})
+		defer close(ended)
+		attachDirectTestJoin(t, caller, path, expires, ended)
+		if deadline, _ := caller.ctx.Deadline(); !deadline.Equal(expires) {
+			t.Fatalf("direct deadline %s differs from signed expiry %s", deadline, expires)
+		}
+		select {
+		case <-caller.ctx.Done():
+			if caller.ctx.Err() != context.DeadlineExceeded {
+				t.Fatal(caller.ctx.Err())
+			}
+		case <-time.After(time.Second):
+			t.Fatal("direct session outlived signed expiry")
+		}
+		if err := caller.Send([]byte("expired"), false); err != context.DeadlineExceeded {
+			t.Fatalf("send after signed expiry returned %v", err)
+		}
+		read := make(chan error, 1)
+		go func() { _, _, err := peer.Recv(); read <- err }()
+		select {
+		case err := <-read:
+			if err == nil {
+				t.Fatal("peer received payload after signed expiry")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("QUIC path remained open after signed expiry")
+		}
+	})
+}
+
+func attachDirectTestJoin(t *testing.T, s *Session, path *directPath, expires time.Time, ended <-chan struct{}) {
+	t.Helper()
+	s.ctx, s.cancel = context.WithCancel(s.ctx)
+	t.Cleanup(s.cancel)
+	conn, err := grpc.NewClient("passthrough:///unused", grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.conn, s.stream = conn, &directTestJoin{ended: ended}
+	s.useDirect(path, expires, false)
 }
 
 type directTestJoin struct {
