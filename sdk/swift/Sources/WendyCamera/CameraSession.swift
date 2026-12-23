@@ -123,18 +123,20 @@ public final class CameraSession {
     /// - Parameters:
     ///   - settings: Trusted settings for the deployment.
     ///   - store: A dedicated credential slot, or `nil` for in-memory login.
+    ///   - identity: The signing-key policy required for this login and its restoration.
     ///   - login: Restore a session or present a browser and return the resulting profile.
     /// - Throws: ``CameraError/invalid`` during sign-out, a login failure, or
     ///   `CancellationError` when interrupted or superseded.
     public func authenticate(
         settings: Account.Settings, store: (any CredentialStore)? = nil,
+        identity: Account.Identity = .software,
         using login: @escaping @MainActor (Account) async throws -> Account.Profile
     ) async throws {
         try Task.checkCancellation()
         guard snapshot.activity != .signingOut else { throw CameraError.invalid }
         reset()
         try await perform(.authenticating, starting: Snapshot()) {
-            let candidate = try await Account(settings: settings, store: store)
+            let candidate = try await Account(settings: settings, store: store, identity: identity)
             return try await withTaskCancellationHandler {
                 do { return (candidate, try await login(candidate)) }
                 catch {

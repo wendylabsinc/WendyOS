@@ -23,7 +23,7 @@ struct Request: Encodable, Sendable {
     var callback: URL?
     var onlineOnly: Bool?
 
-    private func send(operation: Int64? = nil, store: (any CredentialStore)? = nil) throws -> Reply {
+    private func send(operation: Int64? = nil, store: (any CredentialStore)? = nil, identity: Account.Identity = .software) throws -> Reply {
         var bytes: Data
         do { bytes = try JSONEncoder().encode(self) }
         catch {
@@ -33,6 +33,10 @@ struct Request: Encodable, Sendable {
         bytes.append(0)
         let raw = bytes.withUnsafeMutableBytes { buffer -> UnsafeMutablePointer<CChar>? in
             let request = buffer.bindMemory(to: CChar.self).baseAddress
+            if identity == .secureEnclave {
+                let callbacks = store.map { StoreBox($0).retainedCallbacks() } ?? WendyCredentialStore()
+                return WendyCameraOpaqueAccount(request, callbacks, EnclaveSigner.callbacks())
+            }
             if let store { return WendyCameraAccount(request, StoreBox(store).retainedCallbacks()) }
             if let operation { return WendyCameraRun(operation, request) }
             return WendyCameraCall(request)
@@ -50,13 +54,13 @@ struct Request: Encodable, Sendable {
 
     /// Native calls may block. Reserve the operation before installing the
     /// cancellation handler so cancellation can also win before dispatch.
-    func run(store: (any CredentialStore)? = nil) async throws -> Reply {
+    func run(store: (any CredentialStore)? = nil, identity: Account.Identity = .software) async throws -> Reply {
         try Task.checkCancellation()
-        let operation = store == nil ? WendyCameraStart() : nil
+        let operation = store == nil && identity == .software ? WendyCameraStart() : nil
         return try await withTaskCancellationHandler {
             let result: Result<Reply, Error> = await withCheckedContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
-                    continuation.resume(returning: Result { try send(operation: operation, store: store) })
+                    continuation.resume(returning: Result { try send(operation: operation, store: store, identity: identity) })
                 }
             }
             if Task.isCancelled {
