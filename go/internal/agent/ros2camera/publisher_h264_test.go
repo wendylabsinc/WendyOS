@@ -671,13 +671,18 @@ func TestManagerKeepsBackupWhenSilentWriterJoins(t *testing.T) {
 	for _, tc := range []struct {
 		name                string
 		video, two, running bool
+		delay               time.Duration
 	}{
-		{"JPEG opening", false, false, false},
-		{"JPEG playing", false, false, true},
-		{"H264 opening", true, false, false},
-		{"H264 playing", true, false, true},
-		{"two active opening", true, true, false},
-		{"two active playing", true, true, true},
+		{"JPEG opening", false, false, false, 500 * time.Millisecond},
+		{"JPEG playing", false, false, true, 500 * time.Millisecond},
+		{"H264 opening", true, false, false, 500 * time.Millisecond},
+		{"H264 playing", true, false, true, 500 * time.Millisecond},
+		{"two active opening", true, true, false, 500 * time.Millisecond},
+		{"two active playing", true, true, true, 500 * time.Millisecond},
+		{"late keyframe opening", true, true, false, 2 * time.Second},
+		{"late keyframe playing", true, true, true, 2 * time.Second},
+		{"late JPEG opening", false, true, false, 2 * time.Second},
+		{"late JPEG playing", false, true, true, 2 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.video {
@@ -697,7 +702,9 @@ func TestManagerKeepsBackupWhenSilentWriterJoins(t *testing.T) {
 				if tc.video {
 					f.frame = go2video.Payload(key, 1)
 				}
-				if tc.two {
+				if tc.two && !tc.video {
+					f.announce(old, a)
+				} else if tc.two {
 					f.announce(old, a, live)
 				} else {
 					f.announce(old, live)
@@ -710,14 +717,17 @@ func TestManagerKeepsBackupWhenSilentWriterJoins(t *testing.T) {
 				}
 				before := f.writer.frames
 				for elapsed := time.Duration(0); elapsed < deadline; elapsed += 100 * time.Millisecond {
+					if tc.two && !tc.video && elapsed == join-time.Second {
+						f.announce(old, a, live)
+					}
 					if elapsed == join {
 						f.announce(append(f.lease.Endpoints(), silent)...)
 					}
 					n := uint64(elapsed / time.Millisecond)
-					if tc.two {
+					if tc.two && tc.video {
 						f.publish(a, go2video.Payload(dependent, n))
 					}
-					if elapsed >= join+500*time.Millisecond {
+					if elapsed >= join+tc.delay {
 						f.publish(live, f.frame)
 					} else if tc.video {
 						f.publish(live, go2video.Payload(dependent, n))

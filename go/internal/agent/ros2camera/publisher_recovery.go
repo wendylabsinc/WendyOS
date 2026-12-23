@@ -100,14 +100,11 @@ func (m *Manager) syncRecoveryLocked(cam *cameraState, matches []rtps.GUID) {
 			}
 		}
 		if r.overlap != nil && len(matches) > 3 {
-			// The new writer might be silent. Give the readers that
-			// are already listening their share of the remaining window
-			// before yielding to the untried writers.
-			left := min(writerProbe, r.probeWindow(cam))
+			// Two trials are already listening. Advance the older slot
+			// first so an announcement cannot evict both readers.
+			left := min(writerProbe/2, r.probeWindow(cam))
 			r.firstProbe, r.cursor = r.candidate.GUID, r.overlap.GUID
 			r.attempts = 2
-			r.deferHint(r.firstProbe)
-			r.deferHint(r.cursor)
 			if r.timer != nil {
 				r.timer.Stop()
 			}
@@ -254,13 +251,6 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 	// across turns so even short probes can observe slow senders.
 	now := time.Now()
 	r.probeDeadline = now.Add(delay)
-	// With both slots in use, avoid displacing an active reader
-	// solely on an announcement. Yield early on observed traffic,
-	// or at the deadline even when traffic hints aren't available.
-	checkNew := r.overlap != nil && len(r.writers) > 3 && r.deferred[r.candidate.GUID] && r.deferred[r.overlap.GUID]
-	if checkNew {
-		delay = min(delay, minProbeWindow)
-	}
 	checkLate := r.candidate != nil && r.overlap == nil && len(r.writers) > 2 && r.attempts < len(r.writers)
 	if checkLate {
 		if r.checkedAt.IsZero() {
@@ -277,14 +267,6 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 		// Stop cannot recall an already queued callback.
 		if cam.recovery != r || r.timer != timer || m.ctx.Err() != nil {
 			return
-		}
-		if checkNew && r.overlap != nil {
-			if left := time.Until(r.probeDeadline); left > 0 {
-				if _, active := activeBackup(cam, cam.lastSuccess); !active {
-					timer.Reset(min(left, minProbeWindow))
-					return
-				}
-			}
 		}
 		var late rtps.GUID
 		if checkLate && r.candidate != nil {
@@ -350,24 +332,38 @@ func (m *Manager) startNextProbeLocked(cam *cameraState, late rtps.GUID) {
 	// can still decode a keyframe received just after it.
 	guid, window := r.nextProbe(cam, late)
 	next := r.trial(guid)
+	// With two active trials and more writers waiting, rotate one
+	// slot per half-window. Each new reader normally gets a full
+	// window, and a silent arrival cannot monopolize both slots.
+	share := r.overlap != nil && !r.overlap.finishing && len(r.writers) > 3
+	keep := pending
+	if share {
+		window = min(window, writerProbe/2)
+		if keep == nil || keep == next {
+			keep = r.overlap
+			if keep == next {
+				keep = r.candidate
+			}
+		}
+	}
 	if next != nil {
 		r.detach(next)
 		next.finishing = false
 	}
-	if pending != nil && pending != next {
-		r.detach(pending)
+	if keep != nil && keep != next {
+		r.detach(keep)
 	}
 	m.stopProbeLocked(cam)
 	if next == nil {
 		next = m.subscribeTrialLocked(cam, guid)
 	}
 	r.candidate = next
-	if pending != nil && pending != next {
-		pending.finishing = true
-		if next == nil {
-			r.candidate = pending
+	if keep != nil && keep != next {
+		keep.finishing = !share
+		if share || next == nil {
+			r.candidate, r.overlap = keep, next
 		} else {
-			r.overlap = pending
+			r.overlap = keep
 		}
 	}
 	if r.candidate == nil || len(r.writers) > 2 {
