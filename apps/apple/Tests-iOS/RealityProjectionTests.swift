@@ -7,7 +7,27 @@ import SwiftUI
 @_spi(Sites) @testable import WendyMobile
 
 @MainActor final class RealityProjectionTests: XCTestCase {
-    func testRealityViewProjectsCameraPattern() async throws {
+    func testProjectionDepthTracksCalibrationWithoutManualTimestampChurn() throws {
+        let revision = UUID()
+        let alignment = SiteManualAlignment(modelRevision: revision, yaw: 0, pitch: 0, roll: 0,
+                                            horizontalFOV: 70, width: 64, height: 64)
+        let point = SitePoint(x: 0, y: 0, z: 3)
+        let now = Date()
+        let first = try XCTUnwrap(alignment.geometry(position: point, revision: revision, now: now))
+        var next = try XCTUnwrap(alignment.geometry(position: point, revision: revision, now: now.addingTimeInterval(2)))
+        let key = MobileRealityProjection.GeometryKey(first)
+        XCTAssertEqual(key, .init(next))
+        next.lens?.fx += 1
+        XCTAssertNotEqual(key, .init(next))
+        next = first
+        next.pose.position.z += 1
+        XCTAssertNotEqual(key, .init(next))
+        next = first
+        next.pose.modelRevision = UUID()
+        XCTAssertNotEqual(key, .init(next))
+    }
+
+    func testRealityViewProjectsCameraPattern() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -26,18 +46,40 @@ import SwiftUI
                 color.setFill(); context.fill(CGRect(x: (index%2)*32,y: (index/2)*32,width: 32,height: 32))
             }
         }.cgImage!
-        let source = SiteCameraColorSource(frame: { SiteCameraColorFrame(image: image,received: Date().addingTimeInterval(-0.01),sequence: 1) },acquire: { UUID() },release: { _ in })
+        let released = expectation(description: "Leaving the scene releases the camera")
+        let lease = UUID()
+        var sequence: UInt64 = 0
+        let source = SiteCameraColorSource(frame: {
+            sequence += 1
+            return SiteCameraColorFrame(image: image, received: Date().addingTimeInterval(-0.01), sequence: sequence)
+        }, acquire: { lease }, release: { id in
+            XCTAssertEqual(id, lease)
+            released.fulfill()
+        })
+        let projecting = expectation(description: "RealityKit keeps presenting new camera frames")
+        var updates = 0
         var status = ""
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene); window.frame = scene.coordinateSpace.bounds
         let controller = UIHostingController(rootView: MobileSiteRealityView(saved: StoredSite(site: site,modelURL: url),
-            cameraGeometry: [camera.id: geometry],colorSources: [camera.id: source],colorStatus: { status = $0.values.first ?? "" },select: { _ in }))
+            cameraGeometry: [camera.id: geometry],colorSources: [camera.id: source],colorStatus: { values in
+                status = values[camera.id] ?? ""
+                if status.contains("Live projection") {
+                    updates += 1
+                    if updates == 12 { projecting.fulfill() }
+                }
+            },select: { _ in }))
         window.rootViewController = controller; window.makeKeyAndVisible()
         defer { window.isHidden = true }
-        try await Task.sleep(for: .seconds(4))
+        wait(for: [projecting], timeout: 12)
+        XCTAssertGreaterThanOrEqual(sequence, 12)
         XCTAssertTrue(status.contains("Live projection"),status)
-        let screenshot = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in window.drawHierarchy(in: window.bounds,afterScreenUpdates: true) }
+        let screenshot = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            XCTAssertTrue(window.drawHierarchy(in: window.bounds, afterScreenUpdates: true))
+        }
         let attachment = XCTAttachment(image: screenshot); attachment.name = "RealityKit projected camera pattern"; attachment.lifetime = .keepAlways; add(attachment)
+        window.rootViewController = nil
+        wait(for: [released], timeout: 3)
     }
     private func plane(name: String, z: Float, halfWidth: Float) throws -> ModelEntity {
         var descriptor = MeshDescriptor(name: name)

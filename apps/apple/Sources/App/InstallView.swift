@@ -5,16 +5,23 @@
         @ObservedObject var session: InstallSession
         @Environment(\.dismiss) private var dismiss
         @State private var understood = false
+        @State private var verifyRequested = false
         @State private var stopConfirmation = false
         var discover: () -> Void
-        private let stages = ["Choose device", "Prepare", "Install", "Boot & verify"]
+        private var stages: [String] {
+            if session.bundledInstaller == nil || (session.page == 3 && !session.installed) {
+                return ["Choose device", "Verify first boot"]
+            }
+            return ["Choose device", "Prepare", "Install", "Boot & verify"]
+        }
+        private var currentStage: Int { min(session.page, stages.count - 1) }
 
         var body: some View {
             VStack(spacing: 0) {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Install Wendy").font(.title2.weight(.semibold))
-                        Text(session.page == 0 ? "Set up a new device" : session.board.title)
+                        Text(stages.count == 2 ? "Verify Wendy" : "Install Wendy").font(.title2.weight(.semibold))
+                        Text(session.page == 0 ? "Select a device" : session.board.title)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -26,15 +33,15 @@
                         HStack(spacing: 7) {
                             Text("\(i + 1)").font(.caption.bold()).frame(width: 24, height: 24)
                                 .background(
-                                    session.page == i
+                                    currentStage == i
                                         ? Color.accentColor.opacity(0.18)
                                         : Color.secondary.opacity(0.1),
                                     in: Circle()
                                 )
                             Text(title).font(
-                                .callout.weight(session.page == i ? .semibold : .regular)
+                                .callout.weight(currentStage == i ? .semibold : .regular)
                             )
-                        }.foregroundStyle(session.page == i ? Color.primary : Color.secondary)
+                        }.foregroundStyle(currentStage == i ? Color.primary : Color.secondary)
                         if i < stages.count - 1 {
                             Image(systemName: "chevron.right").font(.caption2).foregroundStyle(
                                 .tertiary
@@ -72,56 +79,61 @@
         private var choices: some View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    Text("Choose the board and where WendyOS will be written.").font(.title3)
+                    Text(session.bundledInstaller == nil ? "Choose the board to verify." : "Choose the board and where WendyOS will be written.").font(.title3)
+                    if session.bundledInstaller == nil {
+                        Text(session.installerUnavailableMessage).foregroundStyle(.secondary)
+                    }
                     Picker(
                         "Device",
                         selection: Binding(get: { session.board }, set: { session.select($0) })
                     ) {
                         ForEach(InstallBoard.allCases) { Text($0.title).tag($0) }
                     }
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Installation method").font(.headline)
-                        ForEach(session.board.methods) { method in
-                            Button {
-                                session.method = method
-                            } label: {
-                                HStack {
-                                    Image(
-                                        systemName: session.method == method
-                                            ? "largecircle.fill.circle" : "circle"
-                                    )
-                                    .foregroundStyle(.tint)
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        Text(method.title).fontWeight(.medium)
-                                        if method.rootfsOnly {
-                                            Text(
-                                                "Requires compatible boot firmware and a published rootfs image."
-                                            ).font(.caption).foregroundStyle(.secondary)
+                    if session.bundledInstaller != nil {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Installation method").font(.headline)
+                            ForEach(session.board.methods) { method in
+                                Button {
+                                    session.method = method
+                                } label: {
+                                    HStack {
+                                        Image(
+                                            systemName: session.method == method
+                                                ? "largecircle.fill.circle" : "circle"
+                                        )
+                                        .foregroundStyle(.tint)
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            Text(method.title).fontWeight(.medium)
+                                            if method.rootfsOnly {
+                                                Text(
+                                                    "Requires compatible boot firmware and a published rootfs image."
+                                                ).font(.caption).foregroundStyle(.secondary)
+                                            }
                                         }
-                                    }
-                                    Spacer()
-                                }.padding(16).background(
-                                    session.method == method
-                                        ? Color.accentColor.opacity(0.08)
-                                        : Color.secondary.opacity(0.04),
-                                    in: RoundedRectangle(cornerRadius: 10)
+                                        Spacer()
+                                    }.padding(16).background(
+                                        session.method == method
+                                            ? Color.accentColor.opacity(0.08)
+                                            : Color.secondary.opacity(0.04),
+                                        in: RoundedRectangle(cornerRadius: 10)
+                                    )
+                                }.buttonStyle(.plain).accessibilityAddTraits(
+                                    session.method == method ? .isSelected : []
                                 )
-                            }.buttonStyle(.plain).accessibilityAddTraits(
-                                session.method == method ? .isSelected : []
-                            )
+                            }
                         }
+                        Text(session.guide.eraseScope).foregroundStyle(.secondary)
+                        if [.orinNano, .agxOrin, .thor].contains(session.board) {
+                            Label(
+                                "These recovery steps are for NVIDIA developer kits. Custom carriers and robots need their vendor's instructions.",
+                                systemImage: "info.circle"
+                            )
+                            .font(.callout)
+                        }
+                        Text(
+                            "The installer checks published releases and available storage images. It will report when a selected combination is unavailable."
+                        ).font(.caption).foregroundStyle(.secondary)
                     }
-                    Text(session.guide.eraseScope).foregroundStyle(.secondary)
-                    if [.orinNano, .agxOrin, .thor].contains(session.board) {
-                        Label(
-                            "These recovery steps are for NVIDIA developer kits. Custom carriers and robots need their vendor's instructions.",
-                            systemImage: "info.circle"
-                        )
-                        .font(.callout)
-                    }
-                    Text(
-                        "The installer checks published releases and available storage images. It will report when a selected combination is unavailable."
-                    ).font(.caption).foregroundStyle(.secondary)
                 }.padding(28).frame(maxWidth: 740)
                     .frame(maxWidth: .infinity)
             }
@@ -177,8 +189,10 @@
         private var boot: some View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    InstallGuidanceView(guide: session.guide, boot: true)
-                    Divider()
+                    if session.installed {
+                        InstallGuidanceView(guide: session.guide, boot: true)
+                        Divider()
+                    }
                     Text("Verify this device").font(.headline)
                     Text(
                         "Allow first boot to finish. Enter the expected device's hostname or IP address. Verification checks its agent and, for WendyOS, the board and release you specify."
@@ -187,27 +201,30 @@
                         .roundedBorder
                     )
                     if session.board != .other {
-                        TextField("WendyOS version shown by the installer", text: $session.version)
+                        TextField("Expected WendyOS version", text: $session.version)
                             .textFieldStyle(.roundedBorder)
                     }
                     Toggle("Require cloud enrollment", isOn: $session.requireEnrollment)
                     HStack {
-                        Button("Verify first boot") { session.verify() }
-                            .disabled(
-                                session.address.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    .isEmpty
-                                    || (session.board != .other
-                                        && session.version.trimmingCharacters(
-                                            in: .whitespacesAndNewlines
-                                        ).isEmpty)
-                            )
+                        Button("Verify first boot") { verifyRequested = true }
+                            .disabled(session.bootRequest == nil || verifyRequested)
+                            .task(id: verifyRequested) {
+                                guard verifyRequested else { return }
+                                await session.verify()
+                                verifyRequested = false
+                            }
+                        if session.verifying { ProgressView().controlSize(.small) }
                         Button("Find nearby devices") {
                             dismiss()
                             discover()
                         }
                     }
+                    .disabled(session.running)
+                    if let problem = session.verificationError {
+                        Text(problem).foregroundStyle(.red).textSelection(.enabled)
+                    }
                     if session.verified {
-                        Label("First boot verified", systemImage: "checkmark.circle.fill")
+                        Label("First boot verified. Application readiness has not been tested.", systemImage: "checkmark.circle.fill")
                             .foregroundStyle(.green)
                     }
                 }.padding(24).frame(maxWidth: 760).frame(maxWidth: .infinity)
@@ -221,14 +238,20 @@
                         understood = false
                     }
                 }
-                if session.page == 3 { Button("Installer output") { session.page = 2 } }
+                if session.page == 3 && !session.running {
+                    if session.installed {
+                        Button("Installer output") { session.page = 2 }
+                    } else {
+                        Button("Back") { session.page = 0 }
+                    }
+                }
                 if session.page == 2 && !session.running && !session.installed {
                     Button("Review setup") {
                         session.page = 1
                         understood = false
                     }
                 }
-                if session.page > 1 && !session.running {
+                if session.page > 1 && !session.running && session.terminal != nil {
                     Button("New installation") {
                         session.reset()
                         understood = false
@@ -236,6 +259,9 @@
                 }
                 Spacer()
                 if session.page == 0 {
+                    Button("Verify existing installation") { session.page = 3 }
+                }
+                if session.page == 0 && session.bundledInstaller != nil {
                     Button("Continue") {
                         session.page = 1
                         understood = false

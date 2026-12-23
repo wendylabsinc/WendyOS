@@ -11,6 +11,8 @@ struct MobileDeviceView: View {
     @State private var showingRecordings = false
     @State private var showingAppearance = false
     @State private var segment = DeviceSegment.apps
+    // The device route survives reconnection. The camera wall and its decoders do not.
+    @State private var fullscreenCameraID: String?
     @State private var update: DeviceUpdateSnapshot?
     @State private var showLogs = false
     @State private var showEvents = false
@@ -25,7 +27,10 @@ struct MobileDeviceView: View {
                 else if segment == .cameras || segment == .settings || segment == .apps {
                     VStack(spacing: 0) {
                         header.padding(.horizontal, 16).padding(.vertical, 8)
-                        if segment == .cameras { CameraWallView(model: model).modifier(MobileFloatingChatScrollMargins()) }
+                        if segment == .cameras {
+                            CameraWallView(model: model, fullscreenCameraID: $fullscreenCameraID)
+                                .modifier(MobileFloatingChatScrollMargins())
+                        }
                         else if segment == .apps { MobileAppsList(model: model, device: device).refreshable { await model.refreshDetails() } }
                         else { DeviceSettingsView(session: model.deviceSession, deviceName: device.title).id(model.deviceSession).modifier(MobileFloatingChatScrollMargins()) }
                     }
@@ -56,6 +61,7 @@ struct MobileDeviceView: View {
                 }
             } else { connectionState }
         }.background(MobileLensStyle.background)
+            .onChange(of: segment) { _, _ in fullscreenCameraID = nil }
             .navigationTitle(device.title).navigationBarTitleDisplayMode(.inline)
             .sheet(isPresented: $showingRecordings) {
                 MobileDeviceRecordingBrowser(model: model, device: device)

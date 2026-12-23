@@ -177,7 +177,7 @@ struct ContentView: View {
                         } description: {
                             Text("Power on a nearby device, or sign in to see your organization’s devices.")
                         } actions: {
-                            Button("Install Wendy on new hardware") { showingInstaller = true }
+                            Button(installer.menuTitle) { showingInstaller = true }
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
@@ -194,7 +194,7 @@ struct ContentView: View {
                                         }.buttonStyle(.plain)
                                     }
                                 }
-                                Button("Install Wendy on new hardware") { showingInstaller = true }
+                                Button(installer.menuTitle) { showingInstaller = true }
                             }
                         }
                     }
@@ -215,7 +215,7 @@ struct ContentView: View {
                         Label("Set up nearby device…", systemImage: "antenna.radiowaves.left.and.right")
                     }
                     Divider()
-                    Button(installer.running ? "Show running installer" : "Install Wendy on a device") { showingInstaller = true }
+                    Button(installer.menuTitle) { showingInstaller = true }
                     Button("Connect by address") { showingAddress = true }
                     Button("Connect to Unitree Go2") { selectedUnitree = nil; showingUnitree = true }
                     if model.selectedDeviceReady {
