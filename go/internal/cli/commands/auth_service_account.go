@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"strings"
 
@@ -95,7 +94,6 @@ func performServiceAccountLogin(ctx context.Context, opts serviceAccountLoginOpt
 // enrollServiceAccount registers a new key for the service account named by a
 // one-time enrollment secret and writes the key file to outPath (0600).
 func enrollServiceAccount(ctx context.Context, issuer, secret, outPath string) (err error) {
-	issuer = strings.TrimSuffix(issuer, "/")
 	// Claim the path before spending the single-use secret.
 	f, err := os.OpenFile(outPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -118,48 +116,18 @@ func enrollServiceAccount(ctx context.Context, issuer, secret, outPath string) (
 	if err != nil {
 		return fmt.Errorf("parsing generated key: %w", err)
 	}
-	jwk, _, err := cloudaccess.OperatorPublicJWK(signer)
+	identity, err := cloudaccess.RegisterServiceAccount(ctx, signer, issuer, secret)
 	if err != nil {
 		return err
 	}
-	kid, err := cloudaccess.OperatorJWKThumbprint(signer)
-	if err != nil {
-		return err
-	}
-	enrollURL := issuer + "/service-accounts/enroll"
-	pop, err := cloudaccess.NewDPoPProof(signer, http.MethodPost, enrollURL, "")
-	if err != nil {
-		return fmt.Errorf("building enrollment proof: %w", err)
-	}
-	body, err := json.Marshal(map[string]any{"enrollment_secret": secret, "public_jwk": jwk, "pop": pop})
-	if err != nil {
-		return err
-	}
-	token, err := cloudaccess.PostForToken(ctx, issuer, enrollURL, "application/json", body)
-	if err != nil {
-		return fmt.Errorf("enrolling service account: %w", err)
-	}
-	// The enrollment response names neither the account nor the realm; both
-	// come from the access token it returns.
-	if err := cloudaccess.CheckServiceAccountToken(token, kid, issuer, ""); err != nil {
-		return err
-	}
-	claims, err := cloudaccess.DecodeJWTClaims(token.AccessToken)
-	if err != nil {
-		return err
-	}
-	subject, _ := claims["sub"].(string)
-	if subject == "" {
-		return fmt.Errorf("enrollment access token carries no sub claim")
-	}
-	data, err := json.MarshalIndent(serviceAccountKey{Issuer: issuer, Subject: subject, PrivateKey: privateKeyPEM}, "", "  ")
+	data, err := json.MarshalIndent(serviceAccountKey{Issuer: identity.Issuer, Subject: identity.Subject, PrivateKey: privateKeyPEM}, "", "  ")
 	if err != nil {
 		return err
 	}
 	if _, err := f.Write(append(data, '\n')); err != nil {
 		return fmt.Errorf("writing key file: %w", err)
 	}
-	fmt.Println(tui.SuccessMessage(fmt.Sprintf("Enrolled service account %s. Key saved to %s.", subject, outPath)))
+	fmt.Println(tui.SuccessMessage(fmt.Sprintf("Enrolled service account %s. Key saved to %s.", identity.Subject, outPath)))
 	fmt.Printf("Log in with: wendy auth login --service-account %s\n", outPath)
 	return nil
 }

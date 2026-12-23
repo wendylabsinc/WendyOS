@@ -584,3 +584,27 @@ func TestServiceAccountSessionsInOneRealmStayDistinct(t *testing.T) {
 		t.Fatalf("re-login did not replace its own session: %+v", cfg.Auth)
 	}
 }
+
+func TestEnrollServiceAccountRemovesReservationOnFailure(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "key.json")
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		info, err := os.Stat(out)
+		if err != nil || info.Mode().Perm() != 0o600 || info.Size() != 0 {
+			t.Error("expected an empty private file before registration")
+		}
+		http.Error(w, "fixture-secret", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+	err := enrollServiceAccount(t.Context(), server.URL, "fixture-secret", out)
+	if err == nil || strings.Contains(err.Error(), "fixture-secret") {
+		t.Fatal("expected a redacted enrollment failure")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("registration calls = %d, want one", calls.Load())
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("reserved file survived failure, stat error = %v", err)
+	}
+}
