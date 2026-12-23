@@ -1332,7 +1332,7 @@ func TestApplyOSUpdateAsksAboutRecordsBeforeStreaming(t *testing.T) {
 			t.Cleanup(func() { _ = cc.Close() })
 
 			recordCleared, err := applyOSUpdate(context.Background(),
-				&grpcclient.AgentConnection{AgentService: agentpb.NewWendyAgentServiceClient(cc)}, "http://host/a.wendy")
+				&grpcclient.AgentConnection{AgentService: agentpb.NewWendyAgentServiceClient(cc)}, "http://host/a.wendy", false)
 			if err != nil {
 				t.Fatalf("applyOSUpdate: %v", err)
 			}

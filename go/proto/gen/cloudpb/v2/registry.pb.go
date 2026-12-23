@@ -1395,20 +1395,21 @@ type UnassignDeviceRequest struct {
 	// postbox. Rules: conformance/postbox-entry/README.md.
 	ValidUntil *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=valid_until,json=validUntil,proto3" json:"valid_until,omitempty"`
 	// Never 0. Two cases:
-	// - TERMINAL removal: the deployment itself ends (RemoveDeployment, or
-	//   DeleteApp's device_removals). Carries the maximum revision, 2147483647,
-	//   whatever revision cloud records the removal as. The deployment is then
-	//   permanently dead on the device, whatever cloud later claims about
-	//   revisions. Deployment ids are never reused, so nothing is lost.
-	// - NON-terminal removal: a revision takes this device out of a deployment
-	//   that lives on (an update that shrinks the device set). Carries the
-	//   deployment's current revision when it is signed: the revision that
-	//   dropped the device, or a later one if that removal was not sent before
-	//   another revision followed. The device may legitimately be put back into
-	//   the same deployment by a later revision. Cloud refuses any other
-	//   revision, and the maximum outside RemoveDeployment and DeleteApp.
-	//   (The old side of a move is also non-terminal; it travels as
-	//   DeviceAssignment.replaces_revision, not as an Unassign.)
+	//   - TERMINAL removal: the deployment itself ends (RemoveDeployment, or
+	//     DeleteApp's device_removals). Carries the maximum revision, 2147483647,
+	//     whatever revision cloud records the removal as. The deployment is then
+	//     permanently dead on the device, whatever cloud later claims about
+	//     revisions. Deployment ids are never reused, so nothing is lost.
+	//   - NON-terminal removal: a revision takes this device out of a deployment
+	//     that lives on (an update that shrinks the device set). Carries the
+	//     deployment's current revision when it is signed: the revision that
+	//     dropped the device, or a later one if that removal was not sent before
+	//     another revision followed. The device may legitimately be put back into
+	//     the same deployment by a later revision. Cloud refuses any other
+	//     revision, and the maximum outside RemoveDeployment and DeleteApp.
+	//     (The old side of a move is also non-terminal; it travels as
+	//     DeviceAssignment.replaces_revision, not as an Unassign.)
+	//
 	// The device applies it when it is above its mark for deployment_id and
 	// records it as a removal mark (DeviceAssignment rules); one equal to a
 	// removal mark is a duplicate, consumed without effect; anything else is
@@ -3366,6 +3367,8 @@ type WrapScope struct {
 	//	*WrapScope_DeploymentId
 	//	*WrapScope_AppReleaseId
 	//	*WrapScope_SecretVersion
+	//	*WrapScope_LteCredential
+	//	*WrapScope_LteFactory
 	Scope isWrapScope_Scope `protobuf_oneof:"scope"`
 	// SHA-256 (hex) of the wrapped key; tells a stale wrap after rotation.
 	KeyId         string `protobuf:"bytes,3,opt,name=key_id,json=keyId,proto3" json:"key_id,omitempty"`
@@ -3437,6 +3440,24 @@ func (x *WrapScope) GetSecretVersion() string {
 	return ""
 }
 
+func (x *WrapScope) GetLteCredential() string {
+	if x != nil {
+		if x, ok := x.Scope.(*WrapScope_LteCredential); ok {
+			return x.LteCredential
+		}
+	}
+	return ""
+}
+
+func (x *WrapScope) GetLteFactory() string {
+	if x != nil {
+		if x, ok := x.Scope.(*WrapScope_LteFactory); ok {
+			return x.LteFactory
+		}
+	}
+	return ""
+}
+
 func (x *WrapScope) GetKeyId() string {
 	if x != nil {
 		return x.KeyId
@@ -3461,11 +3482,28 @@ type WrapScope_SecretVersion struct {
 	SecretVersion string `protobuf:"bytes,4,opt,name=secret_version,json=secretVersion,proto3,oneof"`
 }
 
+type WrapScope_LteCredential struct {
+	// LTE (WDY-4690, wendycloud/v2/lte.proto). Wraps at these scopes travel
+	// only inside LteModemReport and LteModemIntent; AddWraps refuses them
+	// (INVALID_ARGUMENT), and no client ever makes a CUSTODIAN wrap there.
+	// A reported password: "<device_uuid>/<intent_id>/<sequence>".
+	LteCredential string `protobuf:"bytes,5,opt,name=lte_credential,json=lteCredential,proto3,oneof"`
+}
+
+type WrapScope_LteFactory struct {
+	// An intent's factory password: "<device_uuid>/<intent_id>/<revision>".
+	LteFactory string `protobuf:"bytes,6,opt,name=lte_factory,json=lteFactory,proto3,oneof"`
+}
+
 func (*WrapScope_DeploymentId) isWrapScope_Scope() {}
 
 func (*WrapScope_AppReleaseId) isWrapScope_Scope() {}
 
 func (*WrapScope_SecretVersion) isWrapScope_Scope() {}
+
+func (*WrapScope_LteCredential) isWrapScope_Scope() {}
+
+func (*WrapScope_LteFactory) isWrapScope_Scope() {}
 
 // One key sealed to one recipient public key (HPKE base mode). The HPKE info
 // binds tenant, scope, key_id and recipient_key_id, so a wrap moved to another
@@ -4283,11 +4321,14 @@ const file_wendycloud_v2_registry_proto_rawDesc = "" +
 	"\x10plaintext_digest\x18\x01 \x01(\tR\x0fplaintextDigest\x12+\n" +
 	"\x11ciphertext_digest\x18\x02 \x01(\tR\x10ciphertextDigest\x12%\n" +
 	"\x0eplaintext_size\x18\x03 \x01(\x04R\rplaintextSize\x12'\n" +
-	"\x0fciphertext_size\x18\x04 \x01(\x04R\x0eciphertextSize\"\xa3\x01\n" +
+	"\x0fciphertext_size\x18\x04 \x01(\x04R\x0eciphertextSize\"\xef\x01\n" +
 	"\tWrapScope\x12%\n" +
 	"\rdeployment_id\x18\x01 \x01(\tH\x00R\fdeploymentId\x12&\n" +
 	"\x0eapp_release_id\x18\x02 \x01(\tH\x00R\fappReleaseId\x12'\n" +
-	"\x0esecret_version\x18\x04 \x01(\tH\x00R\rsecretVersion\x12\x15\n" +
+	"\x0esecret_version\x18\x04 \x01(\tH\x00R\rsecretVersion\x12'\n" +
+	"\x0elte_credential\x18\x05 \x01(\tH\x00R\rlteCredential\x12!\n" +
+	"\vlte_factory\x18\x06 \x01(\tH\x00R\n" +
+	"lteFactory\x12\x15\n" +
 	"\x06key_id\x18\x03 \x01(\tR\x05keyIdB\a\n" +
 	"\x05scope\"\xa7\x02\n" +
 	"\aKeyWrap\x12.\n" +
@@ -4551,6 +4592,8 @@ func file_wendycloud_v2_registry_proto_init() {
 		(*WrapScope_DeploymentId)(nil),
 		(*WrapScope_AppReleaseId)(nil),
 		(*WrapScope_SecretVersion)(nil),
+		(*WrapScope_LteCredential)(nil),
+		(*WrapScope_LteFactory)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

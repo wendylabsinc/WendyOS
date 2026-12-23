@@ -1262,12 +1262,16 @@ func (s *AgentService) UpdateOS(req *agentpb.UpdateOSRequest, stream grpc.Server
 		})
 	}
 
-	if err := updater.install(stream.Context(), req.GetArtifactUrl(), sendProgress); err != nil {
+	gate, release, err := prepareDriverGate(stream.Context(), s.driverStager, req.GetArtifactUrl(), req.GetAllowDriverLoss(), sendProgress)
+	if err == nil {
+		defer release()
+		err = updater.install(stream.Context(), req.GetArtifactUrl(), gate, sendProgress)
+	}
+	if err != nil {
 		return sendOSUpdateFailure(stream, err.Error())
 	}
 
 	recordPendingOSUpdate(s.logger, s.osUpdateStateDir, req.GetArtifactUrl(), updater.name())
-	stageDriversForNewSlot(s.driverStager, req.GetArtifactUrl(), sendProgress)
 
 	sendProgress("finalizing", 100)
 

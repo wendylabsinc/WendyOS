@@ -448,17 +448,17 @@ type isRunContainerRequest_RequestType interface {
 }
 
 type RunContainerRequest_Header_ struct {
-	/// The first message in the stream MUST be the header.
+	// / The first message in the stream MUST be the header.
 	Header *RunContainerRequest_Header `protobuf:"bytes,1,opt,name=header,proto3,oneof"`
 }
 
 type RunContainerRequest_Chunk_ struct {
-	/// A chunk of the container tarball.
+	// / A chunk of the container tarball.
 	Chunk *RunContainerRequest_Chunk `protobuf:"bytes,2,opt,name=chunk,proto3,oneof"`
 }
 
 type RunContainerRequest_Control struct {
-	/// After uploading the container, control messages can be sent to the agent.
+	// / After uploading the container, control messages can be sent to the agent.
 	Control *ControlCommand `protobuf:"bytes,3,opt,name=control,proto3,oneof"`
 }
 
@@ -2736,8 +2736,10 @@ type UpdateOSRequest struct {
 	ArtifactUrl string `protobuf:"bytes,1,opt,name=artifact_url,json=artifactUrl,proto3" json:"artifact_url,omitempty"`
 	// Optional. Empty/'auto' selects the wendyos-update engine; 'wendyos'/'wendyos-update' force it. Retained for wire compatibility.
 	UpdaterBackend string `protobuf:"bytes,2,opt,name=updater_backend,json=updaterBackend,proto3" json:"updater_backend,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Explicitly accept an update that may leave driver add-ons unavailable.
+	AllowDriverLoss bool `protobuf:"varint,3,opt,name=allow_driver_loss,json=allowDriverLoss,proto3" json:"allow_driver_loss,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *UpdateOSRequest) Reset() {
@@ -2782,6 +2784,13 @@ func (x *UpdateOSRequest) GetUpdaterBackend() string {
 		return x.UpdaterBackend
 	}
 	return ""
+}
+
+func (x *UpdateOSRequest) GetAllowDriverLoss() bool {
+	if x != nil {
+		return x.AllowDriverLoss
+	}
+	return false
 }
 
 // Response message for OS update progress
@@ -5296,10 +5305,11 @@ const file_wendy_agent_services_v1_wendy_agent_v1_service_proto_rawDesc = "" +
 	"%DisconnectBluetoothPeripheralResponse\"<\n" +
 	" ForgetBluetoothPeripheralRequest\x12\x18\n" +
 	"\aaddress\x18\x01 \x01(\tR\aaddress\"#\n" +
-	"!ForgetBluetoothPeripheralResponse\"]\n" +
+	"!ForgetBluetoothPeripheralResponse\"\x89\x01\n" +
 	"\x0fUpdateOSRequest\x12!\n" +
 	"\fartifact_url\x18\x01 \x01(\tR\vartifactUrl\x12'\n" +
-	"\x0fupdater_backend\x18\x02 \x01(\tR\x0eupdaterBackend\"\xb7\x03\n" +
+	"\x0fupdater_backend\x18\x02 \x01(\tR\x0eupdaterBackend\x12*\n" +
+	"\x11allow_driver_loss\x18\x03 \x01(\bR\x0fallowDriverLoss\"\xb7\x03\n" +
 	"\x10UpdateOSResponse\x12P\n" +
 	"\bprogress\x18\x01 \x01(\v22.wendy.agent.services.v1.UpdateOSResponse.ProgressH\x00R\bprogress\x12S\n" +
 	"\tcompleted\x18\x02 \x01(\v23.wendy.agent.services.v1.UpdateOSResponse.CompletedH\x00R\tcompleted\x12J\n" +

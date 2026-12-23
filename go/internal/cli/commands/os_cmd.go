@@ -579,7 +579,7 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 			if prNumber > 0 {
 				baseline.wantBuild = prBuildLabel(prNumber)
 			}
-			recordCleared, err := applyOSUpdate(ctx, conn, artifactURL)
+			recordCleared, err := applyOSUpdate(ctx, conn, artifactURL, noDrivers || pf.blocking())
 			baseline.recordCleared = recordCleared
 			if err != nil {
 				return err
@@ -608,13 +608,14 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 // streamOSUpdate starts an UpdateOS stream for artifactURL on conn and reports
 // progress: a spinner when interactive, a silent drain otherwise. It does not
 // wait for the post-update reboot.
-func streamOSUpdate(ctx context.Context, conn *grpcclient.AgentConnection, artifactURL, updaterBackend string) error {
+func streamOSUpdate(ctx context.Context, conn *grpcclient.AgentConnection, artifactURL, updaterBackend string, allowDriverLoss bool) error {
 	// Cancelling the stream once Completed arrives tells the agent it can reboot.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stream, err := conn.AgentService.UpdateOS(ctx, &agentpb.UpdateOSRequest{
-		ArtifactUrl:    artifactURL,
-		UpdaterBackend: updaterBackend,
+		ArtifactUrl:     artifactURL,
+		UpdaterBackend:  updaterBackend,
+		AllowDriverLoss: allowDriverLoss,
 	})
 	if err != nil {
 		return fmt.Errorf("starting OS update: %w", err)
@@ -870,14 +871,14 @@ const osUpdateResultMaxAge = 30 * time.Minute
 // applyOSUpdate streams the update to conn's agent. recordCleared reports
 // whether that agent drops its old status record once the update installs,
 // which every agent with the status RPC does; it is asked before the reboot.
-func applyOSUpdate(ctx context.Context, conn *grpcclient.AgentConnection, artifactURL string) (recordCleared bool, err error) {
+func applyOSUpdate(ctx context.Context, conn *grpcclient.AgentConnection, artifactURL string, allowDriverLoss bool) (recordCleared bool, err error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	_, probeErr := conn.AgentService.GetOSUpdateStatus(probeCtx, &agentpb.GetOSUpdateStatusRequest{})
 	cancel()
 	// A transport failure cannot establish support for clearing old receipts.
 	// Without a successful probe, require independent freshness/slot evidence.
 	recordCleared = probeErr == nil
-	return recordCleared, streamOSUpdate(ctx, conn, artifactURL, "")
+	return recordCleared, streamOSUpdate(ctx, conn, artifactURL, "", allowDriverLoss)
 }
 
 // A prior committed update can have the same version and still be within the
