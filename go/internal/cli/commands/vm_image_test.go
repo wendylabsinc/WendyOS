@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/osimage"
 )
 
 func TestVMZIPImageSurvivesDownloadAndDigestCacheNames(t *testing.T) {
@@ -152,7 +154,7 @@ func TestVMImageChecksumFollowsArtifactStorage(t *testing.T) {
 		NVMEPath: "nvme.zip", NVMEChecksum: "nvme", NVMEZstPath: "nvme.zst", NVMEZstChecksum: "nvme-zst",
 	}}}
 	for _, tc := range []struct{ storage, checksum string }{{"nvme", "nvme"}, {"sd", "legacy"}, {"", "legacy"}} {
-		info, err := getImageInfo(dm, "v", tc.storage)
+		info, err := osimage.ResolveImage(dm, "v", tc.storage)
 		if err != nil {
 			t.Fatal(err)
 		}

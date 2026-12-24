@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/osimage"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
@@ -34,7 +35,7 @@ func prepareOSInstallDrivers(ctx context.Context, deviceType, version string, ni
 	if len(names) == 0 {
 		return nil, nil
 	}
-	dm, version, err := resolveDeviceArtifactContext(ctx, deviceType, version, nightly, pr)
+	dm, version, err := osimage.ResolveVersion(ctx, deviceType, version, nightly, pr)
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +104,7 @@ func cachedInstallDriver(ctx context.Context, spec *agentpbv2.DriverSpec) (strin
 	}
 	want := hex.EncodeToString(digest)
 	path := filepath.Join(dir, "driver-"+want+".raw")
-	if got, err := sha256File(path); err == nil && got == want {
+	if got, err := osimage.SHA256File(path); err == nil && got == want {
 		return path, nil
 	}
 	tmp, err := downloadDriver(ctx, spec, dir)

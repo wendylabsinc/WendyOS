@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/osimage"
 	"io"
 	"net"
 	"net/http"
@@ -434,7 +435,7 @@ func TestSharedBannerCannotDriveUpdates(t *testing.T) {
 func TestOTARevisionMatchesSelectedStorage(t *testing.T) {
 	dm := &deviceManifest{Versions: map[string]deviceVersion{"pr-42": {OTAUpdatePath: "sd", OTACommit: "first", NVMEOTAUpdatePath: "nvme", NVMEOTACommit: "second"}}}
 	for medium, want := range map[string]string{"nvme": "second", "sd": "first"} {
-		_, got, err := getOTAArtifact(dm, "pr-42", medium)
+		_, got, err := osimage.OTAArtifact(dm, "pr-42", medium)
 		if err != nil || got != want {
 			t.Fatalf("%s got %q, %v", medium, got, err)
 		}

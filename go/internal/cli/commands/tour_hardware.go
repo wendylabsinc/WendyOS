@@ -17,7 +17,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/wendylabsinc/wendy/go/internal/cli/analytics"
+	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
 )
 
 func tourNeedsNativeInstaller(d *deviceInfo) bool {

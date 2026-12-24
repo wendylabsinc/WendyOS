@@ -3,140 +3,15 @@ package commands
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/osimage"
 	"golang.org/x/sync/errgroup"
 )
-
-const gcsBaseURL = "https://storage.googleapis.com/wendyos-images-public"
-
-// mainManifest is the top-level manifest fetched from GCS master.json.
-type mainManifest struct {
-	Devices  map[string]manifestDevice `json:"devices"`
-	Firmware map[string]manifestDevice `json:"firmware,omitempty"`
-}
-
-// manifestDevice describes a single device entry in the main manifest.
-type manifestDevice struct {
-	Latest        string `json:"latest"`
-	LatestNightly string `json:"latest_nightly"`
-	ManifestPath  string `json:"manifest_path"`
-	Stability     string `json:"stability"`
-	// An alias stays listed for units that still report it; it stands for
-	// AliasStorage of AliasOf, so pickers offer only AliasOf.
-	AliasOf      string `json:"alias_of,omitempty"`
-	AliasStorage string `json:"alias_storage,omitempty"`
-}
-
-// deviceManifest contains version info for a specific device.
-type deviceManifest struct {
-	DeviceID string                   `json:"device_id"`
-	Versions map[string]deviceVersion `json:"versions"`
-}
-
-// deviceVersion describes one OS image version.
-type deviceVersion struct {
-	InstallMode            string `json:"install_mode"`
-	Path                   string `json:"path"`
-	SizeBytes              int64  `json:"size_bytes"`
-	Checksum               string `json:"checksum"`
-	IsLatest               bool   `json:"is_latest"`
-	IsNightly              bool   `json:"is_nightly"`
-	OTACommit              string `json:"ota_commit"`
-	NVMEOTACommit          string `json:"nvme_ota_commit"`
-	OTAUpdatePath          string `json:"ota_update_path"`
-	OTAUpdateChecksum      string `json:"ota_update_checksum"`
-	OTAUpdateSizeBytes     int64  `json:"ota_update_size_bytes"`
-	NVMEOTAUpdatePath      string `json:"nvme_ota_update_path"`
-	NVMEOTAUpdateChecksum  string `json:"nvme_ota_update_checksum"`
-	NVMEOTAUpdateSizeBytes int64  `json:"nvme_ota_update_size_bytes"`
-	BmapPath               string `json:"bmap_path"`
-
-	ZstPath      string `json:"zst_path"`
-	ZstChecksum  string `json:"zst_checksum"`
-	ZstSizeBytes int64  `json:"zst_size_bytes"`
-
-	// Storage-keyed image+bmap+zst triples (NVMe).
-	NVMEPath         string `json:"nvme_path"`
-	NVMEChecksum     string `json:"nvme_checksum"`
-	NVMESizeBytes    int64  `json:"nvme_size_bytes"`
-	NVMEBmapPath     string `json:"nvme_bmap_path"`
-	NVMEZstPath      string `json:"nvme_zst_path"`
-	NVMEZstChecksum  string `json:"nvme_zst_checksum"`
-	NVMEZstSizeBytes int64  `json:"nvme_zst_size_bytes"`
-
-	// Storage-keyed image+bmap+zst triples (SD / removable card; the default).
-	SDPath         string `json:"sd_path"`
-	SDChecksum     string `json:"sd_checksum"`
-	SDSizeBytes    int64  `json:"sd_size_bytes"`
-	SDBmapPath     string `json:"sd_bmap_path"`
-	SDZstPath      string `json:"sd_zst_path"`
-	SDZstChecksum  string `json:"sd_zst_checksum"`
-	SDZstSizeBytes int64  `json:"sd_zst_size_bytes"`
-
-	// Explicit raw-media artifacts retained for --rootfs-only on recovery-first
-	// T234 releases. They deliberately do not fall back to legacy image fields.
-	NVMERootfsOnlyPath         string `json:"nvme_rootfs_only_path"`
-	NVMERootfsOnlyChecksum     string `json:"nvme_rootfs_only_checksum"`
-	NVMERootfsOnlySizeBytes    int64  `json:"nvme_rootfs_only_size_bytes"`
-	NVMERootfsOnlyBmapPath     string `json:"nvme_rootfs_only_bmap_path"`
-	NVMERootfsOnlyZstPath      string `json:"nvme_rootfs_only_zst_path"`
-	NVMERootfsOnlyZstChecksum  string `json:"nvme_rootfs_only_zst_checksum"`
-	NVMERootfsOnlyZstSizeBytes int64  `json:"nvme_rootfs_only_zst_size_bytes"`
-	SDRootfsOnlyPath           string `json:"sd_rootfs_only_path"`
-	SDRootfsOnlyChecksum       string `json:"sd_rootfs_only_checksum"`
-	SDRootfsOnlySizeBytes      int64  `json:"sd_rootfs_only_size_bytes"`
-	SDRootfsOnlyBmapPath       string `json:"sd_rootfs_only_bmap_path"`
-	SDRootfsOnlyZstPath        string `json:"sd_rootfs_only_zst_path"`
-	SDRootfsOnlyZstChecksum    string `json:"sd_rootfs_only_zst_checksum"`
-	SDRootfsOnlyZstSizeBytes   int64  `json:"sd_rootfs_only_zst_size_bytes"`
-
-	// Thor flashpack: the USB-recovery flash artifact (a .tar.zst) wendy downloads,
-	// extracts and flashes. Only present for jetson-agx-thor.
-	FlashpackPath      string `json:"flashpack_path"`
-	FlashpackChecksum  string `json:"flashpack_checksum"`
-	FlashpackSizeBytes int64  `json:"flashpack_size_bytes"`
-
-	NVMEFlashpackPath      string `json:"nvme_flashpack_path"`
-	NVMEFlashpackChecksum  string `json:"nvme_flashpack_checksum"`
-	NVMEFlashpackSizeBytes int64  `json:"nvme_flashpack_size_bytes"`
-	EMMCFlashpackPath      string `json:"emmc_flashpack_path"`
-	EMMCFlashpackChecksum  string `json:"emmc_flashpack_checksum"`
-	EMMCFlashpackSizeBytes int64  `json:"emmc_flashpack_size_bytes"`
-
-	// Dragonwing EDL bundle; newer boards publish only here so older CLIs
-	// fail resolution instead of silently downloading the wrong artifact.
-	QcomflashPath      string `json:"qcomflash_path"`
-	QcomflashChecksum  string `json:"qcomflash_checksum"`
-	QcomflashSizeBytes int64  `json:"qcomflash_size_bytes"`
-
-	// Driver add-ons (systemd-sysext .raw) published for this OS version, one per
-	// (name, kernel). Written by the publisher's --extension-file; the CLI resolves
-	// install-by-name against these. Mirrors the publisher's ExtensionMetadata.
-	Extensions []extensionEntry `json:"extensions,omitempty"`
-	Devkit     *struct {
-		KernelVersion string `json:"kernel_version"`
-	} `json:"devkit,omitempty"`
-}
-
-// extensionEntry is one driver add-on in a version's extensions[]. The fields
-// mirror the publisher's ExtensionMetadata and map onto the agent's DriverSpec.
-type extensionEntry struct {
-	Name          string   `json:"name"`
-	Version       string   `json:"version,omitempty"`
-	KernelVersion string   `json:"kernel_version"`
-	Path          string   `json:"path"`
-	SHA256        string   `json:"sha256"`
-	SizeBytes     int64    `json:"size_bytes"`
-	Signature     string   `json:"signature,omitempty"`
-	ModulesLoad   []string `json:"modules_load,omitempty"`
-}
 
 // driverExtensionsFor returns the add-ons the manifest publishes for a device.
 // It preserves exact OS-version resolution for callers staging drivers for OTA.
@@ -155,9 +30,9 @@ func driverExtensionsForChannel(ctx context.Context, deviceType, osVersion strin
 	var main *mainManifest
 	var err error
 	if pr > 0 {
-		main, err = fetchPRMainManifestContext(ctx, pr)
+		main, err = osimage.FetchPRCatalog(ctx, pr)
 	} else {
-		main, err = fetchMainManifestContext(ctx)
+		main, err = osimage.FetchCatalog(ctx)
 	}
 	if err != nil {
 		return nil, err
@@ -169,14 +44,14 @@ func driverExtensionsForChannel(ctx context.Context, deviceType, osVersion strin
 	version := osVersion
 	switch {
 	case pr > 0:
-		version = prDeviceVersion(dev)
+		version = osimage.PRVersion(dev)
 	case nightly:
 		version = dev.LatestNightly
 		if version == "" {
 			return nil, fmt.Errorf("no nightly version available for %s", deviceType)
 		}
 	}
-	dm, err := fetchDeviceManifestContext(ctx, dev.ManifestPath)
+	dm, err := osimage.FetchManifest(ctx, dev.ManifestPath)
 	if err != nil {
 		return nil, err
 	}
@@ -200,126 +75,10 @@ type deviceInfo struct {
 	Manifest *deviceManifest
 }
 
-// imageInfo describes a downloadable OS image.
-type imageInfo struct {
-	DownloadURL string
-	Checksum    string
-	ImageSize   int64
-	Version     string
-	BmapURL     string
-	ZstURL      string
-	ZstChecksum string
-	// Storage is the resolved manifest variant ("sd"/"nvme"/""), used to keep
-	// the on-disk cache keyed per variant so an SD download and an NVMe download
-	// of the same device+version never collide on one cache file.
-	Storage string
-}
-
-func fetchMainManifest() (*mainManifest, error) {
-	return fetchMainManifestContext(context.Background())
-}
-
-// mainManifestMemo keeps the master manifests one command has downloaded, by
-// URL, so that its steps (alias lookup, driver pinning, the device list) share
-// one download.
-type mainManifestMemo struct {
-	mu    sync.Mutex
-	byURL map[string]*mainManifest
-}
-
-type mainManifestMemoKey struct{}
-
-// withMainManifestMemo returns a context under which each master manifest is
-// downloaded at most once. A failed download is not kept, so the next step that
-// needs the manifest tries again. The manifest is shared: do not modify it.
-func withMainManifestMemo(ctx context.Context) context.Context {
-	if _, ok := ctx.Value(mainManifestMemoKey{}).(*mainManifestMemo); ok {
-		return ctx
-	}
-	return context.WithValue(ctx, mainManifestMemoKey{}, &mainManifestMemo{byURL: make(map[string]*mainManifest)})
-}
-
-// memoizedMainManifest returns the master manifest at url, downloading it with
-// download unless ctx's memo already holds it.
-func memoizedMainManifest(ctx context.Context, url string, download func() (*mainManifest, error)) (*mainManifest, error) {
-	memo, ok := ctx.Value(mainManifestMemoKey{}).(*mainManifestMemo)
-	if !ok {
-		return download()
-	}
-	memo.mu.Lock()
-	defer memo.mu.Unlock()
-	if m, ok := memo.byURL[url]; ok {
-		return m, nil
-	}
-	m, err := download()
-	if err != nil {
-		return nil, err
-	}
-	memo.byURL[url] = m
-	return m, nil
-}
-
-func fetchMainManifestContext(ctx context.Context) (*mainManifest, error) {
-	return memoizedMainManifest(ctx, gcsBaseURL+"/manifests/master.json", func() (*mainManifest, error) {
-		return downloadMainManifest(ctx)
-	})
-}
-
-func downloadMainManifest(ctx context.Context) (*mainManifest, error) {
-	client := &http.Client{Timeout: 30 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, gcsBaseURL+"/manifests/master.json", nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetching main manifest: %w: %w", ErrManifestUnreachable, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: manifest returned status %d", ErrManifestUnreachable, resp.StatusCode)
-	}
-
-	var m mainManifest
-	if err := json.NewDecoder(resp.Body).Decode(&m); err != nil {
-		return nil, fmt.Errorf("decoding main manifest: %w", err)
-	}
-	return &m, nil
-}
-
-func fetchDeviceManifest(path string) (*deviceManifest, error) {
-	return fetchDeviceManifestContext(context.Background(), path)
-}
-
-func fetchDeviceManifestContext(ctx context.Context, path string) (*deviceManifest, error) {
-	client := &http.Client{Timeout: 30 * time.Second}
-	url := gcsBaseURL + "/" + path
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetching device manifest: %w: %w", ErrManifestUnreachable, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: device manifest returned status %d", ErrManifestUnreachable, resp.StatusCode)
-	}
-
-	var dm deviceManifest
-	if err := json.NewDecoder(resp.Body).Decode(&dm); err != nil {
-		return nil, fmt.Errorf("decoding device manifest: %w", err)
-	}
-	return &dm, nil
-}
-
 // getAvailableDevices lists the devices of the release master manifest. It
 // reads no device's own manifest; see deviceInfos.
 func getAvailableDevices(ctx context.Context) ([]deviceInfo, error) {
-	main, err := fetchMainManifestContext(ctx)
+	main, err := osimage.FetchCatalog(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -371,7 +130,7 @@ func (d *deviceInfo) loadManifest(ctx context.Context) error {
 	if d.Manifest != nil {
 		return nil
 	}
-	dm, err := fetchDeviceManifestContext(ctx, d.ManifestPath)
+	dm, err := osimage.FetchManifest(ctx, d.ManifestPath)
 	if err != nil {
 		return err
 	}
@@ -408,283 +167,20 @@ func loadDeviceManifests(devices []deviceInfo, fetch func(path string) (*deviceM
 	_ = g.Wait()
 }
 
-// prBasePath returns the GCS path prefix under which a PR build's manifests
-// and images are published, e.g. "pr/123/".
-func prBasePath(pr int) string {
-	return fmt.Sprintf("pr/%d/", pr)
-}
-
-// fetchPRMainManifest fetches the per-PR master manifest written by the
-// wendyos-builder publish-pr job.
-func fetchPRMainManifest(pr int) (*mainManifest, error) {
-	return fetchPRMainManifestContext(context.Background(), pr)
-}
-
-func fetchPRMainManifestContext(ctx context.Context, pr int) (*mainManifest, error) {
-	url := gcsBaseURL + "/" + prBasePath(pr) + "manifests/master.json"
-	return memoizedMainManifest(ctx, url, func() (*mainManifest, error) {
-		return downloadPRMainManifest(ctx, pr, url)
-	})
-}
-
-func downloadPRMainManifest(ctx context.Context, pr int, url string) (*mainManifest, error) {
-	client := &http.Client{Timeout: 30 * time.Second}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("fetching PR %d manifest: %w: %w", pr, ErrManifestUnreachable, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("no build found for PR %d — is the build still running or the PR closed?", pr)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: PR %d manifest returned status %d", ErrManifestUnreachable, pr, resp.StatusCode)
-	}
-
-	var m mainManifest
-	if err := json.NewDecoder(resp.Body).Decode(&m); err != nil {
-		return nil, fmt.Errorf("decoding PR %d manifest: %w", pr, err)
-	}
-	return &m, nil
-}
-
-// prDeviceVersion resolves the version tag to install/update for a PR device
-// entry: the PR's Latest version, falling back to LatestNightly when the PR
-// only published a nightly-style build. The publish-pr job always writes with
-// --nightly, so Latest is empty and LatestNightly carries the "pr-N" tag —
-// every PR device entry hits the fallback in practice. Shared by
-// getAvailablePRDevices and getPROTAInfoForDeviceType so the two stay
-// consistent.
-func prDeviceVersion(dev manifestDevice) string {
-	if dev.Latest != "" {
-		return dev.Latest
-	}
-	return dev.LatestNightly
-}
-
 // getAvailablePRDevices mirrors getAvailableDevices for a per-PR manifest.
 // The master entries' ManifestPath values are already "pr/<N>/manifests/<device>.json"
 // (written by the publish-pr job), so loadManifest works unchanged.
 func getAvailablePRDevices(ctx context.Context, pr int) ([]deviceInfo, error) {
-	main, err := fetchPRMainManifestContext(ctx, pr)
+	main, err := osimage.FetchPRCatalog(ctx, pr)
 	if err != nil {
 		return nil, err
 	}
 
-	devices := deviceInfos(main, prDeviceVersion)
+	devices := deviceInfos(main, osimage.PRVersion)
 
 	sort.Slice(devices, func(i, j int) bool { return devices[i].Name < devices[j].Name })
 
 	return devices, nil
-}
-
-// imageTriple is the resolved (image, bmap, zst) path set for one storage.
-type imageTriple struct {
-	imagePath string
-	imageSize int64
-	bmapPath  string
-	zstPath   string
-}
-
-// getImageInfo resolves the download URLs for ver on dm, preferring the triple
-// matching storage ("nvme" or "sd") and falling back to the legacy fields when
-// that storage has no dedicated artifacts. Keeping image+bmap+zst from one
-// triple guarantees they describe the same image (no cross-storage mismatch).
-func getImageInfo(dm *deviceManifest, ver, storage string) (*imageInfo, error) {
-	v, ok := dm.Versions[ver]
-	if !ok {
-		return nil, fmt.Errorf("version %s not found in device manifest", ver)
-	}
-	// Guarding here rather than at the write covers `os download` and the VM
-	// path too, which also resolve an image through this.
-	if err := checkInstallMode(ver, v.InstallMode); err != nil {
-		return nil, err
-	}
-	t := resolveTriple(v, storage)
-	if t.imagePath == "" && t.zstPath == "" {
-		return nil, fmt.Errorf("version %s has no %s image artifact", ver, storage)
-	}
-
-	info := &imageInfo{
-		DownloadURL: gcsBaseURL + "/" + t.imagePath,
-		ImageSize:   t.imageSize,
-		Version:     ver,
-		Storage:     storage,
-	}
-	// Select checksums from the same artifact triple, including legacy fallback.
-	info.Checksum, info.ZstChecksum = v.Checksum, v.ZstChecksum
-	if storage == "nvme" && v.NVMEPath != "" {
-		info.Checksum, info.ZstChecksum = v.NVMEChecksum, v.NVMEZstChecksum
-	} else if storage == "sd" && v.SDPath != "" {
-		info.Checksum, info.ZstChecksum = v.SDChecksum, v.SDZstChecksum
-	}
-	if t.bmapPath != "" {
-		info.BmapURL = gcsBaseURL + "/" + t.bmapPath
-	}
-	if t.zstPath != "" {
-		info.ZstURL = gcsBaseURL + "/" + t.zstPath
-	}
-	return info, nil
-}
-
-// getRootfsOnlyImageInfo resolves only the explicitly-named raw artifact on a
-// recovery-first release. It never consults Path/NVMEPath/SDPath, preventing a
-// new CLI from silently mixing a recovery-era rootfs with stale boot firmware.
-func getRootfsOnlyImageInfo(dm *deviceManifest, ver, storage string) (*imageInfo, error) {
-	v, ok := dm.Versions[ver]
-	if !ok {
-		return nil, fmt.Errorf("version %s not found in device manifest", ver)
-	}
-	var t imageTriple
-	switch storage {
-	case "nvme":
-		t = imageTriple{v.NVMERootfsOnlyPath, v.NVMERootfsOnlySizeBytes, v.NVMERootfsOnlyBmapPath, v.NVMERootfsOnlyZstPath}
-	case "sd":
-		t = imageTriple{v.SDRootfsOnlyPath, v.SDRootfsOnlySizeBytes, v.SDRootfsOnlyBmapPath, v.SDRootfsOnlyZstPath}
-	default:
-		return nil, fmt.Errorf("rootfs-only imaging does not support storage %q", storage)
-	}
-	if t.imagePath == "" && t.zstPath == "" {
-		return nil, fmt.Errorf("version %s has no %s rootfs-only artifact", ver, storage)
-	}
-	info := &imageInfo{Version: ver, ImageSize: t.imageSize, Storage: storage}
-	if storage == "nvme" {
-		info.Checksum, info.ZstChecksum = v.NVMERootfsOnlyChecksum, v.NVMERootfsOnlyZstChecksum
-	} else {
-		info.Checksum, info.ZstChecksum = v.SDRootfsOnlyChecksum, v.SDRootfsOnlyZstChecksum
-	}
-	if t.imagePath != "" {
-		info.DownloadURL = gcsBaseURL + "/" + t.imagePath
-	}
-	if t.bmapPath != "" {
-		info.BmapURL = gcsBaseURL + "/" + t.bmapPath
-	}
-	if t.zstPath != "" {
-		info.ZstURL = gcsBaseURL + "/" + t.zstPath
-	}
-	return info, nil
-}
-
-func resolveTriple(v deviceVersion, storage string) imageTriple {
-	switch storage {
-	case "nvme":
-		if v.NVMEPath != "" {
-			return imageTriple{v.NVMEPath, v.NVMESizeBytes, v.NVMEBmapPath, v.NVMEZstPath}
-		}
-	case "sd":
-		if v.SDPath != "" {
-			return imageTriple{v.SDPath, v.SDSizeBytes, v.SDBmapPath, v.SDZstPath}
-		}
-	}
-	// Legacy fallback.
-	return imageTriple{v.Path, v.SizeBytes, v.BmapPath, v.ZstPath}
-}
-
-func getOTAUpdateURL(dm *deviceManifest, ver, storageMedium string) (string, error) {
-	url, _, err := getOTAArtifact(dm, ver, storageMedium)
-	return url, err
-}
-
-func getOTAArtifact(dm *deviceManifest, ver string, storageMedium string) (url, commit string, err error) {
-	v, ok := dm.Versions[ver]
-	if !ok {
-		return "", "", fmt.Errorf("version %s not found in device manifest", ver)
-	}
-	if storageMedium == "nvme" && v.NVMEOTAUpdatePath != "" {
-		return gcsBaseURL + "/" + v.NVMEOTAUpdatePath, v.NVMEOTACommit, nil
-	}
-	if v.OTAUpdatePath == "" {
-		return "", "", fmt.Errorf("version %s has no OTA update artifact", ver)
-	}
-	return gcsBaseURL + "/" + v.OTAUpdatePath, v.OTACommit, nil
-}
-
-// getLatestOTAInfoForDeviceType fetches the manifest and returns the OTA artifact
-// URL and version tag for the given manifest device key. storageMedium (e.g. "nvme")
-// selects the variant-specific artifact when the manifest provides one. nightly
-// selects the latest prerelease version instead of the latest stable version.
-func getLatestOTAInfoForDeviceType(deviceType string, storageMedium string, nightly bool) (artifactURL, latestVersion string, err error) {
-	return getLatestOTAInfoForDeviceTypeContext(context.Background(), deviceType, storageMedium, nightly)
-}
-
-func getLatestOTAInfoForDeviceTypeContext(ctx context.Context, deviceType string, storageMedium string, nightly bool) (artifactURL, latestVersion string, err error) {
-	main, err := fetchMainManifestContext(ctx)
-	if err != nil {
-		return "", "", fmt.Errorf("fetching manifest: %w", err)
-	}
-
-	dev, ok := main.Devices[deviceType]
-	if !ok {
-		return "", "", fmt.Errorf("device type %q not found in manifest", deviceType)
-	}
-	if dev.ManifestPath == "" {
-		return "", "", fmt.Errorf("no manifest path for device type %q", deviceType)
-	}
-
-	dm, err := fetchDeviceManifestContext(ctx, dev.ManifestPath)
-	if err != nil {
-		return "", "", fmt.Errorf("fetching device manifest: %w", err)
-	}
-
-	latest := dev.Latest
-	if nightly && dev.LatestNightly != "" {
-		latest = dev.LatestNightly
-	}
-	if latest == "" {
-		return "", "", fmt.Errorf("no latest version for device type %q", deviceType)
-	}
-
-	u, err := getOTAUpdateURL(dm, latest, storageMedium)
-	if err != nil {
-		return "", "", err
-	}
-	return u, latest, nil
-}
-
-// resolveOTA selects the artifact and expected revision in one lookup.
-// A PR can reuse the same label across multiple revisions.
-func resolveOTA(pr int, deviceType, storageMedium string, nightly bool) (url, key, commit string, err error) {
-	if deviceType == "" {
-		return "", "", "", fmt.Errorf("device type not reported")
-	}
-	if pr > 0 {
-		return getPROTAInfoForDeviceType(pr, deviceType, storageMedium)
-	}
-	url, key, err = getLatestOTAInfoForDeviceType(deviceType, storageMedium, nightly)
-	return url, key, "", err
-}
-
-// getPROTAInfoForDeviceType mirrors getLatestOTAInfoForDeviceType but resolves
-// against a PR build's manifest (fetchPRMainManifest) instead of the master
-// manifest. It selects the PR device's Latest version, falling back to
-// LatestNightly when the PR only published a nightly-style build.
-func getPROTAInfoForDeviceType(pr int, deviceType, storageMedium string) (artifactURL, version, commit string, err error) {
-	main, err := fetchPRMainManifest(pr)
-	if err != nil {
-		return "", "", "", err
-	}
-	dev, ok := main.Devices[deviceType]
-	if !ok || dev.ManifestPath == "" {
-		return "", "", "", fmt.Errorf("device type %q not built by PR %d", deviceType, pr)
-	}
-	dm, err := fetchDeviceManifest(dev.ManifestPath)
-	if err != nil {
-		return "", "", "", err
-	}
-	ver := prDeviceVersion(dev)
-	if ver == "" {
-		return "", "", "", fmt.Errorf("no version for %q in PR %d", deviceType, pr)
-	}
-	u, commit, err := getOTAArtifact(dm, ver, storageMedium)
-	if err != nil {
-		return "", "", "", err
-	}
-	return u, ver, commit, nil
 }
 
 // thorDeviceType is the manifest key / --device-type for the AGX Thor.
@@ -705,9 +201,9 @@ func isT234RecoveryDevice(deviceType string) bool {
 // read from; tests replace it so commands that never reach a manifest stay offline.
 var fetchInstallMainManifest = func(ctx context.Context, pr int) (*mainManifest, error) {
 	if pr > 0 {
-		return fetchPRMainManifestContext(ctx, pr)
+		return osimage.FetchPRCatalog(ctx, pr)
 	}
-	return fetchMainManifestContext(ctx)
+	return osimage.FetchCatalog(ctx)
 }
 
 // resolveInstallDeviceType maps a device type that the manifest marks as an
@@ -721,52 +217,7 @@ func resolveInstallDeviceType(ctx context.Context, deviceType, storage string, p
 		// No alias is known without the manifest; the steps that need it report the failure.
 		return deviceType, storage, nil
 	}
-	return applyDeviceTypeAlias(main, deviceType, storage)
-}
-
-func applyDeviceTypeAlias(main *mainManifest, deviceType, storage string) (string, string, error) {
-	dev := main.Devices[deviceType]
-	if dev.AliasOf == "" {
-		return deviceType, storage, nil
-	}
-	if dev.AliasStorage == "" {
-		return dev.AliasOf, storage, nil
-	}
-	// The hint omits the requested storage: it may be invalid for the device.
-	if storage != "" && storage != dev.AliasStorage {
-		return "", "", fmt.Errorf("%s always installs to %s; to choose the storage, use --device-type %s with --storage",
-			deviceType, dev.AliasStorage, dev.AliasOf)
-	}
-	return dev.AliasOf, dev.AliasStorage, nil
-}
-
-type recoveryFlashpackInfo struct {
-	URL, Checksum string
-	SizeBytes     int64
-	Version       string
-	Device        string
-	Storage       string
-}
-
-func getRecoveryFlashpackInfo(dm *deviceManifest, device, version, storage string) (*recoveryFlashpackInfo, error) {
-	v, ok := dm.Versions[version]
-	if !ok {
-		return nil, fmt.Errorf("version %s not found for %s", version, device)
-	}
-	var path, checksum string
-	var size int64
-	switch storage {
-	case "nvme":
-		path, checksum, size = v.NVMEFlashpackPath, v.NVMEFlashpackChecksum, v.NVMEFlashpackSizeBytes
-	case "emmc":
-		path, checksum, size = v.EMMCFlashpackPath, v.EMMCFlashpackChecksum, v.EMMCFlashpackSizeBytes
-	default:
-		return nil, fmt.Errorf("recovery flashpacks do not support storage %q", storage)
-	}
-	if path == "" || checksum == "" || size <= 0 {
-		return nil, fmt.Errorf("version %s has no complete %s recovery flashpack", version, storage)
-	}
-	return &recoveryFlashpackInfo{URL: gcsBaseURL + "/" + path, Checksum: checksum, SizeBytes: size, Version: version, Device: device, Storage: storage}, nil
+	return osimage.ResolveAlias(main, deviceType, storage)
 }
 
 // thorFlashpackInfo is the resolved flashpack download for a Thor version.
@@ -775,56 +226,6 @@ type thorFlashpackInfo struct {
 	Checksum  string
 	SizeBytes int64
 	Version   string
-}
-
-// ErrManifestUnreachable marks a manifest that could not be reached — a
-// transport failure or a server error. A 404 is deliberately excluded: it means
-// the build does not exist, which must not license flashing a cached one.
-var ErrManifestUnreachable = errors.New("manifest unreachable")
-
-// resolveDeviceArtifact fetches deviceType's manifest and resolves which
-// version to install: the explicit one, or the latest stable / nightly, or the
-// PR build when pr > 0 (pr/<N>/, written by the wendyos-builder publish-pr job).
-func resolveDeviceArtifact(deviceType, version string, nightly bool, pr int) (*deviceManifest, string, error) {
-	return resolveDeviceArtifactContext(context.Background(), deviceType, version, nightly, pr)
-}
-
-func resolveDeviceArtifactContext(ctx context.Context, deviceType, version string, nightly bool, pr int) (*deviceManifest, string, error) {
-	var main *mainManifest
-	var err error
-	if pr > 0 {
-		main, err = fetchPRMainManifestContext(ctx, pr)
-	} else {
-		main, err = fetchMainManifestContext(ctx)
-	}
-	if err != nil {
-		return nil, "", fmt.Errorf("fetching manifest: %w", err)
-	}
-	dev, ok := main.Devices[deviceType]
-	if !ok || dev.ManifestPath == "" {
-		if pr > 0 {
-			return nil, "", fmt.Errorf("%s not built by PR %d", deviceType, pr)
-		}
-		return nil, "", fmt.Errorf("%s not found in manifest", deviceType)
-	}
-	dm, err := fetchDeviceManifestContext(ctx, dev.ManifestPath)
-	if err != nil {
-		return nil, "", fmt.Errorf("fetching device manifest: %w", err)
-	}
-	if version == "" {
-		switch {
-		case pr > 0:
-			version = prDeviceVersion(dev)
-		case nightly && dev.LatestNightly != "":
-			version = dev.LatestNightly
-		default:
-			version = dev.Latest
-		}
-	}
-	if version == "" {
-		return nil, "", fmt.Errorf("no version available for %s", deviceType)
-	}
-	return dm, version, nil
 }
 
 // getThorFlashpackInfo resolves the USB-recovery flashpack for a Thor version.
@@ -993,3 +394,35 @@ func humanizeDeviceKey(key string) string {
 	}
 	return strings.Join(words, " ")
 }
+
+func fetchMainManifest() (*mainManifest, error) {
+	return osimage.FetchCatalog(context.Background())
+}
+
+func fetchDeviceManifest(path string) (*deviceManifest, error) {
+	return osimage.FetchManifest(context.Background(), path)
+}
+
+func fetchPRMainManifest(pr int) (*mainManifest, error) {
+	return osimage.FetchPRCatalog(context.Background(), pr)
+}
+
+func resolveDeviceArtifact(deviceType, version string, nightly bool, pr int) (*deviceManifest, string, error) {
+	return osimage.ResolveVersion(context.Background(), deviceType, version, nightly, pr)
+}
+
+func getLatestOTAInfoForDeviceType(deviceType string, storageMedium string, nightly bool) (artifactURL, latestVersion string, err error) {
+	return osimage.LatestOTA(context.Background(), deviceType, storageMedium, nightly)
+}
+
+const gcsBaseURL = osimage.BaseURL
+
+var ErrManifestUnreachable = osimage.ErrManifestUnreachable
+
+type mainManifest = osimage.Catalog
+type manifestDevice = osimage.Device
+type deviceManifest = osimage.Manifest
+type deviceVersion = osimage.Version
+type extensionEntry = osimage.Extension
+type imageInfo = osimage.Image
+type recoveryFlashpackInfo = osimage.Flashpack

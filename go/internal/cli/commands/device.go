@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/osupdate"
 	"io"
 	"net"
 	"net/http"
@@ -26,15 +27,16 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudenroll"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudenroll"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	"github.com/wendylabsinc/wendy/go/internal/supervisor"
+	"github.com/wendylabsinc/wendy/go/osimage"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
@@ -2300,7 +2302,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 		}
 		return osUpdateOutcome{}, nil
 	}
-	if !isWendyOSUpdateTarget(preUpdateVersion) || !hasOTABackend(preUpdateVersion) {
+	if !osupdate.IsTarget(preUpdateVersion) || !osupdate.HasBackend(preUpdateVersion) {
 		if explicitOS {
 			return osUpdateOutcome{}, fmt.Errorf("cannot apply the requested OS artifact: device is not a WendyOS OTA target with an update backend")
 		}
@@ -2310,7 +2312,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 	// reflashed. Refuse the OS step (so `device update` exits non-zero) while the
 	// agent-binary update the caller already performed still stands — a --binary
 	// dev agent lands, only the incompatible OS OTA is blocked.
-	if err := requireReflashableOSVersion(preUpdateVersion.GetOsVersion()); err != nil {
+	if err := osupdate.RequireReflashableVersion(preUpdateVersion.GetOsVersion()); err != nil {
 		return osUpdateOutcome{}, err
 	}
 
@@ -2343,7 +2345,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 		// Explicit artifact: apply it as-is, no manifest lookup or version
 		// comparison (mirrors `os update --artifact-url`). Still refuse a
 		// stack-mismatched artifact — it is guaranteed to fail on the device.
-		if err := osUpdateStackMismatch(preUpdateVersion, artifactURLOverride); err != nil {
+		if err := osupdate.StackMismatch(preUpdateVersion, artifactURLOverride); err != nil {
 			return osUpdateOutcome{}, err
 		}
 		if !assumeYes {
@@ -2378,7 +2380,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 			return osUpdateOutcome{}, nil
 		}
 
-		u, latestVer, commit, err := resolveOTA(prNumber, deviceType, versionResp.GetStorageMedium(), nightly)
+		u, latestVer, commit, err := osimage.ResolveOTA(ctx, prNumber, deviceType, versionResp.GetStorageMedium(), nightly)
 		if err != nil {
 			// A --pr update must resolve to that PR's build or fail outright.
 			if prNumber > 0 {
@@ -2400,7 +2402,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 		if reapplyBinary && !nightly {
 			decisionBuild = osBuild{}
 		}
-		backToRelease = !nightly && prNumber == 0 && replacedByRelease(currentOS, decisionBuild, latestVer)
+		backToRelease = !nightly && prNumber == 0 && osupdate.ReplacedByRelease(currentOS, decisionBuild.label, latestVer)
 		decision := decideOSUpdate(prNumber, currentOS, decisionBuild, latestVer, nightly, assumeYes, isInteractiveTerminal())
 
 		// Don't offer an update the device is guaranteed to reject (e.g. a
@@ -2410,7 +2412,7 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 		// not warned about an artifact it would never install. Non-fatal — the
 		// agent update above already succeeded.
 		if decision != osActionAlreadyCurrent {
-			if err := osUpdateStackMismatch(versionResp, u); err != nil {
+			if err := osupdate.StackMismatch(versionResp, u); err != nil {
 				fmt.Printf("An OS update is available (%s), but it cannot be applied to this device: %v\n", latestVer, err)
 				return osUpdateOutcome{}, nil
 			}
@@ -2856,7 +2858,7 @@ func newDeviceUpdateCmd() *cobra.Command {
 			var outcome osUpdateOutcome
 			if conn != nil {
 				// A Mac agent exits here silently: maybeCheckOSUpdate's
-				// !isWendyOSUpdateTarget gate rejects a non-"WendyOS-" os_version
+				// !osupdate.IsTarget gate rejects a non-"WendyOS-" os_version
 				// and empty device_type before any reconnect/network call, so
 				// `device update` on a Mac only ever updates the agent binary.
 				outcome, err = maybeCheckOSUpdateFn(ctx, preUpdateVersion, conn, nightly, assumeYes, artifactURL, prNumber, binaryPath != "")
@@ -3268,64 +3270,10 @@ func deviceUpdateUpload(ctx context.Context, agentService agentpb.WendyAgentServ
 		return fmt.Errorf("starting agent update: %w", err)
 	}
 
-	// Send errors are deliberately not returned: gRPC surfaces any broken
-	// stream as a bare io.EOF from Send whatever the real cause, and the agent
-	// may still have received everything (it commits and restarts, dropping
-	// the transport under us). The stream's terminal status from Recv is the
-	// authoritative outcome, so always drain it.
-	_ = sendAgentUpdate(stream, binaryData, sha256Hash, signature)
-
-	for {
-		resp, recvErr := stream.Recv()
-		if recvErr != nil {
-			return agentUpdateTerminalError(recvErr)
-		}
-		if resp.GetUpdated() != nil {
-			return nil
-		}
+	if err := osupdate.TransferAgent(stream, binaryData, sha256Hash, signature); err != nil {
+		return agentUpdateTerminalError(err)
 	}
-}
-
-// sendAgentUpdate streams the binary chunks and the final update command,
-// returning the first send error (used only to stop sending — the stream's
-// Recv terminal status is what callers act on). signature is the (currently
-// almost-always-nil) detached signature over the SHA256 digest of binaryData; see
-// agentSignaturePathEnv and readOptionalSignature.
-func sendAgentUpdate(stream agentpb.WendyAgentService_UpdateAgentClient, binaryData []byte, sha256Hash string, signature []byte) error {
-	const chunkSize = 64 * 1024
-	for offset := 0; offset < len(binaryData); offset += chunkSize {
-		end := offset + chunkSize
-		if end > len(binaryData) {
-			end = len(binaryData)
-		}
-
-		if err := stream.Send(&agentpb.UpdateAgentRequest{
-			RequestType: &agentpb.UpdateAgentRequest_Chunk_{
-				Chunk: &agentpb.UpdateAgentRequest_Chunk{
-					Data: binaryData[offset:end],
-				},
-			},
-		}); err != nil {
-			return err
-		}
-	}
-
-	if err := stream.Send(&agentpb.UpdateAgentRequest{
-		RequestType: &agentpb.UpdateAgentRequest_Control{
-			Control: &agentpb.UpdateAgentRequest_ControlCommand{
-				Command: &agentpb.UpdateAgentRequest_ControlCommand_Update_{
-					Update: &agentpb.UpdateAgentRequest_ControlCommand_Update{
-						Sha256:    sha256Hash,
-						Signature: signature,
-					},
-				},
-			},
-		},
-	}); err != nil {
-		return err
-	}
-
-	return stream.CloseSend()
+	return nil
 }
 
 // errAgentUploadRefused marks a refusal that resending the same upload cannot fix.

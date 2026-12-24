@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/osupdate"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
@@ -55,7 +55,7 @@ func TestCheckOSReleaseFetchesCatalogWithoutBackendLock(t *testing.T) {
 	defer b.tunnelSession.SetActive(false)
 	defer b.Disconnect()
 	type outcome struct {
-		value *commands.DesktopOSRelease
+		value *osupdate.Release
 		err   error
 	}
 	check := func() <-chan outcome {
@@ -112,7 +112,7 @@ func TestCheckOSReleaseFetchesCatalogWithoutBackendLock(t *testing.T) {
 	returns(b.StopVPN)
 	close(release)
 	got := result(pending)
-	want := commands.DesktopOSRelease{DeviceType: "jetson-agx-thor", Installed: "WendyOS-0.18.2", Latest: "0.21.2", ArtifactURL: "https://storage.googleapis.com/wendyos-images-public/thor/nvme.wendy", Available: true}
+	want := osupdate.Release{DeviceType: "jetson-agx-thor", Installed: "WendyOS-0.18.2", Latest: "0.21.2", ArtifactURL: "https://storage.googleapis.com/wendyos-images-public/thor/nvme.wendy", Available: true}
 	if got.err != nil || got.value == nil || *got.value != want {
 		t.Fatalf("wrong release: %+v %v", got.value, got.err)
 	}

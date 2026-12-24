@@ -4,13 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
+	"github.com/wendylabsinc/wendy/go/onboarding"
 	"math"
 	"os"
 	"strings"
-
-	mcpgo "github.com/mark3labs/mcp-go/mcp"
-	"github.com/mark3labs/mcp-go/server"
-	"github.com/wendylabsinc/wendy/go/internal/cli/onboarding"
 )
 
 func (s *mcpServer) registerInstallationJobTools(srv *server.MCPServer) {

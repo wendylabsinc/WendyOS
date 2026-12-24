@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -34,7 +33,7 @@ func (s *bootAgent) IsProvisioned(context.Context, *agentpb.IsProvisionedRequest
 
 // serveBootAgent serves fake over an in-memory listener and returns a
 // connector that fails the test if Verify dials anything but want.
-func serveBootAgent(t *testing.T, fake *bootAgent, want string) func(context.Context, string) (*grpcclient.AgentConnection, error) {
+func serveBootAgent(t *testing.T, fake *bootAgent, want string) func(context.Context, string) (*Connection, error) {
 	t.Helper()
 	lis := bufconn.Listen(1024 * 1024)
 	srv := grpc.NewServer()
@@ -42,7 +41,7 @@ func serveBootAgent(t *testing.T, fake *bootAgent, want string) func(context.Con
 	agentpb.RegisterWendyProvisioningServiceServer(srv, fake)
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(srv.Stop)
-	return func(ctx context.Context, address string) (*grpcclient.AgentConnection, error) {
+	return func(ctx context.Context, address string) (*Connection, error) {
 		if address != want {
 			t.Fatalf("verified wrong target %s", address)
 		}
@@ -50,7 +49,7 @@ func serveBootAgent(t *testing.T, fake *bootAgent, want string) func(context.Con
 		if err != nil {
 			return nil, err
 		}
-		return grpcclient.NewFromConn(conn), nil
+		return &Connection{AgentService: agentpb.NewWendyAgentServiceClient(conn), ProvisioningService: agentpb.NewWendyProvisioningServiceClient(conn), Close: conn.Close}, nil
 	}
 }
 
@@ -135,7 +134,7 @@ func TestVerifyOSVersionIgnoresWendyOSPrefix(t *testing.T) {
 
 func TestVerifyNeverFallsBackToDefault(t *testing.T) {
 	called := false
-	connect := func(context.Context, string) (*grpcclient.AgentConnection, error) {
+	connect := func(context.Context, string) (*Connection, error) {
 		called = true
 		return nil, errors.New("offline")
 	}

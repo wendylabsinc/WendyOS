@@ -15,6 +15,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/osimage"
 )
 
 type firmwareAsset struct {
@@ -60,7 +61,7 @@ func deriveAssetName(downloadURL, firmwareID string) string {
 
 // fetchFirmwareFromManifest resolves an explicit version or the latest in the selected channel.
 func fetchFirmwareFromManifest(ctx context.Context, firmwareID, version string, nightly bool) (*firmwareAsset, error) {
-	main, err := fetchMainManifestContext(ctx)
+	main, err := osimage.FetchCatalog(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("fetching main manifest: %w", err)
 	}
@@ -199,7 +200,7 @@ func (asset *firmwareAsset) verifyFile(filename string, size int64) error {
 	if size != asset.Size {
 		return fmt.Errorf("host firmware has size %d, expected %d", size, asset.Size)
 	}
-	sum, err := sha256File(filename)
+	sum, err := osimage.SHA256File(filename)
 	if err != nil {
 		return err
 	}

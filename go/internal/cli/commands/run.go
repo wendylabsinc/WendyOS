@@ -10,10 +10,10 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/deploy"
-	"github.com/wendylabsinc/wendy/go/internal/cli/analytics"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/swifttoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/browseropen"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
@@ -3694,7 +3694,7 @@ func streamRunContainerWithStarted(ctx context.Context, conn *grpcclient.AgentCo
 		},
 		Stdout: func(data []byte) {
 			recent.stdout = appendRunTail(recent.stdout, data)
-			if opts.detach && opts.detachedOutput && (jsonOutput || opts.issueReceipt != nil) {
+			if detachedJSONRun(ctx) || (opts.detach && opts.detachedOutput && (jsonOutput || opts.issueReceipt != nil)) {
 				// Keep pre-start application logs out of the JSON result.
 				_, _ = os.Stderr.Write(data)
 			} else {

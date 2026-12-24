@@ -5,6 +5,8 @@ package commands
 import (
 	"strings"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/osimage"
 )
 
 func TestManifestStorage(t *testing.T) {
@@ -133,9 +135,9 @@ func TestManifestStorage_RPi5USBResolvesSDImage(t *testing.T) {
 		t.Fatalf("manifestStorage for RPi5 USB = %q; want sd", storage)
 	}
 
-	info, err := getImageInfo(dm, "nightly", storage)
+	info, err := osimage.ResolveImage(dm, "nightly", storage)
 	if err != nil {
-		t.Fatalf("getImageInfo: %v", err)
+		t.Fatalf("osimage.ResolveImage: %v", err)
 	}
 	if !strings.HasSuffix(info.DownloadURL, "wendyos-sd.sdimg.gz") {
 		t.Errorf("resolved image = %q; want the sd image", info.DownloadURL)
