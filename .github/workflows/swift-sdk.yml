@@ -40,7 +40,7 @@ jobs:
       - name: Build the standalone iOS viewer against the live SDK
         run: |
           brew install xcodegen cmake ninja
-          SDK_OUTPUT="$RUNNER_TEMP/WendyCamera" bash sdk/swift/build.sh
+          SDK_OUTPUT="$RUNNER_TEMP/WendyKit" bash sdk/swift/build.sh
           cp -R sdk/swift/Examples/Viewer "$RUNNER_TEMP/Viewer"
           cd "$RUNNER_TEMP/Viewer"
           xcodegen generate

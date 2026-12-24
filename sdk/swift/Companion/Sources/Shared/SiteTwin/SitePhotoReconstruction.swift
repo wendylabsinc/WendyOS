@@ -1,3 +1,6 @@
+#if WENDY_COMPANION_SDK
+@_spi(Sites) import WendyUI
+#endif
 import RealityKit
 import SwiftUI
 import UniformTypeIdentifiers

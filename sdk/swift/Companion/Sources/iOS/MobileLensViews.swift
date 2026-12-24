@@ -65,7 +65,7 @@ struct MobileGeneralHome: View {
     let notifications: () -> Void
     let setup: () -> Void
     let recordings: () -> Void
-    let openDevice: (Device) -> Void
+    let openDevice: (DiscoveredDevice) -> Void
     @StateObject private var widgets = HomeWidgetStore()
     @State private var editingHome = false
     @State private var addingWidget = false
@@ -240,7 +240,7 @@ struct MobileLensChat: View {
     private struct AISelection: Identifiable {
         let id = UUID()
         let record: RememberedAIDevice
-        let device: Device
+        let device: DiscoveredDevice
         let scope: String
     }
     var body: some View {

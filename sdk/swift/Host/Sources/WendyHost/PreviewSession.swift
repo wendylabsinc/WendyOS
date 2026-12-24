@@ -37,7 +37,7 @@ public final class PreviewSession: Identifiable, Sendable {
     /// Connects to the device or refreshes its camera list. Pass the selector and mutual TLS policy
     /// from the same ``Device``. Changing targets or reconnecting after a lost connection can stop
     /// playback.
-    public func cameras(selector: String, requiresMTLS: Bool) async throws -> [Camera] {
+    public func cameras(selector: String, requiresMTLS: Bool) async throws -> [HostCamera] {
         try await run { handle in
             try HostSession.withCString(selector) {
                 try HostSession.readCameras(WDPreviewCameras(handle, $0, requiresMTLS ? 1 : 0))

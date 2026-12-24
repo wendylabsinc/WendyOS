@@ -2,9 +2,9 @@ import Foundation
 import XCTest
 import Synchronization
 #if DEBUG
-@testable import WendyCamera
+@testable import WendyKit
 #else
-import WendyCamera
+import WendyKit
 #endif
 
 final class AccountTests: XCTestCase {
@@ -28,27 +28,27 @@ final class AccountTests: XCTestCase {
         do {
             _ = try await account.complete(first, callback: redirect)
             XCTFail("Cancelled login should reject completion")
-        } catch is CameraError {}
+        } catch is WendyClientError {}
         let second = try await account.begin(email: "", redirect: redirect)
         try await account.cancelLogin(first)
         do {
             _ = try await account.complete(first, callback: redirect)
             XCTFail("A stale callback must leave the current attempt intact")
-        } catch CameraError.closed {}
+        } catch WendyClientError.closed {}
         do {
             _ = try await account.complete(second, callback: redirect)
             XCTFail("Expected callback validation for the current attempt")
-        } catch CameraError.invalid {}
+        } catch WendyClientError.invalid {}
         try await account.signOut()
         do {
             _ = try await account.connect(asset: "camera")
             XCTFail("Signed out account should require login")
-        } catch CameraError.signIn {}
+        } catch WendyClientError.signIn {}
         account.close()
         do {
             _ = try await account.begin(email: "", redirect: redirect)
             XCTFail("Closed account should reject login")
-        } catch CameraError.closed {}
+        } catch WendyClientError.closed {}
     }
 
     #if DEBUG
@@ -70,7 +70,7 @@ final class AccountTests: XCTestCase {
         do {
             _ = try await begin.run()
             XCTFail("Late cleanup discarded the newer login")
-        } catch CameraError.invalid {}
+        } catch WendyClientError.invalid {}
         await begin.discard(second)
     }
     #endif
@@ -117,7 +117,7 @@ final class AccountTests: XCTestCase {
                     return try XCTUnwrap(URL(string: callback(current)))
                 }
                 XCTFail("Accepted a rejected callback")
-            } catch CameraError.invalid {}
+            } catch WendyClientError.invalid {}
         }
         let second = try await account.begin(email: "", redirect: redirect)
         try await account.cancelLogin(second)
@@ -142,10 +142,10 @@ final class AccountTests: XCTestCase {
         let unavailable = Mutex(false)
         func load() throws -> Data? {
             loads.withLock { $0 += 1 }
-            if unavailable.withLock({ $0 }) { throw CameraError.storage }
+            if unavailable.withLock({ $0 }) { throw WendyClientError.storage }
             return record.withLock { $0 }
         }
-        func save(_ record: Data) throws { throw CameraError.storage }
+        func save(_ record: Data) throws { throw WendyClientError.storage }
         func clear() throws {
             clears.withLock { $0 += 1 }
             record.withLock { $0 = nil }
@@ -159,13 +159,13 @@ final class AccountTests: XCTestCase {
         let redirect = try XCTUnwrap(URL(string: "https://orchard.example/auth/callback"))
         store.record.withLock { $0 = Data([1]) }
         do { _ = try await account.restore(); XCTFail("Restored a damaged login") }
-        catch CameraError.signIn {}
+        catch WendyClientError.signIn {}
         do { _ = try await account.begin(email: "", redirect: redirect); XCTFail("Overwrote damage") }
-        catch CameraError.storage {}
+        catch WendyClientError.storage {}
         XCTAssertEqual(try store.load(), Data([1]))
         store.unavailable.withLock { $0 = true }
         do { try await account.signOut(); XCTFail("Cleared while locked") }
-        catch CameraError.storage {}
+        catch WendyClientError.storage {}
         store.unavailable.withLock { $0 = false }
         XCTAssertEqual(store.clears.withLock { $0 }, 0)
         try await account.signOut()
@@ -175,7 +175,7 @@ final class AccountTests: XCTestCase {
         let foreign = Data(#"{"version":3}"#.utf8)
         store.record.withLock { $0 = foreign }
         do { try await account.signOut(); XCTFail("Cleared another key policy") }
-        catch CameraError.storage {}
+        catch WendyClientError.storage {}
         XCTAssertEqual(try store.load(), foreign)
         XCTAssertEqual(store.clears.withLock { $0 }, 1)
     }
@@ -190,19 +190,19 @@ final class AccountTests: XCTestCase {
         do {
             _ = try await account.restore()
             XCTFail("No session was saved")
-        } catch CameraError.signIn {}
+        } catch WendyClientError.signIn {}
         XCTAssertEqual(retained()?.loads.withLock { $0 }, 1)
         do {
             _ = try await account.assets(onlineOnly: true)
             XCTFail("Access requires a session")
-        } catch CameraError.signIn {}
+        } catch WendyClientError.signIn {}
         try await account.signOut()
         XCTAssertEqual(retained()?.clears.withLock { $0 }, 1)
         retained()?.unavailable.withLock { $0 = true }
         do {
             _ = try await account.restore()
             XCTFail("Storage errors should propagate")
-        } catch CameraError.storage {}
+        } catch WendyClientError.storage {}
         account.close()
         XCTAssertNil(retained())
     }

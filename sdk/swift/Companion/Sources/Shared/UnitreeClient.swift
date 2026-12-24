@@ -4,16 +4,19 @@ internal import CWendyHost
 @_spi(Bridge) import WendyHost
 import Foundation
 
-struct UnitreeRobot: Identifiable, Equatable {
-    let serial, name, address: String
-    let paired, connected: Bool
-    var id: String { serial }
-    static let manual = Self(serial: "", name: "Unitree Go2", address: "", paired: false, connected: false)
+@_spi(Sites) public struct UnitreeRobot: Identifiable, Equatable, Sendable {
+    @_spi(Sites) public let serial, name, address: String
+    @_spi(Sites) public let paired, connected: Bool
+    public var id: String { serial }
+    @_spi(Sites) public static let manual = Self(serial: "", name: "Unitree Go2", address: "", paired: false, connected: false)
 }
-struct UnitreeSnapshot { let robots: [UnitreeRobot]; let warning: String }
+@_spi(Sites) public struct UnitreeSnapshot: Sendable {
+    public let robots: [UnitreeRobot]
+    public let warning: String
+}
 
-final class UnitreeClient: Sendable {
-    static let shared = UnitreeClient()
+@_spi(Sites) public final class UnitreeClient: Sendable {
+    @_spi(Sites) public static let shared = UnitreeClient()
     private let work = DispatchQueue(label: "dev.wendy.unitree", attributes: .concurrent)
     private let motion = DispatchQueue(label: "dev.wendy.unitree.motion", qos: .userInteractive)
     private func perform<T: Sendable>(control: Bool = false, unlessCancelled: Bool = true, _ body: @escaping @Sendable () throws -> T) async throws -> T {
@@ -21,7 +24,7 @@ final class UnitreeClient: Sendable {
         // caller has been cancelled. Connection attempts cancel through Go.
         try await BlockingWork.run(on: control ? motion : work, unlessCancelled: unlessCancelled, body)
     }
-    func robots(session: UInt64 = 0) async throws -> UnitreeSnapshot {
+    @_spi(Sites) public func robots(session: UInt64 = 0) async throws -> UnitreeSnapshot {
         try await perform {
             guard let p = WDUnitreeRobots(session) else { throw WendyError(message: "Missing Unitree discovery result.") }
             defer { WDUnitreeRobotsFree(p) }
@@ -32,7 +35,7 @@ final class UnitreeClient: Sendable {
         }
     }
     // Temporary C strings are freed on all paths and never appear in results.
-    func connect(session: UInt64, serial: String, name: String, address: String, region: String, email: String, password: String) async throws -> UInt64 {
+    @_spi(Sites) public func connect(session: UInt64, serial: String, name: String, address: String, region: String, email: String, password: String) async throws -> UInt64 {
         let attempt = WDUnitreeAttemptCreate()
         defer { WDUnitreeAttemptFree(attempt) }
         return try await withTaskCancellationHandler {

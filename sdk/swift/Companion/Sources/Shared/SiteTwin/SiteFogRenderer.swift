@@ -1,3 +1,6 @@
+#if WENDY_COMPANION_SDK
+@_spi(Sites) import WendyUI
+#endif
 @preconcurrency import SceneKit
 
 /// Applies fog only to imported model materials. Robot, routes, sensors and

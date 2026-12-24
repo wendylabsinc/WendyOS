@@ -10,16 +10,15 @@ cd "$work"
 cat > Client.swift <<'SWIFT'
 import Combine
 import SwiftUI
-import WendyCamera
-import WendyCompanion
-import WendyHost
-import WendyPlayback
+import WendyKit
+import WendyUI
+import WendySites
 
 @main
 struct CompanionProbe: App {
     private let preview = AppModelPreview()
     private let player = VideoDecoder()
-    private let cameraSession = CameraSession()
+    private let cameraSession = WendyClient()
     @StateObject private var appearances = DeviceAppearanceStore()
 
     init() {
@@ -67,7 +66,7 @@ for sdk in iphoneos iphonesimulator; do
         slice+=-simulator
     fi
     flags=()
-    for name in WendyCamera WendyCompanion WendyHost WendyPlayback; do
+    for name in WendyKit WendySites WendyUI WendyHost WendyPlayback; do
         path="$package/$name.xcframework/$slice"
         if [[ ! -f "$path/$name.framework/$name" ]]; then
             echo "Missing $name framework for $sdk in $path" >&2

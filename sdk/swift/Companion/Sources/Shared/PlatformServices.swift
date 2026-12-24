@@ -5,12 +5,18 @@ import AppKit
 import UIKit
 #endif
 
-struct OverflowMenu<Content: View>: View {
+@_spi(Sites) public struct OverflowMenu<Content: View>: View {
     var systemImage = "ellipsis"
     var font: Font? = nil
     @ViewBuilder let content: Content
 
-    var body: some View {
+    @_spi(Sites) public init(systemImage: String = "ellipsis", font: Font? = nil, @ViewBuilder content: () -> Content) {
+        self.systemImage = systemImage
+        self.font = font
+        self.content = content()
+    }
+
+    public var body: some View {
         Menu {
             content
         } label: {

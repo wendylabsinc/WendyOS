@@ -14,11 +14,11 @@ enum RecordingPoster {
     private var entries: [Key: RecordingPoster] = [:]
     private var order: [Key] = []
 
-    func poster(device: Device, episode: String) -> RecordingPoster? {
+    func poster(device: DiscoveredDevice, episode: String) -> RecordingPoster? {
         entries[Key(device: recordingDeviceID(device), episode: episode)]
     }
 
-    func load(device: Device, episode: String, file: String) async {
+    func load(device: DiscoveredDevice, episode: String, file: String) async {
         let key = Key(device: recordingDeviceID(device), episode: episode)
         guard entries[key] == nil else { return }
         do {
@@ -42,7 +42,7 @@ enum RecordingPoster {
         } catch { /* Keep the type-specific artwork; a later appearance can try again. */ }
     }
 
-    func remember(_ data: DataVisualSnapshot, device: Device, episode: String) async {
+    func remember(_ data: DataVisualSnapshot, device: DiscoveredDevice, episode: String) async {
         let key = Key(device: recordingDeviceID(device), episode: episode)
         guard entries[key] == nil else { return }
         var preview: CGImage?

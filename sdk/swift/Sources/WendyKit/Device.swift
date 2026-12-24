@@ -6,11 +6,26 @@ internal import CWendyHost
 internal import WendyNative
 #endif
 
+/// An app installed on a connected device. The ID identifies the app across releases.
+public struct InstalledApp: Decodable, Hashable, Identifiable, Sendable {
+    /// The app name used by the agent, without a service suffix.
+    public let id: String
+    /// The deployed version, or an empty string for an unversioned build.
+    public let version: String
+    /// True if at least one service is running.
+    public let isRunning: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case id, version
+        case isRunning = "running"
+    }
+}
+
 /// A failure that an app can use to choose its next action.
 ///
 /// Switch on the case to decide whether to prompt, reconnect, or retry.
 /// Swift task cancellation propagates separately as `CancellationError`.
-public enum CameraError: String, LocalizedError, Sendable {
+public enum WendyClientError: String, LocalizedError, Sendable {
     /// The Wendy account needs a fresh login. Offer interactive sign-in.
     case signIn
     /// The connection was lost. Reconnect before opening new streams.
@@ -98,19 +113,34 @@ public final class Device: Sendable {
     ///   - asset: The enrolled device's Cloud identifier.
     ///   - login: Exported login JSON containing credentials. Keep it private.
     /// - Returns: A connection owned by the caller.
-    /// - Throws: ``CameraError/signIn`` if the login needs renewal, or a connection error.
+    /// - Throws: ``WendyClientError/signIn`` if the login needs renewal, or a connection error.
     public static func connect(tenant: String, asset: String, login: Data) async throws -> Device {
         let request = Request(op: "connect", tenant: tenant, asset: asset, login: login)
-        guard let id = try await request.run().handle else { throw CameraError.failed }
+        guard let id = try await request.run().handle else { throw WendyClientError.failed }
         return Device(id)
     }
 
     /// Lists eligible cameras on the connected device.
     ///
     /// - Returns: A fresh inventory, possibly empty. Identify cameras by ``Camera/id``.
-    /// - Throws: A ``CameraError`` if the inventory request fails.
+    /// - Throws: A ``WendyClientError`` if the inventory request fails.
     public func cameras() async throws -> [Camera] {
         try await Request(op: "list", handle: handle).run().cameras ?? []
+    }
+
+    /// Lists apps using the same authenticated connection as the camera streams.
+    public func apps() async throws -> [InstalledApp] {
+        try await Request(op: "apps", handle: handle).run().apps ?? []
+    }
+
+    /// Starts an installed app and waits for the agent to acknowledge startup.
+    public func startApp(_ app: InstalledApp) async throws {
+        _ = try await Request(op: "startApp", handle: handle, id: app.id).run()
+    }
+
+    /// Stops an app without removing its files or closing the device connection.
+    public func stopApp(_ app: InstalledApp) async throws {
+        _ = try await Request(op: "stopApp", handle: handle, id: app.id).run()
     }
 
     /// Opens an independent stream by resolving the camera's stable ID again.
@@ -124,10 +154,10 @@ public final class Device: Sendable {
     ///
     /// - Parameter id: A device-scoped stable ID. Leave empty for automatic selection.
     /// - Returns: An independent stream that retains this device.
-    /// - Throws: ``CameraError/ambiguous`` for multiple matches,
-    ///   ``CameraError/missing`` for no match, or a connection error.
+    /// - Throws: ``WendyClientError/ambiguous`` for multiple matches,
+    ///   ``WendyClientError/missing`` for no match, or a connection error.
     public func open(_ id: String = "") async throws -> CameraStream {
-        guard let h = try await Request(op: "open", handle: handle, id: id).run().handle else { throw CameraError.failed }
+        guard let h = try await Request(op: "open", handle: handle, id: id).run().handle else { throw WendyClientError.failed }
         return CameraStream(h, self)
     }
 
@@ -183,7 +213,7 @@ public final class CameraStream: AsyncSequence, Sendable {
     /// Reads one chunk without blocking the calling actor.
     ///
     /// - Returns: Owned bytes that remain valid after the stream closes.
-    /// - Throws: `CancellationError` if cancelled, or a ``CameraError`` that ends
+    /// - Throws: `CancellationError` if cancelled, or a ``WendyClientError`` that ends
     ///   this subscription. Open a fresh stream to continue.
     public func next() async throws -> Data {
         let result: Result<Data, Error> = await withTaskCancellationHandler {
@@ -192,7 +222,7 @@ public final class CameraStream: AsyncSequence, Sendable {
                     let chunk = WendyCameraNext(handle)
                     if let code = chunk.failure {
                         defer { free(code) }
-                        continuation.resume(returning: .failure(CameraError(rawValue: String(cString: code)) ?? .failed))
+                        continuation.resume(returning: .failure(WendyClientError(rawValue: String(cString: code)) ?? .failed))
                     } else if let bytes = chunk.data {
                         continuation.resume(returning: .success(Data(bytesNoCopy: bytes, count: chunk.length, deallocator: .free)))
                     } else {

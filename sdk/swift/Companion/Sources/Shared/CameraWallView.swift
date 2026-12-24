@@ -11,8 +11,8 @@ public final class CameraFeed: ObservableObject, Identifiable {
     /// Stable identity of this feed across stream restarts.
     public let id = UUID()
     /// The device camera that supplies the stream.
-    public let camera: Camera
-    let decoder = H264AnnexBDecoder()
+    public let camera: HostCamera
+    @_spi(Sites) public let decoder = H264AnnexBDecoder()
     /// Latest JPEG frame, if the stream currently delivers JPEG.
     @Published public private(set) var jpeg: CGImage?
     /// Latest thermal frame and sensor measurements, when available.
@@ -51,10 +51,10 @@ public final class CameraFeed: ObservableObject, Identifiable {
     }
     /// Stream identifier used to discard events from previous subscriptions.
     public private(set) var stream: UInt64 = 0
-    private(set) var manuallyPaused = false
+    @_spi(Sites) public private(set) var manuallyPaused = false
     private var startedAt = Date.distantPast
     private var startAttempts = 0
-    lazy var colorSource = SiteCameraColorSource(frame: { [weak self] in
+    @_spi(Sites) public lazy var colorSource = SiteCameraColorSource(frame: { [weak self] in
         guard let self, self.running, !self.camera.thermal else { return nil }
         if let image = self.jpeg, let received = self.jpegReceivedAt {
             return SiteCameraColorFrame(image: image, received: received, sequence: self.jpegSequence)
@@ -95,7 +95,7 @@ public final class CameraFeed: ObservableObject, Identifiable {
     public func allowAutoplay() { manuallyPaused = false }
 
     /// Creates a paused feed for a camera discovered on the device.
-    public init(camera: Camera) { self.camera = camera }
+    public init(camera: HostCamera) { self.camera = camera }
 
     /// Resets presentation state for an existing preview subscription.
     public func start(stream: UInt64) {
@@ -161,7 +161,7 @@ public final class CameraFeed: ObservableObject, Identifiable {
         imageSize.map { "\($0.width) × \($0.height)" }
     }
 
-    func calibrationFrame() -> CameraCalibrationFrame? {
+    @_spi(Sites) public func calibrationFrame() -> CameraCalibrationFrame? {
         guard running else { return nil }
         if let jpeg, let jpegReceivedAt {
             return CameraCalibrationFrame.jpeg(jpeg, received: jpegReceivedAt, sequence: jpegSequence)

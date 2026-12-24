@@ -1,3 +1,6 @@
+#if WENDY_COMPANION_SDK
+@_spi(Sites) import WendyUI
+#endif
 import Foundation
 
 /// Display-only coverage. These cells never enter the navigation planner.

@@ -45,31 +45,31 @@ final class ProtectedKeychain: CredentialStore, @unchecked Sendable {
         switch code {
         case .userCancel, .appCancel, .systemCancel: return CancellationError()
         case .passcodeNotSet, .biometryNotEnrolled:
-            return previouslySaved ? CameraError.invalidated : CameraError.unlockUnavailable
-        case .biometryNotAvailable: return CameraError.unlockUnavailable
-        default: return CameraError.locked
+            return previouslySaved ? WendyClientError.invalidated : WendyClientError.unlockUnavailable
+        case .biometryNotAvailable: return WendyClientError.unlockUnavailable
+        default: return WendyClientError.locked
         }
     }
 
     // The caller must check foreground state immediately before invoking this.
     @MainActor func authorize(reason: String) async throws {
         try Task.checkCancellation()
-        guard !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CameraError.invalid }
+        guard !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw WendyClientError.invalid }
         do {
             var error: NSError?
             guard context.canEvaluatePolicy(policy.policy, error: &error) else {
                 if let error { throw error }
-                throw CameraError.unlockUnavailable
+                throw WendyClientError.unlockUnavailable
             }
             #if os(iOS)
             if context.biometryType == .faceID,
                (Bundle.main.object(forInfoDictionaryKey: "NSFaceIDUsageDescription") as? String ?? "").isEmpty {
-                throw CameraError.unlockUnavailable
+                throw WendyClientError.unlockUnavailable
             }
             #endif
             if policy == .biometryCurrentSet { context.localizedFallbackTitle = "" }
             guard try await context.evaluatePolicy(policy.policy, localizedReason: reason) else {
-                throw CameraError.locked
+                throw WendyClientError.locked
             }
             try Task.checkCancellation()
             context.interactionNotAllowed = true
@@ -91,7 +91,7 @@ final class ProtectedKeychain: CredentialStore, @unchecked Sendable {
     }
 
     private func query() throws -> [String: Any] {
-        guard state.withLock({ $0 == .authorized }) else { throw CameraError.locked }
+        guard state.withLock({ $0 == .authorized }) else { throw WendyClientError.locked }
         var query = item.query
         query[kSecUseAuthenticationContext as String] = context
         return query
@@ -100,16 +100,16 @@ final class ProtectedKeychain: CredentialStore, @unchecked Sendable {
     private func check(_ status: OSStatus) throws {
         switch status {
         case errSecSuccess: return
-        case errSecInteractionNotAllowed, errSecAuthFailed: throw CameraError.locked
+        case errSecInteractionNotAllowed, errSecAuthFailed: throw WendyClientError.locked
         case errSecUserCanceled: throw CancellationError()
-        default: throw CameraError.storage
+        default: throw WendyClientError.storage
         }
     }
 
     static func checkMissing(previouslySaved: Bool) throws {
         // Keychain reports invalidated current-set items as missing. Never
         // interpret that as permission to silently start a fresh login.
-        if previouslySaved { throw CameraError.invalidated }
+        if previouslySaved { throw WendyClientError.invalidated }
     }
 
     func load() throws -> Data? {
@@ -122,7 +122,7 @@ final class ProtectedKeychain: CredentialStore, @unchecked Sendable {
             return nil
         }
         try check(status)
-        guard let bytes = value as? Data else { throw CameraError.storage }
+        guard let bytes = value as? Data else { throw WendyClientError.storage }
         return bytes
     }
 
@@ -137,7 +137,7 @@ final class ProtectedKeychain: CredentialStore, @unchecked Sendable {
         try Self.checkMissing(previouslySaved: marker.load() != nil)
         guard let access = SecAccessControlCreateWithFlags(
             nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, policy.flags, nil
-        ) else { throw CameraError.unlockUnavailable }
+        ) else { throw WendyClientError.unlockUnavailable }
         // Persist only a non-secret existence bit before the first add. A
         // partial write fails closed, even if the protected item disappears.
         try marker.save(Data([1]))

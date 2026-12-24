@@ -3,7 +3,7 @@ import Foundation
 import LocalAuthentication
 import Synchronization
 import XCTest
-@testable import WendyCamera
+@testable import WendyKit
 
 // No real credentials, system prompts or biometric enrollment changes.
 final class UnlockTests: XCTestCase {
@@ -23,11 +23,11 @@ final class UnlockTests: XCTestCase {
     func testLockedStoreCannotReadWriteOrDelete() throws {
         for policy in [UnlockPolicy.userPresence, .biometryCurrentSet] {
             let store = try ProtectedKeychain(settings: settings, slot: UUID().uuidString, policy: policy)
-            XCTAssertThrowsError(try store.load()) { XCTAssertEqual($0 as? CameraError, .locked) }
-            XCTAssertThrowsError(try store.save(Data([1]))) { XCTAssertEqual($0 as? CameraError, .locked) }
-            XCTAssertThrowsError(try store.clear()) { XCTAssertEqual($0 as? CameraError, .locked) }
+            XCTAssertThrowsError(try store.load()) { XCTAssertEqual($0 as? WendyClientError, .locked) }
+            XCTAssertThrowsError(try store.save(Data([1]))) { XCTAssertEqual($0 as? WendyClientError, .locked) }
+            XCTAssertThrowsError(try store.clear()) { XCTAssertEqual($0 as? WendyClientError, .locked) }
             store.invalidate()
-            XCTAssertThrowsError(try store.load()) { XCTAssertEqual($0 as? CameraError, .locked) }
+            XCTAssertThrowsError(try store.load()) { XCTAssertEqual($0 as? WendyClientError, .locked) }
         }
         XCTAssertThrowsError(try ProtectedKeychain(settings: settings, slot: "", policy: .userPresence))
     }
@@ -39,19 +39,19 @@ final class UnlockTests: XCTestCase {
         XCTAssertEqual(UnlockPolicy.biometryCurrentSet.flags, .biometryCurrentSet)
         XCTAssertNoThrow(try ProtectedKeychain.checkMissing(previouslySaved: false))
         XCTAssertThrowsError(try ProtectedKeychain.checkMissing(previouslySaved: true)) {
-            XCTAssertEqual($0 as? CameraError, .invalidated)
+            XCTAssertEqual($0 as? WendyClientError, .invalidated)
         }
         let failure = ProtectedKeychain.failure
-        XCTAssertEqual(failure(.biometryNotEnrolled, false) as? CameraError, .unlockUnavailable)
-        XCTAssertEqual(failure(.biometryNotEnrolled, true) as? CameraError, .invalidated)
-        XCTAssertEqual(failure(.passcodeNotSet, true) as? CameraError, .invalidated)
-        XCTAssertEqual(failure(.authenticationFailed, true) as? CameraError, .locked)
+        XCTAssertEqual(failure(.biometryNotEnrolled, false) as? WendyClientError, .unlockUnavailable)
+        XCTAssertEqual(failure(.biometryNotEnrolled, true) as? WendyClientError, .invalidated)
+        XCTAssertEqual(failure(.passcodeNotSet, true) as? WendyClientError, .invalidated)
+        XCTAssertEqual(failure(.authenticationFailed, true) as? WendyClientError, .locked)
         XCTAssertTrue(failure(.userCancel, true) is CancellationError)
     }
 
     @MainActor func testInactiveAndCancelledUnlockCannotReachLogin() async throws {
         for active in [false, true] {
-            let session = CameraSession()
+            let session = WendyClient()
             let store = try ProtectedKeychain(settings: settings, slot: "test", policy: .userPresence)
             let access = ForegroundUnlock(active: { active }, authorize: {
                 XCTAssertTrue(active)
@@ -60,13 +60,13 @@ final class UnlockTests: XCTestCase {
             do {
                 try await session.unlock(settings: settings, store: store, access: access) { _ in
                     XCTFail("Cloud login must never run when local authorization fails")
-                    throw CameraError.failed
+                    throw WendyClientError.failed
                 }
                 XCTFail("Expected unlock to fail")
             } catch is CancellationError {
                 XCTAssertTrue(active)
                 XCTAssertNil(session.snapshot.error)
-            } catch CameraError.locked {
+            } catch WendyClientError.locked {
                 XCTAssertFalse(active)
                 XCTAssertEqual(session.snapshot.error, .locked)
             }
@@ -76,7 +76,7 @@ final class UnlockTests: XCTestCase {
     }
 
     @MainActor func testBackgroundRetiresAccountAndDoesNotReauthenticate() async throws {
-        let session = CameraSession()
+        let session = WendyClient()
         let center = NotificationCenter()
         let store = try ProtectedKeychain(settings: settings, slot: "test", policy: .userPresence)
         let invalidated = Mutex(false)
@@ -97,7 +97,7 @@ final class UnlockTests: XCTestCase {
         do {
             _ = try await XCTUnwrap(retained).restore()
             XCTFail("A retained account must not survive background entry")
-        } catch CameraError.closed {}
+        } catch WendyClientError.closed {}
         try await session.authenticate(settings: settings) { _ in profile }
         center.post(name: ForegroundUnlock.background, object: nil)
         XCTAssertEqual(session.snapshot.profile, profile)
@@ -106,7 +106,7 @@ final class UnlockTests: XCTestCase {
     }
 
     @MainActor func testSessionReleaseRetiresProtectedDeviceAndBlockedReader() async throws {
-        var session: CameraSession? = CameraSession()
+        var session: WendyClient? = WendyClient()
         let store = try ProtectedKeychain(settings: settings, slot: "test", policy: .userPresence)
         let invalidated = Mutex(false)
         let access = ForegroundUnlock(center: NotificationCenter(), active: { true }, authorize: {},
@@ -131,21 +131,21 @@ final class UnlockTests: XCTestCase {
         do {
             _ = try await pending.value
             XCTFail("A blocked read survived session teardown")
-        } catch is CameraError {}
+        } catch is WendyClientError {}
         XCTAssertLessThan(start.duration(to: .now), .seconds(2))
         XCTAssertTrue(invalidated.withLock { $0 })
         do {
             _ = try await device.cameras()
             XCTFail("A retained device survived session teardown")
-        } catch CameraError.closed {}
+        } catch WendyClientError.closed {}
         do {
             _ = try await XCTUnwrap(retained).restore()
             XCTFail("A retained account survived session teardown")
-        } catch CameraError.closed {}
+        } catch WendyClientError.closed {}
     }
 
     @MainActor func testBackgroundDuringUnlockRejectsLateSuccess() async throws {
-        let session = CameraSession()
+        let session = WendyClient()
         let center = NotificationCenter()
         let store = try ProtectedKeychain(settings: settings, slot: "test", policy: .userPresence)
         let access = ForegroundUnlock(center: center, active: { true }, authorize: {
@@ -154,7 +154,7 @@ final class UnlockTests: XCTestCase {
         do {
             try await session.unlock(settings: settings, store: store, access: access) { _ in
                 XCTFail("A stale local authentication continued")
-                throw CameraError.failed
+                throw WendyClientError.failed
             }
             XCTFail("Expected cancellation")
         } catch is CancellationError {}

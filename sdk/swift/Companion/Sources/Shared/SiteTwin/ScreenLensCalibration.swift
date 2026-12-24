@@ -1,4 +1,7 @@
 #if WENDY_COMPANION_SDK
+@_spi(Sites) import WendyUI
+#endif
+#if WENDY_COMPANION_SDK
 internal import CWendyVision
 #endif
 import Foundation

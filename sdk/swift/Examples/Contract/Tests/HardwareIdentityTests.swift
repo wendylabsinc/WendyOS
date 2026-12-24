@@ -3,9 +3,9 @@ import Foundation
 import Synchronization
 import XCTest
 #if DEBUG
-@testable import WendyCamera
+@testable import WendyKit
 #else
-import WendyCamera
+import WendyKit
 #endif
 
 final class HardwareIdentityTests: XCTestCase {
@@ -49,19 +49,19 @@ final class HardwareIdentityTests: XCTestCase {
             do {
                 _ = try await account.restore()
                 XCTFail("An empty slot cannot restore a login")
-            } catch CameraError.signIn {}
+            } catch WendyClientError.signIn {}
             // Empty email constructs the URL locally. Cancel before opening any browser.
             let redirect = try XCTUnwrap(URL(string: "https://app.example.invalid/auth/callback"))
             let attempt = try await account.begin(email: "", redirect: redirect)
             try await account.cancelLogin(attempt)
-        } catch CameraError.hardwareUnavailable {
+        } catch WendyClientError.hardwareUnavailable {
             XCTAssertFalse(supported)
         }
     }
 
     #if DEBUG
     @MainActor func testHardwareRequirementPrecedesForegroundAuthorization() async throws {
-        let session = CameraSession()
+        let session = WendyClient()
         let store = Store()
         var authorizations = 0
         let access = ForegroundUnlock(active: { true }, authorize: {
@@ -72,10 +72,10 @@ final class HardwareIdentityTests: XCTestCase {
             try await session.unlock(settings: settings, store: store, access: access,
                                      identity: .secureEnclave) { _ in
                 XCTFail("A cancelled unlock must not start a login")
-                throw CameraError.failed
+                throw WendyClientError.failed
             }
             XCTFail("Expected a failed or cancelled unlock")
-        } catch CameraError.hardwareUnavailable {
+        } catch WendyClientError.hardwareUnavailable {
             XCTAssertFalse(EnclaveSigner.isAvailable)
             XCTAssertEqual(authorizations, 0)
         } catch is CancellationError {

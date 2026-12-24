@@ -12,6 +12,7 @@ struct Reply: Decodable, Sendable {
     var handle: Int64?
     var assets: [Asset]?
     var cameras: [Camera]?
+    var apps: [InstalledApp]?
     var error: String?
 }
 
@@ -47,10 +48,10 @@ struct Request: Encodable, Sendable {
             if let operation { return WendyCameraRun(operation, request) }
             return WendyCameraCall(request)
         }
-        guard let raw else { throw CameraError.failed }
+        guard let raw else { throw WendyClientError.failed }
         defer { free(raw) }
         let reply = try JSONDecoder().decode(Reply.self, from: Data(bytes: raw, count: strlen(raw)))
-        if let code = reply.error { throw CameraError(rawValue: code) ?? .failed }
+        if let code = reply.error { throw WendyClientError(rawValue: code) ?? .failed }
         return reply
     }
 

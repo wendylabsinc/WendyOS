@@ -1,10 +1,10 @@
-# ``WendyCamera``
+# ``WendyKit``
 
 Sign in to a Wendy account, select a device, and display its live cameras in SwiftUI.
 
 ## Overview
 
-Start with one ``CameraSession`` per account screen. An ``Asset`` is an entry in
+Start with one ``WendyClient`` per account screen. An ``Asset`` is an entry in
 the account’s device list. Connecting to one gives you a ``Device`` and a list
 of cameras. You can share that device across multiple views.
 
@@ -15,10 +15,10 @@ connecting or disconnecting updates the view without a polling task.
 
 ```swift
 import SwiftUI
-import WendyCamera
+import WendyKit
 
 struct CameraWall: View {
-    let session: CameraSession
+    let session: WendyClient
 
     var body: some View {
         if let connection = session.snapshot.connection {
@@ -47,14 +47,14 @@ bytes continue to arrive.
 
 Supply the deployment’s trusted ``Account/Settings`` and a stable slot for
 this person. Let the person choose among the returned assets. A missing
-saved login throws ``CameraError/signIn``. Offer interactive sign-in from
+saved login throws ``WendyClientError/signIn``. Offer interactive sign-in from
 a user action. A connection failure calls for retrying the connection.
 
 ```swift
-import WendyCamera
+import WendyKit
 
 @MainActor
-func availableDevices(in session: CameraSession, settings: Account.Settings,
+func availableDevices(in session: WendyClient, settings: Account.Settings,
                       slot: String) async throws -> [Asset] {
     let store = try KeychainStore(settings: settings, slot: slot)
     try await session.authenticate(settings: settings, store: store) { account in
@@ -65,14 +65,15 @@ func availableDevices(in session: CameraSession, settings: Account.Settings,
 }
 
 @MainActor
-func select(_ asset: Asset, in session: CameraSession) async throws {
+func select(_ asset: Asset, in session: WendyClient) async throws {
     session.disconnect()
     try await session.connect(to: asset)
+    try await session.refreshCameras()
 }
 ```
 
-Use ``CameraSession/signOut()`` to forget the stored login.
-Use ``CameraSession/close()`` when the owner goes away and you want to
+Use ``WendyClient/signOut()`` to forget the stored login.
+Use ``WendyClient/close()`` when the owner goes away and you want to
 restore the account next time. For multiple simultaneous device connections,
 use ``Account`` directly and close each device when finished.
 
@@ -84,7 +85,7 @@ when restoring on this device. Keep an existing software login in its own
 slot until the new enrollment succeeds. Use only one writer per slot.
 
 ```swift
-import WendyCamera
+import WendyKit
 
 func hardwareAccount(settings: Account.Settings, slot: String) async throws -> Account {
     let store = try KeychainStore(settings: settings, slot: slot)
@@ -95,7 +96,7 @@ func hardwareAccount(settings: Account.Settings, slot: String) async throws -> A
 Call the account's sign-in method from a user action to enroll its public key.
 Hardware signing requires Xcode 26 or later to build and compatible hardware
 running macOS or iOS 26 or later. If
-``CameraError/hardwareUnavailable`` occurs, keep the required policy and
+``WendyClientError/hardwareUnavailable`` occurs, keep the required policy and
 explain the device requirement. Enrollment and restoration can also fail
 when key access is unavailable.
 
@@ -116,15 +117,15 @@ the current biometric enrollment. Each policy starts with its own storage.
 ```swift
 import AuthenticationServices
 import SwiftUI
-import WendyCamera
+import WendyKit
 
 @MainActor
-func unlockCameras(session: CameraSession, settings: Account.Settings, slot: String,
+func unlockCameras(session: WendyClient, settings: Account.Settings, slot: String,
                    redirect: URL, browser: WebAuthenticationSession) async throws {
     try await session.unlock(settings: settings, slot: slot, policy: .userPresence,
                              reason: "View your cameras") { account in
         do { return try await account.restore() }
-        catch CameraError.signIn {
+        catch WendyClientError.signIn {
             return try await account.signIn(redirect: redirect, using: browser)
         }
     }
@@ -132,8 +133,8 @@ func unlockCameras(session: CameraSession, settings: Account.Settings, slot: Str
 ```
 
 When iOS enters the background or macOS deactivates the app, the session
-closes its streams and reports ``CameraError/locked``. Offer another unlock.
-Dismissal throws `CancellationError`. For ``CameraError/invalidated``, ask
+closes its streams and reports ``WendyClientError/locked``. Offer another unlock.
+Dismissal throws `CancellationError`. For ``WendyClientError/invalidated``, ask
 the person to set up a new protected slot. Avoid automatic retries or a
 fallback to unprotected storage.
 
@@ -141,7 +142,7 @@ fallback to unprotected storage.
 
 ### Account and device selection
 
-- ``CameraSession``
+- ``WendyClient``
 - ``Account``
 - ``Asset``
 - ``Device``
@@ -159,4 +160,4 @@ fallback to unprotected storage.
 - ``UnlockPolicy``
 - ``KeychainStore``
 - ``CredentialStore``
-- ``CameraError``
+- ``WendyClientError``

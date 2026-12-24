@@ -36,7 +36,7 @@ struct DeviceAppearance: Codable, Equatable {
     public init(directory: URL? = nil) {
         self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("DeviceAppearance", isDirectory: true)
     }
-    static func key(account: String, organization: String, device: Device) -> String {
+    static func key(account: String, organization: String, device: DiscoveredDevice) -> String {
         // Length-prefix identity components; titles and IP addresses are not identities.
         let components = [account, organization, recordingDeviceID(device)]
         let value = components.map { "\($0.utf8.count):\($0)" }.joined()
@@ -68,7 +68,7 @@ struct DeviceAppearance: Codable, Equatable {
 struct MobileDeviceAvatar: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var appearances: DeviceAppearanceStore
-    let device: Device
+    let device: DiscoveredDevice
     var size: CGFloat = 46
     var initialsFallback = false
     var body: some View {
@@ -137,7 +137,7 @@ struct DeviceAppearancePhoto: Transferable, Sendable {
 struct MobileDeviceAppearanceEditor: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var store: DeviceAppearanceStore
-    let device: Device
+    let device: DiscoveredDevice
     let key: String
     @State private var draft = DeviceAppearance()
     @State private var isDefault = true

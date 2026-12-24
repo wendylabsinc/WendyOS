@@ -15,9 +15,11 @@ public typealias BridgeEvent = WendyHost.BridgeEvent
 public typealias DeviceTransport = WendyHost.DeviceTransport
 public typealias AppState = WendyHost.AppState
 public typealias DeviceConnection = WendyHost.DeviceConnection
-public typealias Device = WendyHost.Device
+public typealias Device = WendyHost.DiscoveredDevice
+public typealias DiscoveredDevice = WendyHost.DiscoveredDevice
 public typealias DeviceApp = WendyHost.DeviceApp
-public typealias Camera = WendyHost.Camera
+public typealias Camera = WendyHost.HostCamera
+public typealias HostCamera = WendyHost.HostCamera
 public typealias CloudAccount = WendyHost.CloudAccount
 public typealias SavedAccount = WendyHost.SavedAccount
 public typealias ThermalCameraFrame = WendyHost.ThermalCameraFrame
@@ -25,7 +27,7 @@ public typealias LogEntry = WendyHost.LogEntry
 public typealias LogLevel = WendyHost.LogLevel
 #endif
 
-extension Device {
+extension DiscoveredDevice {
     public var title: String { name.isEmpty ? selector : DeviceDisplayName.title(name) }
 }
 

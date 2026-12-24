@@ -71,9 +71,19 @@ compile WendyHost -D WENDY_SDK sdk/swift/Host/Sources/WendyHost/*.swift
 framework "$out" "$sdk" WendyHost "$out/libwendydesktop.a"
 compile WendyPlayback sdk/swift/Playback/Sources/WendyPlayback/*.swift
 framework "$out" "$sdk" WendyPlayback
-compile WendyCamera -D WENDY_SDK sdk/swift/Sources/WendyCamera/*.swift
-framework "$out" "$sdk" WendyCamera
+compile WendyKit -D WENDY_SDK sdk/swift/Sources/WendyKit/*.swift
+framework "$out" "$sdk" WendyKit
 [[ "$sdk" != macosx ]] || exit 0
-compile WendyCompanion -D WENDY_COMPANION_SDK sdk/swift/Companion/Sources/{Shared,Shared/SiteTwin,iOS}/*.swift
-framework "$out" "$sdk" WendyCompanion "$out/SiteLocalization.o" \
+ui=()
+sites=()
+for file in sdk/swift/Companion/Sources/{Shared,Shared/SiteTwin,iOS}/*.swift; do
+    case "$file" in
+        */SiteTwin/*|*/SiteReferenceCapture.swift|*/MobileSiteRobotPanel.swift|*/PhoneLensCalibrationView.swift) sites+=("$file") ;;
+        *) ui+=("$file") ;;
+    esac
+done
+compile WendyUI -D WENDY_COMPANION_SDK "${ui[@]}"
+framework "$out" "$sdk" WendyUI
+compile WendySites -D WENDY_COMPANION_SDK "${sites[@]}"
+framework "$out" "$sdk" WendySites "$out/SiteLocalization.o" \
     "$cv"/lib/libopencv_{calib3d,features2d,flann,imgproc,core}.a

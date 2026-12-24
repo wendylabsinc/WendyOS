@@ -44,7 +44,7 @@ struct HSplitView<Content: View>: View {
     }
 }
 
-enum MobileDestination: Hashable { case inventory(MobileInventorySource), device(Device), lens(MobileLens), activity }
+enum MobileDestination: Hashable { case inventory(MobileInventorySource), device(DiscoveredDevice), lens(MobileLens), activity }
 
 enum MobileInventorySource: CaseIterable, Hashable {
     case local, cloud
@@ -109,7 +109,7 @@ enum MobileInventoryPresence: Equatable {
 public final class AppModelPreview {
     public let model: AppModel
 
-    public init(connectDevice: @escaping (Device, UInt64, Bool) async throws -> DeviceConnection = { _, _, _ in
+    public init(connectDevice: @escaping (DiscoveredDevice, UInt64, Bool) async throws -> DeviceConnection = { _, _, _ in
         throw CancellationError()
     }) {
         model = AppModel(loadDeviceApps: { [] }, loadDeviceCameras: { [] },
@@ -146,7 +146,7 @@ public final class AppModelPreview {
         set { model.mobileCloudSelectionError = newValue }
     }
 
-    public var connected: Device? {
+    public var connected: DiscoveredDevice? {
         get { model.connected }
         set { model.connected = newValue }
     }

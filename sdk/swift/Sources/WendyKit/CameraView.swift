@@ -20,7 +20,7 @@ public struct CameraView: View {
     }
 
     private let source: Source
-    private let onFailure: ((CameraError) -> Void)?
+    private let onFailure: ((WendyClientError) -> Void)?
 
     /// Plays a camera selected by stable ID.
     ///
@@ -30,7 +30,7 @@ public struct CameraView: View {
     ///   - playback: A dedicated controller for custom state or recovery policy.
     ///     By default the view creates its own.
     ///   - onFailure: Receives terminal playback failures on the main actor.
-    public init(device: Device, cameraID: String = "", playback: CameraPlayback? = nil, onFailure: ((CameraError) -> Void)? = nil) {
+    public init(device: Device, cameraID: String = "", playback: CameraPlayback? = nil, onFailure: ((WendyClientError) -> Void)? = nil) {
         source = .managed(device, cameraID, playback)
         self.onFailure = onFailure
     }
@@ -42,7 +42,7 @@ public struct CameraView: View {
     ///   - camera: The camera to resolve by stable ID when playback starts.
     ///   - playback: An optional controller dedicated to this viewer.
     ///   - onFailure: Receives terminal playback failures on the main actor.
-    public init(device: Device, camera: Camera, playback: CameraPlayback? = nil, onFailure: ((CameraError) -> Void)? = nil) {
+    public init(device: Device, camera: Camera, playback: CameraPlayback? = nil, onFailure: ((WendyClientError) -> Void)? = nil) {
         self.init(device: device, cameraID: camera.id, playback: playback, onFailure: onFailure)
     }
 
@@ -95,7 +95,7 @@ public final class CameraPlayback {
         /// A replacement subscription is starting after a stall.
         case recovering
         /// Playback ended with the associated error. A new attempt is required.
-        case failed(CameraError)
+        case failed(WendyClientError)
     }
 
     /// The decoder for this controller. Attach a display surface to observe progress.
@@ -131,7 +131,7 @@ public final class CameraPlayback {
     ///   - stallTimeout: How long to wait for display progress after opening a stream
     ///     or presenting a picture. Defaults to five seconds.
     ///   - restartOnStall: Reopen once per stall. A second timeout before a new
-    ///     picture appears ends playback with ``CameraError/stalled``.
+    ///     picture appears ends playback with ``WendyClientError/stalled``.
     public init(stallTimeout: Duration = .seconds(5), restartOnStall: Bool = false) {
         self.restartOnStall = restartOnStall
         player = CameraPlayer(sink: DisplayOnly(), stallTimeout: stallTimeout)
@@ -187,7 +187,7 @@ public final class CameraPlayback {
                     continue
                 }
                 player.reset()
-                phase = .failed(error as? CameraError ?? .failed)
+                phase = .failed(error as? WendyClientError ?? .failed)
                 return
             }
         }
@@ -217,7 +217,7 @@ public final class CameraPlayback {
             guard generation == token, !Task.isCancelled else { return }
             player.feed(chunk)
         }
-        throw CameraError.disconnected
+        throw WendyClientError.disconnected
     }
 }
 
@@ -225,7 +225,7 @@ private struct ManagedCamera: View {
     let device: Device
     let cameraID: String
     let controller: CameraPlayback?
-    let onFailure: ((CameraError) -> Void)?
+    let onFailure: ((WendyClientError) -> Void)?
     @Environment(\.scenePhase) private var phase
     @State private var ownedPlayback = CameraPlayback()
     private var playback: CameraPlayback { controller ?? ownedPlayback }

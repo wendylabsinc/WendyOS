@@ -6,7 +6,7 @@ import UIKit
 import AppKit
 #endif
 
-extension CameraSession {
+extension WendyClient {
     /// Opens a protected session after a foreground action, such as tapping Unlock.
     ///
     /// The system prompts only here. The session closes its account, device and
@@ -26,10 +26,10 @@ extension CameraSession {
     ///   - login: Defaults to restoring the protected login. To enroll, sign
     ///     in through the supplied account. Use it only within this closure
     ///     and open devices through the session after unlock succeeds.
-    /// - Throws: ``CameraError/locked`` for denial or an inactive app,
-    ///   ``CameraError/hardwareUnavailable`` for missing hardware signing support,
-    ///   ``CameraError/unlockUnavailable`` for unsupported authentication,
-    ///   ``CameraError/invalidated`` for lost enrollment, `CancellationError`
+    /// - Throws: ``WendyClientError/locked`` for denial or an inactive app,
+    ///   ``WendyClientError/hardwareUnavailable`` for missing hardware signing support,
+    ///   ``WendyClientError/unlockUnavailable`` for unsupported authentication,
+    ///   ``WendyClientError/invalidated`` for lost enrollment, `CancellationError`
     ///   on dismissal, or an account error.
     @available(iOSApplicationExtension, unavailable)
     @available(macOSApplicationExtension, unavailable)
@@ -40,7 +40,7 @@ extension CameraSession {
     ) async throws {
         try Task.checkCancellation()
         try identity.checkSupport()
-        guard ForegroundUnlock.active else { throw CameraError.locked }
+        guard ForegroundUnlock.active else { throw WendyClientError.locked }
         let store = try ProtectedKeychain(settings: settings, slot: slot, policy: policy)
         let access = ForegroundUnlock(
             active: { ForegroundUnlock.active },
@@ -89,7 +89,7 @@ extension CameraSession {
 
     func start(onBackground: @escaping @MainActor @Sendable () -> Void) async throws {
         try Task.checkCancellation()
-        guard active() else { throw CameraError.locked }
+        guard active() else { throw WendyClientError.locked }
         let name = Self.background
         observer.withLock { token in
             token = center.addObserver(forName: name, object: nil, queue: .main) { _ in
@@ -99,7 +99,7 @@ extension CameraSession {
         try await withTaskCancellationHandler {
             try await authorize()
             try Task.checkCancellation()
-            guard active() else { throw CameraError.locked }
+            guard active() else { throw WendyClientError.locked }
         } onCancel: { [invalidate] in invalidate() }
     }
 

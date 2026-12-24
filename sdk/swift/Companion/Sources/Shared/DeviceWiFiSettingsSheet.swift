@@ -211,9 +211,9 @@ final class DeviceWiFiSettings: ObservableObject {
 #if os(iOS)
 /// Present as a sheet with an AppModel in the environment to manage a device’s Wi-Fi.
 public struct DeviceWiFiSettingsSheet: View {
-    public init(device: Device) { self.device = device }
+    public init(device: DiscoveredDevice) { self.device = device }
 
-    let device: Device
+    let device: DiscoveredDevice
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase

@@ -56,7 +56,7 @@ struct HomeWidgetEditor: View {
     var cancel: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var actions = AsyncActions()
-    @State private var cameras: [Camera] = []
+    @State private var cameras: [HostCamera] = []
     @State private var campaigns: [DeviceCampaign] = []
     @State private var apps: [DeviceApp] = []
     @State private var deviceSearch = ""
@@ -65,8 +65,8 @@ struct HomeWidgetEditor: View {
     @State private var loading = false
     @State private var error: String?
     private enum Destination: Hashable { case devices, resources }
-    private var devices: [Device] { HomeWidgetInventory.devices(model).filter { widget.kind == .favorites || !$0.lite } }
-    private var device: Device? { HomeWidgetInventory.resolve(widget.devices.first, model: model) }
+    private var devices: [DiscoveredDevice] { HomeWidgetInventory.devices(model).filter { widget.kind == .favorites || !$0.lite } }
+    private var device: DiscoveredDevice? { HomeWidgetInventory.resolve(widget.devices.first, model: model) }
     private var resourceKind: String { widget.kind == .camera ? "Camera" : widget.kind == .campaign ? "Campaign" : "App" }
     private var deviceSummary: String {
         if widget.kind == .favorites { return widget.devices.isEmpty ? "Choose devices" : "\(widget.devices.count) selected" }
@@ -198,7 +198,7 @@ struct HomeWidgetEditor: View {
         .scrollDismissesKeyboard(.interactively)
     }
 
-    private var matchingDevices: [Device] {
+    private var matchingDevices: [DiscoveredDevice] {
         let query = deviceSearch.trimmingCharacters(in: .whitespacesAndNewlines)
         return devices.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }.sorted {
             let leftOffline = HomeWidgetInventory.status($0, model: model) == "Offline"

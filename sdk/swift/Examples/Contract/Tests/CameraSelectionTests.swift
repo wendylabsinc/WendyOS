@@ -1,5 +1,5 @@
 import Foundation
-import WendyCamera
+import WendyKit
 import XCTest
 
 final class CameraSelectionTests: XCTestCase {

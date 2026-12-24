@@ -49,13 +49,13 @@ public struct KeychainStore: CredentialStore {
     /// - Parameters:
     ///   - settings: The deployment settings passed to the associated account.
     ///   - slot: A nonempty app-defined identifier for this operator.
-    /// - Throws: ``CameraError/invalid`` for an empty slot.
+    /// - Throws: ``WendyClientError/invalid`` for an empty slot.
     public init(settings: Account.Settings, slot: String) throws {
         try self.init(settings: settings, slot: slot, namespace: "v1")
     }
 
     init(settings: Account.Settings, slot: String, namespace: String) throws {
-        guard !slot.isEmpty else { throw CameraError.invalid }
+        guard !slot.isEmpty else { throw WendyClientError.invalid }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let deployment = try encoder.encode(settings).base64EncodedString()
@@ -78,21 +78,21 @@ public struct KeychainStore: CredentialStore {
     /// Reads this slot's credential record.
     ///
     /// - Returns: The saved bytes or `nil` for an unused slot.
-    /// - Throws: ``CameraError/storage`` when Keychain access fails.
+    /// - Throws: ``WendyClientError/storage`` when Keychain access fails.
     public func load() throws -> Data? {
         var request = query
         request[kSecReturnData as String] = true
         var value: CFTypeRef?
         let status = SecItemCopyMatching(request as CFDictionary, &value)
         if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = value as? Data else { throw CameraError.storage }
+        guard status == errSecSuccess, let data = value as? Data else { throw WendyClientError.storage }
         return data
     }
 
     /// Creates or replaces the login in this slot.
     ///
     /// - Parameter record: The unmodified record supplied by the account.
-    /// - Throws: ``CameraError/storage`` if the write fails.
+    /// - Throws: ``WendyClientError/storage`` if the write fails.
     public func save(_ record: Data) throws {
         let values: [String: Any] = [
             kSecValueData as String: record,
@@ -103,15 +103,15 @@ public struct KeychainStore: CredentialStore {
             let item = query.merging(values) { _, new in new }
             status = SecItemAdd(item as CFDictionary, nil)
         }
-        guard status == errSecSuccess else { throw CameraError.storage }
+        guard status == errSecSuccess else { throw WendyClientError.storage }
     }
 
     /// Removes this slot's item if present.
     ///
-    /// - Throws: ``CameraError/storage`` if Keychain deletion fails.
+    /// - Throws: ``WendyClientError/storage`` if Keychain deletion fails.
     public func clear() throws {
         let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw CameraError.storage }
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw WendyClientError.storage }
     }
 }
 

@@ -225,7 +225,7 @@ public final class HostSession: Sendable {
 
     /// Discovers nearby devices and preserves partial results. Check `warning` when a discovery
     /// route fails. A failure with no devices throws.
-    public func nearbyInventory() async throws -> (devices: [Device], warning: WendyError?) {
+    public func nearbyInventory() async throws -> (devices: [DiscoveredDevice], warning: WendyError?) {
         // The backend isolates discovery from device operations; preserve that
         // isolation here so a network scan cannot queue-block logs or controls.
         try await BlockingWork.run(on: discoveryReads) {
@@ -243,10 +243,10 @@ public final class HostSession: Sendable {
 
     /// Returns nearby devices, omitting partial discovery warnings. Use ``nearbyInventory()`` to
     /// present those warnings.
-    public func nearby() async throws -> [Device] { try await nearbyInventory().devices }
+    public func nearby() async throws -> [DiscoveredDevice] { try await nearbyInventory().devices }
 
     /// Lists cloud devices accessible to the active account.
-    public func cloud() async throws -> [Device] { try await perform { try Self.readDevices(WDCloud()) } }
+    public func cloud() async throws -> [DiscoveredDevice] { try await perform { try Self.readDevices(WDCloud()) } }
 
     /// Starts browser sign-in, replacing any previous attempt. Use `development` only for the
     /// development environment. Handle the browser URL, completion and failure through ``events``.
@@ -323,7 +323,7 @@ public final class HostSession: Sendable {
 
     /// Refreshes the primary device’s camera list. Use the returned identifiers when starting a
     /// stream.
-    public func cameras() async throws -> [Camera] { try await perform { try Self.readCameras(WDCameras()) } }
+    public func cameras() async throws -> [HostCamera] { try await perform { try Self.readCameras(WDCameras()) } }
 
     /// Replaces the log subscription. Supply a strictly increasing nonzero stream ID and pass an
     /// empty app name for all apps. Read matching log entries and failures from ``events``.
@@ -364,15 +364,15 @@ public final class HostSession: Sendable {
         try check(pointer.pointee.status)
         return DeviceConnection(session: pointer.pointee.session, lite: pointer.pointee.lite != 0)
     }
-    @_spi(Bridge) public static func readDevices(_ pointer: UnsafeMutablePointer<WDDevicesResult>?) throws -> [Device] {
+    @_spi(Bridge) public static func readDevices(_ pointer: UnsafeMutablePointer<WDDevicesResult>?) throws -> [DiscoveredDevice] {
         guard let pointer else { throw WendyError(message: "Missing devices result.") }
         defer { WDDevicesFree(pointer) }
         try check(pointer.pointee.status)
         return deviceRows(pointer)
     }
-    private static func deviceRows(_ pointer: UnsafeMutablePointer<WDDevicesResult>) -> [Device] {
+    private static func deviceRows(_ pointer: UnsafeMutablePointer<WDDevicesResult>) -> [DiscoveredDevice] {
         UnsafeBufferPointer(start: pointer.pointee.items, count: pointer.pointee.count).map {
-            Device(id: string($0.id), name: string($0.name), selector: string($0.selector),
+            DiscoveredDevice(id: string($0.id), name: string($0.name), selector: string($0.selector),
                    transport: DeviceTransport($0.transport), address: string($0.address), lite: $0.lite != 0,
                    requiresMTLS: $0.requires_mtls != 0)
         }
@@ -389,12 +389,12 @@ public final class HostSession: Sendable {
                       }, terminationReason: optionalString($0.termination_reason), httpPort: $0.http_port)
         }
     }
-    @_spi(Bridge) public static func readCameras(_ pointer: UnsafeMutablePointer<WDCamerasResult>?) throws -> [Camera] {
+    @_spi(Bridge) public static func readCameras(_ pointer: UnsafeMutablePointer<WDCamerasResult>?) throws -> [HostCamera] {
         guard let pointer else { throw WendyError(message: "Missing cameras result.") }
         defer { WDCamerasFree(pointer) }
         try check(pointer.pointee.status)
         return UnsafeBufferPointer(start: pointer.pointee.items, count: pointer.pointee.count).map {
-            Camera(id: $0.id, name: string($0.name), path: optionalString($0.path), thermal: $0.thermal != 0, stableID: string($0.stable_id), rosTopic: optionalString($0.topic), isROS2: $0.ros2 != 0)
+            HostCamera(id: $0.id, name: string($0.name), path: optionalString($0.path), thermal: $0.thermal != 0, stableID: string($0.stable_id), rosTopic: optionalString($0.topic), isROS2: $0.ros2 != 0)
         }
     }
     @_spi(Bridge) public static func readEvents(_ pointer: UnsafeMutablePointer<WDEvents>?) throws -> [BridgeEvent] {
@@ -532,7 +532,7 @@ public struct DeviceConnection: Sendable {
 }
 
 /// A discovered target and the transport policy required to reach it.
-public struct Device: Identifiable, Hashable, Sendable {
+public struct DiscoveredDevice: Identifiable, Hashable, Sendable {
     /// Describes a discovery result. Preserve `requiresMTLS` when copying a device across views.
     public init(id: String, name: String, selector: String, transport: DeviceTransport, address: String, lite: Bool = false, requiresMTLS: Bool = false) {
         self.id = id
@@ -610,7 +610,7 @@ public struct DeviceApp: Identifiable, Equatable, Sendable {
 }
 
 /// A camera, thermal source or ROS 2 image topic reported by the device.
-public struct Camera: Identifiable, Hashable, Sendable {
+public struct HostCamera: Identifiable, Hashable, Sendable {
     /// Describes a camera from a device snapshot. Preserve the stable ID when available.
     public init(id: UInt32, name: String, path: String? = nil, thermal: Bool = false, stableID: String = "", rosTopic: String? = nil, isROS2: Bool = false) {
         self.id = id
