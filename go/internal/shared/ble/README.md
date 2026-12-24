@@ -15,15 +15,14 @@ Four subpackages, each free of any Wendy identifier:
 4. [`permission`](permission/) — checks OS Bluetooth permission before a scan or connection touches
    the platform BLE stack for the first time.
 
-Everything Wendy-specific lives in [`internal/cli/ble`](../../cli/ble/) — the Wendy Lite and WendyOS
-agent protocol clients, their UUIDs, PSMs and framing. **Adding a Wendy identifier to `central`,
+Wendy protocol clients live in [`management`](management/), along with their UUIDs, PSMs and framing.
+**Adding a Wendy identifier to `central`,
 `scan` or `bluez` is the change to push back on**; a `shared/models` or `shared/certs` import into
 one of them would be the first sign of it. (`WENDY_BT_ADAPTER`, the controller override `bluez`
 honors, is the single deliberate exception — it has to match the name the agent already reads.)
 
 There is one Wendy file at the root of this directory: `lite_info.go`, the Wendy Lite GATT info
-service. It lives here rather than with its siblings in `cli/ble` because `shared/discovery` reads a
-board's L2CAP PSM from it, and a `shared/` package importing a `cli/` one is an upward edge. It is
+service. `shared/discovery` reads a board's L2CAP PSM from it without importing `management`. It is
 outside `central/` and `scan/` for the reason above, and nothing else should join it.
 
 **This package must never import `shared/discovery`**, which imports it.
@@ -173,7 +172,7 @@ returned conn closes the underlying BLE connection.
 * `LocalAddr`/`RemoteAddr` are placeholders (`"ble-l2cap"` / `"ble"`).
 
 The TLS config that runs over this is the caller's business. Wendy's is
-`ble.NewClientTLSConfig` in [`internal/cli/ble`](../../cli/ble/): it sets `InsecureSkipVerify: true`
+`ble.NewClientTLSConfig` in [`management`](management/): it sets `InsecureSkipVerify: true`
 — there is no hostname to verify over L2CAP, and ML-DSA chain certs don't parse in Go's built-in
 verifier — and performs real validation in a `VerifyConnection` callback from `shared/certs`. That
 function depends on the Wendy PKI, which is exactly why it is not here.

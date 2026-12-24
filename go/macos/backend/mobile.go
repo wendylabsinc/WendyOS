@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
-	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 )
 
 // SetMobileState is serialized separately from ordinary operations so it can

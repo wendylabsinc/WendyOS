@@ -224,7 +224,7 @@ func TestNearbyPendingEnrollmentStillAllowsWiFiDiscovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.nearby.attempts["board"] = &nearbyAttempt{attempted: true, credential: &commands.DesktopNearbyCredential{DeviceID: "pending-device"}}
+	b.nearby.attempts["board"] = &nearbyAttempt{Attempted: true, Credential: &commands.DesktopNearbyCredential{DeviceID: "pending-device"}}
 	s, err = b.NearbyAction(s.Session, 1, "", "", "", "", "")
 	if err != nil || !s.Pending || len(s.Networks) != 1 || s.Networks[0] != "test-network" || f.writes != 0 {
 		t.Fatalf("pending enrollment blocked Wi-Fi scan or repeated enrollment: %+v %v", s, err)
@@ -275,7 +275,7 @@ func TestNearbyUncertainEnrollmentStopsPollingAtDeadline(t *testing.T) {
 	f := new(nearbyFake)
 	nearbyConnectFn = func(context.Context, string) (nearbyConnection, error) { return f, nil }
 	s, _ := b.NearbyOpen("board")
-	b.nearby.attempts["board"] = &nearbyAttempt{attempted: true, credential: &commands.DesktopNearbyCredential{DeviceID: "id"}, deadline: time.Now().Add(-time.Second)}
+	b.nearby.attempts["board"] = &nearbyAttempt{Attempted: true, Credential: &commands.DesktopNearbyCredential{DeviceID: "id"}, Deadline: time.Now().Add(-time.Second)}
 	nearbyCheckFn = func(context.Context, *commands.DesktopNearbyCredential) (bool, error) {
 		t.Fatal("kept polling after deadline")
 		return false, nil
@@ -292,9 +292,9 @@ func TestNearbyUncertainEnrollmentStopsPollingAtDeadline(t *testing.T) {
 
 func TestNearbyExpiredContinuationClearsCredential(t *testing.T) {
 	c := &commands.DesktopNearbyCredential{Request: &pb.SetupEnrollCommand{EabHmacKey: "fixture"}, RequestedAt: time.Now().Add(-16 * time.Minute)}
-	a := &nearbyAttempt{attempted: true, credential: c, canResume: true, failure: "offline"}
-	a.expire(time.Now())
-	if a.canResume || c.Request != nil || a.failure == "offline" {
+	a := &nearbyAttempt{Attempted: true, Credential: c, CanResume: true, Failure: "offline"}
+	a.Expire(time.Now())
+	if a.CanResume || c.Request != nil || a.Failure == "offline" {
 		t.Fatal("expired credential remained usable")
 	}
 }

@@ -21,12 +21,12 @@ from pathlib import Path
 import sys
 out = Path(sys.argv[1])
 for name, path, before, after in (
-    ('private-data', 'commands/chunkcompression.go', 'tmp.Chmod(0o644)', 'tmp.Chmod(0o600)'),
-    ('private-lock', 'commands/chunkcompression.go', 'f.Chmod(0o644)', 'f.Chmod(0o600)'),
-    ('elevated-start', 'sessionbroker/broker.go', 'runtime.GOOS == "windows" || !configDirOwnershipSafe()', 'runtime.GOOS == "windows"'),
-    ('elevated-run', 'sessionbroker/broker.go', 'if !configDirOwnershipSafe() {', 'if false && !configDirOwnershipSafe() {'),
+    ('private-data', 'cli/commands/chunkcompression.go', 'tmp.Chmod(0o644)', 'tmp.Chmod(0o600)'),
+    ('private-lock', 'cli/commands/chunkcompression.go', 'f.Chmod(0o644)', 'f.Chmod(0o600)'),
+    ('elevated-start', 'shared/sessionbroker/broker.go', 'runtime.GOOS == "windows" || !configDirOwnershipSafe()', 'runtime.GOOS == "windows"'),
+    ('elevated-run', 'shared/sessionbroker/broker.go', 'if !configDirOwnershipSafe() {', 'if false && !configDirOwnershipSafe() {'),
 ):
-    source = Path('go/internal/cli', path).resolve()
+    source = Path('go/internal', path).resolve()
     original = source.read_text()
     assert original.count(before) == 1, f'{name}: production site changed'
     replacement = out / (name + '.go')
@@ -35,13 +35,13 @@ for name, path, before, after in (
 PY
 for variant in cache-normal private-data private-lock broker-normal elevated-start elevated-run; do
   case "$variant" in
-    cache-normal|private-*) package=commands; regression=TestChunkStallCacheRootThenUser ;;
-    *) package=sessionbroker; regression=TestRootBrokerLeavesUserStateForRealUnprivilegedRPC ;;
+    cache-normal|private-*) package=cli/commands; regression=TestChunkStallCacheRootThenUser ;;
+    *) package=shared/sessionbroker; regression=TestRootBrokerLeavesUserStateForRealUnprivilegedRPC ;;
   esac
   overlay=()
   if [[ $variant != *-normal ]]; then overlay=(-overlay="$output/$variant.json"); fi
   binary="$output/$variant.test"
-  go test -race -tags regression_chunk_ownership "${overlay[@]}" -c "./go/internal/cli/$package" -o "$binary"
+  go test -race -tags regression_chunk_ownership "${overlay[@]}" -c "./go/internal/$package" -o "$binary"
   if [[ $variant == broker-normal ]]; then
     timeout --kill-after=3s 25s env WENDY_OWNER_SCRATCH="$scratch" "$binary" -test.run '^TestBrokerUnprivilegedRoundTripControl$' -test.v -test.timeout=20s > "$output/user-positive.log" 2>&1
     cat "$output/user-positive.log"

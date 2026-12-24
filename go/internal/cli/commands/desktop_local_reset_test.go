@@ -2,10 +2,12 @@ package commands
 
 import (
 	"context"
+	"testing"
+
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/enrollflow"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"testing"
 )
 
 func TestDesktopLocalResetRequiresVerifiedIdentityAndMatchingAccount(t *testing.T) {
@@ -34,7 +36,7 @@ func TestDesktopLocalResetRequiresVerifiedIdentityAndMatchingAccount(t *testing.
 				auth.CloudGRPC = "other.test:443"
 			}
 			setTempConfig(t, &config.Config{Auth: []config.AuthConfig{auth}})
-			plan, err := desktopLocalResetPlan(conn, prov, remote, account, organization, device)
+			plan, err := enrollflow.PlanFromPeer(conn, prov, remote, account, organization, device, desktopCloudAuth)
 			if variant == "valid" {
 				if err != nil || plan.Principal != prov.PrincipalUri || plan.Fingerprint == "" {
 					t.Fatalf("valid plan: %+v %v", plan, err)
@@ -60,11 +62,11 @@ func TestDesktopLocalResetDoesNotRetryOrInferCompletionFromDisconnect(t *testing
 			server := &localUnenrollTestServer{ack: tc.ack, err: tc.err}
 			conn, prov, remote := localUnenrollFixture(t, server)
 			setTempConfig(t, &config.Config{Auth: []config.AuthConfig{{Name: "selected", CloudGRPC: prov.CloudHost, Certificates: []config.CertificateInfo{*conn.CertInfo}}}})
-			plan, err := desktopLocalResetPlan(conn, prov, remote, "selected", unenrollTenant, unenrollDevice)
+			plan, err := enrollflow.PlanFromPeer(conn, prov, remote, "selected", unenrollTenant, unenrollDevice, desktopCloudAuth)
 			if err != nil {
 				t.Fatal(err)
 			}
-			completed, err := desktopApplyLocalReset(context.Background(), conn, plan)
+			completed, err := enrollflow.ApplyLocalReset(context.Background(), conn, plan)
 			if completed != tc.ack || (err == nil) != tc.ack {
 				t.Fatalf("completed=%v err=%v", completed, err)
 			}

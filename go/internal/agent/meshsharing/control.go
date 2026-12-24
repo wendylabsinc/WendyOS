@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshwire"
 	"io"
 	"net"
 	"net/netip"
@@ -495,16 +496,4 @@ func (c *expiryConn) SetWriteDeadline(t time.Time) error {
 	}
 	return c.Conn.SetWriteDeadline(c.cap(t))
 }
-func writeControl(w io.Writer, data []byte) error {
-	for len(data) > 0 {
-		n, err := w.Write(data)
-		if err != nil {
-			return err
-		}
-		if n <= 0 || n > len(data) {
-			return io.ErrShortWrite
-		}
-		data = data[n:]
-	}
-	return nil
-}
+func writeControl(w io.Writer, data []byte) error { return meshwire.WriteAll(w, data) }

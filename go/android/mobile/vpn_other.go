@@ -2,6 +2,6 @@
 
 package mobile
 
-import "github.com/wendylabsinc/wendy/go/macos/vpn"
+import "github.com/wendylabsinc/wendy/go/vpn"
 
 func newVPNEngine(config vpn.Config) (*vpn.Engine, error) { return vpn.NewEngine(config) }

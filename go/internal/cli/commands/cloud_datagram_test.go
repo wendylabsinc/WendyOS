@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/datagram"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 )
 
@@ -41,7 +42,7 @@ func TestParseTunnelArgUDPSuffix(t *testing.T) {
 
 // fakeDatagramSession loops sent datagrams straight back (device echo). It
 // selects on ctx everywhere it can block so a cancelled test context always
-// unblocks both serveUDPForward's recv() loop and sendDatagram(), instead of
+// unblocks both datagram.Forward's Recv() loop and SendDatagram(), instead of
 // leaking a goroutine parked on an idle channel past test end (see
 // fakeAgentStream in go/internal/agent/services/datagram_relay_test.go for
 // the same pattern).
@@ -53,7 +54,7 @@ type fakeDatagramSession struct {
 func newFakeDatagramSession(ctx context.Context) *fakeDatagramSession {
 	return &fakeDatagramSession{ctx: ctx, frames: make(chan *cloudpb.TunnelData, 64)}
 }
-func (f *fakeDatagramSession) sendDatagram(flowID, port uint32, payload []byte) error {
+func (f *fakeDatagramSession) SendDatagram(flowID, port uint32, payload []byte) error {
 	select {
 	case f.frames <- &cloudpb.TunnelData{Datagram: &cloudpb.TunnelDatagram{
 		FlowId: flowID, Port: port, Payload: payload,
@@ -63,7 +64,7 @@ func (f *fakeDatagramSession) sendDatagram(flowID, port uint32, payload []byte) 
 		return f.ctx.Err()
 	}
 }
-func (f *fakeDatagramSession) recv() (*cloudpb.TunnelData, error) {
+func (f *fakeDatagramSession) Recv() (*cloudpb.TunnelData, error) {
 	select {
 	case d, ok := <-f.frames:
 		if !ok {
@@ -86,7 +87,7 @@ func TestServeUDPForwardRoundTrip(t *testing.T) {
 	defer cancel()
 	session := newFakeDatagramSession(ctx)
 	errCh := make(chan error, 1)
-	go func() { errCh <- serveUDPForward(ctx, pc, session, 7000, time.Minute) }()
+	go func() { errCh <- datagram.Forward(ctx, pc, session, 7000, time.Minute) }()
 
 	client, err := net.DialUDP("udp", nil, pc.LocalAddr().(*net.UDPAddr))
 	if err != nil {
@@ -108,14 +109,14 @@ func TestServeUDPForwardRoundTrip(t *testing.T) {
 	}
 
 	// Shutdown (Ctrl+C-style ctx cancel) must report nil, not the session's
-	// benign context.Canceled recv() error.
+	// benign context.Canceled Recv() error.
 	cancel()
 	select {
 	case err := <-errCh:
 		if err != nil {
-			t.Fatalf("serveUDPForward returned %v on ctx shutdown, want nil", err)
+			t.Fatalf("datagram.Forward returned %v on ctx shutdown, want nil", err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for serveUDPForward to return after cancel")
+		t.Fatal("timed out waiting for datagram.Forward to return after cancel")
 	}
 }

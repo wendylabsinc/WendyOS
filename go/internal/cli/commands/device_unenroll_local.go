@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/enrollflow"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	grpcpeer "google.golang.org/grpc/peer"
 )
@@ -55,10 +56,7 @@ func runV2LocalDeviceUnenroll(ctx context.Context, conn *grpcclient.AgentConnect
 			return nil
 		}
 	}
-	response, resetErr := agentpbv2.NewWendyProvisioningServiceClient(conn.Conn).Unprovision(ctx, &agentpbv2.UnprovisionRequest{
-		ExpectedPrincipalUri: principal.Principal, ExpectedCertificateSha256: fingerprint, LocalOnly: true,
-	})
-	completed := resetErr == nil && response.GetLocalResetCompleted()
+	completed, resetErr := enrollflow.SendReset(ctx, conn, enrollflow.ResetPlan{Principal: principal.Principal, Fingerprint: fingerprint})
 	if jsonOutput {
 		out, _ := json.MarshalIndent(struct {
 			v2UnenrollProgress
