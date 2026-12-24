@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,13 +13,13 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/flock"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/simulator"
 	g1bundle "github.com/wendylabsinc/wendy/go/simulator/g1"
 	go2bundle "github.com/wendylabsinc/wendy/go/simulator/go2"
 	r2bundle "github.com/wendylabsinc/wendy/go/simulator/rosmaster_r2"
@@ -207,139 +205,22 @@ func validateRobotVMResources(conn *grpcclient.AgentConnection, profile vm.Robot
 	return fmt.Errorf("VM %q stopped while checking robot resources; reconnect to vm:%s", name, name)
 }
 
-// Fields are matched against the desired profile before a response is trusted.
-// Readiness is live and is never persisted in robot.json.
-type robotRuntimeStatus struct {
-	VMName         string `json:"vm_name"`
-	Simulation     bool   `json:"simulation"`
-	ProfileVersion int    `json:"profile_version"`
-	RobotKind      string `json:"robot_kind"`
-	SourceDigest   string `json:"source_digest"`
-	PolicyBundle   string `json:"policy_bundle"`
-	World          string `json:"world"`
-	ClockMode      string `json:"clock_mode"`
-	Seed           uint32 `json:"seed"`
-	VisualDetail   string `json:"visual_detail"`
-	DDSIsolation   string `json:"dds_isolation"`
-	Healthy        bool   `json:"healthy"`
-	Ready          bool   `json:"ready"`
-	Mode           string `json:"mode"`
-	Error          string `json:"error"`
-	Epoch          uint64 `json:"epoch"`
-}
+type robotRuntimeStatus = simulator.RuntimeStatus
 
-func robotDDSIsolation(kind string) string {
-	if kind == vm.RobotKindSO101 {
-		return "disabled"
-	}
-	return "udp-rtps-loopback"
-}
-
-func (s robotRuntimeStatus) matches(name string, p vm.RobotProfile) error {
-	if s.VMName != name || !s.Simulation || s.ProfileVersion != p.Version || s.RobotKind != p.Kind ||
-		s.SourceDigest != p.SourceDigest || s.PolicyBundle != p.PolicyBundle || s.World != p.World ||
-		s.ClockMode != p.ClockMode || s.Seed != p.Seed || s.VisualDetail != p.VisualDetail ||
-		s.DDSIsolation != robotDDSIsolation(p.Kind) {
-		return fmt.Errorf("sandbox identity does not match this VM's robot profile")
-	}
-	return nil
-}
-
-var robotHTTPClient = &http.Client{
-	Timeout: 3 * time.Second,
-	// A local sandbox must never redirect a status probe or reset to a different host.
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	Transport:     &http.Transport{Proxy: nil},
-}
-
-func robotURL(port int) string { return fmt.Sprintf("http://127.0.0.1:%d", port) }
+var robotHTTPClient = simulator.NewSandboxClient()
 
 func readRobotStatus(ctx context.Context, port int) (robotRuntimeStatus, error) {
-	var result robotRuntimeStatus
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, robotURL(port)+"/api/status", nil)
-	if err != nil {
-		return result, err
-	}
-	resp, err := robotHTTPClient.Do(req)
-	if err != nil {
-		return result, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return result, fmt.Errorf("sandbox status returned HTTP %d", resp.StatusCode)
-	}
-	decoder := json.NewDecoder(io.LimitReader(resp.Body, 1<<20))
-	if err := decoder.Decode(&result); err != nil {
-		return result, fmt.Errorf("decoding sandbox status: %w", err)
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		return result, fmt.Errorf("sandbox status must be exactly one JSON object")
-	}
-	return result, nil
+	return simulator.ReadStatus(ctx, robotHTTPClient, port)
 }
+func robotURL(port int) string             { return simulator.URL(port) }
+func robotDDSIsolation(kind string) string { return simulator.DDSIsolation(kind) }
 
 func waitForRobot(ctx context.Context, name string, port int, profile vm.RobotProfile) error {
-	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
-	defer cancel()
-	var last error
-	for {
-		state, err := readRobotStatus(ctx, port)
-		if err == nil {
-			if err = state.matches(name, profile); err != nil {
-				return err
-			}
-			if state.Healthy && state.Ready {
-				return nil
-			}
-			if state.Error != "" {
-				return fmt.Errorf("robot runtime failed: %s", state.Error)
-			}
-			last = fmt.Errorf("robot is %s (ready=%t)", state.Mode, state.Ready)
-		} else {
-			last = err
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("waiting for robot readiness: %w (%v)", ctx.Err(), last)
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
+	return simulator.WaitForRuntime(ctx, robotHTTPClient, name, port, profile)
 }
 
-// The provision lock is separate from the VM lifecycle lock: long container
-// builds must not stop a user from shutting down QEMU. Every endpoint is
-// revalidated against the named VM immediately before deployment.
 func lockRobotProvision(ctx context.Context, store *vm.Store, name string) (func(), error) {
-	if err := vm.ValidName(name); err != nil {
-		return nil, err
-	}
-	path := filepath.Join(store.Dir(name), "robot-provision.lock")
-	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("robot provision lock is not a regular file")
-	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, errors.Join(err, f.Close())
-		}
-		ok, err := flock.TryLock(f)
-		if err != nil {
-			return nil, errors.Join(err, f.Close())
-		}
-		if ok {
-			return func() { _ = flock.Unlock(f); _ = f.Close() }, nil
-		}
-		select {
-		case <-ctx.Done():
-			return nil, errors.Join(ctx.Err(), f.Close())
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
+	return simulator.LockProvision(ctx, store, name)
 }
 
 var reconcileSimulatorRobotFn func(context.Context, *grpcclient.AgentConnection) error
@@ -544,70 +425,55 @@ func reconcileRobotLocked(ctx context.Context, conn *grpcclient.AgentConnection,
 	if err != nil {
 		return err
 	}
-	current, healthErr := readRobotStatus(ctx, port)
-	if healthErr == nil && !update {
-		if err := current.matches(name, profile); err != nil {
-			return err
-		}
-		if current.Healthy {
-			// Pausing or lying down is user state, not a reason to rebuild or
-			// reset the world when a second CLI command connects.
-			return nil
-		}
-		return fmt.Errorf("robot runtime is unhealthy: %s; inspect 'wendy vm robot status %s' or recover with 'wendy vm robot restart %s'", current.Error, name, name)
-	}
-	app, err := findRobotContainer(ctx, conn, runtime.appID)
-	if err != nil {
-		return err
-	}
-	if !update && app != nil && app.GetAppVersion() == robotAppVersion(profile) {
-		if app.GetRunningState() != agentpb.AppRunningState_RUNNING {
-			stream, err := conn.ContainerService.StartContainer(ctx, &agentpb.StartContainerRequest{AppName: runtime.appID})
+	deployment := simulator.RuntimeDeployment{
+		Name: name, Profile: profile, Port: port, Client: robotHTTPClient,
+		Containers: conn.ContainerService, AppID: runtime.appID, Version: robotAppVersion(profile), RuntimeName: runtime.name,
+		Provision: func(ctx context.Context) error {
+			cache, err := config.CacheDir()
 			if err != nil {
-				return fmt.Errorf("starting managed %s runtime: %w", runtime.name, err)
-			}
-			if err := awaitStarted(stream); err != nil {
 				return err
 			}
-		}
-		return waitForRobot(ctx, name, port, profile)
+			source, err := runtime.materialize(filepath.Join(cache, "simulator"))
+			if err != nil {
+				return err
+			}
+			cfg, err := appconfig.LoadFromFile(filepath.Join(source, "wendy.json"))
+			if err != nil {
+				return err
+			}
+			if cfg.AppID != runtime.appID {
+				return fmt.Errorf("embedded %s manifest has an unexpected app ID", runtime.name)
+			}
+			cfg.Version = robotAppVersion(profile)
+			cfg.Readiness, cfg.Hooks = nil, nil // This runtime uses its own mapped HTTP identity/readiness check.
+			if _, err := userVMForConnection(conn); err != nil {
+				return err
+			}
+			if isRobotTour(ctx) {
+				cliLogln("Preparing the robot simulation. First setup can take a few minutes...")
+			} else {
+				cliLogln("Building and provisioning %s in %s (the first build downloads pinned assets and runtime dependencies)...", runtime.name, name)
+			}
+			// The deploy's progress views would otherwise rotate tips about scaffolding
+			// a project or editing wendy.json, which is not what the user is doing.
+			err = runWithAgent(withoutProgressHints(ctx), conn, source, cfg, runOptions{
+				managedRobot: true, buildType: "docker", builder: "docker", dockerfile: "Dockerfile",
+				detach: true, yes: true, restartUnlessStopped: true,
+				env: runtime.environment(name, profile),
+			})
+			if err != nil {
+				return fmt.Errorf("provisioning %s runtime: %w", runtime.name, err)
+			}
+
+			return nil
+		},
 	}
-	cache, err := config.CacheDir()
-	if err != nil {
-		return err
+	provisioned, err := deployment.Reconcile(ctx, update)
+	var unhealthy *simulator.UnhealthyRuntimeError
+	if errors.As(err, &unhealthy) {
+		return fmt.Errorf("%w; inspect 'wendy vm robot status %s' or recover with 'wendy vm robot restart %s'", err, name, name)
 	}
-	source, err := runtime.materialize(filepath.Join(cache, "simulator"))
-	if err != nil {
-		return err
-	}
-	cfg, err := appconfig.LoadFromFile(filepath.Join(source, "wendy.json"))
-	if err != nil {
-		return err
-	}
-	if cfg.AppID != runtime.appID {
-		return fmt.Errorf("embedded %s manifest has an unexpected app ID", runtime.name)
-	}
-	cfg.Version = robotAppVersion(profile)
-	cfg.Readiness, cfg.Hooks = nil, nil // This runtime uses its own mapped HTTP identity/readiness check.
-	if _, err := userVMForConnection(conn); err != nil {
-		return err
-	}
-	if isRobotTour(ctx) {
-		cliLogln("Preparing the robot simulation. First setup can take a few minutes...")
-	} else {
-		cliLogln("Building and provisioning %s in %s (the first build downloads pinned assets and runtime dependencies)...", runtime.name, name)
-	}
-	// The deploy's progress views would otherwise rotate tips about scaffolding
-	// a project or editing wendy.json, which is not what the user is doing.
-	err = runWithAgent(withoutProgressHints(ctx), conn, source, cfg, runOptions{
-		managedRobot: true, buildType: "docker", builder: "docker", dockerfile: "Dockerfile",
-		detach: true, yes: true, restartUnlessStopped: true,
-		env: runtime.environment(name, profile),
-	})
-	if err != nil {
-		return fmt.Errorf("provisioning %s runtime: %w", runtime.name, err)
-	}
-	if err := waitForRobot(ctx, name, port, profile); err != nil {
+	if err != nil || !provisioned {
 		return err
 	}
 	if !isRobotTour(ctx) {
@@ -671,7 +537,7 @@ func restartRobot(ctx context.Context, conn *grpcclient.AgentConnection) error {
 	// exact managed runtime before restart can stop it. An unavailable endpoint
 	// is recoverable once the agent verifies the app ID and pinned version.
 	if state, err := readRobotStatus(ctx, port); err == nil {
-		if err := state.matches(name, profile); err != nil {
+		if err := state.Matches(name, profile); err != nil {
 			return err
 		}
 	}
@@ -705,54 +571,11 @@ func robotAppVersion(p vm.RobotProfile) string {
 }
 
 func findRobotContainer(ctx context.Context, conn *grpcclient.AgentConnection, appID string) (*agentpb.AppContainer, error) {
-	stream, err := conn.ContainerService.ListContainers(ctx, &agentpb.ListContainersRequest{})
-	if err != nil {
-		return nil, err
-	}
-	var found *agentpb.AppContainer
-	for {
-		response, err := stream.Recv()
-		if err == io.EOF {
-			return found, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("reading managed robot container: %w", err)
-		}
-		if c := response.GetContainer(); c != nil && c.GetAppName() == appID {
-			found = c
-		}
-	}
+	return simulator.FindRuntimeContainer(ctx, conn.ContainerService, appID)
 }
 
-// robotEndpoint is read-only: stopped VMs, lost forwards and foreign listeners
-// are reported rather than booted, repaired or accepted from robot.json.
 func robotEndpoint(ctx context.Context, name string) (*vm.Store, vm.RobotProfile, int, error) {
-	store, err := robotVMStore()
-	if err != nil {
-		return nil, vm.RobotProfile{}, 0, err
-	}
-	profile, exists, err := store.ReadRobotProfile(name)
-	if err != nil {
-		return store, profile, 0, err
-	}
-	if !exists {
-		return store, profile, 0, robotProfileMissing(store, name)
-	}
-	port, err := store.TCPPortMapping(ctx, name, vm.RobotSandboxGuestPort)
-	if err == nil && port == 0 {
-		err = fmt.Errorf("robot sandbox has no live forward; connect to vm:%s to provision it", name)
-	}
-	return store, profile, port, err
-}
-
-// robotProfileMissing explains a VM without a robot profile. A VM that does not
-// exist has none either, but "no robot profile" would send the user off to
-// configure one on a name that was simply mistyped.
-func robotProfileMissing(store *vm.Store, name string) error {
-	if st, err := store.Status(name); err == nil && !st.Exists {
-		return fmt.Errorf("no VM named %q", name)
-	}
-	return vm.ErrRobotProfileMissing
+	return simulator.Endpoint(ctx, robotVMStore, name)
 }
 
 func newVMRobotCmd() *cobra.Command {
@@ -804,46 +627,7 @@ func runVMRobot(cmd *cobra.Command, action, name string) error {
 	}
 	ctx := cmd.Context()
 	if action == "start" || action == "restart" || action == "update" {
-		store, err := robotVMStore()
-		if err != nil {
-			return err
-		}
-		if profile, exists, err := store.ReadRobotProfile(name); err != nil {
-			return err
-		} else if !exists {
-			return vm.ErrRobotProfileMissing
-		} else if action != "update" {
-			runtime, err := robotRuntimeForKind(profile.Kind)
-			if err != nil {
-				return err
-			}
-			if err := runtime.validateSource(name, profile); err != nil {
-				return err
-			}
-		}
-	}
-	if action == "update" || action == "restart" {
-		addr, started, err := ensureSimulatorRunning(ctx, name)
-		if err != nil {
-			return err
-		}
-		conn, err := awaitSimulator(ctx, name, addr, started)
-		if err != nil {
-			return err
-		}
-		defer conn.Close()
-		if action == "restart" {
-			return restartRobot(ctx, conn)
-		}
-		return reconcileRobot(ctx, conn, true)
-	}
-	if action == "start" {
-		picked, err := connectSimulatorChoice(ctx, &simulatorChoice{Name: name}, true)
-		if err != nil {
-			return err
-		}
-		picked.Agent.Close()
-		return nil
+		return runRobotLifecycle(ctx, action, name)
 	}
 	_, profile, port, err := robotEndpoint(ctx, name)
 	if err != nil {
@@ -853,11 +637,18 @@ func runVMRobot(cmd *cobra.Command, action, name string) error {
 	if err != nil {
 		return err
 	}
+	if action == "reset" {
+		if err := simulator.ResetRuntime(ctx, robotHTTPClient, name, port, profile); err != nil {
+			return err
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "Reset %s; previous command owners are revoked.\n", name)
+		return nil
+	}
 	state, err := readRobotStatus(ctx, port)
 	if err != nil {
 		return err
 	}
-	if err := state.matches(name, profile); err != nil {
+	if err := state.Matches(name, profile); err != nil {
 		return err
 	}
 	switch action {
@@ -871,24 +662,6 @@ func runVMRobot(cmd *cobra.Command, action, name string) error {
 		fmt.Fprintf(cmd.OutOrStdout(), "%s: %s, %s, healthy=%t, ready=%t, epoch=%d\nSandbox: %s\n", name, runtime.name, state.Mode, state.Healthy, state.Ready, state.Epoch, robotURL(port))
 	case "open":
 		return browserOpen(robotURL(port))
-	case "reset":
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, robotURL(port)+"/api/reset", strings.NewReader("{}"))
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := robotHTTPClient.Do(req)
-		if err != nil {
-			return err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("robot reset returned HTTP %d", resp.StatusCode)
-		}
-		if err := waitForRobot(ctx, name, port, profile); err != nil {
-			return err
-		}
-		fmt.Fprintf(cmd.OutOrStdout(), "Reset %s; previous command owners are revoked.\n", name)
 	}
 	return nil
 }
@@ -1068,7 +841,7 @@ func readSimulatorRobots(ctx context.Context, statuses []vm.Status) map[string]s
 			if err == nil && port != 0 {
 				state, err := readRobotStatus(probeCtx, port)
 				if err == nil {
-					err = state.matches(status.Name, profile)
+					err = state.Matches(status.Name, profile)
 				}
 				if err == nil {
 					info.State = state.Mode
@@ -1093,4 +866,53 @@ func readSimulatorRobots(ctx context.Context, statuses []vm.Status) map[string]s
 		result[item.name] = item.info
 	}
 	return result
+}
+
+func runRobotLifecycle(ctx context.Context, action, name string) error {
+	if err := vm.ValidName(name); err != nil {
+		return err
+	}
+	if action == "start" || action == "restart" || action == "update" {
+		store, err := robotVMStore()
+		if err != nil {
+			return err
+		}
+		if profile, exists, err := store.ReadRobotProfile(name); err != nil {
+			return err
+		} else if !exists {
+			return vm.ErrRobotProfileMissing
+		} else if action != "update" {
+			runtime, err := robotRuntimeForKind(profile.Kind)
+			if err != nil {
+				return err
+			}
+			if err := runtime.validateSource(name, profile); err != nil {
+				return err
+			}
+		}
+	}
+	if action == "update" || action == "restart" {
+		addr, started, err := ensureSimulatorRunning(ctx, name)
+		if err != nil {
+			return err
+		}
+		conn, err := awaitSimulator(ctx, name, addr, started)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		if action == "restart" {
+			return restartRobot(ctx, conn)
+		}
+		return reconcileRobot(ctx, conn, true)
+	}
+	if action == "start" {
+		picked, err := connectSimulatorChoice(ctx, &simulatorChoice{Name: name}, true)
+		if err != nil {
+			return err
+		}
+		picked.Agent.Close()
+		return nil
+	}
+	return fmt.Errorf("unsupported simulator lifecycle operation")
 }

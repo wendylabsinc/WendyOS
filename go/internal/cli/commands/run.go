@@ -6,9 +6,33 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/deploy"
+	"github.com/wendylabsinc/wendy/go/internal/cli/analytics"
+	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
+	"github.com/wendylabsinc/wendy/go/internal/cli/swifttoolchain"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/browseropen"
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
+	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
+	"github.com/wendylabsinc/wendy/go/internal/stagefile"
+	"github.com/wendylabsinc/wendy/go/internal/stagefile/gpu"
+	"github.com/wendylabsinc/wendy/go/litebuild"
+	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"gopkg.in/yaml.v3"
 	"io"
 	"net"
-	"net/http"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -22,31 +46,7 @@ import (
 	"syscall"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
-	"github.com/spf13/cobra"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/status"
-	"gopkg.in/yaml.v3"
-
-	"github.com/wendylabsinc/wendy/go/internal/cli/analytics"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/litebuild"
-	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
-	"github.com/wendylabsinc/wendy/go/internal/cli/swifttoolchain"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
-	"github.com/wendylabsinc/wendy/go/internal/shared/browseropen"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/models"
-	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
-	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
-	"github.com/wendylabsinc/wendy/go/internal/stagefile"
-	"github.com/wendylabsinc/wendy/go/internal/stagefile/gpu"
-	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 )
 
 var cliStyle = lipgloss.NewStyle().Foreground(tui.ColorDim)
@@ -292,42 +292,28 @@ func unpackProgressPercent(progress *agentpb.CreateContainerProgress) float64 {
 	return float64(completed) / float64(total)
 }
 
-func createContainerWithProgressPlain(stream agentpb.WendyContainerService_CreateContainerWithProgressClient) error {
-	completed := false
-	for {
-		resp, recvErr := stream.Recv()
-		if recvErr == io.EOF {
-			break
+func logCreationProgress(progress *agentpb.CreateContainerProgress) {
+	switch progress.GetPhase() {
+	case agentpb.CreateContainerProgress_UNPACKING, agentpb.CreateContainerProgress_APPLYING_LAYER:
+		if detail := unpackProgressDetail(progress); detail != "" {
+			cliLogln("%s", detail)
+		} else {
+			cliLogln("%s", unpackProgressTitle(progress))
 		}
-		if recvErr != nil {
-			return deviceRefusalOr(recvErr, "creating container")
-		}
-
-		switch r := resp.GetResponseType().(type) {
-		case *agentpb.CreateContainerProgressResponse_Progress:
-			switch r.Progress.GetPhase() {
-			case agentpb.CreateContainerProgress_UNPACKING, agentpb.CreateContainerProgress_APPLYING_LAYER:
-				if detail := unpackProgressDetail(r.Progress); detail != "" {
-					cliLogln("%s", detail)
-				} else {
-					cliLogln("%s", unpackProgressTitle(r.Progress))
-				}
-			case agentpb.CreateContainerProgress_CREATING_CONTAINER:
-				cliLogln("Creating container...")
-			}
-		case *agentpb.CreateContainerProgressResponse_Completed:
-			noteImageDigest(stream.Context(), r.Completed.GetImageDigest())
-			completed = true
-		}
-
-		if completed {
-			break
-		}
+	case agentpb.CreateContainerProgress_CREATING_CONTAINER:
+		cliLogln("Creating container...")
 	}
+}
 
-	if !completed {
-		return commandErrorf(errContainerStartFailed, "creating container: progress stream ended without completion")
+func createContainer(ctx context.Context, svc agentpb.WendyContainerServiceClient, req *agentpb.CreateContainerRequest, options deploy.Creation) error {
+	resp, err := deploy.Create(ctx, svc, req, options)
+	if errors.Is(err, deploy.ErrIncomplete) {
+		return commandErrorf(errContainerStartFailed, "%s", err)
 	}
+	if err != nil {
+		return deviceRefusalOr(err, "creating container")
+	}
+	noteImageDigest(ctx, resp.GetImageDigest())
 	return nil
 }
 
@@ -341,12 +327,7 @@ func isUnimplementedRPCError(err error) bool {
 }
 
 func createContainerWithoutProgress(ctx context.Context, svc agentpb.WendyContainerServiceClient, req *agentpb.CreateContainerRequest) error {
-	resp, err := svc.CreateContainer(ctx, req)
-	if err != nil {
-		return deviceRefusalOr(err, "creating container")
-	}
-	noteImageDigest(ctx, resp.GetImageDigest())
-	return nil
+	return createContainer(ctx, svc, req, deploy.Creation{})
 }
 
 func fallbackCreateContainerWithoutProgress(ctx context.Context, svc agentpb.WendyContainerServiceClient, req *agentpb.CreateContainerRequest) error {
@@ -465,18 +446,12 @@ func useInteractiveCreateProgress(ctx context.Context) bool {
 
 func createContainerWithProgress(ctx context.Context, svc agentpb.WendyContainerServiceClient, req *agentpb.CreateContainerRequest) error {
 	if !useInteractiveCreateProgress(ctx) {
-		stream, err := svc.CreateContainerWithProgress(ctx, req)
-		if err != nil {
-			if isUnimplementedRPCError(err) {
-				return fallbackCreateContainerWithoutProgress(ctx, svc, req)
-			}
-			return deviceRefusalOr(err, "creating container")
-		}
-		err = createContainerWithProgressPlain(stream)
-		if isUnimplementedRPCError(err) {
-			return fallbackCreateContainerWithoutProgress(ctx, svc, req)
-		}
-		return err
+		return createContainer(ctx, svc, req, deploy.Creation{
+			Progress: logCreationProgress,
+			Legacy: func() {
+				cliLogln("Info: progress reporting is currently not available on this agent; continuing without progress")
+			},
+		})
 	}
 
 	progressCtx, cancel := context.WithCancel(ctx)
@@ -516,6 +491,8 @@ func resolveStagefileGPUTarget(ctx context.Context, cwd string, target *Selected
 }
 
 type runOptions struct {
+	// issueReceipt receives structured results for an in-process deployment.
+	issueReceipt func(deploy.Receipt)
 	// Managed robot provisioning owns its QMP mapping and HTTP identity check.
 	// The public run command never sets this option.
 	managedRobot     bool
@@ -1019,7 +996,7 @@ func runCommand(ctx context.Context, opts runOptions) (retErr error) {
 	// deviceFlag is narrowed to the primary so every existing decision in this
 	// function -- GPU architecture, agent OS, build-arg hints -- keeps being made
 	// against exactly one device, as it always has been.
-	if strings.Contains(deviceFlag, ",") {
+	if opts.issueReceipt == nil && strings.Contains(deviceFlag, ",") {
 		primary, extras, splitErr := splitFleetDevices(deviceFlag)
 		if splitErr != nil {
 			return splitErr
@@ -1546,11 +1523,11 @@ func runSwiftWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, cw
 	if err := checkAgentEntitlements(versionResp, appCfg); err != nil {
 		return err
 	}
-	if err := swifttoolchain.EnsureSwiftVersion(ctx, &dimWriter{}, os.Stderr); err != nil {
+	if err := swifttoolchain.EnsureSwiftVersion(ctx, runToolchainWriter(ctx), runDiagnosticWriter(ctx)); err != nil {
 		return classifyCommandError(errBuilderUnavailable, err)
 	}
 
-	product, err := swifttoolchain.FindSwiftProductWithOptions(cwd, opts.product, !opts.yes && isInteractiveTerminal())
+	product, err := swifttoolchain.FindRunProduct(ctx, cwd, opts.product, !opts.yes && isInteractiveTerminal(), false)
 	if err != nil {
 		if errors.Is(err, swifttoolchain.ErrUserCancelled) {
 			return ErrUserCancelled
@@ -1567,9 +1544,9 @@ func runSwiftWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, cw
 	cliLogln("Building Swift container image for %s (%s)...", tui.App(product), tui.Value(architecture))
 	var buildOut io.Writer = &dimWriter{}
 	if detachedJSONRun(ctx) {
-		buildOut = os.Stderr
+		buildOut = runProgressWriter(ctx)
 	}
-	if err := buildSwiftContainerImage(ctx, cwd, product, registryAddr, architecture, swiftUseMTLS, opts.debug, buildOut, os.Stderr); err != nil {
+	if err := buildSwiftContainerImage(ctx, cwd, product, registryAddr, architecture, swiftUseMTLS, opts.debug, buildOut, runDiagnosticWriter(ctx)); err != nil {
 		// A Mac agent only runs a container registry when it found a Linux
 		// container backend (Docker, OrbStack, or Apple `container`) at startup;
 		// otherwise the registry proxy above never reaches anything and the push
@@ -1651,7 +1628,7 @@ func runMacOSSwiftPMWithAgent(ctx context.Context, conn *grpcclient.AgentConnect
 		return err
 	}
 
-	product, err := swifttoolchain.FindSwiftProductWithActiveSwiftOptions(cwd, opts.product, !opts.yes && isInteractiveTerminal())
+	product, err := swifttoolchain.FindRunProduct(ctx, cwd, opts.product, !opts.yes && isInteractiveTerminal(), true)
 	if err != nil {
 		if errors.Is(err, swifttoolchain.ErrUserCancelled) {
 			return ErrUserCancelled
@@ -1669,8 +1646,8 @@ func runMacOSSwiftPMWithAgent(ctx context.Context, conn *grpcclient.AgentConnect
 	buildCmd := exec.CommandContext(ctx, "swift", "build", "-c", buildConfig)
 	buildCmd.Dir = cwd
 	buildCmd.Stdout = runProgressWriter(ctx)
-	buildCmd.Stderr = os.Stderr
-	if err := buildCmd.Run(); err != nil {
+	buildCmd.Stderr = runDiagnosticWriter(ctx)
+	if err := buildprocess.Run(ctx, buildCmd); err != nil {
 		return commandErrorf(errBuildFailed, "swift build failed: %w", err)
 	}
 	cliLogln("Build completed.")
@@ -1710,7 +1687,7 @@ func runMacOSSwiftPMWithAgent(ctx context.Context, conn *grpcclient.AgentConnect
 func swiftBuildBinPath(ctx context.Context, cwd, buildConfig string) (string, error) {
 	showBinCmd := exec.CommandContext(ctx, "swift", "build", "-c", buildConfig, "--show-bin-path")
 	showBinCmd.Dir = cwd
-	out, err := showBinCmd.CombinedOutput()
+	out, err := buildprocess.CombinedOutput(ctx, showBinCmd)
 	if err != nil {
 		return "", fmt.Errorf("swift build -c %s --show-bin-path: %w\n%s", buildConfig, err, string(out))
 	}
@@ -1869,7 +1846,7 @@ func runWithProvider(ctx context.Context, p providers.DeviceProvider, device mod
 		if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 			return commandErrorf(errProjectTargetMismatch, "`wendy run` for Swift packages is not supported on %s; provide a Dockerfile or Containerfile", runtime.GOOS)
 		}
-		if err := swifttoolchain.EnsureSwiftVersion(ctx, &dimWriter{}, os.Stderr); err != nil {
+		if err := swifttoolchain.EnsureSwiftVersion(ctx, runToolchainWriter(ctx), runDiagnosticWriter(ctx)); err != nil {
 			return classifyCommandError(errBuilderUnavailable, err)
 		}
 		swiftProduct, err := swifttoolchain.FindSwiftProductWithOptions(projectPath, opts.product, !opts.yes && isInteractiveTerminal())
@@ -2186,6 +2163,14 @@ func waitForDeviceReady(ctx context.Context, p providers.DeviceProvider, device 
 // runWithAgent is the existing gRPC agent pipeline. It reports each deploy it
 // attempts as one deploy_completed analytics event (WDY-3215).
 func runWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, cwd string, appCfg *appconfig.AppConfig, opts runOptions) error {
+	// Embedded callers keep the agent connection alive across deployments.
+	// Release only the RPCs owned by this operation, after readiness and
+	// release reporting finish. The caller retains the parent session.
+	if opts.issueReceipt != nil || opts.managedRobot {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+	}
 	if err := rejectUnsupportedWaitReady(cwd, appCfg, opts); err != nil {
 		return err
 	}
@@ -2293,7 +2278,11 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 		return err
 	}
 	if projectType != "compose" {
-		if err := checkRunNetworkModes(versionResp, deviceFlag, appCfg); err != nil {
+		selector := deviceFlag
+		if opts.issueReceipt != nil {
+			selector = conn.Addr
+		}
+		if err := checkRunNetworkModes(versionResp, selector, appCfg); err != nil {
 			return err
 		}
 	}
@@ -2463,225 +2452,225 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 
 	mark("run setup (project, build args)")
 
-	// Fast path: when nothing that affects the image has changed since
-	// the last successful deploy to this device, skip the build entirely and
-	// just ensure the existing container is running. A missing or mismatched
-	// fingerprint or failed device verification falls through to the normal
-	// deploy below. Once verified, lifecycle errors (including start failures)
-	// are returned directly without rebuilding or redeploying.
-	//
-	// The fingerprint feeds only this fast path and the one recorded when the
-	// chunk-diff deploy below starts. Both are off for darwin agents and
-	// --deploy, and both need digest-pinned bases, so the build context is
-	// hashed only when they can use it: an unpinned FROM python:3.12-slim
-	// never reads it (WDY-3216).
 	deviceKey := deviceFingerprintKey(versionResp)
-	// A recorded deploy always creates its container, so it carries the release.
-	fingerprintUsed := !isDarwinAgent && !opts.deploy && opts.release == nil
 	desiredHash, hashErr := "", errBasesNotPinned
-	if fingerprintUsed {
-		desiredHash, hashErr = singleServiceDesiredHash(cwd, opts.dockerfile, platform, resolvedStagefileBackend(ctx), buildArgs, deployEnv, appCfg, opts)
-	}
-	mark("build-input fingerprint")
-	if fingerprintUsed && hashErr == nil {
-		// Started emits its progress event inside the fast path, before it returns.
-		metrics.transport = "fastpath"
-		if done, err := tryDeployFastPath(ctx, conn, appCfg, deviceKey, desiredHash, opts); done {
-			mark("fast-path (skipped build)")
-			return err
-		}
-		metrics.transport = ""
-	}
+	var stats chunkDeployStats
+	var ociHint *ociReuseHint
+	plan := deploy.Delivery{
+		RegistryOnly: isDarwinAgent, CreateOnly: opts.deploy, RecordRelease: opts.release != nil, DisableChunks: opts.chunking == chunkingOff,
+		Reuse: func(ctx context.Context) (bool, error) {
+			// Fast path: when nothing that affects the image has changed since
+			// the last successful deploy to this device, skip the build entirely and
+			// just ensure the existing container is running. A missing or mismatched
+			// fingerprint or failed device verification falls through to the normal
+			// deploy below. Once verified, lifecycle errors (including start failures)
+			// are returned directly without rebuilding or redeploying.
+			//
+			// The fingerprint feeds only this fast path and the one recorded when the
+			// chunk-diff deploy below starts. Both are off for darwin agents and
+			// --deploy, and both need digest-pinned bases, so the build context is
+			// hashed only when they can use it: an unpinned FROM python:3.12-slim
+			// never reads it (WDY-3216).
 
-	// A build will run below (the no-build fast path returned above). Refuse it
-	// now if this computer's disk, or the device's, is too full to hold it.
-	if err := checkRunBuildPrerequisites(ctx, opts.builder, true, versionResp, defaultDoctorDeps()); err != nil {
-		return err
-	}
-	ctx = withDeviceStorage(ctx, versionResp)
+			desiredHash, hashErr = singleServiceDesiredHash(cwd, opts.dockerfile, platform, resolvedStagefileBackend(ctx), buildArgs, deployEnv, appCfg, opts)
+			mark("build-input fingerprint")
+			if hashErr == nil {
+				// Started emits its progress event inside the fast path, before it returns.
+				metrics.transport = "fastpath"
+				if done, err := tryDeployFastPath(ctx, conn, appCfg, deviceKey, desiredHash, opts); done {
+					mark("fast-path (skipped build)")
+					return true, err
+				}
+				metrics.transport = ""
+			}
 
-	// Make sure the Apple Container system is up when --builder apple-container is
-	// explicit. This covers both the chunk-diff and the registry-push build.
-	// The emulation notice goes out now, before the build UI owns the terminal.
-	noteEmulatedBuild(platform, true)
-	if err := ensureAppleContainerSystemForBuilder(ctx, opts.builder, opts.yes); err != nil {
-		return err
-	}
-
-	chunkDiffWillRun := !isDarwinAgent && !opts.deploy && opts.chunking != chunkingOff
-
-	// The daemon check prompts on macOS. Run it here: once the build progress UI
-	// owns the terminal it repaints over any prompt, so the CLI waits on input the
-	// user cannot see.
-	// An unknown builder is left for the build below to report.
-	if chunkDiffWillRun {
-		if b, err := resolveOCIExportBuilder(opts.builder); err == nil && b == imageBuilderDocker {
-			if err := ensureDockerDaemon(ctx); err != nil {
+			return false, nil
+		},
+		Prepare: func(ctx context.Context, chunkDiffWillRun bool) error {
+			// A build will run below (the no-build fast path returned above). Refuse it
+			// now if this computer's disk, or the device's, is too full to hold it.
+			if err := checkRunBuildPrerequisites(ctx, opts.builder, true, versionResp, defaultDoctorDeps()); err != nil {
 				return err
 			}
-		}
-	}
 
-	// The fast chunk-diff (CDC) deploy path handles attached (default) and
-	// detached (--detach) runs. Deploy-only (--deploy) is excluded because it
-	// must create the container WITHOUT starting it, whereas RunContainer always
-	// starts; that mode stays on the registry path via startAndStreamContainer.
-	//
-	// --chunking gates this path: "off" skips it entirely (registry push only),
-	// while "force" uses it with no registry-push fallback on failure.
-	var ociHint *ociReuseHint
-	if chunkDiffWillRun {
-		// stats is filled by deployByChunkDiff as soon as it has read the built
-		// image's layers, even on a later failure, so the fallback branch below
-		// can size the registry push it's about to fall back to (WDY-2432).
-		var stats chunkDeployStats
-		metrics.transport, metrics.chunk = "chunk", &stats
-		deployed := false
-		onStarted := func(diffIDs []string) {
-			deployed = true
-			metrics.markStarted()
-			if hashErr == nil {
-				// Persist at the agent's Started acknowledgement. Log streaming can
-				// last indefinitely or be canceled after a successful deployment.
-				saveDeployFingerprint(appCfg.AppID, deviceKey, deployFingerprint{InputHash: desiredHash, AppVersion: appCfg.Version, LayerDiffIDs: diffIDs})
+			// Make sure the Apple Container system is up when --builder apple-container is
+			// explicit. This covers both the chunk-diff and the registry-push build.
+			// The emulation notice goes out now, before the build UI owns the terminal.
+			noteEmulatedBuild(platform, true)
+			if err := ensureAppleContainerSystemForBuilder(ctx, opts.builder, opts.yes); err != nil {
+				return err
 			}
-		}
-		attemptBegan := time.Now()
-		_, hint, err := deployByChunkDiff(ctx, conn, cwd, appCfg, platform, opts.dockerfile, buildArgs, deployEnv, opts, &stats, onStarted)
-		attempt := time.Since(attemptBegan)
-		ociHint = hint
-		if err == nil || deployed {
-			// Once started, a log-stream failure must not trigger another build
-			// and deployment through the registry fallback.
-			return err
-		} else if isChunkDeployCancellation(ctx, err) {
-			// The deploy was cancelled — either the context (e.g. `wendy watch`
-			// superseded it with a newer change) or the user backing out of the
-			// interactive chunk-push progress bar (ErrUserCancelled; ctx itself
-			// is NOT cancelled there). Don't fall back to a full registry push,
-			// which is often a BIGGER upload than the one just cancelled — just
-			// surface the cancellation.
-			return err
-		} else if conn.IsCloudV2 && (opts.chunking == chunkingForce || !isUnimplementedRPCError(err)) {
-			if stats.pushCompleted && retryableTunnelError(err) {
-				return cloudRunStartConnectionError(conn.Host, err)
-			}
-			return cloudChunkDeployFailure(err)
-		} else if opts.chunking == chunkingForce {
-			// --chunking=force opts out of the registry-push fallback so the
-			// failure is surfaced instead of silently masked by a slower path.
-			return fmt.Errorf("chunk-diff deploy failed and --chunking=force disables the registry-push fallback: %w", err)
-		} else if isImageBuildFailure(err) {
-			// The image build itself failed (e.g. a Dockerfile/build-command
-			// error). The registry-push fallback rebuilds the same image from the
-			// same Dockerfile, so it would fail identically — and can even mask the
-			// real error behind an unrelated builder-setup failure. Surface the
-			// actionable build error directly instead of falling back. (#1166)
-			return err
-		} else if chunkFailureRepeatsOnRegistryPush(err, opts.builder) {
-			// A registry push would stop at the same missing space or plugin.
-			return err
-		} else if shouldUseBuildkitOnDevice() {
-			// On-device (inside the agent container: WENDY_AGENT_SOCKET set, no
-			// Docker), the registry-push fallback below cannot run — it shells out
-			// to the Docker CLI, which is absent. Chunk-diff over the agent socket
-			// is the only supported on-device deploy path, so surface ITS real
-			// error instead of masking it behind a guaranteed "docker CLI is not on
-			// PATH" failure from the fallback.
-			return fmt.Errorf("on-device deploy failed and no Docker fallback is possible inside the container; the chunk-diff error was: %w", err)
-		} else {
-			metrics.fellBack(err, attempt)
-			// Surface the chunk-diff error instead of dropping it — it used to be
-			// silently discarded here, leaving no trail for why a deploy suddenly
-			// fell back to the slower path.
-			cliNotice("%s", formatRegistryFallbackNotice(err, stats.imageBytes))
-			if registryFallbackPlan(stats.imageBytes, isInteractiveTerminal(), opts.yes) == fallbackConfirm {
-				if !confirmFn("Continue with the full registry push?") {
-					return fmt.Errorf("registry-push fallback declined; pass --chunking=off to skip chunk-diff and go straight to a registry push next time, or resolve the chunk-diff failure: %w", err)
+
+			// The daemon check prompts on macOS. Run it here: once the build progress UI
+			// owns the terminal it repaints over any prompt, so the CLI waits on input the
+			// user cannot see.
+			// An unknown builder is left for the build below to report.
+			if chunkDiffWillRun {
+				if b, err := resolveOCIExportBuilder(opts.builder); err == nil && b == imageBuilderDocker {
+					if err := ensureDockerDaemon(ctx); err != nil {
+						return err
+					}
 				}
 			}
-		}
-	}
 
-	if metrics.transport == "" {
-		metrics.transport, metrics.fallback = "registry", chunkSkipReason(isDarwinAgent, opts)
-	}
+			return nil
+		},
+		Chunks: func(ctx context.Context) (bool, error) {
+			// stats is filled by deployByChunkDiff as soon as it has read the built
+			// image's layers, even on a later failure, so the fallback branch below
+			// can size the registry push it's about to fall back to (WDY-2432).
 
-	// Verify auth certs are available if the device's registry requires mTLS.
-	if err := requireRegistryAuth(ctx, conn); err != nil {
-		return err
-	}
+			metrics.transport, metrics.chunk = "chunk", &stats
 
-	// Build and push the Docker image directly to the device's registry.
-	regPort := registryPort(agentOS)
-	repo := strings.ToLower(appCfg.AppID)
+			started := false
+			onStarted := func(diffIDs []string) {
+				started = true
+				metrics.markStarted()
+				if hashErr == nil {
+					// Persist at the agent's Started acknowledgement. Log streaming can
+					// last indefinitely or be canceled after a successful deployment.
+					saveDeployFingerprint(appCfg.AppID, deviceKey, deployFingerprint{InputHash: desiredHash, AppVersion: appCfg.Version, LayerDiffIDs: diffIDs})
+				}
+			}
 
-	// The chunk-diff attempt above may have already built this exact image
-	// (same Dockerfile, build-args, and platform) to a local OCI layout
-	// directory before failing for a reason unrelated to the build itself
-	// (e.g. the device not supporting chunk-diff). Reuse that content — a
-	// direct registry push, no buildx involved — instead of paying for a
-	// second full build of identical content. This is what used to show up
-	// as a second "Building and pushing image..." buildx run that re-did
-	// everything the first build already did, including any non-cacheable
-	// steps (e.g. a Swift compile) that BuildKit's own layer cache can't
-	// carry across the two builds' separate builder instances. Purely an
-	// optimization: any failure here (stale layout, registry unreachable,
-	// unsupported builder combination, ...) falls straight through to the
-	// normal rebuild below exactly as if this block were absent.
-	pushed := false
-	_, directLLBFallback, directLLBErr := directStagefileLLBPlan(ctx, cwd, opts.dockerfile, imageBuilderDocker)
-	if directLLBErr != nil {
-		return directLLBErr
-	}
-	if ociHint != nil && (directLLBFallback || registryPushWouldUseDocker(opts.builder)) {
-		reuseBegan := time.Now()
-		if err := tryPushExistingOCILayout(ctx, conn, regPort, ociHint, repo); err == nil {
-			metrics.buildPushTime = time.Since(reuseBegan)
-			cliSuccess("Reused already-built image for the registry push (skipped a redundant rebuild)")
-			pushed = true
-		} else if opts.debug {
-			cliLogln("Reusing the already-built image failed (%v); rebuilding instead.", err)
-		}
-	}
+			_, hint, err := deployByChunkDiff(ctx, conn, cwd, appCfg, platform, opts.dockerfile, buildArgs, deployEnv, opts, &stats, onStarted)
+			ociHint = hint
+			return started, err
+		},
+		Fallback: func(ctx context.Context, err error, attempt time.Duration) error {
+			if isChunkDeployCancellation(ctx, err) {
+				// The deploy was cancelled — either the context (e.g. `wendy watch`
+				// superseded it with a newer change) or the user backing out of the
+				// interactive chunk-push progress bar (ErrUserCancelled; ctx itself
+				// is NOT cancelled there). Don't fall back to a full registry push,
+				// which is often a BIGGER upload than the one just cancelled — just
+				// surface the cancellation.
+				return err
+			} else if conn.IsCloudV2 && (opts.chunking == chunkingForce || !isUnimplementedRPCError(err)) {
+				if stats.pushCompleted && retryableTunnelError(err) {
+					return cloudRunStartConnectionError(conn.Host, err)
+				}
+				return cloudChunkDeployFailure(err)
+			} else if opts.chunking == chunkingForce {
+				// --chunking=force opts out of the registry-push fallback so the
+				// failure is surfaced instead of silently masked by a slower path.
+				return fmt.Errorf("chunk-diff deploy failed and --chunking=force disables the registry-push fallback: %w", err)
+			} else if isImageBuildFailure(err) {
+				// The image build itself failed (e.g. a Dockerfile/build-command
+				// error). The registry-push fallback rebuilds the same image from the
+				// same Dockerfile, so it would fail identically — and can even mask the
+				// real error behind an unrelated builder-setup failure. Surface the
+				// actionable build error directly instead of falling back. (#1166)
+				return err
+			} else if chunkFailureRepeatsOnRegistryPush(err, opts.builder) {
+				// A registry push would stop at the same missing space or plugin.
+				return err
+			} else if shouldUseBuildkitOnDevice() {
+				// On-device (inside the agent container: WENDY_AGENT_SOCKET set, no
+				// Docker), the registry-push fallback below cannot run — it shells out
+				// to the Docker CLI, which is absent. Chunk-diff over the agent socket
+				// is the only supported on-device deploy path, so surface ITS real
+				// error instead of masking it behind a guaranteed "docker CLI is not on
+				// PATH" failure from the fallback.
+				return fmt.Errorf("on-device deploy failed and no Docker fallback is possible inside the container; the chunk-diff error was: %w", err)
+			} else {
+				metrics.fellBack(err, attempt)
+				// Surface the chunk-diff error instead of dropping it — it used to be
+				// silently discarded here, leaving no trail for why a deploy suddenly
+				// fell back to the slower path.
+				cliNotice("%s", formatRegistryFallbackNotice(err, stats.imageBytes))
+				if registryFallbackPlan(stats.imageBytes, isInteractiveTerminal(), opts.yes) == fallbackConfirm {
+					if !confirmFn("Continue with the full registry push?") {
+						return fmt.Errorf("registry-push fallback declined; pass --chunking=off to skip chunk-diff and go straight to a registry push next time, or resolve the chunk-diff failure: %w", err)
+					}
+				}
+			}
 
-	if !pushed {
-		// Single-service build: no concurrency, so keep the shared local cache dir
-		// (empty cache key) for cross-run cache reuse.
-		buildTitle := fmt.Sprintf("Building and pushing image for %s...", tui.Value(platform))
-		buildBegan := time.Now()
-		if err := runBuildWithProgress(ctx, buildTitle, dumpRawUnlessRegistryUnavailable, func(buildCtx context.Context, stream, logw io.Writer) error {
-			return buildAndPushImageForAgent(buildCtx, conn, regPort, agentOS, opts.builder, cwd, repo, platform, opts.dockerfile, buildArgs, "", stream, logw)
-		}); err != nil {
-			if isRegistryUnavailable(err) {
-				// Return the friendly error bare (matching the Swift path above) —
-				// the "building and pushing image" prefix adds nothing to it.
+			return nil
+		},
+		Registry: func(ctx context.Context) error {
+			if metrics.transport == "" {
+				metrics.transport, metrics.fallback = "registry", chunkSkipReason(isDarwinAgent, opts)
+			}
+
+			// Verify auth certs are available if the device's registry requires mTLS.
+			if err := requireRegistryAuth(ctx, conn); err != nil {
 				return err
 			}
-			return fmt.Errorf("building and pushing image: %w", err)
-		}
-		metrics.buildPushTime = time.Since(buildBegan)
+
+			// Build and push the Docker image directly to the device's registry.
+			regPort := registryPort(agentOS)
+			repo := strings.ToLower(appCfg.AppID)
+
+			// The chunk-diff attempt above may have already built this exact image
+			// (same Dockerfile, build-args, and platform) to a local OCI layout
+			// directory before failing for a reason unrelated to the build itself
+			// (e.g. the device not supporting chunk-diff). Reuse that content — a
+			// direct registry push, no buildx involved — instead of paying for a
+			// second full build of identical content. This is what used to show up
+			// as a second "Building and pushing image..." buildx run that re-did
+			// everything the first build already did, including any non-cacheable
+			// steps (e.g. a Swift compile) that BuildKit's own layer cache can't
+			// carry across the two builds' separate builder instances. Purely an
+			// optimization: any failure here (stale layout, registry unreachable,
+			// unsupported builder combination, ...) falls straight through to the
+			// normal rebuild below exactly as if this block were absent.
+			pushed := false
+			_, directLLBFallback, directLLBErr := directStagefileLLBPlan(ctx, cwd, opts.dockerfile, imageBuilderDocker)
+			if directLLBErr != nil {
+				return directLLBErr
+			}
+			if ociHint != nil && (directLLBFallback || registryPushWouldUseDocker(opts.builder)) {
+				reuseBegan := time.Now()
+				if err := tryPushExistingOCILayout(ctx, conn, regPort, ociHint, repo); err == nil {
+					metrics.buildPushTime = time.Since(reuseBegan)
+					cliSuccess("Reused already-built image for the registry push (skipped a redundant rebuild)")
+					pushed = true
+				} else if opts.debug {
+					cliLogln("Reusing the already-built image failed (%v); rebuilding instead.", err)
+				}
+			}
+
+			if !pushed {
+				// Single-service build: no concurrency, so keep the shared local cache dir
+				// (empty cache key) for cross-run cache reuse.
+				buildTitle := fmt.Sprintf("Building and pushing image for %s...", tui.Value(platform))
+				buildBegan := time.Now()
+				if err := runBuildWithProgress(ctx, buildTitle, dumpRawUnlessRegistryUnavailable, func(buildCtx context.Context, stream, logw io.Writer) error {
+					return buildAndPushImageForAgent(buildCtx, conn, regPort, agentOS, opts.builder, cwd, repo, platform, opts.dockerfile, buildArgs, "", stream, logw)
+				}); err != nil {
+					if isRegistryUnavailable(err) {
+						// Return the friendly error bare (matching the Swift path above) —
+						// the "building and pushing image" prefix adds nothing to it.
+						return err
+					}
+					return fmt.Errorf("building and pushing image: %w", err)
+				}
+				metrics.buildPushTime = time.Since(buildBegan)
+			}
+
+			// The agent pulls from localhost:<regPort>.
+			deviceImage := fmt.Sprintf("localhost:%d/%s:latest", regPort, repo)
+
+			appConfigData, err := json.Marshal(appCfg)
+			if err != nil {
+				return fmt.Errorf("marshaling app config: %w", err)
+			}
+			restartPolicy := resolveRestartPolicy(opts)
+
+			createReq := &agentpb.CreateContainerRequest{
+				ImageName:     deviceImage,
+				AppName:       appCfg.AppID,
+				AppConfig:     appConfigData,
+				RestartPolicy: restartPolicy,
+				UserArgs:      opts.userArgs,
+				Env:           deployEnv,
+			}
+
+			return startAndStreamContainer(ctx, conn, appCfg, createReq, opts)
+		},
 	}
-
-	// The agent pulls from localhost:<regPort>.
-	deviceImage := fmt.Sprintf("localhost:%d/%s:latest", regPort, repo)
-
-	appConfigData, err := json.Marshal(appCfg)
-	if err != nil {
-		return fmt.Errorf("marshaling app config: %w", err)
-	}
-	restartPolicy := resolveRestartPolicy(opts)
-
-	createReq := &agentpb.CreateContainerRequest{
-		ImageName:     deviceImage,
-		AppName:       appCfg.AppID,
-		AppConfig:     appConfigData,
-		RestartPolicy: restartPolicy,
-		UserArgs:      opts.userArgs,
-		Env:           deployEnv,
-	}
-
-	return startAndStreamContainer(ctx, conn, appCfg, createReq, opts)
+	return plan.Deliver(withDeviceStorage(ctx, versionResp))
 }
 
 // registryPushWouldUseDocker reports whether the registry-push fallback in
@@ -2886,14 +2875,9 @@ func startAndStreamContainer(ctx context.Context, conn *grpcclient.AgentConnecti
 // or recreating it, preserving the usual readiness, hook, and output lifecycle.
 func startExistingContainer(ctx context.Context, conn *grpcclient.AgentConnection, appCfg *appconfig.AppConfig, opts runOptions) (retErr error) {
 	if opts.detach {
-		stream, err := conn.ContainerService.StartContainer(contextWithPostStartAgentHook(ctx, appCfg), &agentpb.StartContainerRequest{
-			AppName: appCfg.ContainerName(),
-		})
+		stream, err := deploy.Start(contextWithPostStartAgentHook(ctx, appCfg), conn.ContainerService, appCfg.ContainerName())
 		if err != nil {
 			return inRunPhase("app start", deviceRefusalOr(err, "starting container"))
-		}
-		if err := awaitStarted(stream); err != nil {
-			return inRunPhase("app start", deviceRefusalOr(err, "waiting for container start"))
 		}
 		opts.reportDeployStarted()
 		if !isRobotTour(ctx) {
@@ -2954,68 +2938,42 @@ func startExistingContainer(ctx context.Context, conn *grpcclient.AgentConnectio
 	runner := &serviceHookRunner{conn: conn, opts: hookRunnerOptions(opts)}
 	var gate *readinessGate
 	defer func() { runCancel(); gate.wait(); runner.reap() }()
-	hookFired := false
-	taskEnded := make(chan struct{}) // closed when the output ends on its own
-
-	gotFirstResponse := false
-	// Set when the stream ends on a genuine failure (as opposed to a clean
-	// container exit, which arrives as io.EOF, or a user Ctrl+C, which cancels
-	// runCtx). Held so the normal stop/cleanup below still runs before we
-	// surface the failure and exit non-zero.
-	var runErr error
-	for {
-		resp, recvErr := outStream.Recv()
-		if recvErr == io.EOF {
-			close(taskEnded)
-			break
-		}
-		if recvErr != nil {
-			if runCtx.Err() != nil {
-				break
-			}
-			// If the bidi stream returned Unimplemented before any response,
-			// the container was never started — fall back silently to StartContainer.
-			if stdinAttempted && !gotFirstResponse && status.Code(recvErr) == codes.Unimplemented {
-				cliNotice("Notice: stdin not attached (not supported by agent)")
-				startStream, startErr := conn.ContainerService.StartContainer(contextWithPostStartAgentHook(runCtx, appCfg), &agentpb.StartContainerRequest{
-					AppName: appCfg.ContainerName(),
-				})
-				if startErr != nil {
-					return inRunPhase("app start", deviceRefusalOr(startErr, "starting container"))
-				}
-				outStream = startStream
-				stdinAttempted = false
-				continue
-			}
-			// Any other stream error is a real failure: the container failed to
-			// start or exited abnormally (the agent wraps the real cause in the
-			// status message), or the stream itself broke (agent crash, network
-			// drop, auth). A clean container exit arrives as io.EOF above, so
-			// reaching here always means the run did not succeed. Record it, run
-			// the normal cleanup, then return it so `wendy run` exits non-zero
-			// instead of reporting a false success. Inspect the app before
-			// attributing a broken output connection to an application failure.
-			runErr = diagnoseRunStreamFailure(ctx, conn, appCfg, hookFired, recvErr)
-			break
-		}
-		gotFirstResponse = true
-		if resp.GetStarted() != nil && !hookFired {
-			hookFired = true
+	taskEnded := make(chan struct{})
+	output := deploy.Output{
+		Started: func(*agentpb.RunContainerLayersResponse_Started) {
 			opts.reportDeployStarted()
 			if opts.waitReady {
 				gate = startReadinessGate(runCtx, conn, appCfg, opts, gateTarget{stopOnFailure: true, base: startedAppBaseline(appCfg), taskEnded: taskEnded}, func() { runner.startAsync(runCtx, appCfg) })
 			} else {
 				runner.startAsync(runCtx, appCfg)
 			}
+		},
+		Stdout: func(data []byte) {
+			recent.stdout = appendRunTail(recent.stdout, data)
+			_, _ = os.Stdout.Write(data)
+		},
+		Stderr: func(data []byte) {
+			recent.stderr = appendRunTail(recent.stderr, data)
+			_, _ = os.Stderr.Write(data)
+		},
+	}
+	state, recvErr := output.Read(outStream)
+	// Only an unimplemented attach before any response proves the container
+	// was never started. Never replay a stream after receiving output.
+	if recvErr != nil && runCtx.Err() == nil && stdinAttempted && !state.Received && status.Code(recvErr) == codes.Unimplemented {
+		cliNotice("Notice: stdin not attached (not supported by agent)")
+		startStream, startErr := conn.ContainerService.StartContainer(contextWithPostStartAgentHook(runCtx, appCfg), &agentpb.StartContainerRequest{AppName: appCfg.ContainerName()})
+		if startErr != nil {
+			return inRunPhase("app start", deviceRefusalOr(startErr, "starting container"))
 		}
-		if out := resp.GetStdoutOutput(); out != nil {
-			recent.stdout = appendRunTail(recent.stdout, out.GetData())
-			_, _ = os.Stdout.Write(out.GetData())
-		}
-		if out := resp.GetStderrOutput(); out != nil {
-			recent.stderr = appendRunTail(recent.stderr, out.GetData())
-			_, _ = os.Stderr.Write(out.GetData())
-		}
+		state, recvErr = output.Read(startStream)
+	}
+	var runErr error
+	if recvErr == nil {
+		close(taskEnded)
+	} else if runCtx.Err() == nil {
+		// Diagnose while the connection is live, then finish normal cleanup.
+		runErr = diagnoseRunStreamFailure(ctx, conn, appCfg, state.Started, recvErr)
 	}
 
 	if runErr == nil && ctx.Err() == nil {
@@ -3075,40 +3033,7 @@ func makeAgentReadinessProbe(conn *grpcclient.AgentConnection, hostname string, 
 }
 
 func makeReadinessProbeWithDial(hostname string, port int, useHTTP bool, dialStream func(context.Context, string) (net.Conn, error)) (string, func(context.Context) error, func()) {
-	addr := net.JoinHostPort(hostname, fmt.Sprintf("%d", port))
-	dial := func(ctx context.Context, _, target string) (net.Conn, error) {
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		return dialStream(ctx, target)
-	}
-	if !useHTTP {
-		return addr, func(ctx context.Context) error {
-			conn, err := dial(ctx, "tcp", addr)
-			if err != nil {
-				return err
-			}
-			return conn.Close()
-		}, func() {}
-	}
-
-	transport := &http.Transport{
-		Proxy:             nil,
-		DialContext:       dial,
-		DisableKeepAlives: true,
-	}
-	client := &http.Client{Transport: transport, Timeout: 2 * time.Second}
-	return addr, func(ctx context.Context) error {
-		req, err := http.NewRequestWithContext(ctx, http.MethodHead, "http://"+addr, nil)
-		if err != nil {
-			return err
-		}
-		req.Close = true
-		resp, err := client.Do(req)
-		if err != nil {
-			return err
-		}
-		return resp.Body.Close()
-	}, transport.CloseIdleConnections
+	return deploy.Probe(hostname, port, useHTTP, dialStream)
 }
 
 // waitForReadiness polls the readiness probe until it passes or the context is
@@ -3168,29 +3093,14 @@ func waitForReadinessProbe(ctx context.Context, cfg *appconfig.ReadinessConfig, 
 		cliLogln("Waiting for %s to be ready...", tui.Value(addr))
 	}
 
-	probeCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-
-	for {
-		if err := probe(probeCtx); err == nil {
-			if !isRobotTour(ctx) {
-				cliLogln("Ready.")
-			}
-			return nil
-		}
-
-		select {
-		case <-probeCtx.Done():
-			// Distinguish parent cancellation (Ctrl+C) from probe timeout.
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return commandErrorf(errReadinessTimeout, "readiness probe timed out after %s waiting for %s", timeout, addr)
-		case <-ticker.C:
-		}
+	err := deploy.WaitReady(ctx, timeout, probe)
+	if errors.Is(err, deploy.ErrTimeout) {
+		return commandErrorf(errReadinessTimeout, "readiness probe timed out after %s waiting for %s", timeout, addr)
 	}
+	if err == nil && !isRobotTour(ctx) {
+		cliLogln("Ready.")
+	}
+	return err
 }
 
 // cloudHTTPReadinessPort selects request-level readiness for an HTTP app
@@ -3764,91 +3674,70 @@ func streamRunContainerWithStarted(ctx context.Context, conn *grpcclient.AgentCo
 	runner := &serviceHookRunner{conn: conn, opts: hookRunnerOptions(opts)}
 	var gate *readinessGate
 	defer func() { hookCancel(); gate.wait(); runner.reap() }()
-	hookFired := false
-	started := false
-	taskEnded := make(chan struct{}) // closed when the output ends on its own
-	for {
-		resp, err := stream.Recv()
-		if err == io.EOF {
-			close(taskEnded)
-			break
-		}
-		if err != nil {
-			if started && !opts.isWatch() && ctx.Err() != nil {
-				// Ctrl-C or SIGTERM during an attached run: stop the app like
-				// the registry path does. It used to keep running on the device.
-				// Report ErrUserCancelled so a SIGINT still exits 0;
-				// runWithInterruptChannel turns it into errTerminated on SIGTERM.
-				stopInterruptedApp(ctx, conn, appCfg)
-				return ErrUserCancelled
-			}
-			return diagnoseRunStreamFailure(ctx, conn, appCfg, started, err)
-		}
-		if resp.GetStarted() != nil {
-			if !started {
-				started = true
-				if onStarted != nil && !opts.deploy {
-					onStarted()
-				}
+	taskEnded := make(chan struct{})
+	output := deploy.Output{
+		Detached: opts.deploy || opts.detach || opts.isWatch(),
+		Started: func(start *agentpb.RunContainerLayersResponse_Started) {
+			if onStarted != nil && !opts.deploy {
+				onStarted()
 			}
 			rc("  ↳ runcontainer: device create+start")
-			// Storing the digest is a Cloud call, not the device's create+start.
-			noteImageDigest(ctx, resp.GetStarted().GetImageDigest())
-			if opts.deploy {
-				cliLogln("Container %s created (not started).", containerDisplayName(appCfg))
-				return nil
+			noteImageDigest(ctx, start.GetImageDigest())
+			if opts.deploy || opts.detach || opts.isWatch() {
+				return
 			}
-			if opts.detach {
-				// Mirror startAndStreamContainer's detach branch: the container
-				// is started, so return without tailing logs or waiting on
-				// readiness (see runPostStartIfReady's doc comment) unless
-				// --wait-ready asks for it. The container keeps running
-				// independently of this output stream, which is abandoned
-				// here (drained while --wait-ready waits).
-				if !isRobotTour(ctx) {
-					cliLogln("Application %s running in detached mode.", containerDisplayName(appCfg))
-				}
-				if opts.waitReady {
-					drainDetachedStartOutput(stream)
-					return waitReadyAfterDetachedStart(ctx, conn, appCfg, opts, startedAppBaseline(appCfg))
-				}
-				return opts.reportDetachedRun(ctx, conn, appCfg.AppID, appCfg)
-			}
-			// Attached runs wait for readiness, announce the URL, and fire the
-			// host-side postStart hook before continuing to stream logs.
-			// hookFired guards against a malformed stream sending Started twice.
-			if !hookFired {
-				hookFired = true
-				if opts.isWatch() {
-					cmd := runPostStartIfReady(ctx, opts.watchState.hookContext(ctx), conn, appCfg, opts)
-					opts.watchState.reapCommand(cmd)
-					return nil
-				}
-				if opts.waitReady {
-					gate = startReadinessGate(hookCtx, conn, appCfg, opts, gateTarget{stopOnFailure: true, base: startedAppBaseline(appCfg), taskEnded: taskEnded}, func() { runner.startAsync(hookCtx, appCfg) })
-				} else {
-					runner.startAsync(hookCtx, appCfg)
-				}
-			}
-			continue
-		}
-		if out := resp.GetStdoutOutput(); out != nil {
-			recent.stdout = appendRunTail(recent.stdout, out.GetData())
-			if opts.detach && opts.detachedOutput && jsonOutput {
-				// Keep pre-start application logs out of the JSON result.
-				_, _ = os.Stderr.Write(out.GetData())
+			if opts.waitReady {
+				gate = startReadinessGate(hookCtx, conn, appCfg, opts, gateTarget{stopOnFailure: true, base: startedAppBaseline(appCfg), taskEnded: taskEnded}, func() { runner.startAsync(hookCtx, appCfg) })
 			} else {
-				_, _ = os.Stdout.Write(out.GetData())
+				runner.startAsync(hookCtx, appCfg)
 			}
-		}
-		if out := resp.GetStderrOutput(); out != nil {
-			recent.stderr = appendRunTail(recent.stderr, out.GetData())
-			_, _ = os.Stderr.Write(out.GetData())
-		}
+		},
+		Stdout: func(data []byte) {
+			recent.stdout = appendRunTail(recent.stdout, data)
+			if opts.detach && opts.detachedOutput && (jsonOutput || opts.issueReceipt != nil) {
+				// Keep pre-start application logs out of the JSON result.
+				_, _ = os.Stderr.Write(data)
+			} else {
+				_, _ = os.Stdout.Write(data)
+			}
+		},
+		Stderr: func(data []byte) {
+			recent.stderr = appendRunTail(recent.stderr, data)
+			_, _ = os.Stderr.Write(data)
+		},
 	}
-	if !started {
+	state, err := output.Read(stream)
+	if err != nil {
+		if state.Started && !opts.isWatch() && ctx.Err() != nil {
+			// Stop an interrupted attached run, preserving SIGINT/SIGTERM semantics.
+			stopInterruptedApp(ctx, conn, appCfg)
+			return ErrUserCancelled
+		}
+		return diagnoseRunStreamFailure(ctx, conn, appCfg, state.Started, err)
+	}
+	if !state.Started {
 		return commandErrorf(errContainerStartFailed, "agent closed the stream before confirming the container started")
 	}
+	if opts.deploy {
+		cliLogln("Container %s created (not started).", containerDisplayName(appCfg))
+		return nil
+	}
+	if opts.detach {
+		if !isRobotTour(ctx) {
+			cliLogln("Application %s running in detached mode.", containerDisplayName(appCfg))
+		}
+		if opts.waitReady {
+			drainDetachedStartOutput(stream)
+			return waitReadyAfterDetachedStart(ctx, conn, appCfg, opts, startedAppBaseline(appCfg))
+		}
+		return opts.reportDetachedRun(ctx, conn, appCfg.AppID, appCfg)
+	}
+	if opts.isWatch() {
+		cmd := runPostStartIfReady(ctx, opts.watchState.hookContext(ctx), conn, appCfg, opts)
+		opts.watchState.reapCommand(cmd)
+		return nil
+	}
+	close(taskEnded)
 	// The output ended on its own: the app exited, or the gate stopped it.
 	// Let the gate finish (hookCtx stays live until the deferred cancel) so
 	// its next poll records whether the app became ready before exiting.

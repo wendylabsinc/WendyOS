@@ -18,6 +18,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/swifttoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile/gpu"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -834,7 +835,7 @@ func buildServiceImageLocally(ctx context.Context, builder, contextDir, imageNam
 	// writers) sees it.
 	cmd.Stdout = buildOut
 	cmd.Stderr = buildOut
-	if err := cmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, cmd); err != nil {
 		return fmt.Errorf("building image %s: %w", imageName, err)
 	}
 	return nil

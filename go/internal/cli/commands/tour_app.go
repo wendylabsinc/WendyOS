@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
-	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	go2bundle "github.com/wendylabsinc/wendy/go/simulator/go2"
@@ -347,7 +347,7 @@ func grantTourAppControl(ctx context.Context, vmName, nodeName string) error {
 		if err := tourAppRobotRequestFn(ctx, port, "/api/status", nil, &state); err != nil {
 			return state, err
 		}
-		return state, state.matches(vmName, profile)
+		return state, state.Matches(vmName, profile)
 	}
 	for {
 		state, err := readStatus()
@@ -436,7 +436,7 @@ func releaseTourApp(ctx context.Context, vmName, kind, appID string) error {
 		if err := tourAppRobotRequestFn(ctx, port, "/api/status", nil, &state); err != nil {
 			return state, err
 		}
-		return state, state.matches(vmName, profile)
+		return state, state.Matches(vmName, profile)
 	}
 	before, readErr := readStatus()
 	// Stop the known container even if the viewer cannot currently answer.

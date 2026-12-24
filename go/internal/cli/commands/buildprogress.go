@@ -17,6 +17,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/sirupsen/logrus"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 )
 
 // buildProgressInteractive and buildProgressOut are indirection points so tests
@@ -109,7 +110,7 @@ func detectBuildxProgressMode(ctx context.Context) string {
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(probeCtx, "docker", "buildx", "version").Output()
+	out, err := buildprocess.Output(probeCtx, exec.CommandContext(probeCtx, "docker", "buildx", "version"))
 	if err != nil {
 		return "plain"
 	}
@@ -318,7 +319,7 @@ func runBuildWithProgress(ctx context.Context, title string, dumpRawOnFailure fu
 	var setupLog bytes.Buffer
 	out := buildProgressOut
 	if detachedJSONRun(ctx) {
-		out = os.Stderr
+		out = runProgressWriter(ctx)
 	}
 
 	if !buildProgressInteractive() || detachedJSONRun(ctx) {
@@ -336,7 +337,14 @@ func runBuildWithProgress(ctx context.Context, title string, dumpRawOnFailure fu
 		stopHeartbeat()
 		if err != nil {
 			if ctx.Err() == nil && dumpRawOnFailure(err) {
-				return renderBuildFailure(out, "", string(raw.Bytes())+setupLog.String(), err)
+				log := string(raw.Bytes()) + setupLog.String()
+				// MCP readers cannot rely on access to a local temporary log.
+				// Give the request's bounded tail the compiler output directly.
+				if detachedJSONRun(ctx) && out != os.Stderr {
+					fmt.Fprintln(out, log)
+					return buildFailureError(summarizeBuildFailure(log, err), err)
+				}
+				return renderBuildFailure(out, "", log, err)
 			}
 			return err
 		}

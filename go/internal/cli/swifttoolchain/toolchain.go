@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 	"golang.org/x/term"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
@@ -68,7 +69,7 @@ func EnsureSwiftVersion(ctx context.Context, stdout, stderr io.Writer) error {
 	checkCmd := execCommandContext(ctx, "swiftly", "which", DefaultVersion)
 	checkCmd.Stdout = io.Discard
 	checkCmd.Stderr = io.Discard
-	if err := checkCmd.Run(); err == nil {
+	if err := buildprocess.Run(ctx, checkCmd); err == nil {
 		return nil
 	} else if errors.Is(err, exec.ErrNotFound) {
 		if err := tryBrewInstallSwiftly(ctx, stdout, stderr); err != nil {
@@ -77,7 +78,7 @@ func EnsureSwiftVersion(ctx context.Context, stdout, stderr io.Writer) error {
 		checkCmd2 := execCommandContext(ctx, "swiftly", "which", DefaultVersion)
 		checkCmd2.Stdout = io.Discard
 		checkCmd2.Stderr = io.Discard
-		if err := checkCmd2.Run(); err == nil {
+		if err := buildprocess.Run(ctx, checkCmd2); err == nil {
 			return nil
 		} else if errors.Is(err, exec.ErrNotFound) {
 			return fmt.Errorf("swiftly was installed via Homebrew but is not yet available; " +
@@ -97,7 +98,7 @@ func EnsureSwiftVersion(ctx context.Context, stdout, stderr io.Writer) error {
 	cmd := execCommandContext(ctx, "swiftly", "install", DefaultVersion)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	err := cmd.Run()
+	err := buildprocess.Run(ctx, cmd)
 	flushWriter(stdout)
 	flushWriter(stderr)
 	if err != nil {
@@ -150,7 +151,7 @@ func tryBrewInstallSwiftly(ctx context.Context, stdout, stderr io.Writer) error 
 	cmd := execCommandContext(ctx, brewPath, "install", brewFormula)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	if err := cmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, cmd); err != nil {
 		flushWriter(stdout)
 		flushWriter(stderr)
 		return fmt.Errorf("brew install %s: %w", brewFormula, err)
@@ -220,7 +221,7 @@ func lookupSwiftSDK(ctx context.Context, sdkArch string, isWasm bool) (string, e
 		return "", err
 	}
 
-	out, err := SwiftCommandContext(ctx, "sdk", "list").Output()
+	out, err := buildprocess.Output(ctx, SwiftCommandContext(ctx, "sdk", "list"))
 	if err != nil {
 		return "", fmt.Errorf("running 'swift sdk list': %w (is swiftly installed?)", err)
 	}
@@ -284,7 +285,7 @@ func installWendySwiftSDK(ctx context.Context, sdkArch string, stdout, stderr io
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = io.MultiWriter(stderr, &stderrBuf)
 
-	if err := cmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, cmd); err != nil {
 		flushWriter(stdout)
 		flushWriter(stderr)
 		if out := strings.TrimSpace(stderrBuf.String()); out != "" {
@@ -325,7 +326,7 @@ func installWasmSwiftSDK(ctx context.Context, stdout, stderr io.Writer) error {
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = io.MultiWriter(stderr, &stderrBuf)
 
-	if err := cmd.Run(); err != nil {
+	if err := buildprocess.Run(ctx, cmd); err != nil {
 		flushWriter(stdout)
 		flushWriter(stderr)
 		if out := strings.TrimSpace(stderrBuf.String()); out != "" {
@@ -344,14 +345,23 @@ func FindSwiftProduct(dir string) (string, error) {
 }
 
 func FindSwiftProductWithOptions(dir, productOverride string, interactive bool) (string, error) {
-	return findSwiftProductWithOptions(dir, productOverride, interactive, SwiftCommand)
+	return findSwiftProductWithOptions(context.Background(), dir, productOverride, interactive, SwiftCommand)
 }
 
 func FindSwiftProductWithActiveSwiftOptions(dir, productOverride string, interactive bool) (string, error) {
-	return findSwiftProductWithOptions(dir, productOverride, interactive, ActiveSwiftCommand)
+	return findSwiftProductWithOptions(context.Background(), dir, productOverride, interactive, ActiveSwiftCommand)
 }
 
-func findSwiftProductWithOptions(
+func FindRunProduct(ctx context.Context, dir, product string, interactive, active bool) (string, error) {
+	return findSwiftProductWithOptions(ctx, dir, product, interactive, func(args ...string) *exec.Cmd {
+		if active {
+			return execCommandContext(ctx, "swift", args...)
+		}
+		return SwiftCommandContext(ctx, args...)
+	})
+}
+
+func findSwiftProductWithOptions(ctx context.Context,
 	dir string,
 	productOverride string,
 	interactive bool,
@@ -365,7 +375,7 @@ func findSwiftProductWithOptions(
 	cmd := command("package", "dump-package")
 	cmd.Dir = dir
 	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, err := buildprocess.Output(ctx, cmd)
 	if err != nil {
 		errMsg := strings.TrimSpace(stderr.String())
 		if errMsg == "" {
