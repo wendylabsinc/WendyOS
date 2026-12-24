@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 )
@@ -40,7 +40,11 @@ func TestCameraList_Online(t *testing.T) {
 			srv := New(&config.Config{}, nil)
 			srv.SetConn(&grpcclient.AgentConnection{VideoService: &cameraListClient{
 				devices: []*agentpb.VideoDevice{{
+					// Older agents may also return cameras without a saved login.
+					Transport: agentpb.VideoTransport_VIDEO_TRANSPORT_IP,
+				}, {
 					Name: "CC HD webcam", Path: "/dev/video0", Transport: tt.transport, Online: tt.online,
+					HasCredentials: tt.transport == agentpb.VideoTransport_VIDEO_TRANSPORT_IP,
 				}},
 			}})
 

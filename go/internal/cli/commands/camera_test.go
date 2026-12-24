@@ -15,6 +15,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/wendylabsinc/wendy/go/camera"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -413,6 +414,75 @@ func TestCameraTestOnSwiftMacExplainsUnsupportedOperation(t *testing.T) {
 	err := cmd.RunE(cmd, []string{"1"})
 	if err == nil || !strings.Contains(err.Error(), "not supported") || strings.Contains(err.Error(), "wendy device enroll") {
 		t.Fatalf("camera test error = %v, want unsupported network camera operation", err)
+	}
+}
+
+type cameraCredentialService struct {
+	agentpb.UnimplementedWendyVideoServiceServer
+}
+
+func (cameraCredentialService) SetCameraCredentials(_ context.Context, req *agentpb.SetCameraCredentialsRequest) (*agentpb.SetCameraCredentialsResponse, error) {
+	if req.GetDeviceId() != 42 || req.GetPassword() != "test-password" {
+		return nil, status.Error(codes.InvalidArgument, "wrong credentials or camera")
+	}
+	switch req.GetUsername() {
+	case defaultCameraUser:
+		return &agentpb.SetCameraCredentialsResponse{}, nil
+	case "operator":
+		return nil, status.Error(codes.PermissionDenied, "operator:test-password (test%2Dpassword)")
+	default:
+		return nil, status.Error(codes.InvalidArgument, "unexpected user")
+	}
+}
+
+func (cameraCredentialService) ForgetCamera(_ context.Context, req *agentpb.ForgetCameraRequest) (*agentpb.ForgetCameraResponse, error) {
+	if req.GetDeviceId() != 42 {
+		return nil, status.Error(codes.NotFound, "unknown camera")
+	}
+	return &agentpb.ForgetCameraResponse{}, nil
+}
+
+// Exercise both command trees against a local agent socket. The Cloud mirror
+// installs its normal command context without opening a live tunnel.
+func TestCameraLoginAndForgetCompatibility(t *testing.T) {
+	startUDSAgentWithOS(t, "linux", func(s *grpc.Server) {
+		agentpb.RegisterWendyVideoServiceServer(s, cameraCredentialService{})
+	})
+	t.Setenv("WENDY_CAMERA_PASSWORD", "test-password")
+	for _, mirror := range []bool{false, true} {
+		for _, tc := range []struct{ command, user string }{
+			{"login", ""}, {"login", "operator"}, {"forget", ""},
+		} {
+			t.Run(fmt.Sprintf("cloud=%t/%s/%s", mirror, tc.command, tc.user), func(t *testing.T) {
+				factory := newDeviceCmd
+				if mirror {
+					factory = newCloudDeviceCmd
+				}
+				cmd, _, err := factory().Find([]string{"camera", tc.command})
+				if err != nil || cmd == nil || cmd.Name() != tc.command || !cmd.Hidden {
+					t.Fatal("missing hidden camera command")
+				}
+				if tc.user != "" {
+					if err := cmd.Flags().Set("user", tc.user); err != nil {
+						t.Fatal(err)
+					}
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				cmd.SetContext(ctx)
+				err = cmd.RunE(cmd, []string{"42"})
+				if _, ok := cloudDeviceConfigFromContext(cmd.Context()); ok != mirror {
+					t.Fatal("wrong command context")
+				}
+				if tc.user != "" {
+					if err == nil || err.Error() != "saving camera login failed" || errors.Unwrap(err) != nil {
+						t.Fatal("camera login must surface only the safe pairing failure")
+					}
+				} else if err != nil {
+					t.Fatal("camera operation failed against local test agent")
+				}
+			})
+		}
 	}
 }
 
@@ -1190,5 +1260,24 @@ func TestRenderCameraList_AgentWithoutShareKeysShowsReady(t *testing.T) {
 		if strings.Contains(out.String(), "shared:") || !strings.Contains(out.String(), "ready") {
 			t.Errorf("want plain ready status:\n%s", out.String())
 		}
+	}
+}
+
+func TestCameraDiagnosticPreservesSDKCause(t *testing.T) {
+	remote := streamreason.New(codes.Unauthenticated, "remote detail", streamreason.IPCameraNoCredentials, map[string]string{"device_id": "0"})
+	err := fmt.Errorf("receiving video: %w", cameraStreamDiagnostic(remote))
+	if !camera.NeedsCredentials(err) || CameraErrorReason(err) != streamreason.IPCameraNoCredentials || ExecutionErrorClass(err) != "other" {
+		t.Fatalf("lost camera login identity or changed exit policy: %v", err)
+	}
+	if !strings.Contains(err.Error(), "camera login 0") || strings.Contains(err.Error(), "remote detail") {
+		t.Fatalf("unexpected operator text: %v", err)
+	}
+	_, err = resolveCameraID(nil, 0, false, nil)
+	if !errors.Is(err, camera.ErrNotFound) || CameraErrorReason(err) != "CAMERA_NOT_FOUND" {
+		t.Fatal(err)
+	}
+	_, err = resolveCameraID([]*agentpb.VideoDevice{usbCam(0, "left"), usbCam(1, "right")}, 0, false, nil)
+	if !errors.Is(err, camera.ErrAmbiguous) || CameraErrorReason(err) != "CAMERA_AMBIGUOUS" {
+		t.Fatal(err)
 	}
 }

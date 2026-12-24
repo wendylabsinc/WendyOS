@@ -3,11 +3,10 @@ package backend
 import (
 	"context"
 	"errors"
+	"github.com/wendylabsinc/wendy/go/hardware"
 	"sync"
-	"time"
 
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -90,12 +89,12 @@ func (b *Backend) DeviceWiFiRead(id uint64, scan bool) (NetworkSettings, error) 
 			return NetworkSettings{}, err
 		}
 	}
-	value, err := readDeviceWiFi(s.ctx, s.backend.conn.Conn, scan)
+	value, err := hardware.ReadWiFi(s.ctx, s.backend.conn.Conn, scan)
 	// Only observations are retried. A Join response may be lost when the old
 	// network disconnects, so it must never be replayed by connection recovery.
 	if s.ctx.Err() == nil && (status.Code(err) == codes.Unavailable || status.Code(err) == codes.DeadlineExceeded) {
 		if err = s.connect(); err == nil {
-			value, err = readDeviceWiFi(s.ctx, s.backend.conn.Conn, scan)
+			value, err = hardware.ReadWiFi(s.ctx, s.backend.conn.Conn, scan)
 		}
 	}
 	if s.ctx.Err() != nil {
@@ -103,46 +102,6 @@ func (b *Backend) DeviceWiFiRead(id uint64, scan bool) (NetworkSettings, error) 
 	}
 	s.ready = err == nil && value.WiFi != nil && value.WiFiError == ""
 	return value, err
-}
-
-func readDeviceWiFi(ctx context.Context, conn grpc.ClientConnInterface, scan bool) (NetworkSettings, error) {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	client := pb.NewWendyWiFiServiceClient(conn)
-	var result NetworkSettings
-	var statusErr error
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		result.WiFi, statusErr = client.GetWiFiStatus(ctx, &pb.GetWiFiStatusRequest{})
-		if statusErr == nil {
-			result.WiFiError = result.WiFi.GetErrorMessage()
-		}
-	}()
-	if scan {
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			response, err := client.ListWiFiNetworks(ctx, &pb.ListWiFiNetworksRequest{})
-			if err != nil {
-				result.ScanError = err.Error()
-			} else {
-				result.Networks = response.GetNetworks()
-			}
-		}()
-		go func() {
-			defer wg.Done()
-			response, err := client.ListKnownWiFiNetworks(ctx, &pb.ListKnownWiFiNetworksRequest{})
-			if err != nil {
-				result.KnownError = err.Error()
-			} else {
-				result.Known = response.GetNetworks()
-			}
-		}()
-	}
-	wg.Wait()
-	return result, statusErr
 }
 
 func (b *Backend) DeviceWiFiJoin(id uint64, ssid, password string, security int32, hidden bool) (WiFiJoinOutcome, error) {
@@ -160,7 +119,7 @@ func (b *Backend) DeviceWiFiJoin(id uint64, ssid, password string, security int3
 	if !s.ready || s.backend.conn == nil || !s.backend.conn.IsMTLS {
 		return WiFiJoinNotSent, errors.New("open the device's Wi-Fi settings before changing networks")
 	}
-	return joinAgentWiFi(s.ctx, s.backend.conn.Conn, ssid, password, security, hidden)
+	return hardware.JoinWiFi(s.ctx, s.backend.conn.Conn, ssid, password, pb.WiFiSecurityType(security), hidden)
 }
 
 func (s *deviceWiFiSession) stop() {

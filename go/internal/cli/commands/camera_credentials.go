@@ -10,8 +10,8 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/wendylabsinc/wendy/go/camera"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
-	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
 // Credentials for a network camera are resolved in two steps, and only ever for a
@@ -55,7 +55,7 @@ var errNoCameraCredentials = errors.New("no camera credentials available")
 func resolveCameraCredentials(
 	ctx context.Context,
 	cmd *cobra.Command,
-	set func(context.Context, *agentpb.SetCameraCredentialsRequest) error,
+	client camera.PairingClient,
 	deviceID uint32,
 	dir string,
 	promptAllowed bool,
@@ -79,18 +79,11 @@ func resolveCameraCredentials(
 			errNoCameraCredentials, deviceID)
 	}
 
-	if err := set(ctx, &agentpb.SetCameraCredentialsRequest{
-		DeviceId: deviceID,
-		Username: user,
-		Password: password,
-	}); err != nil {
-		return fmt.Errorf("storing camera credentials: %w", err)
-	}
-	return nil
+	// Pair discards remote diagnostics that may contain the submitted credentials.
+	return camera.Pair(ctx, client, deviceID, user, password)
 }
 
 // defaultCameraUser is the username assumed when only a password is supplied.
-// Every IP camera vendor ships "admin" as the administrative account.
 const defaultCameraUser = "admin"
 
 // cameraPromptAllowed reports whether a password can be obtained without

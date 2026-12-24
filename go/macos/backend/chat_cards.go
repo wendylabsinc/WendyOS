@@ -6,9 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/camera"
 	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"io"
 	"strings"
 	"unicode"
@@ -68,11 +68,11 @@ func (t *deviceCardTools) Execute(ctx context.Context, call chat.ToolCall) (stri
 		if t.conn == nil || t.conn.VideoService == nil {
 			return "", errors.New("reconnect the original chat device")
 		}
-		result, err := t.conn.VideoService.ListVideoDevices(ctx, &pb.ListVideoDevicesRequest{})
+		devices, err := camera.List(ctx, t.conn.VideoService, camera.ListOptions{})
 		if err != nil {
 			return "", err
 		}
-		for _, camera := range result.GetDevices() {
+		for _, camera := range devices {
 			if args.Camera != nil && *args.Camera != camera.GetId() {
 				continue
 			}

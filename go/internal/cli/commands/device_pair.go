@@ -3,8 +3,8 @@ package commands
 import (
 	"context"
 	"fmt"
-	"slices"
-	"sort"
+	"github.com/wendylabsinc/wendy/go/hardware"
+	pairapi "github.com/wendylabsinc/wendy/go/internal/shared/pairing"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -14,8 +14,6 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
@@ -24,18 +22,10 @@ import (
 // discovered source: "wendycom" for a Wendy Lite board (WendyCom, never
 // gRPC or raw sensorlink), "grpc" for a WendyOS mTLS agent advertising the
 // "sensors" capability, "tcp" for a legacy/MCU sensorlink device.
-func transportForDevice(d models.DiscoveredDevice) string {
-	if d.WendyLite {
-		return "wendycom"
-	}
-	if d.IsMTLS {
-		for _, c := range d.Caps {
-			if c == "sensors" {
-				return "grpc"
-			}
-		}
-	}
-	return "tcp"
+func transportForDevice(d models.DiscoveredDevice) string { return sensorSource(d).Transport() }
+
+func sensorSource(d models.DiscoveredDevice) hardware.SensorSource {
+	return pairapi.Source(d)
 }
 
 // orgAllowed permits sensor pairing when the source device's org is one the
@@ -44,25 +34,7 @@ func transportForDevice(d models.DiscoveredDevice) string {
 // ANY of them, not just whichever session happens to be the default — the mTLS
 // connection to the consumer already used the right org's cert.
 func orgAllowed(cliOrgs map[int32]bool, sourceOrg int32) error {
-	if cliOrgs[sourceOrg] {
-		return nil
-	}
-	have := make([]int, 0, len(cliOrgs))
-	for org := range cliOrgs {
-		have = append(have, int(org))
-	}
-	sort.Ints(have)
-	labels := make([]string, len(have))
-	for i, org := range have {
-		labels[i] = orgLabel("", int32(org))
-	}
-	yours := "no organizations"
-	if len(labels) == 1 {
-		yours = "organization " + labels[0]
-	} else if len(labels) > 1 {
-		yours = "organizations " + strings.Join(labels, ", ")
-	}
-	return fmt.Errorf("device is in organization %s, but you are logged in to %s; pairing is only allowed within an organization you belong to", orgLabel("", sourceOrg), yours)
+	return pairapi.OrgAllowed(cliOrgs, sourceOrg)
 }
 
 // discoverLocalSensorSources scans this computer's network for sensor sources:
@@ -71,11 +43,7 @@ func orgAllowed(cliOrgs map[int32]bool, sourceOrg int32) error {
 // DiscoverSensorSources. Its results may name sources the device cannot
 // reach, so the tab labels them.
 func discoverLocalSensorSources(ctx context.Context) ([]models.DiscoveredDevice, error) {
-	lan, err := discovery.DiscoverSensorSources(ctx, 0, nil)
-	if err != nil {
-		return nil, fmt.Errorf("discovering devices: %w", err)
-	}
-	return (&models.DevicesCollection{LANDevices: lan}).MergedDevices(), nil
+	return pairapi.DiscoverLocal(ctx)
 }
 
 // sensorSourcesFromDevice maps a DiscoverSensorSources reply into the shape
@@ -84,38 +52,7 @@ func discoverLocalSensorSources(ctx context.Context) ([]models.DiscoveredDevice,
 // helpers discovery.LANDeviceFromWendyLiteService uses, so the tenant gate in
 // sensorPairHandler.pair always compares the tenant the principal names.
 func sensorSourcesFromDevice(sources []*agentpbv2.DiscoveredSensorSource) []models.DiscoveredDevice {
-	lan := make([]models.LANDevice, 0, len(sources))
-	for _, s := range sources {
-		if s == nil {
-			continue
-		}
-		d := models.LANDevice{
-			ID:            s.GetId(),
-			DisplayName:   s.GetDisplayName(),
-			Hostname:      s.GetHostname(),
-			IPAddress:     s.GetIpAddress(),
-			Addresses:     s.GetAddresses(),
-			Port:          int(s.GetPort()),
-			IsMTLS:        s.GetIsMtls(),
-			Caps:          s.GetCaps(),
-			WendyLite:     s.GetWendyLite(),
-			InterfaceType: string(models.InterfaceLAN),
-			IsWendyDevice: true,
-		}
-		d.Sensorlink = slices.Contains(d.Caps, "sensors")
-		if s.GetAssetId() > 0 {
-			d.AssetID = s.GetAssetId()
-		}
-		if s.GetOrgId() > 0 {
-			d.OrgID = s.GetOrgId()
-		}
-		d.TenantUUID = discovery.CanonicalTenantUUID(s.GetTenantUuid())
-		if d.TenantUUID != "" && discovery.DevicePrincipalInTenant(s.GetPrincipalUri(), d.TenantUUID) {
-			d.PrincipalURI = s.GetPrincipalUri()
-		}
-		lan = append(lan, d)
-	}
-	return (&models.DevicesCollection{LANDevices: lan}).MergedDevices()
+	return pairapi.Sources(sources)
 }
 
 // runPicker shows an interactive picker over items and returns the selection,
@@ -152,22 +89,7 @@ func runPicker(title string, items []tui.PickerItem) (*tui.PickerItem, error) {
 // device in any of them, so unlike currentCLIOrgID (which read only the default
 // session) this never rejects a device the user is legitimately logged in to.
 func cliOrgIDs() (map[int32]bool, error) {
-	cfg, err := config.Load()
-	if err != nil {
-		return nil, fmt.Errorf("loading config: %w", err)
-	}
-	orgs := make(map[int32]bool)
-	for i := range cfg.Auth {
-		for _, c := range cfg.Auth[i].Certificates {
-			if c.OrganizationID > 0 {
-				orgs[int32(c.OrganizationID)] = true
-			}
-		}
-	}
-	if len(orgs) == 0 {
-		return nil, config.ErrNotLoggedIn
-	}
-	return orgs, nil
+	return pairapi.OrgIDs()
 }
 
 // cleanRPCError maps a gRPC error to a human-readable message so a raw
@@ -418,20 +340,5 @@ func newDeviceUnpairCmd() *cobra.Command {
 }
 
 func cliTenantIDs() (map[string]bool, error) {
-	cfg, err := config.Load()
-	if err != nil {
-		return nil, err
-	}
-	tenants := make(map[string]bool)
-	for _, auth := range cfg.Auth {
-		for _, cert := range auth.Certificates {
-			if tenant := cert.TenantUUID(); tenant != "" {
-				tenants[tenant] = true
-			}
-		}
-	}
-	if len(tenants) == 0 {
-		return nil, config.ErrNotLoggedIn
-	}
-	return tenants, nil
+	return pairapi.TenantIDs()
 }

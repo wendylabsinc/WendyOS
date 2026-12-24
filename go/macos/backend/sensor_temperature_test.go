@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"github.com/wendylabsinc/wendy/go/hardware"
 	"github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
 	"math"
 	"testing"
@@ -41,7 +42,7 @@ func temperatureFixture() *temperatureLite {
 }
 func TestSensorTemperatureReceivesEarlySampleAndRetiresSubscription(t *testing.T) {
 	f := temperatureFixture()
-	got, err := readSensorTemperature(context.Background(), f)
+	got, err := hardware.ReadSensorTemperature(context.Background(), f)
 	if err != nil || got.Name != "chip-temperature" || got.Celsius != 35.5 || got.TimestampUs != 12345 || got.Sequence != 7 {
 		t.Fatalf("sample=%+v error=%v", got, err)
 	}
@@ -67,7 +68,7 @@ func TestSensorTemperatureFailureAndCancellationRetireSubscription(t *testing.T)
 				ctx, cancel = context.WithTimeout(ctx, 10*time.Millisecond)
 				defer cancel()
 			}
-			if _, err := readSensorTemperature(ctx, f); err == nil {
+			if _, err := hardware.ReadSensorTemperature(ctx, f); err == nil {
 				t.Fatal("invalid read succeeded")
 			}
 			if !f.unsubscribed || f.listener != nil {
@@ -91,7 +92,7 @@ func TestSensorTemperatureRequiresExactLiveDeviceSession(t *testing.T) {
 func TestSensorTemperatureLostUnsubscribeClosesProducerOwner(t *testing.T) {
 	f := temperatureFixture()
 	f.unsubscribeErr = errors.New("stop acknowledgement lost")
-	if _, err := readSensorTemperature(context.Background(), f); err == nil {
+	if _, err := hardware.ReadSensorTemperature(context.Background(), f); err == nil {
 		t.Fatal("uncertain subscription reported as retired")
 	}
 	select {
@@ -117,7 +118,7 @@ func TestSensorTemperatureCancellationInterruptsBlockedControlRequest(t *testing
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	finished := make(chan error, 1)
-	go func() { _, err := readSensorTemperature(ctx, f); finished <- err }()
+	go func() { _, err := hardware.ReadSensorTemperature(ctx, f); finished <- err }()
 	select {
 	case err := <-finished:
 		if !errors.Is(err, context.DeadlineExceeded) {

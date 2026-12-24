@@ -2,11 +2,11 @@ package commands
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/hardware"
+	pairapi "github.com/wendylabsinc/wendy/go/internal/shared/pairing"
 	"sort"
 	"strings"
-	"time"
 
 	bubbleTable "github.com/charmbracelet/bubbles/table"
 	tea "github.com/charmbracelet/bubbletea"
@@ -15,8 +15,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 type sensorPairScanMsg struct {
@@ -53,69 +51,18 @@ func (h *sensorPairHandler) scan() tea.Cmd {
 	return func() tea.Msg { return h.load(h.ctx) }
 }
 
-// load reads the device's saved pairings and the sensor sources on its
-// network. The SensorLink tab and the scripted operations both start here.
+var errSensorDiscoveryUnsupported = pairapi.ErrDiscoveryUnsupported
+
+func (h *sensorPairHandler) policy() pairapi.Policy {
+	return pairapi.Policy{DiscoverLocal: h.discoverLocal, OrgIDs: h.orgIDs, TenantIDs: h.tenantIDs}
+}
 func (h *sensorPairHandler) load(ctx context.Context) sensorPairScanMsg {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	resp, err := h.client.ListSensorPairings(ctx, &agentpbv2.ListSensorPairingsRequest{})
-	msg := sensorPairScanMsg{}
-	if err != nil {
-		msg.pairingsErr = cleanRPCError(err)
-	} else {
-		msg.pairings = resp.GetPairings()
-		msg.principalPairing = resp.GetSupportsPrincipalPairing()
-	}
-	msg.devices, msg.localNetwork, msg.discoveryErr = h.discoverSources(ctx)
-	if msg.discoveryErr == nil {
-		msg.discoveryErr = ctx.Err()
-	}
-	return msg
+	r := h.policy().Scan(ctx, h.client)
+	return sensorPairScanMsg{devices: r.Devices, localNetwork: r.LocalNetwork, pairings: r.Pairings, discoveryErr: r.DiscoveryErr, pairingsErr: r.PairingsErr, principalPairing: r.PrincipalPairing}
 }
-
-// errSensorDiscoveryUnsupported is discoverSources' answer for an agent that
-// predates DiscoverSensorSources when no local fallback is configured, as for
-// scripted pairing.
-var errSensorDiscoveryUnsupported = errors.New("this device's Wendy Agent cannot scan its network for sensor sources; update it")
-
-// discoverSources asks the device which sensor sources it sees on its own
-// network, since that is where its agent looks for the source after pairing.
-// Only an agent that predates DiscoverSensorSources (UNIMPLEMENTED) falls back
-// to this computer's network, and localNetwork reports that. Any other failure
-// is returned rather than replaced by a local scan, whose sources the device
-// may be unable to reach.
-func (h *sensorPairHandler) discoverSources(ctx context.Context) (devices []models.DiscoveredDevice, localNetwork bool, err error) {
-	resp, err := h.client.DiscoverSensorSources(ctx, &agentpbv2.DiscoverSensorSourcesRequest{})
-	if status.Code(err) == codes.Unimplemented {
-		if h.discoverLocal == nil {
-			return nil, false, errSensorDiscoveryUnsupported
-		}
-		devices, err = h.discoverLocal(ctx)
-		return devices, true, err
-	}
-	if err != nil {
-		return nil, false, sensorDiscoveryError(ctx, err)
-	}
-	return sensorSourcesFromDevice(resp.GetSources()), false, nil
+func (h *sensorPairHandler) discoverSources(ctx context.Context) ([]models.DiscoveredDevice, bool, error) {
+	return h.policy().Discover(ctx, h.client)
 }
-
-// sensorDiscoveryError maps a DiscoverSensorSources call that failed under ctx
-// to text for the SensorLink tab, which prefixes it with "Discovery failed: ".
-func sensorDiscoveryError(ctx context.Context, err error) error {
-	switch status.Code(err) {
-	case codes.Unavailable, codes.PermissionDenied:
-		return cleanRPCError(err)
-	case codes.DeadlineExceeded:
-		if ctx.Err() != nil {
-			// The tab's own deadline, which ListSensorPairings spends from
-			// too, ran out: the call may never have reached the device.
-			return errors.New("the device did not answer in time")
-		}
-		return errors.New("the device did not finish scanning its network in time")
-	}
-	return fmt.Errorf("the device could not scan its network: %s", userFacingGRPCError(err))
-}
-
 func (h *sensorPairHandler) pair(source models.DiscoveredDevice) tea.Cmd {
 	return func() tea.Msg {
 		pairing, err := h.add(h.ctx, source)
@@ -126,49 +73,7 @@ func (h *sensorPairHandler) pair(source models.DiscoveredDevice) tea.Cmd {
 // add pairs the device with source once the source's organization or tenant
 // is one the CLI is signed in to.
 func (h *sensorPairHandler) add(ctx context.Context, source models.DiscoveredDevice) (*agentpbv2.SensorPairing, error) {
-	principal := sensorSourcePrincipal(source)
-	var err error
-	if principal != "" {
-		if h.tenantIDs == nil {
-			err = fmt.Errorf("sign in to the sensor's organization before pairing")
-		} else {
-			var tenants map[string]bool
-			tenants, err = h.tenantIDs()
-			if err == nil && !tenants[source.TenantUUID] {
-				err = fmt.Errorf("sign in to the sensor's organization before pairing")
-			}
-		}
-	} else {
-		var orgs map[int32]bool
-		orgs, err = h.orgIDs()
-		if err == nil {
-			err = orgAllowed(orgs, source.OrgID)
-		}
-	}
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	// Send no address, even one the device itself discovered: the consumer
-	// resolves the source by identity on its own network and re-resolves
-	// on every reconnect, while a pinned address would be reused even
-	// after the source moves.
-	resp, err := h.client.AddSensorPairing(ctx, &agentpbv2.AddSensorPairingRequest{
-		SourceAssetId: source.AssetID, SourcePrincipalUri: principal, Name: pairingName(h.name, &source),
-		SensorAllowlist: h.sensors, Transport: transportForDevice(source),
-	})
-	if err != nil {
-		return nil, cleanRPCError(err)
-	}
-	if pairing := resp.GetPairing(); pairing != nil {
-		return pairing, nil
-	}
-	return &agentpbv2.SensorPairing{
-		SourceAssetId: source.AssetID, SourcePrincipalUri: principal, OrgId: source.OrgID,
-		Name: pairingName(h.name, &source), SensorAllowlist: h.sensors,
-		Transport: transportForDevice(source),
-	}, nil
+	return h.policy().Add(ctx, h.client, source, h.name, h.sensors)
 }
 
 func (h *sensorPairHandler) forget(row sensorPairRow) tea.Cmd {
@@ -179,9 +84,7 @@ func (h *sensorPairHandler) forget(row sensorPairRow) tea.Cmd {
 }
 
 func (h *sensorPairHandler) remove(ctx context.Context, assetID int32, principal string) error {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	if _, err := h.client.RemoveSensorPairing(ctx, &agentpbv2.RemoveSensorPairingRequest{SourceAssetId: assetID, SourcePrincipalUri: principal}); err != nil {
+	if err := hardware.ForgetSensor(ctx, h.client, assetID, principal); err != nil {
 		return cleanRPCError(err)
 	}
 	return nil
@@ -198,43 +101,12 @@ type sensorPairRow struct {
 // Merge by asset identity, retaining saved pairings even when their sources
 // are offline. Those rows must remain available to the forget action.
 func sensorPairRows(devices []models.DiscoveredDevice, pairings []*agentpbv2.SensorPairing) []sensorPairRow {
-	byID := make(map[string]sensorPairRow)
-	for i := range devices {
-		d := &devices[i]
-		if d.Sensorlink && sensorSourcePairable(*d) {
-			principal := sensorSourcePrincipal(*d)
-			byID[sensorPairKey(d.AssetID, principal)] = sensorPairRow{assetID: d.AssetID, principal: principal, name: d.DisplayName, source: d}
-		}
+	rows := pairapi.Rows(devices, pairings)
+	out := make([]sensorPairRow, len(rows))
+	for i, r := range rows {
+		out[i] = sensorPairRow{assetID: r.AssetID, principal: r.Principal, name: r.Name, source: r.Source, pairing: r.Pairing}
 	}
-	for _, p := range pairings {
-		if p == nil {
-			continue
-		}
-		key := sensorPairKey(p.SourceAssetId, p.SourcePrincipalUri)
-		row := byID[key]
-		row.assetID, row.principal, row.pairing = p.SourceAssetId, p.SourcePrincipalUri, p
-		if p.Name != "" {
-			row.name = p.Name
-		}
-		byID[key] = row
-	}
-	rows := make([]sensorPairRow, 0, len(byID))
-	for _, row := range byID {
-		if row.name == "" {
-			row.name = sensorPairLabel(row.assetID, row.principal)
-		}
-		rows = append(rows, row)
-	}
-	sort.Slice(rows, func(i, j int) bool {
-		if (rows[i].pairing != nil) != (rows[j].pairing != nil) {
-			return rows[i].pairing != nil
-		}
-		if rows[i].name != rows[j].name {
-			return rows[i].name < rows[j].name
-		}
-		return sensorPairKey(rows[i].assetID, rows[i].principal) < sensorPairKey(rows[j].assetID, rows[j].principal)
-	})
-	return rows
+	return out
 }
 
 type sensorPairModel struct {

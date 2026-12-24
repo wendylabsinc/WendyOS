@@ -19,8 +19,8 @@ import (
 	"golang.org/x/term"
 
 	"github.com/wendylabsinc/wendy/go/camera"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/streamreason"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
@@ -118,33 +118,19 @@ func newCameraListCmd() *cobra.Command {
 				return err
 			}
 
-			var devices []*agentpb.VideoDevice
-			if refresh {
-				// --refresh runs a discovery round on the device before listing, so a
-				// camera that just came online shows up without waiting for the
-				// agent's own periodic discovery loop.
-				// Its listing always includes unpaired cameras; they are filtered
-				// here, as for ListVideoDevices below.
-				resp, err := conn.VideoService.RefreshCameras(ctx, &agentpb.RefreshCamerasRequest{})
-				if err != nil {
-					if macErr := macOSBetaUnsupportedFeatureError(ctx, conn.AgentService, err, "Camera listing"); macErr != nil {
-						return fmt.Errorf("refreshing cameras: %w", macErr)
-					}
-					return fmt.Errorf("refreshing cameras: %w", err)
+			// Request all cameras so the table can report the number hidden.
+			devices, err := camera.List(ctx, conn.VideoService, camera.ListOptions{
+				Refresh: refresh, IncludeUnpaired: true,
+			})
+			if err != nil {
+				action := "listing cameras"
+				if refresh {
+					action = "refreshing cameras"
 				}
-				devices = resp.GetDevices()
-			} else {
-				// Unpaired cameras are always fetched and filtered here, so the
-				// listing can say how many it hid, and an older agent that lists
-				// them regardless is shown the same way.
-				resp, err := conn.VideoService.ListVideoDevices(ctx, &agentpb.ListVideoDevicesRequest{IncludeUnpaired: true})
-				if err != nil {
-					if macErr := macOSBetaUnsupportedFeatureError(ctx, conn.AgentService, err, "Camera listing"); macErr != nil {
-						return fmt.Errorf("listing cameras: %w", macErr)
-					}
-					return fmt.Errorf("listing cameras: %w", err)
+				if macErr := macOSBetaUnsupportedFeatureError(ctx, conn.AgentService, err, "Camera listing"); macErr != nil {
+					err = macErr
 				}
-				devices = resp.GetDevices()
+				return fmt.Errorf("%s: %w", action, err)
 			}
 
 			return renderCameraList(cmd.OutOrStdout(), devices, all, cameraShareRows(ctx, conn))
@@ -168,7 +154,9 @@ func newCameraListCmd() *cobra.Command {
 func renderCameraList(w io.Writer, devices []*agentpb.VideoDevice, all bool, shares map[string]map[string]string) error {
 	hidden := 0
 	if !all {
-		devices, hidden = withoutUnpairedCameras(devices)
+		kept := camera.PairedAndLocal(devices)
+		hidden = len(devices) - len(kept)
+		devices = kept
 	}
 	if jsonOutput {
 		if devices == nil {
@@ -226,19 +214,6 @@ func cameraShareRows(ctx context.Context, conn *grpcclient.AgentConnection) map[
 		}
 	}
 	return rows
-}
-
-// withoutUnpairedCameras drops network cameras that have no stored login and
-// reports how many it dropped.
-func withoutUnpairedCameras(devices []*agentpb.VideoDevice) ([]*agentpb.VideoDevice, int) {
-	kept := make([]*agentpb.VideoDevice, 0, len(devices))
-	for _, d := range devices {
-		if d.GetTransport() == agentpb.VideoTransport_VIDEO_TRANSPORT_IP && !d.GetHasCredentials() {
-			continue
-		}
-		kept = append(kept, d)
-	}
-	return kept, len(devices) - len(kept)
 }
 
 func printHiddenCamerasHint(w io.Writer, hidden int) {
@@ -307,18 +282,14 @@ func newCameraLoginCmd() *cobra.Command {
 				return err
 			}
 
-			if _, err := conn.VideoService.SetCameraCredentials(ctx, &agentpb.SetCameraCredentialsRequest{
-				DeviceId: id,
-				Username: username,
-				Password: password,
-			}); err != nil {
-				return fmt.Errorf("storing camera credentials: %w", err)
+			if err := camera.Pair(ctx, conn.VideoService, id, username, password); err != nil {
+				return err
 			}
 			cliLogln("Stored credentials for camera %d.", id)
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&username, "user", "admin", "Camera username")
+	cmd.Flags().StringVar(&username, "user", defaultCameraUser, "Camera username")
 	return cmd
 }
 
@@ -335,6 +306,7 @@ func readCameraPassword(cmd *cobra.Command, id uint32) (string, error) {
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Password for camera %d: ", id)
 	secret, err := term.ReadPassword(fd)
+	defer clear(secret)
 	fmt.Fprintln(cmd.OutOrStdout())
 	if err != nil {
 		return "", fmt.Errorf("reading password: %w", err)
@@ -364,9 +336,7 @@ func newCameraForgetCmd() *cobra.Command {
 				return err
 			}
 
-			if _, err := conn.VideoService.ForgetCamera(ctx, &agentpb.ForgetCameraRequest{
-				DeviceId: id,
-			}); err != nil {
+			if err := camera.Forget(ctx, conn.VideoService, id); err != nil {
 				return fmt.Errorf("forgetting camera: %w", err)
 			}
 			cliLogln("Forgot camera %d.", id)
@@ -534,7 +504,7 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 			// below is skipped, because the camera has already been named
 			// exactly.
 			if stableID == "" && !cmd.Flags().Changed("id") {
-				listed, err := conn.VideoService.ListVideoDevices(ctx, &agentpb.ListVideoDevicesRequest{})
+				listed, err := camera.List(ctx, conn.VideoService, camera.ListOptions{})
 				if err != nil {
 					return fmt.Errorf("listing cameras: %w", err)
 				}
@@ -542,7 +512,7 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 				if !nonInteractive && isInteractiveTerminal() {
 					picker = pickCamera
 				}
-				chosen, err := resolveCameraID(listed.GetDevices(), deviceID, false, picker)
+				chosen, err := resolveCameraID(listed, deviceID, false, picker)
 				if err != nil {
 					return err
 				}
@@ -566,11 +536,7 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 				if cwdErr != nil {
 					cwd = "."
 				}
-				return resolveCameraCredentials(ctx, cmd,
-					func(c context.Context, r *agentpb.SetCameraCredentialsRequest) error {
-						_, setErr := conn.VideoService.SetCameraCredentials(c, r)
-						return setErr
-					}, needsLogin, cwd, cameraPromptAllowed(nonInteractive))
+				return resolveCameraCredentials(ctx, cmd, conn.VideoService, needsLogin, cwd, cameraPromptAllowed(nonInteractive))
 			}
 
 			// Closing the player can end playback before the RPC finishes.
@@ -675,6 +641,39 @@ func (s *cameraDiagnosticStream) Recv() (*agentpb.VideoFrame, error) {
 	return frame, nil
 }
 
+// Preserve the SDK cause behind the CLI's actionable text.
+type cameraDiagnosticError struct {
+	message string
+	cause   error
+}
+
+func (e *cameraDiagnosticError) Error() string { return e.message }
+func (e *cameraDiagnosticError) Unwrap() error { return e.cause }
+
+// CameraErrorReason reports a known camera selection or agent reason for JSON
+// clients. Do not copy arbitrary status details or metadata into the envelope.
+func CameraErrorReason(err error) string {
+	switch {
+	case errors.Is(err, errNoCameraCredentials):
+		return streamreason.IPCameraNoCredentials
+	case errors.Is(err, camera.ErrNotFound):
+		return "CAMERA_NOT_FOUND"
+	case errors.Is(err, camera.ErrAmbiguous):
+		return "CAMERA_AMBIGUOUS"
+	}
+	info := streamreason.Info(err)
+	if info == nil || (info.GetDomain() != "" && info.GetDomain() != streamreason.Domain) {
+		return ""
+	}
+	switch info.GetReason() {
+	case streamreason.CameraInUse, streamreason.IPCameraNoCredentials, streamreason.TegraFirmwareMismatch,
+		streamreason.RawUnavailable, streamreason.CameraProducerRestarted, streamreason.RequirementUnmet,
+		streamreason.CalibratedSourceUnavailable, streamreason.FrameTooLarge:
+		return info.GetReason()
+	}
+	return ""
+}
+
 // cameraStreamDiagnostic turns machine-readable agent errors into the action the
 // operator should take. Every reason the agent can attach names its own fix.
 func cameraStreamDiagnostic(err error) error {
@@ -682,31 +681,34 @@ func cameraStreamDiagnostic(err error) error {
 	if info == nil {
 		return err
 	}
+	diagnostic := func(format string, args ...any) error {
+		return &cameraDiagnosticError{message: fmt.Sprintf(format, args...), cause: err}
+	}
 	switch info.GetReason() {
 	case streamreason.TegraFirmwareMismatch:
 		rootfs, boot := info.GetMetadata()["rootfs_l4t"], info.GetMetadata()["boot_firmware_l4t"]
-		return fmt.Errorf("Jetson CSI camera is unavailable because the rootfs (%s) and boot firmware (%s) are from different L4T families. Run `wendy os install`, choose this Jetson, and perform full USB recovery (do not use --rootfs-only)", rootfs, boot)
+		return diagnostic("Jetson CSI camera is unavailable because the rootfs (%s) and boot firmware (%s) are from different L4T families. Run `wendy os install`, choose this Jetson, and perform full USB recovery (do not use --rootfs-only)", rootfs, boot)
 	case streamreason.IPCameraNoCredentials:
 		id := info.GetMetadata()["device_id"]
-		return fmt.Errorf("camera %s has no stored credentials. Run `wendy device camera login %s`", id, id)
+		return diagnostic("camera %s has no stored credentials. Run `wendy device camera login %s`", id, id)
 	case streamreason.CameraInUse:
 		device := info.GetMetadata()["device"]
 		if hint := info.GetMetadata()["hint"]; hint != "" {
 			// The agent knows what is likely holding the node -- on a
 			// RealSense, a vendor-SDK app or its own depth capture -- and the
 			// generic wording would leave the operator guessing.
-			return fmt.Errorf("camera %s is held on this device and could not be shared. %s. Stop whichever is running, then retry", device, hint)
+			return diagnostic("camera %s is held on this device and could not be shared. %s. Stop whichever is running, then retry", device, hint)
 		}
-		return fmt.Errorf("camera %s is held by another application on this device and could not be shared with it. Stop the app holding it, then retry", device)
+		return diagnostic("camera %s is held by another application on this device and could not be shared with it. Stop the app holding it, then retry", device)
 	case streamreason.RequirementUnmet:
 		// The agent already wrote the sentence naming each missing property and
 		// why. Repeating it here would only make it longer; what the operator
 		// gains is the flag to drop, spelled exactly as it is typed.
-		return fmt.Errorf("%s. Drop --require %s to stream without it, or use a camera that provides it (`wendy device camera frames --list`)",
+		return diagnostic("%s. Drop --require %s to stream without it, or use a camera that provides it (`wendy device camera frames --list`)",
 			status.Convert(err).Message(), info.GetMetadata()["missing"])
 	case streamreason.CalibratedSourceUnavailable, streamreason.FrameTooLarge:
 		// The agent's sentence already names the source, the cause and the fix.
-		return fmt.Errorf("%s", status.Convert(err).Message())
+		return diagnostic("%s", status.Convert(err).Message())
 	}
 	return err
 }
