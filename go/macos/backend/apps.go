@@ -13,22 +13,40 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
+type appAccess uint8
+
+const (
+	browserAccess appAccess = iota
+	previewAccess
+)
+
+type appEndpoint struct {
+	url       string
+	transport http.RoundTripper
+}
+
 // OpenApp uses the agent's declared HTTP entitlement, never an arbitrary port
 // supplied by the UI. Tunnels belong to the selected device session.
 func (b *Backend) OpenApp(app string, session uint64) (string, error) {
+	endpoint, err := b.openApp(app, session, browserAccess)
+	return endpoint.url, err
+}
+
+func (b *Backend) openApp(app string, session uint64, access appAccess) (appEndpoint, error) {
 	ctx, done := b.begin()
 	defer done()
 	conn, err := b.connection(session)
 	if err != nil {
-		return "", err
+		return appEndpoint{}, err
 	}
 	apps, err := listDesktopApps(ctx, conn)
 	if err != nil {
-		return "", err
+		return appEndpoint{}, err
 	}
 	var port uint32
 	for _, candidate := range apps {
@@ -36,13 +54,13 @@ func (b *Backend) OpenApp(app string, session uint64) (string, error) {
 			continue
 		}
 		if candidate.GetRunningState() != pb.AppRunningState_RUNNING {
-			return "", fmt.Errorf("start %s before opening its webpage", app)
+			return appEndpoint{}, fmt.Errorf("start %s before opening its webpage", app)
 		}
 		port = candidate.GetHttpPort()
 		break
 	}
 	if port == 0 || port > 65535 {
-		return "", fmt.Errorf("%s has no valid HTTP entitlement", app)
+		return appEndpoint{}, fmt.Errorf("%s has no valid HTTP entitlement", app)
 	}
 	managedModel := app == fmt.Sprintf("sh.wendy.models.ollama.%d", port)
 	dial := conn.RegistryDialer
@@ -60,42 +78,70 @@ func (b *Backend) OpenApp(app string, session uint64) (string, error) {
 	if dial == nil && !managedModel && app != TwinAppID {
 		host := strings.Trim(conn.Host, "[]")
 		if host == "" || strings.HasPrefix(host, "unix:") {
-			return "", fmt.Errorf("device has no browser-accessible address")
+			return appEndpoint{}, fmt.Errorf("device has no browser-accessible address")
 		}
-		return (&url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(int(port))), Path: "/"}).String(), nil
+		address := &url.URL{Scheme: "http", Host: net.JoinHostPort(host, strconv.Itoa(int(port))), Path: "/"}
+		return appEndpoint{url: address.String()}, nil
 	}
-	forwardCtx, cancel := context.WithCancel(b.life)
-	retained := false
-	defer func() {
-		if !retained {
-			cancel()
+	forward := b.appForwards[port]
+	if forward == nil {
+		life, cancel := context.WithCancel(b.life)
+		if strings.HasPrefix(b.deviceSelector, "cloud://") && conn.RegistryDialer != nil && conn.AppDialer == nil && app != TwinAppID {
+			// Capture the account generation before any delayed app request.
+			if b.appTunnelContext != nil {
+				life = b.appTunnelContext(life)
+			}
+			dial = renewingAppTunnel(life, b.deviceSelector, conn, commands.DesktopAppTunnelConnector(conn), time.Now)
 		}
-	}()
-	if forward := b.appForwards[port]; forward != nil && forward.dial != nil {
-		dial = forward.dial
-	} else if strings.HasPrefix(b.deviceSelector, "cloud://") && conn.RegistryDialer != nil && conn.AppDialer == nil && app != TwinAppID {
-		// Capture the account generation before any delayed app request.
-		if b.appTunnelContext != nil {
-			forwardCtx = b.appTunnelContext(forwardCtx)
-		}
-		dial = renewingAppTunnel(forwardCtx, b.deviceSelector, conn, commands.DesktopAppTunnelConnector(conn), time.Now)
+		forward = &appForward{life: life, cancel: cancel, dial: dial}
 	}
-	if dial != nil {
+	var endpoint appEndpoint
+	if access == previewAccess && forward.dial != nil {
+		// A real request checks reachability. Dial the authorized port directly
+		// so net/http can reuse the connection and report any reconnect error.
+		if forward.preview == nil {
+			forward.preview = newPreviewTransport(forward.life, func(ctx context.Context) (net.Conn, error) {
+				return forward.dial(ctx, int(port))
+			})
+		}
+		endpoint = appEndpoint{url: fmt.Sprintf("http://127.0.0.1:%d/", port), transport: forward.preview}
+	} else {
+		endpoint.url, err = forward.openBrowser(ctx, conn, app, port)
+		if err != nil {
+			if b.appForwards[port] == nil {
+				forward.Close()
+			}
+			return appEndpoint{}, err
+		}
+	}
+	if b.appForwards == nil {
+		b.appForwards = make(map[uint32]*appForward)
+	}
+	b.appForwards[port] = forward
+	return endpoint, nil
+}
+
+func appOpenError(app, port string, err error) error {
+	return fmt.Errorf("cannot open %s on the selected device's port %s: %w", app, port, err)
+}
+
+func (f *appForward) openBrowser(ctx context.Context, conn *grpcclient.AgentConnection, app string, port uint32) (string, error) {
+	if f.dial != nil {
 		// Binding a local listener does not prove the remote app is reachable.
 		// Report admission and connection errors before opening the browser,
 		// including when reusing a listener from an earlier successful open.
 		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		remote, err := dial(probeCtx, int(port))
+		remote, err := f.dial(probeCtx, int(port))
 		if err == nil {
 			_ = remote.Close()
 		}
 		cancel()
 		if err != nil {
-			return "", fmt.Errorf("cannot open %s on the selected device's port %d: %w", app, port, err)
+			return "", appOpenError(app, strconv.Itoa(int(port)), err)
 		}
 	}
-	if forward := b.appForwards[port]; forward != nil {
-		return forward.url, nil
+	if f.listener != nil {
+		return f.url, nil
 	}
 	// A loopback listener lets the normal browser use mesh/cloud without a
 	// system-wide VPN. Keep the existing authenticated device transport.
@@ -103,32 +149,27 @@ func (b *Backend) OpenApp(app string, session uint64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	forward := &appForward{listener: listener, cancel: cancel, url: "http://" + listener.Addr().String() + "/", dial: dial}
-	if b.appForwards == nil {
-		b.appForwards = make(map[uint32]*appForward)
-	}
-	b.appForwards[port] = forward
-	retained = true
-	if dial == nil {
+	f.listener, f.url = listener, "http://"+listener.Addr().String()+"/"
+	if f.dial == nil {
 		transport, err := deviceChatTransport(conn, port)
 		if err != nil {
-			forward.Close()
-			delete(b.appForwards, port)
 			return "", err
 		}
 		proxy := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(&url.URL{Scheme: "http", Host: "wendy-device"})
 		}, Transport: transport, FlushInterval: -1}
-		forward.server = &http.Server{Handler: proxy, ReadHeaderTimeout: 10 * time.Second,
-			BaseContext: func(net.Listener) context.Context { return forwardCtx }}
-		go func() { _ = forward.server.Serve(listener) }()
-		return forward.url, nil
+		f.server = &http.Server{Handler: proxy, ReadHeaderTimeout: 10 * time.Second,
+			BaseContext: func(net.Listener) context.Context { return f.life }}
+		go func() { _ = f.server.Serve(listener) }()
+		return f.url, nil
 	}
-	go forward.serve(forwardCtx, func(ctx context.Context) (net.Conn, error) { return dial(ctx, int(port)) })
-	return forward.url, nil
+	go f.serve(f.life, func(ctx context.Context) (net.Conn, error) { return f.dial(ctx, int(port)) })
+	return f.url, nil
 }
 
 type appForward struct {
+	life     context.Context
+	preview  *http.Transport
 	listener net.Listener
 	cancel   context.CancelFunc
 	url      string
@@ -138,10 +179,15 @@ type appForward struct {
 
 func (f *appForward) Close() {
 	f.cancel()
+	if f.preview != nil {
+		f.preview.CloseIdleConnections()
+	}
 	if f.server != nil {
 		_ = f.server.Close()
 	}
-	_ = f.listener.Close()
+	if f.listener != nil {
+		_ = f.listener.Close()
+	}
 }
 func (f *appForward) serve(ctx context.Context, dial func(context.Context) (net.Conn, error)) {
 	for {
