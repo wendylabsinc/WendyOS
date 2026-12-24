@@ -19,7 +19,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -40,7 +39,9 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectenv"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectload"
 	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
@@ -51,7 +52,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
-	"gopkg.in/yaml.v3"
 )
 
 var cliStyle = lipgloss.NewStyle().Foreground(tui.ColorDim)
@@ -869,79 +869,8 @@ func resolveWithCloudFallback(ctx context.Context, cloudName string, opts ...res
 	return &SelectedDevice{Agent: cloudConn}, nil
 }
 
-// debugRequiresDebugpy fails fast when a --debug deploy would crash-loop for
-// want of debugpy. The agent unconditionally rewrites a Python entrypoint to
-// run under debugpy when debug mode is requested (wrapWithDebugpy), but
-// nothing injects debugpy into the image itself: 70493f702 ("Remove debugpy
-// injection") deliberately deleted that step from the registry-push path,
-// so an image that doesn't already bundle debugpy fails immediately on
-// device with "No module named debugpy".
-//
-// This check only has enough information to catch that failure mode for
-// Stagefile projects, where the CLI knows which pip requirements file(s)
-// feed the build. It is a no-op (returns nil) for anything else: non-python
-// apps, and non-Stagefile projects (Dockerfile-authored Python images are
-// covered by the printed note below instead, since the CLI cannot inspect
-// an opaque Dockerfile's installed packages).
-//
-// Every Stagefile in the project contributes its requirements files, not just
-// the canonical one: this runs before the build file has been chosen, and
-// warning about a requirements file that a sibling variant would have installed
-// debugpy from is far better than silently skipping the check.
 func debugRequiresDebugpy(cwd string, appCfg *appconfig.AppConfig) error {
-	if appCfg == nil || appCfg.Language != "python" {
-		return nil
-	}
-
-	var reqFiles []string
-	seen := map[string]bool{}
-	for _, source := range stagefile.SourceNames(cwd) {
-		data, err := os.ReadFile(filepath.Join(cwd, source))
-		if err != nil {
-			continue
-		}
-
-		var parsed struct {
-			Stages []struct {
-				Install struct {
-					Pip struct {
-						Requirements string `yaml:"requirements"`
-					} `yaml:"pip"`
-				} `yaml:"install"`
-			} `yaml:"stages"`
-		}
-		if err := yaml.Unmarshal(data, &parsed); err != nil {
-			// Malformed Stagefile: let the normal build path surface the real
-			// parse error instead of failing here on an unrelated check.
-			continue
-		}
-
-		for _, stage := range parsed.Stages {
-			req := strings.TrimSpace(stage.Install.Pip.Requirements)
-			if req == "" || seen[req] {
-				continue
-			}
-			seen[req] = true
-			reqFiles = append(reqFiles, req)
-		}
-	}
-	if len(reqFiles) == 0 {
-		return nil
-	}
-
-	for _, req := range reqFiles {
-		content, err := os.ReadFile(filepath.Join(cwd, req))
-		if err != nil {
-			continue
-		}
-		for _, line := range strings.Split(string(content), "\n") {
-			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "debugpy") {
-				return nil
-			}
-		}
-	}
-
-	return commandErrorf(errConfigInvalid, `--debug requires debugpy in the image: add "debugpy" to requirements.txt, or run without --debug`)
+	return classifyCommandError(errConfigInvalid, projectload.CheckDebugpy(cwd, appCfg))
 }
 
 func runCommand(ctx context.Context, opts runOptions) (retErr error) {
@@ -1053,7 +982,7 @@ func runCommand(ctx context.Context, opts runOptions) (retErr error) {
 			return err
 		}
 		if opts.waitReady {
-			return errWaitReadyUnsupported("Compose projects")
+			return classifyCommandError(errConfigInvalid, projectload.WaitReadyError("Compose projects"))
 		}
 		if opts.recordRelease != "" {
 			return errRecordReleaseUnsupported("a Compose project")
@@ -1313,28 +1242,7 @@ func runComposeCommand(ctx context.Context, cwd string, opts runOptions) error {
 }
 
 func resolveRunWorkingDir(opts runOptions) (string, error) {
-	prefix := strings.TrimSpace(opts.prefix)
-	if prefix == "" {
-		return os.Getwd()
-	}
-
-	abs, err := filepath.Abs(prefix)
-	if err != nil {
-		return "", fmt.Errorf("resolving %q: %w", prefix, err)
-	}
-
-	info, err := os.Stat(abs)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "", fmt.Errorf("%q does not exist", prefix)
-		}
-		return "", fmt.Errorf("checking %q: %w", prefix, err)
-	}
-	if !info.IsDir() {
-		return "", fmt.Errorf("%q is not a directory", prefix)
-	}
-
-	return abs, nil
+	return projectload.WorkingDir(opts.prefix)
 }
 
 // runMacOSNativeContainer creates, optionally starts, and optionally streams
@@ -1740,8 +1648,7 @@ func assembleSwiftPMSyncEntries(binaryPath, cwd string, appCfg *appconfig.AppCon
 }
 
 func resolveRunProjectType(dir, requestedType string) (string, error) {
-	cfg, _ := appconfig.LoadFromFile(filepath.Join(dir, "wendy.json"))
-	kind, err := projectinput.ResolveBuildType(dir, requestedType, cfg)
+	kind, err := projectload.ResolveType(dir, requestedType)
 	return kind, projectInputError(err)
 }
 
@@ -2680,97 +2587,17 @@ func validateEnvFlag(entries []string) error {
 	return nil
 }
 
-// expandEnvMap resolves one `env` map from wendy.json into expanded key/value
-// pairs. Values may reference host environment variables via ${VAR} (or $VAR);
-// they are expanded here, on the deploy host, since the agent has no access to
-// this shell's environment. An entry whose value expands to empty is dropped so
-// the container falls back to its own built-in default rather than receiving an
-// empty override.
-func expandEnvMap(env map[string]string, into map[string]string) {
-	for k, v := range env {
-		if expanded := os.Expand(v, os.Getenv); expanded != "" {
-			into[k] = expanded
-		}
-	}
-}
-
-// sortedEnvEntries renders expanded env as the sorted "KEY=VALUE" list carried
-// by CreateContainerRequest.Env. Sorting keeps requests deterministic; the
-// agent re-validates every entry (POSIX key, blocked prefixes) before applying
-// it.
-func sortedEnvEntries(env map[string]string) []string {
-	if len(env) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(env))
-	for k, v := range env {
-		out = append(out, k+"="+v)
-	}
-	sort.Strings(out)
-	return out
-}
-
-// mergeEnvEntries applies already-expanded environments in precedence order.
-// CLI values are literal, including empty values; repeated keys use the last
-// value. Sorting and deduplication make fingerprints describe the actual env.
-func mergeEnvEntries(layers ...[]string) []string {
-	merged := map[string]string{}
-	for _, entries := range layers {
-		for _, entry := range entries {
-			if key, value, ok := strings.Cut(entry, "="); ok {
-				merged[key] = value
-			}
-		}
-	}
-	return sortedEnvEntries(merged)
-}
+func mergeEnvEntries(layers ...[]string) []string { return projectenv.Merge(layers...) }
 
 func effectiveServiceEnvs(appCfg *appconfig.AppConfig, services map[string]*appconfig.ServiceConfig, overrides []string) map[string][]string {
-	envs := make(map[string][]string, len(services))
-	for name, svc := range services {
-		envs[name] = mergeEnvEntries(expandServiceEnv(appCfg, svc), overrides)
-	}
-	return envs
+	return projectenv.Effective(appCfg, services, overrides)
 }
 
-// expandServiceEnv resolves the env for one service of a multi-service app:
-// the app-level env is the default and the service's own env overrides it key
-// by key, matching how a service's resources override the app's.
 func expandServiceEnv(appCfg *appconfig.AppConfig, svc *appconfig.ServiceConfig) []string {
-	merged := map[string]string{}
-	if appCfg != nil {
-		expandEnvMap(appCfg.Env, merged)
-	}
-	if svc != nil {
-		expandEnvMap(svc.Env, merged)
-	}
-	return sortedEnvEntries(merged)
+	return projectenv.Service(appCfg, svc)
 }
 
-// resolveServiceEnv is the whole-app env for deploy paths that build one
-// CreateContainerRequest rather than one per service: the app-level env plus
-// every service's env merged over it (see multibuild.go for the per-service
-// path, which calls expandServiceEnv directly).
-func resolveServiceEnv(appCfg *appconfig.AppConfig) []string {
-	if appCfg == nil {
-		return nil
-	}
-	merged := map[string]string{}
-	expandEnvMap(appCfg.Env, merged)
-
-	// Sort service names so cross-service key collisions resolve deterministically.
-	svcNames := make([]string, 0, len(appCfg.Services))
-	for name := range appCfg.Services {
-		svcNames = append(svcNames, name)
-	}
-	sort.Strings(svcNames)
-	for _, name := range svcNames {
-		if svc := appCfg.Services[name]; svc != nil {
-			expandEnvMap(svc.Env, merged)
-		}
-	}
-	return sortedEnvEntries(merged)
-}
+func resolveServiceEnv(appCfg *appconfig.AppConfig) []string { return projectenv.Resolve(appCfg) }
 
 // startAndStreamContainer handles the deploy/detach/attached lifecycle that is
 // shared between runSwiftWithAgent and runWithAgent. It creates the container,

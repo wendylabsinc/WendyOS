@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/klauspost/compress/zstd"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildpreflight"
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/chunk"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
@@ -471,10 +472,8 @@ const chunkExportModeEnv = "WENDY_CHUNK_EXPORT"
 // applying the on-device BuildKit default that an unset --builder gets when no
 // docker is present. Returns normalizeImageBuilder's error for unknown builders.
 func resolveOCIExportBuilder(builder string) (string, error) {
-	if !imageBuilderWasExplicit(builder) && shouldUseBuildkitOnDevice() {
-		builder = imageBuilderBuildkit
-	}
-	return normalizeImageBuilder(builder)
+	name, err := buildpreflight.ResolveWithLookup(builder, imageBuilderLookPath)
+	return name, builderError(builder, err)
 }
 
 // chunkExportPlan decides how the chunk-diff deploy exports the built image:

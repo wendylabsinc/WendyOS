@@ -12,6 +12,7 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
 )
 
 type vmImageTestTransport func(*http.Request) (*http.Response, error)
@@ -227,9 +228,9 @@ func TestDownloadImageContextCancelsWorkerOnProgressExit(t *testing.T) {
 func TestVMImageCancelledCacheVerificationDoesNotDownload(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, _, err := resolveVMImageWith(t.TempDir(), &imageInfo{Checksum: strings.Repeat("0", 64)},
+	_, _, err := managedvm.CacheImage(t.TempDir(), &imageInfo{Checksum: strings.Repeat("0", 64)},
 		func(*imageInfo) (string, error) { t.Fatal("downloaded after cancelled verification"); return "", nil },
-		func(path, digest string) error { return verifyVMImageContext(ctx, path, digest) })
+		func(path, digest string) error { return managedvm.VerifyImage(ctx, path, digest) })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("lost verification cancellation: %v", err)
 	}

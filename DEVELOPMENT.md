@@ -35,7 +35,7 @@ command from inside `go/`.**
 | `Examples/` | Sample apps you can `wendy run` |
 | `swift/` | macOS agent app + shared agent core ([its own docs](swift/README.md)) |
 | `Documentation/` | Design docs |
-| `docs` (symlink) | Points at `go/internal/cli/assets/docs` — the docs embedded in the CLI |
+| `docs` (symlink) | Points at `go/internal/shared/assets/docs` — the docs embedded in the CLI |
 
 ---
 

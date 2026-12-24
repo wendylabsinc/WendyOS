@@ -13,9 +13,10 @@ import (
 
 	"google.golang.org/grpc"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectload"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -192,9 +193,6 @@ func TestRunCommandRejectsWaitReadyEarly(t *testing.T) {
 // refuse what runCommand refuses: a deploy the CLI accepts without
 // --wait-ready must not fail because MCP asked for the wait.
 func TestWaitReadyUnsupportedForMCP(t *testing.T) {
-	buildHost := ""
-	loadBuildHostDefault = func() (string, error) { return buildHost, nil }
-	t.Cleanup(func() { loadBuildHostDefault = configBuildHostDefault })
 	dockerfile := "FROM scratch\n"
 	for _, tc := range []struct {
 		name, buildType, host, want string
@@ -210,8 +208,12 @@ func TestWaitReadyUnsupportedForMCP(t *testing.T) {
 		{name: "default build host", host: "spark", files: map[string]string{"Dockerfile": dockerfile}, want: "--build-host"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			buildHost = tc.host
-			err := waitReadyUnsupportedForMCP(writeProject(t, tc.files), tc.buildType)
+			configDir := t.TempDir()
+			t.Setenv("WENDY_CONFIG_DIR", configDir)
+			if err := os.WriteFile(filepath.Join(configDir, "config.json"), []byte(fmt.Sprintf(`{"defaultBuildHost":%q}`, tc.host)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			err := projectload.WaitReadyUnsupported(writeProject(t, tc.files), tc.buildType)
 			if tc.want == "" {
 				if err != nil {
 					t.Fatalf("err = %v, want nil", err)

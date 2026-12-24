@@ -18,7 +18,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
-	"github.com/wendylabsinc/wendy/go/internal/shared/flock"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
@@ -276,9 +275,8 @@ func TestEnforceDeviceIdentityHardFails(t *testing.T) {
 func assertNoPromptInIdentityPath(t *testing.T) {
 	t.Helper()
 
-	// The declarations that mark a file as part of the identity path. Both
-	// refusals live behind these two.
-	decls := []string{"func enforceDeviceIdentity(", "func challengeUnprovisionedDevice("}
+	// Check the CLI adapters here. agentdial tests cover both shared refusals.
+	decls := []string{"func enforceDeviceIdentity(", "func enforceDeviceIdentityAt(", "func enforceDevicePinAt("}
 
 	entries, err := os.ReadDir(".")
 	if err != nil {
@@ -791,50 +789,5 @@ func TestEnforceDeviceIdentityRecordsAFirstUsePinWhenTheLockFileCannotBeOpened(t
 	}
 	if pin := readPins()["wendy-thor"]; pin.AssetID != "42" {
 		t.Errorf("pin after refusal = %+v, want the original asset 42 intact", pin)
-	}
-}
-
-// TestDecideFallbackAction unit-tests enforceDeviceIdentity's read-only
-// fallback decision directly, rather than through a real lock-timeout wait.
-//
-// Driving the ErrTimeout branch end-to-end would mean either holding
-// config.lock for the real 10s updateLockTimeout (config's own var, unexported
-// and in a different package — not something this package can shorten without
-// adding test-only exported API to config, which the review ruling for this
-// fix explicitly rejected) or introducing a seam that does not otherwise exist
-// in this package. decideFallbackAction is the whole of that decision, pulled
-// out into a pure function precisely so it can be tested without either. The
-// shape of a real timeout error — that it satisfies errors.Is(err,
-// flock.ErrTimeout) — is covered end-to-end by config's own
-// TestUpdateGivesUpWhileAnotherProcessHoldsTheLock (extended by this same fix
-// to assert exactly that). Together the two tests cover what one slow,
-// flaky end-to-end test would have: config produces a properly-wrapped
-// timeout error, and this package's fallback reacts to that wrapping
-// correctly.
-func TestDecideFallbackAction(t *testing.T) {
-	refused := agentdial.ErrDeviceIdentityRefused
-	timeout := fmt.Errorf("%w: another wendy process has held config.lock for over 10s; retry once it finishes", flock.ErrTimeout)
-	otherErr := errors.New("locking /home/x/.wendy/config.lock: permission denied")
-
-	tests := []struct {
-		name      string
-		updateErr error
-		changed   bool
-		refusal   error
-		want      fallbackAction
-	}{
-		{"timeout with a pin to record warns instead of writing", timeout, true, nil, fallbackWarnUnrecorded},
-		{"other lock error with a pin to record saves unlocked", otherErr, true, nil, fallbackSaveUnlocked},
-		{"nothing changed: no warning, no save, even on timeout", timeout, false, nil, fallbackNothing},
-		{"nothing changed: no warning, no save, even on another error", otherErr, false, nil, fallbackNothing},
-		{"a refusal on timeout is returned as-is, never recorded", timeout, true, refused, fallbackNothing},
-		{"a refusal on another lock error is returned as-is, never recorded", otherErr, true, refused, fallbackNothing},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := decideFallbackAction(tt.updateErr, tt.changed, tt.refusal); got != tt.want {
-				t.Errorf("decideFallbackAction(%v, %v, %v) = %v, want %v", tt.updateErr, tt.changed, tt.refusal, got, tt.want)
-			}
-		})
 	}
 }

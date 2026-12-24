@@ -12,7 +12,7 @@ from typing import Any
 from review_diff import DiffBatch, split_diff
 from review_sources import source_diff, is_generated_path, SOURCE_ONLY_RULE
 
-DOCS_PREFIX = "go/internal/cli/assets/docs/"
+DOCS_PREFIX = "go/internal/shared/assets/docs/"
 DOCS_BUDGET_BYTES = 120_000
 MAX_DIFF_BYTES = 512_000
 # Conservative 200k context: reserve 8k output and a further 12k headroom.
@@ -61,7 +61,7 @@ SYSTEM_PROMPT = SOURCE_ONLY_RULE + "\n\n" + (
     '    {\n'
     '      "severity": "blocker|concern|info",\n'
     '      "title": "short title",\n'
-    '      "path": "go/internal/cli/assets/docs/foo.md",\n'
+    '      "path": "go/internal/shared/assets/docs/foo.md",\n'
     '      "overview": "one concise sentence visible in the comment",\n'
     '      "details": "longer rationale and suggested diff/content in Markdown"\n'
     '    }\n'
@@ -84,7 +84,7 @@ SYSTEM_PROMPT = SOURCE_ONLY_RULE + "\n\n" + (
     '- Missing or omitted source evidence is unknown, never proof of a documentation error. Do not report speculative contradictions (for example, "if the constants differ") as blockers.\n'
     '- A blocker requires a concrete contradiction or missing changed behavior demonstrated by the supplied source and current documentation. Cite the source and documentation paths and the exact conflicting behavior.\n'
     '- A pinned historical regression fixture is not a moving-version recommendation; do not demand its removal merely because future qualifications could change.\n'
-    '- Evaluate repository-relative links from the directory of the document containing the link. The public docs root is go/internal/cli/assets/docs/.\n'
+    '- Evaluate repository-relative links from the directory of the document containing the link. The public docs root is go/internal/shared/assets/docs/.\n'
     '- Do not assert that an existing page is wrong or missing content unless its content or patch is included in the supplied context. A file-tree entry alone is not evidence.\n'
     '- Never touch THREAT_MODEL.md.\n'
     '- If human-facing review text mentions severity, use 🛑 Error, ⚠️ Concern, and 💡 Info for blocker, concern, and info, respectively.\n'

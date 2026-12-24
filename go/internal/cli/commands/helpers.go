@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,7 +19,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectload"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/lanprobe"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentplatform"
@@ -31,18 +32,19 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+
 	ble "github.com/wendylabsinc/wendy/go/internal/shared/ble/management"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/timeproof"
+
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/nearby"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
-	"github.com/wendylabsinc/wendy/go/internal/shared/timeproof"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"golang.org/x/term"
@@ -151,29 +153,7 @@ var getAgentVersionAtAddress = func(ctx context.Context, address string) (bool, 
 			return false, version, certs.WendyIdentity{}, nil
 		}
 	}
-	conn, mtlsErr, err := cliDial.ConnectKeyed(ctx, address, pinKey)
-	if err != nil {
-		return false, nil, certs.WendyIdentity{}, errors.Join(err, mtlsErr)
-	}
-	defer conn.Close()
-
-	// A local-key connection to a Closed device is TLS but not the cloud
-	// mTLS this flag stands for (a Provisioned row, its mTLS port advertised):
-	// a Closed device advertises its plaintext port.
-	cloudMTLS := conn.IsMTLS && !conn.IsLocalOperator
-	resp, err := conn.AgentService.GetAgentVersion(ctx, &agentpb.GetAgentVersionRequest{})
-	if err != nil {
-		return cloudMTLS, resp, certs.WendyIdentity{}, errors.Join(mtlsErr, err)
-	}
-	// Normalised as discovery normalises an advertised principal, so the two
-	// compare as equal strings.
-	var proved certs.WendyIdentity
-	if observed, ok := conn.ObservedServerIdentity(); ok {
-		if device, err := meshid.DeviceFromPrincipal(observed.Principal); err == nil {
-			proved = certs.WendyIdentity{Principal: device.Principal(), TenantUUID: device.Tenant().String()}
-		}
-	}
-	return cloudMTLS, resp, proved, nil
+	return lanprobe.VersionAt(ctx, address, pinKey, cliDial.ConnectKeyed)
 }
 
 var discoverLANDevices = func(ctx context.Context, timeout time.Duration) ([]models.LANDevice, error) {
@@ -249,61 +229,8 @@ var runAgentConnectionSpinner = func(ctx context.Context, label string, fn func(
 // ErrUserCancelled is returned when the user cancels an interactive prompt (e.g. Ctrl+C).
 var ErrUserCancelled = errors.New("cancelled")
 
-// lanAgentAddresses returns candidate gRPC addresses for a LAN device.
-// Prefer the discovered IP address so commands still work when .local
-// hostname resolution is unavailable on the host machine.
-//
-// For provisioned (mTLS) devices the Avahi advertisement carries the mTLS
-// port. connectWithAutoTLS derives the mTLS port as plaintext plus
-// agentMTLSPortOffset, so we subtract that offset here to keep that
-// convention working correctly.
-// lanAgentPort derives the plaintext gRPC port to dial for a LAN device,
-// undoing the mTLS-port offset baked into a provisioned device's advertisement
-// (connectWithAutoTLS adds it back). Shared by lanAgentAddresses and
-// lanDialCandidates so both agree on the port for every address.
-func lanAgentPort(dev models.LANDevice) int {
-	port := dev.Port
-	if port == 0 {
-		port = agentdial.DefaultPort
-	}
-	if dev.IsMTLS && dev.Port != 0 && port > agentdial.MTLSPortOffset {
-		port -= agentdial.MTLSPortOffset // advertised port is mTLS; connectWithAutoTLS will add the offset back
-	}
-	return port
-}
-
-func lanAgentAddresses(dev models.LANDevice) []string {
-	if dev.Mesh {
-		return []string{dev.Hostname}
-	}
-	port := lanAgentPort(dev)
-
-	ip, hostname := strings.TrimSpace(dev.IPAddress), strings.TrimSpace(dev.Hostname)
-	hosts := []string{ip, hostname}
-	// A zoned IPv6 literal (fe80::5741:1%enx0) can only come from the USB
-	// well-known-address probe, which just proved the agent answers there. Such
-	// a device is typically one whose mDNS is broken — that is why the probe
-	// found it — so its .local name costs a full resolver timeout plus a dial
-	// timeout before the address that works is even tried. It stays first.
-	if strings.TrimSpace(dev.USB) != "" && !strings.Contains(ip, "%") {
-		// A USB-NCM path exists. The routed Wi-Fi IP (dev.IPAddress) may be
-		// black-holed by AP isolation on residential routers, so try the
-		// link-local .local hostname (reachable over USB) first.
-		hosts = []string{hostname, ip}
-	}
-
-	var addresses []string
-	seen := make(map[string]bool)
-	for _, host := range hosts {
-		if host == "" || seen[host] {
-			continue
-		}
-		seen[host] = true
-		addresses = append(addresses, agentdial.HostPort(host, port))
-	}
-
-	return addresses
-}
+func lanAgentPort(dev models.LANDevice) int           { return lanprobe.AgentPort(dev) }
+func lanAgentAddresses(dev models.LANDevice) []string { return lanprobe.AgentAddresses(dev) }
 
 func preferredLANAddress(dev models.LANDevice) string {
 	addresses := lanAgentAddresses(dev)
@@ -322,125 +249,42 @@ func preferredLANAddress(dev models.LANDevice) string {
 // address and the ladder never saw the reachable sibling; see the discovery
 // Addresses union in internal/shared/discovery/stream.go.
 func lanDialCandidates(ctx context.Context, dev models.LANDevice) []string {
-	dev = cliDial.PreferCableCandidate(ctx, dev)
-	base := lanAgentAddresses(dev)
-	if len(dev.Addresses) == 0 {
-		return base
-	}
-	port := lanAgentPort(dev)
-	seen := make(map[string]bool, len(base))
-	out := make([]string, 0, len(base)+len(dev.Addresses))
-	for _, a := range base {
-		if !seen[a] {
-			seen[a] = true
-			out = append(out, a)
-		}
-	}
-	for _, ip := range cliDial.OrderRoutedDialCandidates(dev.Addresses, dev.WiredAddresses) {
-		hp := agentdial.HostPort(ip, port)
-		if seen[hp] {
-			continue
-		}
-		seen[hp] = true
-		out = append(out, hp)
-	}
-	if len(out) > agentdial.MaxDialCandidates {
-		out = out[:agentdial.MaxDialCandidates]
-	}
-	return out
+	return lanprobe.DialCandidates(ctx, cliDial, dev)
 }
 
-// resolveLANAgentVersion tries the discovered LAN addresses in order and
-// returns the first one that answers GetAgentVersion, along with whether that
-// connection used mTLS and the device identity its handshake verified.
-func resolveLANAgentVersion(ctx context.Context, dev models.LANDevice) (string, bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
-	if dev.Mesh {
-		// Never send mesh ULAs through the host network or probe another identity.
-		picked, err := connectMeshSelector(ctx, dev.Hostname)
-		if err != nil {
-			return "", false, nil, certs.WendyIdentity{}, err
-		}
-		defer picked.Close()
-		version, ok := picked.Agent.CachedAgentVersion()
-		if !ok {
-			version, err = picked.Agent.AgentService.GetAgentVersion(ctx, &agentpb.GetAgentVersionRequest{})
+func cliLANProbe() lanprobe.Probe {
+	return lanprobe.Probe{
+		Mesh: func(ctx context.Context, selector string) (*grpcclient.AgentConnection, error) {
+			picked, err := connectMeshSelector(ctx, selector)
 			if err != nil {
-				return "", false, nil, certs.WendyIdentity{}, err
+				return nil, err
 			}
-			picked.Agent.CacheAgentVersion(version)
-		}
-		return dev.Hostname, true, version, certs.WendyIdentity{}, nil
+			return selectedAgent(picked)
+		},
+		Address: func(ctx context.Context, address, key string) (bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
+			return getAgentVersionAtAddress(context.WithValue(ctx, agentProbePinKey{}, key), address)
+		},
+		Budget: func() time.Duration { return agentdial.LanAddressProbeBudget(len(agentdial.LoadAllCerts())) },
+		Failure: func(dev models.LANDevice, err error) *models.ProbeFailure {
+			return lanProbeFailure(dev, err, agentdial.LoadAllCerts())
+		},
 	}
-
-	// connectWithAutoTLSDiagnostics tries every stored org cert in turn, so the
-	// per-address budget must cover all of them — otherwise a device whose org
-	// isn't the user's first cert is cancelled before its cert is reached, even
-	// though `wendy device info` (uncapped context) connects to it fine.
-	budget := agentdial.LanAddressProbeBudget(len(agentdial.LoadAllCerts()))
-	var probeErrors []error
-	for _, address := range lanAgentAddresses(dev) {
-		attemptCtx, cancel := context.WithTimeout(ctx, budget)
-		attemptCtx = context.WithValue(attemptCtx, agentProbePinKey{}, pinKeyForLANDevice(&dev))
-		isMTLS, resp, proved, err := getAgentVersionAtAddress(attemptCtx, address)
-		cancel()
-		if err == nil {
-			return address, isMTLS, resp, proved, nil
-		}
-		// Another address cannot fix a missing selected-name binding or a
-		// proved identity mismatch. Preserve that refusal before recovery.
-		if errors.Is(err, certs.ErrExpectedDeviceIdentity) || isLANIdentityFailure(err) {
-			return "", false, nil, certs.WendyIdentity{}, err
-		}
-		probeErrors = append(probeErrors, err)
-		if ctx.Err() != nil {
-			break
-		}
-	}
-	if len(probeErrors) == 0 {
-		probeErrors = append(probeErrors, fmt.Errorf("no LAN address available for %q", dev.DisplayName))
-	}
-	return "", false, nil, certs.WendyIdentity{}, errors.Join(probeErrors...)
 }
 
-// resolveLANVersion queries a single LAN device's gRPC endpoint to populate
-// version metadata. It also returns whether that connection used mTLS.
+func resolveLANAgentVersion(ctx context.Context, dev models.LANDevice) (string, bool, *agentpb.GetAgentVersionResponse, certs.WendyIdentity, error) {
+	return cliLANProbe().AgentVersion(ctx, dev)
+}
+
 func resolveLANVersion(ctx context.Context, dev models.LANDevice) (models.LANDevice, bool, error) {
-	_, isMTLS, resp, proved, err := resolveLANAgentVersion(ctx, dev)
-	if err != nil {
-		return dev, false, err
-	}
-	dev = stampProvedIdentity(dev, proved)
-	// The probe may have been answered in plaintext by any host on the network,
-	// and these three strings are rendered as they are.
-	dev.AgentVersion = discovery.SanitiseDisplayName(resp.GetVersion())
-	dev.DeviceType = resp.GetDeviceType()
-	dev.OS = discovery.SanitiseDisplayName(resp.GetOs())
-	dev.OSVersion = discovery.SanitiseDisplayName(resp.GetOsVersion())
-	dev.CPUArchitecture = resp.GetCpuArchitecture()
-	return dev, isMTLS, nil
+	return cliLANProbe().Version(ctx, dev)
 }
 
-// stampProvedIdentity sets a LAN row's identity to what TLS proved (none when it
-// proved nothing); a mesh row's identity belongs to the router observation.
 func stampProvedIdentity(dev models.LANDevice, proved certs.WendyIdentity) models.LANDevice {
-	if !dev.Mesh {
-		dev.PrincipalURI, dev.TenantUUID = proved.Principal, proved.TenantUUID
-	}
-	return dev
+	return lanprobe.StampProvedIdentity(dev, proved)
 }
 
-// lanProber is the CLI's discovery.LANProber: it probes a device's agent for
-// version metadata and stamps the connection's authoritative mTLS status onto
-// the returned device.
 func lanProber(ctx context.Context, dev models.LANDevice) (models.LANDevice, error) {
-	resolved, isMTLS, err := resolveLANVersion(ctx, dev)
-	if err != nil {
-		dev.ProbeFailure = lanProbeFailure(dev, err, agentdial.LoadAllCerts())
-		return dev, err
-	}
-	resolved.ProbeFailure = nil
-	resolved.IsMTLS = isMTLS
-	return resolved, nil
+	return cliLANProbe().Resolve(ctx, dev)
 }
 
 // lanStreamFn is a seam over discovery.StreamLAN so tests can substitute a
@@ -592,7 +436,7 @@ func connectAgentAtAddressWithProvisionedHint(ctx context.Context, addr string, 
 
 // connectAgentAtAddressKeyed is connectAgentAtAddressWithProvisionedHint
 // dialling under pinKey, a key the caller already derived for addr (see
-// connectWithAutoTLSDiagnosticsKeyed); "" derives it here, as always.
+// cliDial.ConnectKeyed); "" derives it here, as always.
 func connectAgentAtAddressKeyed(ctx context.Context, addr, pinKey string, provisionedMTLS func() bool, extraCandidates ...string) (*grpcclient.AgentConnection, error) {
 	tm := phaseTimer()
 	conn, mtlsErr, err := cliDial.ConnectKeyed(ctx, addr, pinKey, extraCandidates...)
@@ -644,7 +488,7 @@ func connectResolvedAgentWithProvisionedHint(ctx context.Context, hostname, addr
 // connectResolvedAgentKeyed is connectResolvedAgentWithProvisionedHint
 // dialling under pinKey, the key a front door derived once for addr and judges
 // the connection under afterwards; "" derives it inside the ladder, as always
-// (see connectWithAutoTLSDiagnosticsKeyed). hostname is only the name shown.
+// (see cliDial.ConnectKeyed). hostname is only the name shown.
 func connectResolvedAgentKeyed(ctx context.Context, hostname, addr, pinKey string, provisionedMTLS func() bool) (*grpcclient.AgentConnection, error) {
 	conn, err := connectAgentAtAddressKeyed(ctx, addr, pinKey, provisionedMTLS)
 	if err != nil {
@@ -1963,72 +1807,26 @@ func findDeviceByID(ctx context.Context, id string) *SelectedDevice {
 	return nil
 }
 
-// ensureAppConfig loads wendy.json from cfgPath. If the file does not exist
-// and stdin is a TTY (or autoAccept is true), a default config is created automatically.
+// ensureAppConfig supplies terminal confirmation and notices to the common loader.
 func ensureAppConfig(cfgPath string, autoAccept bool) (*appconfig.AppConfig, error) {
-	cfg, err := appconfig.LoadFromFile(cfgPath)
-	if err == nil {
-		return cfg, nil
-	}
-
-	// If the error is anything other than "file not found", return it as-is
-	// (e.g. a JSON parse error).
-	if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-
-	dir := filepath.Dir(cfgPath)
-	dirName := appIDFromName(filepath.Base(dir))
-
+	var confirm func(string) error
 	if !autoAccept {
-		// File doesn't exist. If we're not in an interactive terminal, give a
-		// helpful error message.
-		if !term.IsTerminal(int(os.Stdin.Fd())) {
-			return nil, fmt.Errorf("wendy.json not found; run 'wendy init <app-id>' to create one")
+		confirm = func(appID string) error {
+			if !term.IsTerminal(int(os.Stdin.Fd())) {
+				return fmt.Errorf("wendy.json not found; run 'wendy init <app-id>' to create one")
+			}
+			cliLogln("No wendy.json found in current directory.")
+			if !confirmFn(fmt.Sprintf("Create one with app ID %q?", appID)) {
+				return fmt.Errorf("wendy.json is required; run 'wendy init <app-id>' to create one")
+			}
+			return nil
 		}
-
-		cliLogln("No wendy.json found in current directory.")
-		if !confirmFn(fmt.Sprintf("Create one with app ID %q?", dirName)) {
-			return nil, fmt.Errorf("wendy.json is required; run 'wendy init <app-id>' to create one")
-		}
 	}
-
-	// Detect language from the project files on disk.
-	language := ""
-	platform := ""
-	projectType, _ := projectinput.DetectType(dir) // ignore multiple-xcodeproj error for config init
-	switch projectType {
-	case "python":
-		language = "python"
-	case "swift":
-		language = "swift"
-	case "xcode":
-		language = "swift"
-	case "esp-idf":
-		platform = appconfig.PlatformWendyLite
+	cfg, created, err := projectload.EnsureConfig(cfgPath, confirm)
+	if created {
+		cliLogln("Created wendy.json for %s", cfg.AppID)
 	}
-
-	entitlements := defaultEntitlements(projectType, "")
-
-	newCfg := &appconfig.AppConfig{
-		AppID:        dirName,
-		Version:      "0.1.0",
-		Platform:     platform,
-		Language:     language,
-		Entitlements: entitlements,
-	}
-
-	data, marshalErr := json.MarshalIndent(newCfg, "", "  ")
-	if marshalErr != nil {
-		return nil, fmt.Errorf("marshaling config: %w", marshalErr)
-	}
-
-	if writeErr := os.WriteFile(cfgPath, data, 0o644); writeErr != nil {
-		return nil, fmt.Errorf("writing wendy.json: %w", writeErr)
-	}
-
-	cliLogln("Created wendy.json for %s", dirName)
-	return newCfg, nil
+	return cfg, err
 }
 
 // pickerEntry is the value stored in each PickerItem.

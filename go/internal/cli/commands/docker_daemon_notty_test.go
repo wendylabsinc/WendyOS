@@ -31,7 +31,7 @@ func TestEnsureDockerDaemon_DarwinNonInteractiveDoesNotLaunchRuntime(t *testing.
 	if err := os.MkdirAll(appPath, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	darwinDockerRuntimes = []dockerRuntime{{name: "Docker Desktop", app: appPath, cliLinkHint: "link Docker Desktop CLI tools"}}
+	darwinDockerRuntimes = []dockerRuntime{{Name: "Docker Desktop", App: appPath, CLILinkHint: "link Docker Desktop CLI tools"}}
 	// The docker CLI is on PATH, but the daemon is down.
 	dockerLookPathFn = func(string) (string, error) { return "/usr/local/bin/docker", nil }
 	dockerVersionOKFn = func(context.Context) bool { return false }
@@ -69,7 +69,7 @@ func TestEnsureDockerDaemon_DarwinPersonWithPipedOutputOpensRuntime(t *testing.T
 	if err := os.MkdirAll(appPath, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	darwinDockerRuntimes = []dockerRuntime{{name: "Docker Desktop", app: appPath}}
+	darwinDockerRuntimes = []dockerRuntime{{Name: "Docker Desktop", App: appPath}}
 	dockerLookPathFn = func(string) (string, error) { return "/usr/local/bin/docker", nil }
 	opened := false
 	dockerVersionOKFn = func(context.Context) bool { return opened }

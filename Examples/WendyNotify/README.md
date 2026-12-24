@@ -47,7 +47,7 @@ burst limit.
 Deployment through Cloud works. The older CLI used for validation refuses port
 8080 through Cloud v2, so page access with that CLI requires the device LAN.
 Updated Cloud, CLI, and Agent versions support application ports as described in
-the [Cloud tunnel guide](../../go/internal/cli/assets/docs/clients/wendy-cli/commands/cloud/tunnel.md#cloud-v2-ports).
+the [Cloud tunnel guide](../../go/internal/shared/assets/docs/clients/wendy-cli/commands/cloud/tunnel.md#cloud-v2-ports).
 Responses are not cached, cannot be framed, and send no referrer to external font
 services.
 

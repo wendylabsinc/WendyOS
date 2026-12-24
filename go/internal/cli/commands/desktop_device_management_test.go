@@ -3,15 +3,17 @@ package commands
 import (
 	"context"
 	"fmt"
+	"strings"
+	"testing"
+
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/deviceconnect"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
-	"strings"
-	"testing"
 )
 
 func TestDesktopManagementRejectsInvalidInputBeforeRPC(t *testing.T) {
@@ -38,7 +40,7 @@ func TestDesktopManagementRejectsChangedIdentityAndCloud(t *testing.T) {
 			startUDSAgent(t, func(s *grpc.Server) {
 				pb.RegisterWendyProvisioningServiceServer(s, infoProvisioningV2Server{response: &pb.IsProvisionedResponse{ResponseType: &pb.IsProvisionedResponse_Provisioned{Provisioned: &pb.ProvisionedResponse{PrincipalUri: tc.principal, CloudHost: tc.host}}}})
 			})
-			conn, err := DesktopConnect(context.Background(), "test")
+			conn, err := deviceconnect.New(nil).ConnectAgent(context.Background(), "test")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -73,7 +75,7 @@ func TestDesktopManagementRenameSignedCloudFirst(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			conn, err := DesktopConnect(context.Background(), "test")
+			conn, err := deviceconnect.New(nil).ConnectAgent(context.Background(), "test")
 			if err != nil {
 				t.Fatal(err)
 			}

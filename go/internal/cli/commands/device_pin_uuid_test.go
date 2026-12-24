@@ -29,7 +29,7 @@ func uuidPinConfig() *config.Config {
 func TestUUIDDevicePinSelectsTenantCloudAndSurvivesRenewal(t *testing.T) {
 	cfg := uuidPinConfig()
 	obs := uuidPinObservation(pinUUIDTenant, pinUUIDDevice)
-	changed, err := applyDeviceIdentity(cfg, "uuid-device.local", "", obs)
+	changed, err := agentdial.ApplyDeviceIdentity(cfg, "uuid-device.local", "", obs)
 	if err != nil || !changed {
 		t.Fatalf("first use: changed=%v err=%v", changed, err)
 	}
@@ -39,7 +39,7 @@ func TestUUIDDevicePinSelectsTenantCloudAndSurvivesRenewal(t *testing.T) {
 	}
 	// Certificate bytes/keys/expiry are deliberately absent from the durable
 	// identity; a renewed leaf with this same principal cannot change the pin.
-	if changed, err = applyDeviceIdentity(cfg, "uuid-device", "", obs); err != nil || changed {
+	if changed, err = agentdial.ApplyDeviceIdentity(cfg, "uuid-device", "", obs); err != nil || changed {
 		t.Fatalf("renewal: changed=%v err=%v", changed, err)
 	}
 	if got := agentdial.CloudGRPCForOrg(cfg, 0); got != "" {
@@ -59,7 +59,7 @@ func TestUUIDDevicePinRejectsSameDeviceUUIDInAnotherTenant(t *testing.T) {
 		uuidPinObservation(pinUUIDOtherTenant, pinUUIDDevice),
 		uuidPinObservation(pinUUIDTenant, "11111111-1111-4111-8111-111111111111"),
 	} {
-		if changed, err := applyDeviceIdentity(cfg, "uuid-device", "", changedIdentity); err == nil || changed {
+		if changed, err := agentdial.ApplyDeviceIdentity(cfg, "uuid-device", "", changedIdentity); err == nil || changed {
 			t.Fatalf("changed UUID identity accepted: changed=%v err=%v", changed, err)
 		}
 		if after, _ := cfg.DevicePinFor("uuid-device"); after != before {
@@ -69,7 +69,7 @@ func TestUUIDDevicePinRejectsSameDeviceUUIDInAnotherTenant(t *testing.T) {
 	// A UUID pin already naming its principal is authoritative even when an
 	// earlier CLI failed to retain its separate device-name field.
 	cfg.SetDevicePin("uuid-device", 0, "api.wendy.dev:443", "", obs.Principal)
-	if changed, err := applyDeviceIdentity(cfg, "uuid-device", "", uuidPinObservation(pinUUIDOtherTenant, pinUUIDDevice)); err == nil || changed {
+	if changed, err := agentdial.ApplyDeviceIdentity(cfg, "uuid-device", "", uuidPinObservation(pinUUIDOtherTenant, pinUUIDDevice)); err == nil || changed {
 		t.Fatalf("assetless UUID pin adopted another tenant: changed=%v err=%v", changed, err)
 	}
 }
@@ -78,7 +78,7 @@ func TestUUIDDevicePinBackfillsExistingOrgZeroPin(t *testing.T) {
 	cfg := uuidPinConfig()
 	cfg.SetDevicePin("uuid-device", 0, "api.wendy.dev:443", "", "")
 	obs := uuidPinObservation(pinUUIDTenant, pinUUIDDevice)
-	if changed, err := applyDeviceIdentity(cfg, "uuid-device", "", obs); err != nil || !changed {
+	if changed, err := agentdial.ApplyDeviceIdentity(cfg, "uuid-device", "", obs); err != nil || !changed {
 		t.Fatalf("existing incomplete org-zero pin was not upgraded: changed=%v err=%v", changed, err)
 	}
 	if pin, _ := cfg.DevicePinFor("uuid-device"); pin.AssetID != pinUUIDDevice || pin.Principal != obs.Principal {
@@ -90,7 +90,7 @@ func TestUUIDDevicePinRetainsLegacyOperatorCloudOnRenewal(t *testing.T) {
 	cfg := &config.Config{Auth: []config.AuthConfig{{CloudGRPC: "legacy-cloud.test:443", Certificates: []config.CertificateInfo{{OrganizationID: 7}}}}}
 	cfg.SetDevicePin("renewed-device", 7, "legacy-cloud.test:443", "42", "")
 	obs := agentdial.ObservedIdentity{MTLS: true, OrgID: 7, AssetID: "42", Principal: certs.DeviceSPIFFEURI(pinUUIDTenant, "42")}
-	if changed, err := applyDeviceIdentity(cfg, "renewed-device", "", obs); err != nil || !changed {
+	if changed, err := agentdial.ApplyDeviceIdentity(cfg, "renewed-device", "", obs); err != nil || !changed {
 		t.Fatalf("legacy operator lost its Cloud realm after device renewal: changed=%v err=%v", changed, err)
 	}
 }
@@ -121,13 +121,13 @@ func TestObserveUUIDDeviceIdentityRequiresAuthenticatedMatchingTenant(t *testing
 				t.Fatal(err)
 			}
 			defer conn.Close()
-			obs := observeDeviceIdentity(conn)
+			obs := agentdial.ObserveDeviceIdentity(conn)
 			if tc.want {
 				if obs.IdentityErr != nil || obs.Principal != valid.Principal || obs.AssetID != valid.EntityID {
 					t.Fatalf("verified identity lost: %+v", obs)
 				}
 				conn.IsMTLS = false
-				if unauthenticated := observeDeviceIdentity(conn); unauthenticated.MTLS || unauthenticated.Principal != "" || unauthenticated.AssetID != "" {
+				if unauthenticated := agentdial.ObserveDeviceIdentity(conn); unauthenticated.MTLS || unauthenticated.Principal != "" || unauthenticated.AssetID != "" {
 					t.Fatalf("unauthenticated metadata became an identity: %+v", unauthenticated)
 				}
 			} else {
@@ -135,7 +135,7 @@ func TestObserveUUIDDeviceIdentityRequiresAuthenticatedMatchingTenant(t *testing
 				if obs.IdentityErr == nil {
 					t.Fatal("invalid UUID connection was not rejected")
 				}
-				if changed, err := applyDeviceIdentity(cfg, "uuid-device", "", obs); err == nil || changed || len(cfg.DevicePins) != 0 {
+				if changed, err := agentdial.ApplyDeviceIdentity(cfg, "uuid-device", "", obs); err == nil || changed || len(cfg.DevicePins) != 0 {
 					t.Fatalf("invalid observation created a pin: changed=%v err=%v", changed, err)
 				}
 			}

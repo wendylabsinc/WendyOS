@@ -46,11 +46,11 @@ func TestUUIDCloudDiscoveryReplacesLegacyHostnamePin(t *testing.T) {
 				t.Fatalf("legacy hostname pin not refreshed: %+v", pin)
 			}
 			obs := agentdial.ObservedIdentity{MTLS: true, AssetID: id, Principal: principal}
-			if _, err := applyDeviceIdentity(cfg, "online-device.local", "", obs); err != nil {
+			if _, err := agentdial.ApplyDeviceIdentity(cfg, "online-device.local", "", obs); err != nil {
 				t.Fatalf("refreshed hostname rejected: %v", err)
 			}
 			obs.Principal = certs.DeviceSPIFFEURI(pinUUIDOtherTenant, id)
-			if _, err := applyDeviceIdentity(cfg, "online-device.local", "", obs); err == nil {
+			if _, err := agentdial.ApplyDeviceIdentity(cfg, "online-device.local", "", obs); err == nil {
 				t.Fatal("accepted a different tenant after refreshing")
 			}
 		})

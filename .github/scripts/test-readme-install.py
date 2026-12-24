@@ -77,7 +77,7 @@ def run(cli, evidence):
     cli = cli.resolve(strict=True)
     require(os.access(cli, os.X_OK), "candidate CLI must be executable")
     lines = snippet((ROOT / "README.md").read_text())
-    installer = (ROOT / "go/internal/cli/assets/docs/cli.sh").read_bytes()
+    installer = (ROOT / "go/internal/shared/assets/docs/cli.sh").read_bytes()
     evidence.mkdir(parents=True, exist_ok=False)
     spec = importlib.util.spec_from_file_location("owned", HERE / "run-owned-media-test.py")
     owned = importlib.util.module_from_spec(spec)

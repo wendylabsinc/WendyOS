@@ -5,8 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 REPO_ROOT="$(cd ../.. && pwd)"
-CLI="${REPO_ROOT}/go/internal/cli/assets/docs/cli.sh"
-AGENT="${REPO_ROOT}/go/internal/cli/assets/docs/agent.sh"
+CLI="${REPO_ROOT}/go/internal/shared/assets/docs/cli.sh"
+AGENT="${REPO_ROOT}/go/internal/shared/assets/docs/agent.sh"
 BEGIN='# >>> wendy-install-shared'
 END='# <<< wendy-install-shared'
 

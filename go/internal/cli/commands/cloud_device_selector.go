@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
@@ -15,8 +14,11 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudtransport"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/deviceconnect"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
+
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 )
 
@@ -116,42 +118,33 @@ var resolveLiteBLESelector = providers.ResolveLiteBLESelector
 var connectOperatorMeshSelector = sessionbroker.ConnectOperator
 var describeOperatorMeshTarget = sessionbroker.DescribeOperatorTarget
 
+func commandRoutes(suppressUpdate bool) deviceconnect.Routes[*SelectedDevice] {
+	return deviceconnect.Routes[*SelectedDevice]{
+		Private: func(ctx context.Context, device string) (*SelectedDevice, bool, error) {
+			return connectPrivateDeviceAlias(ctx, device, suppressUpdate)
+		},
+		BLE: resolveLiteBLESelector,
+		Lite: func(device string, external models.ExternalDevice) *SelectedDevice {
+			return &SelectedDevice{External: &external, Provider: providers.ProviderForKey("wendy-lite"), Selector: device, PinKey: device}
+		},
+		Mesh: func(ctx context.Context, device string) (*SelectedDevice, error) {
+			route, err := meshConnector().Target(ctx, device)
+			return fromRoute(route), err
+		},
+		Cloud: func(ctx context.Context, selector cloudsession.Selector) (*SelectedDevice, error) {
+			return connectCloudDeviceSelectorFn(ctx, cloudDeviceSelector(selector))
+		},
+		Simulator: func(ctx context.Context, name string) (*SelectedDevice, error) {
+			return connectSimulatorChoiceFn(ctx, &simulatorChoice{Name: name}, suppressUpdate)
+		},
+		SimulatorError: markSimulatorUnavailable,
+		Directory:      meshDirectoryRead,
+		Reserved:       func(name string) bool { return providers.ProviderForKey(name) != nil },
+	}
+}
+
 func connectNamedDeviceSelector(ctx context.Context, device string, suppressUpdate bool) (*SelectedDevice, bool, error) {
-	if selected, matched, err := connectPrivateDeviceAlias(ctx, device, suppressUpdate); matched {
-		return selected, true, err
-	}
-	if external, matched, err := resolveLiteBLESelector(ctx, device); matched {
-		if err != nil {
-			return nil, true, err
-		}
-		return &SelectedDevice{External: &external, Provider: providers.ProviderForKey("wendy-lite"), Selector: device, PinKey: device}, true, nil
-	}
-	if strings.HasPrefix(device, "mesh:") && !strings.HasPrefix(device, "mesh://") {
-		picked, err := connectMeshSelector(ctx, device)
-		return picked, true, err
-	}
-	if _, matched, err := sessionbroker.ParseMeshSelector(device); matched {
-		if err != nil {
-			return nil, true, err
-		}
-		route, err := meshConnector().Target(ctx, device)
-		return fromRoute(route), true, err
-	}
-	if selector, matched, err := parseCloudDeviceSelector(device); matched {
-		if err != nil {
-			return nil, true, err
-		}
-		picked, err := connectCloudDeviceSelectorFn(ctx, selector)
-		return picked, true, err
-	}
-	if name, matched, err := simulatorName(device); matched || err != nil {
-		if err != nil {
-			return nil, true, err
-		}
-		picked, err := connectSimulatorChoiceFn(ctx, &simulatorChoice{Name: name}, suppressUpdate)
-		return picked, true, err
-	}
-	return connectMeshName(ctx, device, suppressUpdate)
+	return commandRoutes(suppressUpdate).Named(ctx, device)
 }
 
 // Used by the MCP connection adapter, which receives the selected identity as

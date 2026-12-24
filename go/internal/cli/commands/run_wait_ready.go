@@ -6,15 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectload"
 )
 
 // addReadinessFlags defines --wait-ready and --readiness-timeout. The names,
@@ -60,81 +58,18 @@ func validateWaitReadyFlags(opts runOptions, watch, hil bool) error {
 	return nil
 }
 
-// errWaitReadyUnsupported refuses --wait-ready for a run path it does not
-// cover yet, naming what it does cover.
-func errWaitReadyUnsupported(what string) error {
-	return commandErrorf(errConfigInvalid, "--wait-ready is not supported for %s yet; it covers single-container image projects (Dockerfile, Containerfile, Stagefile, or Python) on WendyOS devices", what)
-}
-
-// rejectUnsupportedWaitReady refuses --wait-ready before runWithAgent does any
-// work when the project would take a path the wait is not wired into:
-// multi-service and Compose groups, native (darwin) commands, Xcode, and Swift
-// packages built on the host without a container build file. It mirrors
-// runWithAgent's own routing.
-//
-// appCfg may be nil: runCommand calls this once for the project-type-only
-// checks (Compose/Xcode/Swift, all knowable from the filesystem alone) before
-// wendy.json exists yet — a missing wendy.json otherwise sends a first run
-// through a device-resolving preflight before appCfg is ever loaded — and
-// again once appCfg is loaded for the appCfg-dependent checks (multi-service,
-// native run.command). A nil appCfg simply skips those two checks.
 func rejectUnsupportedWaitReady(cwd string, appCfg *appconfig.AppConfig, opts runOptions) error {
 	if !opts.waitReady {
 		return nil
 	}
-	if appCfg != nil {
-		switch {
-		case len(appCfg.Services) > 0:
-			return errWaitReadyUnsupported("multi-service projects")
-		case appCfg.Run != nil && appCfg.Run.Command != "":
-			return errWaitReadyUnsupported("native commands (run.command)")
-		}
-	}
-	projectType, err := resolveRunProjectType(cwd, opts.buildType)
-	if err != nil {
-		return nil // runWithAgent reports the detection error itself
-	}
-	switch projectType {
-	case "compose":
-		return errWaitReadyUnsupported("Compose projects")
-	case "xcode":
-		return errWaitReadyUnsupported("Xcode projects")
-	case "swift":
-		if projectinput.NormalizeBuildType(opts.buildType) == "swift" || !hasContainerBuildFile(cwd) {
-			return errWaitReadyUnsupported("Swift packages built without a Dockerfile or Containerfile")
-		}
-	}
-	return nil
+	return classifyCommandError(errConfigInvalid, projectload.CheckWaitReady(cwd, opts.buildType, appCfg))
 }
 
-// rejectWaitReadyBuildHost refuses --wait-ready for remote builds (and so for
-// fleets, which require one): their start path is not wired yet, and a fleet
-// would print one outcome per device.
 func rejectWaitReadyBuildHost(opts runOptions) error {
-	if opts.waitReady && strings.TrimSpace(opts.buildHost) != "" {
-		return errWaitReadyUnsupported("remote builds (--build-host)")
+	if !opts.waitReady {
+		return nil
 	}
-	return nil
-}
-
-// waitReadyUnsupportedForMCP reports why `wendy run --wait-ready` would refuse
-// the project at dir, using the checks runCommand applies before it resolves a
-// device, so the MCP run tool waits by default only where the CLI can. MCP
-// never passes --build-host, so only a configured default build host counts.
-// Unreadable configuration is left for the run itself to report.
-func waitReadyUnsupportedForMCP(dir, buildType string) error {
-	opts := runOptions{waitReady: true, buildType: buildType}
-	if host, err := resolveBuildHostName(""); err == nil {
-		opts.buildHost = host
-	}
-	if err := rejectWaitReadyBuildHost(opts); err != nil {
-		return err
-	}
-	var appCfg *appconfig.AppConfig
-	if cfg, err := appconfig.LoadFromFile(filepath.Join(dir, "wendy.json")); err == nil {
-		appCfg = cfg
-	}
-	return rejectUnsupportedWaitReady(dir, appCfg, opts)
+	return classifyCommandError(errConfigInvalid, projectload.CheckWaitReadyHost(opts.buildHost))
 }
 
 // waitReadyJSONStdoutGuard keeps stdout for the one JSON object a

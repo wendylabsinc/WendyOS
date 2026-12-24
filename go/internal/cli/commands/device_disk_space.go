@@ -5,18 +5,11 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildpreflight"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
-// A deploy that fills the device's disk fails while the device unpacks the
-// image, and can take the device's own logging and agent down with it
-// (WDY-4049). A re-deploy sends only the layers that changed, so a device with
-// a few hundred MB free usually still takes a code change: before the build,
-// only a disk with almost no room left is refused. Once the build has run and
-// the device has said which layers it lacks, deviceImageSpaceError judges the
-// actual image.
 const (
-	deviceMinFreeBytes int64 = 512 << 20 // 512 MiB
 	// unpackedLayerFactor estimates the disk a compressed layer takes on the
 	// device: the compressed blob in containerd's content store plus its
 	// unpacked snapshot, typically two to three times the compressed size.
@@ -42,11 +35,8 @@ func (s deviceStorage) mountName() string {
 // it: the root filesystem is no stand-in, since WendyOS keeps images on /data
 // and its root slot can be nearly full by design.
 func deviceStorageFrom(resp *agentpb.GetAgentVersionResponse) (deviceStorage, bool) {
-	p := resp.GetContainerStorage()
-	if p == nil || p.GetTotalBytes() <= 0 || p.GetUsedBytes() < 0 || p.GetUsedBytes() > p.GetTotalBytes() {
-		return deviceStorage{}, false
-	}
-	return deviceStorage{free: p.GetTotalBytes() - p.GetUsedBytes(), mount: p.GetMountpoint()}, true
+	free, mount, ok := buildpreflight.DeviceStorage(resp)
+	return deviceStorage{free: free, mount: mount}, ok
 }
 
 func deviceSpaceSteps() []string {
@@ -60,13 +50,7 @@ func deviceSpaceSteps() []string {
 // holds the device's container images has too little room for even a small
 // change.
 func checkDeviceDiskSpace(resp *agentpb.GetAgentVersionResponse) error {
-	storage, ok := deviceStorageFrom(resp)
-	if !ok || storage.free >= deviceMinFreeBytes {
-		return nil
-	}
-	return withNextSteps(commandErrorf(errDiskSpaceLow,
-		"not enough free disk space on the device: %s free on %s, where it keeps container images, and a deploy needs at least %s",
-		humanBytes(uint64(storage.free)), storage.mountName(), humanBytes(uint64(deviceMinFreeBytes))), deviceSpaceSteps()...)
+	return buildSpaceError(buildpreflight.CheckDeviceSpace(resp), nil)
 }
 
 type deviceStorageKey struct{}

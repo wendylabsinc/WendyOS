@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
@@ -93,7 +94,7 @@ func TestCloudTunnelJoinsStalledLANAfterHeadStart(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer conn.Close()
-			if conn.AgentService != client || elapsed >= cloudLANBudget/2 {
+			if conn.AgentService != client || elapsed >= agentroute.LANBudget/2 {
 				t.Fatalf("got tunnel=%v after %v; want the tunnel well before the LAN budget", conn.AgentService == client, elapsed)
 			}
 			select {

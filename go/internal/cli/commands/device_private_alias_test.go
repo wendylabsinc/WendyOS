@@ -11,16 +11,17 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/privatealias"
+	"github.com/wendylabsinc/wendy/go/internal/shared/privateconnect"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
-
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
@@ -44,6 +45,7 @@ func privateAliasTestAgent() *grpcclient.AgentConnection {
 func privateAliasTestAuth() config.AuthConfig {
 	return config.AuthConfig{Name: "default", CloudGRPC: "cloud.example:443", Certificates: []config.CertificateInfo{{PrincipalURI: "spiffe://wendy.sh/tenant/" + privateAliasTenant + "/operator/44444444-4444-4444-8444-444444444444"}}}
 }
+
 func privateAliasTestDevice(t *testing.T, id string) meshid.Device {
 	t.Helper()
 	tenant, err := meshid.ParseTenant(privateAliasTenant)
@@ -56,178 +58,57 @@ func privateAliasTestDevice(t *testing.T, id string) meshid.Device {
 	}
 	return device
 }
+
 func privateAliasTestLAN(id, name string) models.LANDevice {
 	return models.LANDevice{PrincipalURI: certs.DeviceSPIFFEURI(privateAliasTenant, id), TenantUUID: privateAliasTenant, MeshName: name, CloudName: name, IPAddress: "192.0.2.10", Port: 50052, IsMTLS: true}
 }
+
 func privateAliasTestCloud(id, name string) *cloudpbv2.Asset {
 	return &cloudpbv2.Asset{Id: id, Name: name, OrganizationId: privateAliasTenant}
 }
+
 func privateAliasTestMesh(t *testing.T, id, name string) sessionbroker.OperatorDirectory {
 	t.Helper()
 	device := privateAliasTestDevice(t, id)
 	return sessionbroker.OperatorDirectory{State: "ready", Captured: time.Now().UnixMilli(), Devices: []sessionbroker.OperatorTargetInfo{{Selector: sessionbroker.MeshSelector(device), Principal: device.Principal(), Tenant: privateAliasTenant, Device: id, Name: name, Expires: time.Now().Add(time.Minute).UnixMilli()}}}
 }
 
-func TestPrivateDeviceAliasParsing(t *testing.T) {
-	for _, tc := range []struct {
-		input          string
-		matched, valid bool
-		label, uuid    string
-	}{
-		{"Jetson--A.WENDY.INTERNAL.", true, true, "jetson--a", ""},
-		{"device-" + privateAliasDevice + ".wendy.internal", true, true, "device-" + privateAliasDevice, privateAliasDevice},
-		{"device-not-a-uuid.wendy.internal", true, true, "device-not-a-uuid", ""},
-		{"jetson.mesh.wendy.internal", false, false, "", ""},
-		{"jetson.local", false, false, "", ""},
-		{"jetson.wendy.internal:50052", true, false, "", ""},
-		{"a.b.wendy.internal", true, false, "", ""},
-		{"wendy.internal", true, false, "", ""},
-		{"Kitchen.wendy.internal", true, false, "", ""},
-		{strings.Repeat("a", 64) + ".wendy.internal", true, false, "", ""},
-	} {
-		t.Run(tc.input, func(t *testing.T) {
-			got, matched, err := parsePrivateDeviceAlias(tc.input)
-			if matched != tc.matched || tc.matched && (err == nil) != tc.valid {
-				t.Fatalf("parse=%+v,%v,%v", got, matched, err)
-			}
-			if tc.valid && (got.label != tc.label || got.uuid != tc.uuid) {
-				t.Fatalf("parse=%+v", got)
-			}
-		})
-	}
+type privateAliasSources struct {
+	mesh     sessionbroker.OperatorDirectory
+	lan      []models.LANDevice
+	cloud    []*cloudpbv2.Asset
+	cloudErr error
 }
 
-func TestPrivateDeviceAliasLANBrowseRetainsConfirmedRowsOnTimeout(t *testing.T) {
-	old := privateAliasLANCollect
-	t.Cleanup(func() { privateAliasLANCollect = old })
-	device := privateAliasTestLAN(privateAliasDevice, "jetson")
-	for _, tc := range []struct {
-		name string
-		err  error
-		keep bool
-	}{
-		{"complete", nil, true},
-		{"deadline", context.DeadlineExceeded, true},
-		{"canceled", context.Canceled, true},
-		{"discovery failure", errors.New("cannot browse mDNS"), false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			privateAliasLANCollect = func(_ context.Context, opts discovery.StreamOptions, timeout time.Duration) ([]models.LANDevice, error) {
-				if opts.Prober != nil || opts.UseCache || timeout != 3*time.Second {
-					t.Fatalf("alias discovery must collect raw live sightings: %+v timeout=%v", opts, timeout)
-				}
-				return []models.LANDevice{device}, tc.err
-			}
-			got, err := privateAliasLANBrowse(context.Background())
-			if tc.keep {
-				if err != nil || !reflect.DeepEqual(got, []models.LANDevice{device}) {
-					t.Fatalf("confirmed sighting lost: rows=%+v err=%v", got, err)
-				}
-			} else if !errors.Is(err, tc.err) || len(got) != 0 {
-				t.Fatalf("unexpected discovery failure accepted: rows=%+v err=%v", got, err)
-			}
-		})
-	}
-}
-
-func TestPrivateDeviceAliasIdentitySources(t *testing.T) {
-	auth := privateAliasTestAuth()
-	tenant, _ := meshid.ParseTenant(privateAliasTenant)
-	uuidAlias, _, _ := parsePrivateDeviceAlias("device-" + privateAliasDevice + ".wendy.internal")
-	friendly, _, _ := parsePrivateDeviceAlias("jetson.wendy.internal")
-	expected := &certs.WendyIdentity{TenantUUID: privateAliasTenant, EntityType: certs.EntityAsset, EntityID: privateAliasDevice, Principal: certs.DeviceSPIFFEURI(privateAliasTenant, privateAliasDevice)}
-	for _, tc := range []struct {
-		name      string
-		alias     privateDeviceAlias
-		expected  *certs.WendyIdentity
-		sources   privateAliasSources
-		wantID    string
-		wantError string
-	}{
-		{name: "UUID uses LAN without Cloud", alias: uuidAlias, sources: privateAliasSources{lan: []models.LANDevice{privateAliasTestLAN(privateAliasDevice, "unrelated")}, cloudErr: errors.New("offline")}, wantID: privateAliasDevice},
-		{name: "friendly LAN alone cannot establish identity", alias: friendly, sources: privateAliasSources{lan: []models.LANDevice{privateAliasTestLAN(privateAliasDevice, "jetson")}}, wantError: "LAN discovery alone"},
-		{name: "saved friendly binding works offline LAN", alias: friendly, expected: expected, sources: privateAliasSources{lan: []models.LANDevice{privateAliasTestLAN(privateAliasDevice, "jetson")}, cloudErr: errors.New("offline")}, wantID: privateAliasDevice},
-		{name: "signed mesh binds friendly name", alias: friendly, sources: privateAliasSources{mesh: privateAliasTestMesh(t, privateAliasDevice, "jetson")}, wantID: privateAliasDevice},
-		{name: "Cloud binds friendly name", alias: friendly, sources: privateAliasSources{cloud: []*cloudpbv2.Asset{privateAliasTestCloud(privateAliasDevice, "jetson")}}, wantID: privateAliasDevice},
-		{name: "Cloud legacy name uses the app DNS label", alias: privateDeviceAlias{host: "jetson-a.wendy.internal", label: "jetson-a"}, sources: privateAliasSources{cloud: []*cloudpbv2.Asset{privateAliasTestCloud(privateAliasDevice, "Jetson A")}}, wantID: privateAliasDevice},
-		{name: "legacy Cloud name collides with exact mesh name", alias: privateDeviceAlias{host: "jetson-a.wendy.internal", label: "jetson-a"}, sources: privateAliasSources{mesh: privateAliasTestMesh(t, privateAliasOtherDevice, "jetson-a"), cloud: []*cloudpbv2.Asset{privateAliasTestCloud(privateAliasDevice, "Jetson A")}}, wantError: "ambiguous"},
-		{name: "all sources agree", alias: friendly, sources: privateAliasSources{mesh: privateAliasTestMesh(t, privateAliasDevice, "jetson"), lan: []models.LANDevice{privateAliasTestLAN(privateAliasDevice, "jetson")}, cloud: []*cloudpbv2.Asset{privateAliasTestCloud(privateAliasDevice, "jetson")}}, wantID: privateAliasDevice},
-		{name: "LAN conflicts with signed mesh", alias: friendly, sources: privateAliasSources{mesh: privateAliasTestMesh(t, privateAliasDevice, "jetson"), lan: []models.LANDevice{privateAliasTestLAN(privateAliasOtherDevice, "jetson")}}, wantError: "ambiguous"},
-		{name: "Cloud conflicts with saved name", alias: friendly, expected: expected, sources: privateAliasSources{cloud: []*cloudpbv2.Asset{privateAliasTestCloud(privateAliasOtherDevice, "jetson")}}, wantError: "different device"},
-		{name: "duplicate Cloud name", alias: friendly, sources: privateAliasSources{cloud: []*cloudpbv2.Asset{privateAliasTestCloud(privateAliasDevice, "jetson"), privateAliasTestCloud(privateAliasOtherDevice, "jetson")}}, wantError: "ambiguous"},
-		{name: "repeated hyphens do not collapse", alias: privateDeviceAlias{host: "jetson--a.wendy.internal", label: "jetson--a"}, sources: privateAliasSources{cloud: []*cloudpbv2.Asset{privateAliasTestCloud(privateAliasDevice, "jetson-a"), privateAliasTestCloud(privateAliasOtherDevice, "jetson--a")}}, wantID: privateAliasOtherDevice},
-		{name: "reserved UUID cannot be claimed as friendly name", alias: uuidAlias, sources: privateAliasSources{cloud: []*cloudpbv2.Asset{privateAliasTestCloud(privateAliasOtherDevice, "device-"+privateAliasDevice)}}, wantID: privateAliasDevice},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := selectPrivateAliasCandidate(tc.alias, tenant, tc.expected, &auth, tc.sources, time.Now())
-			if tc.wantError != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
-					t.Fatalf("candidate=%+v err=%v", got, err)
-				}
-				return
-			}
-			if err != nil || got.device.UUID().String() != tc.wantID {
-				t.Fatalf("candidate=%+v err=%v", got, err)
-			}
-		})
-	}
-}
-
-func TestPrivateDeviceAliasRejectsForeignOrMalformedHints(t *testing.T) {
-	auth := privateAliasTestAuth()
-	tenant, _ := meshid.ParseTenant(privateAliasTenant)
-	alias, _, _ := parsePrivateDeviceAlias("jetson.wendy.internal")
-	foreignLAN := privateAliasTestLAN(privateAliasDevice, "jetson")
-	foreignLAN.PrincipalURI = certs.DeviceSPIFFEURI(privateAliasOtherTenant, privateAliasDevice)
-	foreignCloud := privateAliasTestCloud(privateAliasDevice, "jetson")
-	foreignCloud.OrganizationId = privateAliasOtherTenant
-	for _, mutate := range []func(*privateAliasSources){
-		func(s *privateAliasSources) { s.mesh.Devices[0].Tenant = privateAliasOtherTenant },
-		func(s *privateAliasSources) { s.mesh.Devices[0].Device = privateAliasOtherDevice },
-		func(s *privateAliasSources) {
-			s.mesh.Devices[0].Selector = "mesh://" + privateAliasOtherTenant + "/" + privateAliasDevice
-		},
-		func(s *privateAliasSources) {
-			s.mesh.Devices[0].Expires = time.Now().Add(-90 * time.Second).UnixMilli()
-		},
-		func(s *privateAliasSources) { s.mesh.Captured = time.Now().Add(-11 * time.Second).UnixMilli() },
-	} {
-		sources := privateAliasSources{mesh: privateAliasTestMesh(t, privateAliasDevice, "jetson"), lan: []models.LANDevice{foreignLAN}, cloud: []*cloudpbv2.Asset{foreignCloud}}
-		mutate(&sources)
-		if got, err := selectPrivateAliasCandidate(alias, tenant, nil, &auth, sources, time.Now()); err == nil {
-			t.Fatalf("malformed/foreign discovery accepted %+v", got)
-		}
-	}
-}
-
-func stubPrivateAliasNetwork(t *testing.T, sources privateAliasSources) {
+func stubPrivateAliasNetwork(t *testing.T, sources privateAliasSources) *privateconnect.Resolver {
 	t.Helper()
-	oldMesh, oldLAN, oldCloud := privateAliasMeshRead, privateAliasLANBrowse, privateAliasCloudFetch
-	oldPrepare, oldConnect, oldEnforce := privateAliasPrepareAuth, privateAliasConnectMesh, privateAliasEnforcePin
-	t.Cleanup(func() {
-		privateAliasMeshRead, privateAliasLANBrowse, privateAliasCloudFetch = oldMesh, oldLAN, oldCloud
-		privateAliasPrepareAuth, privateAliasConnectMesh, privateAliasEnforcePin = oldPrepare, oldConnect, oldEnforce
-	})
-	privateAliasMeshRead = func(context.Context) (sessionbroker.OperatorDirectory, error) { return sources.mesh, nil }
-	privateAliasLANBrowse = func(context.Context) ([]models.LANDevice, error) { return sources.lan, nil }
-	privateAliasCloudFetch = func(ctx context.Context, auth *config.AuthConfig, onlineOnly bool) ([]*cloudpbv2.Asset, error) {
+	original := privateAliasResolver
+	network := original()
+	privateAliasResolver = func() privateconnect.Resolver { return network }
+	t.Cleanup(func() { privateAliasResolver = original })
+	network.ReadMesh = func(context.Context) (sessionbroker.OperatorDirectory, error) { return sources.mesh, nil }
+	network.BrowseLAN = func(context.Context) ([]models.LANDevice, error) { return sources.lan, nil }
+	network.FetchCloud = func(ctx context.Context, auth *config.AuthConfig, onlineOnly bool) ([]*cloudpbv2.Asset, error) {
 		if auth.Certificates[0].TenantUUID() != privateAliasTenant || onlineOnly {
 			t.Error("inventory scope changed")
 		}
 		return sources.cloud, sources.cloudErr
 	}
-	privateAliasPrepareAuth = func(context.Context, *config.AuthConfig) error { return nil }
-	privateAliasEnforcePin = func(host, addr string, conn *grpcclient.AgentConnection) error {
+	network.Prepare = func(context.Context, *config.AuthConfig) error { return nil }
+	network.EnforcePin = func(host, addr string, conn *grpcclient.AgentConnection) error {
 		if !strings.HasSuffix(host, ".wendy.internal") {
 			t.Errorf("wrong pin key %q", host)
 		}
 		return nil
 	}
-	privateAliasConnectMesh = func(context.Context, string, bool) (*SelectedDevice, bool, error) {
+	network.ConnectMesh = func(context.Context, string) (*agentroute.Selection, error) {
 		t.Error("unexpected mesh connection")
-		return nil, true, errors.New("unexpected mesh connection")
+		return nil, errors.New("unexpected mesh connection")
 	}
+
+	return &network
 }
+
 func privateAliasConfig(t *testing.T, pins map[string]config.DevicePin) {
 	t.Helper()
 	auth := privateAliasTestAuth()
@@ -281,15 +162,15 @@ func TestPrivateDeviceAliasFrontDoorMeshAndCloud(t *testing.T) {
 			} else {
 				source.cloud = []*cloudpbv2.Asset{privateAliasTestCloud(privateAliasDevice, "jetson")}
 			}
-			stubPrivateAliasNetwork(t, source)
+			network := stubPrivateAliasNetwork(t, source)
 			calls := 0
 			if transport == "mesh" {
-				privateAliasConnectMesh = func(ctx context.Context, selector string, suppress bool) (*SelectedDevice, bool, error) {
+				network.ConnectMesh = func(ctx context.Context, selector string) (*agentroute.Selection, error) {
 					calls++
-					if selector != "mesh://"+privateAliasTenant+"/"+privateAliasDevice || !suppress {
+					if selector != "mesh://"+privateAliasTenant+"/"+privateAliasDevice {
 						t.Fatal("wrong canonical mesh target", selector)
 					}
-					return &SelectedDevice{Agent: privateAliasTestAgent(), Selector: selector}, true, nil
+					return &agentroute.Selection{Agent: privateAliasTestAgent(), Selector: selector}, nil
 				}
 			} else {
 				old := connectDefaultCloudAssetV2Fn
@@ -331,12 +212,12 @@ func TestPrivateDeviceAliasAuthenticatesLazyCloudConnectionBeforePinning(t *test
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setTempConfig(t, &config.Config{Auth: []config.AuthConfig{*auth}, CurrentContext: auth.Name})
-			stubPrivateAliasNetwork(t, privateAliasSources{})
+			network := stubPrivateAliasNetwork(t, privateAliasSources{})
 			asset := &cloudpbv2.Asset{Id: tc.asset, Name: "jetson", OrganizationId: liteTestTenant}
-			privateAliasCloudFetch = func(context.Context, *config.AuthConfig, bool) ([]*cloudpbv2.Asset, error) {
+			network.FetchCloud = func(context.Context, *config.AuthConfig, bool) ([]*cloudpbv2.Asset, error) {
 				return []*cloudpbv2.Asset{asset}, nil
 			}
-			privateAliasEnforcePin = enforceDevicePinAt
+			network.EnforcePin = enforceDevicePinAt
 			previous := connectDefaultCloudAssetV2Fn
 			t.Cleanup(func() { connectDefaultCloudAssetV2Fn = previous })
 			connectDefaultCloudAssetV2Fn = func(ctx context.Context, auth *config.AuthConfig, asset *cloudpbv2.Asset, _ string) (*grpcclient.AgentConnection, error) {
@@ -354,7 +235,7 @@ func TestPrivateDeviceAliasAuthenticatesLazyCloudConnectionBeforePinning(t *test
 			if loadErr != nil {
 				t.Fatal(loadErr)
 			}
-			pin, pinned := cfg.DevicePinFor(privateAliasScopePrefix + liteTestTenant + "/" + host)
+			pin, pinned := cfg.DevicePinFor(privatealias.ScopePrefix + liteTestTenant + "/" + host)
 			if tc.asset != liteTestAssetID {
 				if !matched || err == nil || selected != nil || pinned {
 					t.Fatalf("unexpected result for mismatched certificate: matched=%v selected=%v err=%v pinned=%v", matched, selected, err, pinned)
@@ -374,16 +255,16 @@ func TestPrivateDeviceAliasAuthenticatesLazyCloudConnectionBeforePinning(t *test
 
 func TestPrivateDeviceAliasRefreshesCloudCredentialsBeforeInventory(t *testing.T) {
 	privateAliasConfig(t, nil)
-	stubPrivateAliasNetwork(t, privateAliasSources{})
+	network := stubPrivateAliasNetwork(t, privateAliasSources{})
 	prepared := false
-	privateAliasPrepareAuth = func(_ context.Context, auth *config.AuthConfig) error {
+	network.Prepare = func(_ context.Context, auth *config.AuthConfig) error {
 		if auth.Certificates[0].TenantUUID() != privateAliasTenant {
 			t.Error("certificate preparation changed organization")
 		}
 		prepared = true
 		return nil
 	}
-	privateAliasCloudFetch = func(_ context.Context, _ *config.AuthConfig, _ bool) ([]*cloudpbv2.Asset, error) {
+	network.FetchCloud = func(_ context.Context, _ *config.AuthConfig, _ bool) ([]*cloudpbv2.Asset, error) {
 		if !prepared {
 			return nil, errors.New("TLS client certificate expired")
 		}
@@ -403,76 +284,12 @@ func TestPrivateDeviceAliasRefreshesCloudCredentialsBeforeInventory(t *testing.T
 	}
 }
 
-func TestPrivateDeviceAliasCloudPreparationFailureDoesNotListInventory(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		prepare func(*config.AuthConfig) error
-	}{
-		{"renewal refused", func(*config.AuthConfig) error { return errors.New("renewal refused") }},
-		{"organization changed", func(auth *config.AuthConfig) error {
-			auth.Certificates[0].PrincipalURI = certs.DeviceSPIFFEURI(privateAliasOtherTenant, privateAliasDevice)
-			return nil
-		}},
-		{"certificate removed", func(auth *config.AuthConfig) error { auth.Certificates = nil; return nil }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			stubPrivateAliasNetwork(t, privateAliasSources{lan: []models.LANDevice{privateAliasTestLAN(privateAliasDevice, "jetson")}})
-			privateAliasPrepareAuth = func(_ context.Context, auth *config.AuthConfig) error { return tc.prepare(auth) }
-			listed := false
-			privateAliasCloudFetch = func(context.Context, *config.AuthConfig, bool) ([]*cloudpbv2.Asset, error) {
-				listed = true
-				return nil, nil
-			}
-			auth := privateAliasTestAuth()
-			alias, _, _ := parsePrivateDeviceAlias("jetson.wendy.internal")
-			tenant, _ := meshid.ParseTenant(privateAliasTenant)
-			sources, _, err := gatherPrivateAliasSources(context.Background(), alias, tenant, nil, &auth)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if listed || sources.cloudErr == nil || len(sources.lan) != 1 {
-				t.Fatalf("unprepared inventory listed or independent LAN discovery lost: listed=%v sources=%+v", listed, sources)
-			}
-		})
-	}
-}
-
-func TestPrivateDeviceAliasRejectsTruncatedFriendlyMeshDirectory(t *testing.T) {
-	auth := privateAliasTestAuth()
-	tenant, _ := meshid.ParseTenant(privateAliasTenant)
-	friendly, _, _ := parsePrivateDeviceAlias("jetson.wendy.internal")
-	uuidAlias, _, _ := parsePrivateDeviceAlias("device-" + privateAliasDevice + ".wendy.internal")
-	snapshot := privateAliasTestMesh(t, privateAliasDevice, "jetson")
-	snapshot.Truncated = true
-	for _, tc := range []struct {
-		name    string
-		alias   privateDeviceAlias
-		cloud   []*cloudpbv2.Asset
-		wantErr bool
-	}{
-		{"friendly mesh alone", friendly, nil, true},
-		{"Cloud cannot exclude hidden mesh collision", friendly, []*cloudpbv2.Asset{privateAliasTestCloud(privateAliasDevice, "jetson")}, true},
-		{"UUID remains usable", uuidAlias, nil, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			candidate, err := selectPrivateAliasCandidate(tc.alias, tenant, nil, &auth, privateAliasSources{mesh: snapshot, cloud: tc.cloud}, time.Now())
-			if tc.wantErr {
-				if err == nil || !strings.Contains(err.Error(), "incomplete mesh directory") {
-					t.Fatalf("incomplete collision authority accepted: %+v err=%v", candidate, err)
-				}
-			} else if err != nil || candidate.mesh != snapshot.Devices[0].Selector {
-				t.Fatalf("explicit UUID route lost: %+v err=%v", candidate, err)
-			}
-		})
-	}
-}
-
 func TestPrivateDeviceAliasRejectsForeignIdentityInScopedPin(t *testing.T) {
 	key := "private-alias/" + privateAliasTenant + "/jetson.wendy.internal"
 	privateAliasConfig(t, map[string]config.DevicePin{key: {Principal: certs.DeviceSPIFFEURI(privateAliasOtherTenant, privateAliasDevice)}})
-	stubPrivateAliasNetwork(t, privateAliasSources{})
+	network := stubPrivateAliasNetwork(t, privateAliasSources{})
 	var called atomic.Bool
-	privateAliasLANBrowse = func(context.Context) ([]models.LANDevice, error) { called.Store(true); return nil, nil }
+	network.BrowseLAN = func(context.Context) ([]models.LANDevice, error) { called.Store(true); return nil, nil }
 	if _, matched, err := connectNamedDeviceSelector(context.Background(), "jetson.wendy.internal", true); !matched || !errors.Is(err, agentdial.ErrDeviceIdentityRefused) || called.Load() {
 		t.Fatalf("foreign saved binding used discovery: matched=%v err=%v called=%v", matched, err, called.Load())
 	}
@@ -484,7 +301,7 @@ func TestPrivateDeviceAliasUsesSelectedTenantDespiteForeignLegacyPin(t *testing.
 	foreignPin := "private-alias/" + privateAliasOtherTenant + "/" + host
 	foreign := config.DevicePin{Principal: certs.DeviceSPIFFEURI(privateAliasOtherTenant, privateAliasOtherDevice)}
 	privateAliasConfig(t, map[string]config.DevicePin{host: foreign, "jetson": foreign, foreignPin: foreign})
-	stubPrivateAliasNetwork(t, privateAliasSources{cloud: []*cloudpbv2.Asset{privateAliasTestCloud(privateAliasDevice, "jetson")}})
+	network := stubPrivateAliasNetwork(t, privateAliasSources{cloud: []*cloudpbv2.Asset{privateAliasTestCloud(privateAliasDevice, "jetson")}})
 	oldConnect := connectDefaultCloudAssetV2Fn
 	t.Cleanup(func() { connectDefaultCloudAssetV2Fn = oldConnect })
 	connectDefaultCloudAssetV2Fn = func(_ context.Context, _ *config.AuthConfig, asset *cloudpbv2.Asset, _ string) (*grpcclient.AgentConnection, error) {
@@ -493,7 +310,7 @@ func TestPrivateDeviceAliasUsesSelectedTenantDespiteForeignLegacyPin(t *testing.
 		}
 		return privateAliasTestAgent(), nil
 	}
-	privateAliasEnforcePin = func(key, _ string, _ *grpcclient.AgentConnection) error {
+	network.EnforcePin = func(key, _ string, _ *grpcclient.AgentConnection) error {
 		if key != currentPin {
 			t.Errorf("pin enforcement used %q, want %q", key, currentPin)
 		}
@@ -537,7 +354,7 @@ func TestPrivateDeviceAliasUnpinKeepsOtherTenant(t *testing.T) {
 	current := config.DevicePin{Principal: certs.DeviceSPIFFEURI(privateAliasTenant, privateAliasDevice)}
 	foreign := config.DevicePin{Principal: certs.DeviceSPIFFEURI(privateAliasOtherTenant, privateAliasOtherDevice)}
 	privateAliasConfig(t, map[string]config.DevicePin{
-		alias.pinKey(tenant): current, alias.pinKey(otherTenant): foreign,
+		alias.PinKey(tenant): current, alias.PinKey(otherTenant): foreign,
 		host: current, "jetson": current,
 	})
 	cmd := newDeviceUnpinCmd()
@@ -549,13 +366,13 @@ func TestPrivateDeviceAliasUnpinKeepsOtherTenant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, found := cfg.DevicePinFor(alias.pinKey(tenant)); found {
+	if _, found := cfg.DevicePinFor(alias.PinKey(tenant)); found {
 		t.Fatal("current organization pin survived unpin")
 	}
 	if _, found := cfg.DevicePinFor(host); found {
 		t.Fatal("current organization's legacy alias pin survived unpin")
 	}
-	for key, want := range map[string]config.DevicePin{alias.pinKey(otherTenant): foreign, "jetson": current} {
+	for key, want := range map[string]config.DevicePin{alias.PinKey(otherTenant): foreign, "jetson": current} {
 		if pin, found := cfg.DevicePinFor(key); !found || pin != want {
 			t.Errorf("unrelated pin at %q changed", key)
 		}
@@ -565,7 +382,7 @@ func TestPrivateDeviceAliasUnpinKeepsOtherTenant(t *testing.T) {
 func TestPrivateDeviceAliasUnpinLegacyHost(t *testing.T) {
 	const host = "jetson.wendy.internal"
 	otherPrincipal := certs.DeviceSPIFFEURI(privateAliasOtherTenant, privateAliasOtherDevice)
-	scopedKey := privateAliasScopePrefix + privateAliasOtherTenant + "/" + host
+	scopedKey := privatealias.ScopePrefix + privateAliasOtherTenant + "/" + host
 	for _, tc := range []struct {
 		name     string
 		withAuth bool
@@ -610,7 +427,7 @@ func TestPrivateDeviceAliasUnpinLegacyHost(t *testing.T) {
 func TestPrivateDeviceAliasScopedSelectorRetainsOrganization(t *testing.T) {
 	const host = "jetson.wendy.internal"
 	privateAliasConfig(t, nil)
-	stubPrivateAliasNetwork(t, privateAliasSources{})
+	network := stubPrivateAliasNetwork(t, privateAliasSources{})
 	saved := "private-alias/" + privateAliasTenant + "/" + host
 	if err := config.Update(func(cfg *config.Config) (bool, error) {
 		cert := &cfg.Auth[0].Certificates[0]
@@ -619,7 +436,7 @@ func TestPrivateDeviceAliasScopedSelectorRetainsOrganization(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	privateAliasLANBrowse = func(context.Context) ([]models.LANDevice, error) {
+	network.BrowseLAN = func(context.Context) ([]models.LANDevice, error) {
 		t.Error("saved selector searched the newly selected organization")
 		return nil, nil
 	}
@@ -631,15 +448,15 @@ func TestPrivateDeviceAliasScopedSelectorRetainsOrganization(t *testing.T) {
 
 func TestPrivateDeviceAliasParallelDiscoveryAndCancellation(t *testing.T) {
 	privateAliasConfig(t, nil)
-	stubPrivateAliasNetwork(t, privateAliasSources{})
+	network := stubPrivateAliasNetwork(t, privateAliasSources{})
 	started := make(chan struct{}, 3)
 	wait := func(ctx context.Context) { started <- struct{}{}; <-ctx.Done() }
-	privateAliasMeshRead = func(ctx context.Context) (sessionbroker.OperatorDirectory, error) {
+	network.ReadMesh = func(ctx context.Context) (sessionbroker.OperatorDirectory, error) {
 		wait(ctx)
 		return sessionbroker.OperatorDirectory{}, ctx.Err()
 	}
-	privateAliasLANBrowse = func(ctx context.Context) ([]models.LANDevice, error) { wait(ctx); return nil, ctx.Err() }
-	privateAliasCloudFetch = func(ctx context.Context, _ *config.AuthConfig, _ bool) ([]*cloudpbv2.Asset, error) {
+	network.BrowseLAN = func(ctx context.Context) ([]models.LANDevice, error) { wait(ctx); return nil, ctx.Err() }
+	network.FetchCloud = func(ctx context.Context, _ *config.AuthConfig, _ bool) ([]*cloudpbv2.Asset, error) {
 		wait(ctx)
 		return nil, ctx.Err()
 	}
@@ -729,14 +546,14 @@ func TestPrivateDeviceAliasMeshReadinessFallback(t *testing.T) {
 				if path == "Cloud" || path == "canceled" {
 					sources.cloud = []*cloudpbv2.Asset{privateAliasTestCloud(privateAliasDevice, "jetson")}
 				}
-				stubPrivateAliasNetwork(t, sources)
+				network := stubPrivateAliasNetwork(t, sources)
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
-				privateAliasConnectMesh = func(context.Context, string, bool) (*SelectedDevice, bool, error) {
+				network.ConnectMesh = func(context.Context, string) (*agentroute.Selection, error) {
 					if path == "canceled" {
 						cancel()
 					}
-					return nil, true, tc.failure
+					return nil, tc.failure
 				}
 				oldLAN, oldCloud := cliDial.DialWithCerts, connectDefaultCloudAssetV2Fn
 				t.Cleanup(func() { cliDial.DialWithCerts, connectDefaultCloudAssetV2Fn = oldLAN, oldCloud })
@@ -794,8 +611,8 @@ func TestPrivateDeviceAliasGivesLANTheHeadStart(t *testing.T) {
 	privateAliasConfig(t, nil)
 	online := privateAliasTestCloud(privateAliasDevice, "jetson")
 	online.LastHeartbeat = timestamppb.Now()
-	stubPrivateAliasNetwork(t, privateAliasSources{cloud: []*cloudpbv2.Asset{online}})
-	privateAliasLANBrowse = func(ctx context.Context) ([]models.LANDevice, error) {
+	network := stubPrivateAliasNetwork(t, privateAliasSources{cloud: []*cloudpbv2.Asset{online}})
+	network.BrowseLAN = func(ctx context.Context) ([]models.LANDevice, error) {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -820,9 +637,9 @@ func TestPrivateDeviceAliasGivesLANTheHeadStart(t *testing.T) {
 
 func TestPrivateDeviceAliasWaitsForWendyNetWhenInventoryIsOffline(t *testing.T) {
 	privateAliasConfig(t, nil)
-	stubPrivateAliasNetwork(t, privateAliasSources{cloud: []*cloudpbv2.Asset{privateAliasTestCloud(privateAliasDevice, "jetson")}})
+	network := stubPrivateAliasNetwork(t, privateAliasSources{cloud: []*cloudpbv2.Asset{privateAliasTestCloud(privateAliasDevice, "jetson")}})
 	directory := privateAliasTestMesh(t, privateAliasDevice, "jetson")
-	privateAliasMeshRead = func(ctx context.Context) (sessionbroker.OperatorDirectory, error) {
+	network.ReadMesh = func(ctx context.Context) (sessionbroker.OperatorDirectory, error) {
 		select {
 		case <-ctx.Done():
 			return sessionbroker.OperatorDirectory{}, ctx.Err()
@@ -831,8 +648,8 @@ func TestPrivateDeviceAliasWaitsForWendyNetWhenInventoryIsOffline(t *testing.T) 
 			return directory, nil
 		}
 	}
-	privateAliasConnectMesh = func(_ context.Context, selector string, _ bool) (*SelectedDevice, bool, error) {
-		return &SelectedDevice{Agent: privateAliasTestAgent(), Selector: selector}, true, nil
+	network.ConnectMesh = func(_ context.Context, selector string) (*agentroute.Selection, error) {
+		return &agentroute.Selection{Agent: privateAliasTestAgent(), Selector: selector}, nil
 	}
 	selected, _, err := connectPrivateDeviceAlias(t.Context(), "device-"+privateAliasDevice+".wendy.internal", true)
 	if err != nil || selected == nil || !strings.HasPrefix(selected.Selector, "mesh://") {
@@ -841,17 +658,19 @@ func TestPrivateDeviceAliasWaitsForWendyNetWhenInventoryIsOffline(t *testing.T) 
 }
 
 func TestPrivateDeviceAliasCloudOfflineClassification(t *testing.T) {
-	auth := privateAliasTestAuth()
-	stubPrivateAliasNetwork(t, privateAliasSources{})
-	privateAliasCloudFetch = func(_ context.Context, _ *config.AuthConfig, onlineOnly bool) ([]*cloudpbv2.Asset, error) {
-		if !onlineOnly {
-			t.Fatal("offline confirmation requires the online view")
-		}
-		return nil, nil
-	}
+	privateAliasConfig(t, nil)
+	network := stubPrivateAliasNetwork(t, privateAliasSources{})
 	asset := privateAliasTestCloud(privateAliasDevice, "jetson")
-	selector := cloudDeviceSelector{Endpoint: auth.CloudGRPC, TenantUUID: privateAliasTenant, AssetUUID: privateAliasDevice}.String()
-	err := privateAliasCloudConnectError(t.Context(), &auth, selector, asset, status.Error(codes.Unavailable, "device is offline"))
+	network.FetchCloud = func(_ context.Context, _ *config.AuthConfig, onlineOnly bool) ([]*cloudpbv2.Asset, error) {
+		if onlineOnly {
+			return nil, nil
+		}
+		return []*cloudpbv2.Asset{asset}, nil
+	}
+	network.ConnectCloud = func(context.Context, *config.AuthConfig, *cloudpbv2.Asset) (*grpcclient.AgentConnection, error) {
+		return nil, status.Error(codes.Unavailable, "device is offline")
+	}
+	_, _, err := connectPrivateDeviceAlias(t.Context(), "jetson.wendy.internal", true)
 	if !errors.Is(err, errDeviceOffline) || ErrorClass(err) != "device_offline" {
 		t.Fatalf("Cloud-confirmed offline classification: %v", err)
 	}

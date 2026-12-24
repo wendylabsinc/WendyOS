@@ -98,7 +98,7 @@ func TestDesktopLocalRaceReturnsLiveAddressBeforeStaleDialFinishes(t *testing.T)
 	}
 	result := make(chan *grpcclient.AgentConnection, 1)
 	go func() {
-		result <- raceDesktopLocal(context.Background(), []string{"stale", "live"}, config.CertificateInfo{}, certs.WendyIdentity{})
+		result <- cliCloudTransport().RaceLocal(context.Background(), []string{"stale", "live"}, config.CertificateInfo{}, certs.WendyIdentity{})
 	}()
 	select {
 	case got := <-result:
@@ -146,8 +146,10 @@ func TestDesktopLocalRaceBoundsConcurrencyAndHonorsCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	result := make(chan *grpcclient.AgentConnection, 1)
-	go func() { result <- raceDesktopLocal(ctx, candidates, config.CertificateInfo{}, certs.WendyIdentity{}) }()
-	for range desktopLocalCandidateLimit {
+	go func() {
+		result <- cliCloudTransport().RaceLocal(ctx, candidates, config.CertificateInfo{}, certs.WendyIdentity{})
+	}()
+	for range agentroute.CandidateLimit {
 		select {
 		case <-entered:
 		case <-time.After(time.Second):
@@ -163,14 +165,14 @@ func TestDesktopLocalRaceBoundsConcurrencyAndHonorsCancellation(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("cancellation blocked")
 	}
-	for range desktopLocalCandidateLimit {
+	for range agentroute.CandidateLimit {
 		select {
 		case <-finished:
 		case <-time.After(time.Second):
 			t.Fatal("dial retained cancelled context")
 		}
 	}
-	if calls.Load() != desktopLocalCandidateLimit {
+	if calls.Load() != agentroute.CandidateLimit {
 		t.Fatalf("started %d candidates", calls.Load())
 	}
 }
@@ -182,7 +184,7 @@ func TestDesktopLocalRaceClosesFailedDialConnection(t *testing.T) {
 	desktopLocalDial = func(context.Context, string, config.CertificateInfo, certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
 		return &grpcclient.AgentConnection{ExtraClosers: []io.Closer{closer}}, errors.New("probe failed")
 	}
-	if conn := raceDesktopLocal(context.Background(), []string{"failed"}, config.CertificateInfo{}, certs.WendyIdentity{}); conn != nil {
+	if conn := cliCloudTransport().RaceLocal(context.Background(), []string{"failed"}, config.CertificateInfo{}, certs.WendyIdentity{}); conn != nil {
 		t.Fatal("failed probe accepted")
 	}
 	select {

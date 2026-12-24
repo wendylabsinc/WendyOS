@@ -690,7 +690,9 @@ func TestLocalKeyWarningStaysInTextCLI(t *testing.T) {
 	var conn *grpcclient.AgentConnection
 	var err error
 	native := captureStderr(t, func() {
-		conn, _, err = DesktopConnectTarget(ctx, addr)
+		dial := agentdial.New()
+		dial.LocalOperatorKey = cliDial.LocalOperatorKey
+		conn, _, err = dial.Connect(ctx, addr)
 	})
 	if err != nil || conn == nil || attempts != 1 {
 		t.Fatalf("native dial failed or bypassed local key, attempts = %d, err = %v", attempts, err)

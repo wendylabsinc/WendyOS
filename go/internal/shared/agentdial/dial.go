@@ -1715,7 +1715,7 @@ func (driver *Dialer) WithCerts(ctx context.Context, target Target, allCerts []c
 	// actually worked. The authenticated walk above is where reachability gets
 	// established; cacheFastPathReachable is what proves a plaintext one.
 	if local.keyErr != nil && !errors.Is(local.keyErr, fs.ErrNotExist) && driver.WarnLocalKey != nil {
-		driver.WarnLocalKey(ctx, local.keyErr)
+		driver.WarnLocalKey(local.keyErr)
 	}
 	conn, err := driver.ConnectPlaintext(ctx, target.Addr)
 	if err != nil {

@@ -17,7 +17,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-DOC = ROOT / 'go/internal/cli/assets/docs/development/debugging.md'
+DOC = ROOT / 'go/internal/shared/assets/docs/development/debugging.md'
 SOURCE_DIR = ROOT / 'swift' / 'WendyAgentCore' / 'Sources' / 'WendyAgent'
 SOURCES = [SOURCE_DIR / name for name in ('WendyAgentEnvironment.swift', 'WendyAgentConfiguration.swift')]
 SPEC = importlib.util.spec_from_file_location('owner', ROOT / '.github/scripts/run-owned-media-test.py')
