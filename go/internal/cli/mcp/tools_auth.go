@@ -87,6 +87,7 @@ func (s *mcpServer) handleAuthLogin(ctx context.Context, _ mcpgo.CallToolRequest
 		return errResultf(errCodeInternal, "starting sign-in: %s", err.Error()), nil
 	}
 	s.login = session
+	s.loginReplaces = sessionFingerprints(s.currentConfig())
 	opened := false
 	if desktopSession() {
 		opened = openLoginURL(session.URL()) == nil
@@ -118,34 +119,69 @@ func loginFinished(session LoginSession) bool {
 	}
 }
 
-// authState summarizes sign-in for wendy_status: "pending" while an auth_login
-// session waits for the browser; otherwise "logged_in" when any session's
-// certificate is still valid, "expired" when sessions exist but none is, and
-// "logged_out" with none. It reads config.json as it is now, so a `wendy auth
-// login` in a terminal counts too. loginErr is why the latest auth_login
-// failed, reported only while no session is valid.
-func (s *mcpServer) authState(now time.Time) (state string, loginErr error) {
+// authStatus is wendy_status's view of the saved sign-in.
+type authStatus struct {
+	// state is "pending" while an auth_login session waits for the browser;
+	// otherwise "logged_in" when a session has an unexpired certificate that
+	// Wendy Cloud has not refused, "expired" when sessions exist but none is
+	// such, and "logged_out" with none.
+	state string
+	// loginErr is why the latest auth_login failed. It is reported until a
+	// usable session exists that the failed sign-in was not meant to replace.
+	loginErr error
+	// refused is set when an unexpired session is unusable only because
+	// Wendy Cloud refused it.
+	refused bool
+}
+
+// authState summarizes sign-in for wendy_status. It reads config.json as it is
+// now, so a `wendy auth login` in a terminal counts too. A certificate's dates
+// alone do not make a session signed in: Cloud refuses a revoked session whose
+// certificate has not expired (recordCloudOutcome), and a sign-in that was
+// asked for and failed leaves the sessions it was meant to replace in doubt.
+func (s *mcpServer) authState(now time.Time) authStatus {
 	s.loginMu.Lock()
 	session := s.login
+	replaces := s.loginReplaces
+	refused := make(map[string]struct{}, len(s.refusedSessions))
+	for fp := range s.refusedSessions {
+		refused[fp] = struct{}{}
+	}
 	s.loginMu.Unlock()
+	var loginErr error
 	if session != nil {
 		if !loginFinished(session) {
-			return "pending", nil
+			return authStatus{state: "pending"}
 		}
 		loginErr = session.Err()
 	}
 	cfg := s.currentConfig()
 	if cfg == nil || len(cfg.Auth) == 0 {
-		return "logged_out", loginErr
+		return authStatus{state: "logged_out", loginErr: loginErr}
 	}
-	for _, auth := range cfg.Auth {
+	out := authStatus{state: "expired", loginErr: loginErr}
+	for i := range cfg.Auth {
+		auth := &cfg.Auth[i]
 		// Like the mTLS ladder (loadAllCLICerts), only a session's first
 		// certificate is used to authenticate.
-		if len(auth.Certificates) > 0 && !authCertExpired(auth.Certificates[0], now) {
-			return "logged_in", nil
+		if len(auth.Certificates) == 0 || authCertExpired(auth.Certificates[0], now) {
+			continue
+		}
+		fp := sessionFingerprint(auth)
+		if _, ok := refused[fp]; ok {
+			out.refused = true
+			continue
+		}
+		out.state = "logged_in"
+		if _, old := replaces[fp]; !old {
+			// Signed in or renewed since the failed sign-in started.
+			out.loginErr = nil
 		}
 	}
-	return "expired", loginErr
+	if out.state == "logged_in" {
+		out.refused = false
+	}
+	return out
 }
 
 // authCertExpired reports whether cert's leaf is past its NotAfter. It mirrors
