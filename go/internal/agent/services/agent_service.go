@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/board"
+	"github.com/wendylabsinc/wendy/go/internal/agent/cdi"
 	"github.com/wendylabsinc/wendy/go/internal/agent/gpudiscovery"
 	"github.com/wendylabsinc/wendy/go/internal/agent/hoststats"
 	"github.com/wendylabsinc/wendy/go/internal/agent/interceptor"
@@ -621,6 +622,9 @@ func advertisedEntitlementTypes() []string {
 	types := slices.Clone(appconfig.ValidEntitlementTypes)
 	if !oci.ArduinoBridgeAvailable() {
 		types = slices.DeleteFunc(types, func(t string) bool { return t == appconfig.EntitlementArduinoBridge })
+	}
+	if !cdi.AddonSpecsSupported() {
+		types = slices.DeleteFunc(types, func(t string) bool { return t == appconfig.EntitlementDevice })
 	}
 	return types
 }
