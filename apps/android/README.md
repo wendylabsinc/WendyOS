@@ -163,10 +163,11 @@ Discovery advertisements remain hints. The shared backend verifies device identi
 and authorization before connecting. L2CAP carries the same authenticated protocol
 as the Apple client; it does not rely on Bluetooth bonding as device identity.
 
-Android owns a private `noBackupFilesDir/wendy` configuration directory. Device
-pins, OAuth tokens and certificates are not copied from the host CLI and are
-excluded from Android backup and device transfer. Device operations run off the
-main thread. Backgrounding invalidates device sessions and stops their streams.
+Android owns a private `noBackupFilesDir/wendy` directory, excluded from backup
+and device transfer. On startup the app protects its existing profile, local
+operator key and TLS session files with an app-specific Android Keystore key.
+Device operations run off the main thread. Backgrounding invalidates device
+sessions and stops their streams.
 Returning reopens the selected device. An explicitly started VPN retains the
 embedded broker while its foreground service is running. Account changes require
 stopping that VPN first.
@@ -189,6 +190,12 @@ segment alignment explicitly; Gradle packages the libraries without legacy extra
 # From apps/android
 ./gradlew :app:testDebugUnitTest :app:lintDebug
 ./gradlew :app:connectedDebugAndroidTest
+
+# Optional migration and restart test on a dedicated emulator
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+adb -s "$ANDROID_SERIAL" install -r -t app/build/outputs/apk/debug/app-debug.apk
+adb -s "$ANDROID_SERIAL" install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+./scripts/test-profile-migration.sh "$ANDROID_SERIAL"
 
 # From the repository root
 go test ./go/internal/native/mobile ./go/internal/native/backend

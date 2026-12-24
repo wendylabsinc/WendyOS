@@ -282,11 +282,7 @@ func newSigner(auth *config.AuthConfig) (*Signer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("loading Cloud request-signing identity: %w", err)
 	}
-	privateKeyPEM, err := certInfo.PrivateKeyPEM()
-	if err != nil {
-		return nil, fmt.Errorf("loading Cloud request-signing key: %w", err)
-	}
-	pair, err := certs.TLSKeyPair(certInfo.PemCertificate, certInfo.PemCertificateChain, privateKeyPEM)
+	pair, err := certInfo.TLSKeyPair()
 	if err != nil {
 		return nil, fmt.Errorf("loading Cloud request-signing certificate: %w", err)
 	}
@@ -298,7 +294,7 @@ func newSigner(auth *config.AuthConfig) (*Signer, error) {
 	if !ok {
 		return nil, fmt.Errorf("Cloud request signing key of type %T cannot sign", pair.PrivateKey)
 	}
-	if _, ok := privateKey.Public().(*mldsa.PublicKey); !ok {
+	if pub, ok := privateKey.Public().(*mldsa.PublicKey); !ok || pub == nil || pub.Parameters() != mldsa.MLDSA65() {
 		return nil, fmt.Errorf("Cloud request signing requires an ML-DSA-65 operator key, but this session holds %T; re-run 'wendy auth login'", privateKey.Public())
 	}
 	x5c := make([]string, 0, len(pair.Certificate))
@@ -759,11 +755,10 @@ func (s *Signer) signPayload(payload []byte, ref map[string]any) (string, error)
 	// ML-DSA signs the input bytes directly with empty Options — the same shape
 	// pki-core verifies with (reqsig: Verify(pk, signingInput, sig, nil)). No
 	// pre-hash, and the JWS signature is the raw FIPS-204 value.
-	key, ok := s.privateKey.(*mldsa.PrivateKey)
-	if !ok {
-		return "", fmt.Errorf("request-signing key is %T, want *mldsa.PrivateKey", s.privateKey)
+	if pub, ok := s.privateKey.Public().(*mldsa.PublicKey); !ok || pub == nil || pub.Parameters() != mldsa.MLDSA65() {
+		return "", errOperatorKeyNotMLDSA(s.privateKey.Public())
 	}
-	signature, err := key.Sign(s.random, []byte(signingInput), &mldsa.Options{})
+	signature, err := s.privateKey.Sign(s.random, []byte(signingInput), &mldsa.Options{})
 	if err != nil {
 		return "", fmt.Errorf("signing descriptor: %w", err)
 	}

@@ -2,6 +2,8 @@ package certs
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/mldsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -19,6 +21,18 @@ import (
 // leafPEM may itself be a chain bundle; issuers from both inputs are retained
 // in presentation order and duplicate certificates are sent only once.
 func TLSKeyPair(leafPEM, chainPEM, keyPEM string) (tls.Certificate, error) {
+	return tlsKeyPair(leafPEM, chainPEM, keyPEM, nil)
+}
+
+// TLSKeyPairWithSigner binds a non-exportable ML-DSA-65 key to its certificate.
+func TLSKeyPairWithSigner(leafPEM, chainPEM string, key crypto.Signer) (tls.Certificate, error) {
+	if key == nil {
+		return tls.Certificate{}, errors.New("missing operator key")
+	}
+	return tlsKeyPair(leafPEM, chainPEM, "", key)
+}
+
+func tlsKeyPair(leafPEM, chainPEM, keyPEM string, key crypto.Signer) (tls.Certificate, error) {
 	leaf, err := LeafCertificatePEM(leafPEM)
 	if err != nil {
 		return tls.Certificate{}, err
@@ -36,6 +50,7 @@ func TLSKeyPair(leafPEM, chainPEM, keyPEM string) (tls.Certificate, error) {
 	if chainPEM != "" && len(chain) == 0 {
 		return tls.Certificate{}, fmt.Errorf("no parseable certificates in TLS issuer chain")
 	}
+	ders := [][]byte{leafBlock.Bytes}
 	seen := map[string]bool{string(leafBlock.Bytes): true}
 	for _, ca := range append(embedded, chain...) {
 		if seen[string(ca.Raw)] {
@@ -45,9 +60,23 @@ func TLSKeyPair(leafPEM, chainPEM, keyPEM string) (tls.Certificate, error) {
 		if ca.IsCA && bytes.Equal(ca.RawSubject, ca.RawIssuer) && ca.CheckSignatureFrom(ca) == nil {
 			continue
 		}
-		bundle = append(bundle, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw})...)
+		ders = append(ders, ca.Raw)
+		if key == nil {
+			bundle = append(bundle, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca.Raw})...)
+		}
 	}
-	return tls.X509KeyPair(bundle, []byte(keyPEM))
+	if key == nil {
+		return tls.X509KeyPair(bundle, []byte(keyPEM))
+	}
+	parsed, err := x509.ParseCertificate(leafBlock.Bytes)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	pub, ok := parsed.PublicKey.(*mldsa.PublicKey)
+	if !ok || pub.Parameters() != mldsa.MLDSA65() || !pub.Equal(key.Public()) {
+		return tls.Certificate{}, errors.New("opaque key does not match ML-DSA-65 certificate")
+	}
+	return tls.Certificate{Certificate: ders, Leaf: parsed, PrivateKey: key}, nil
 }
 
 // VerifyPeerCertificateChain verifies signatures through peer-supplied issuers

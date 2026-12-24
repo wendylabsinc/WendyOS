@@ -18,6 +18,8 @@ WDAccountResult *WDAccount(void);
 WDAccountsResult *WDAccounts(void);
 void WDAccountsFree(WDAccountsResult *value);
 void WDAccountFree(WDAccountResult *value);
+WDStatus *WDProtectMobileProfile(char *directory);
+WDStatus *WDProtectObsoleteMobileProfile(char *directory);
 WDStatus *WDInitializeMobile(char *directory);
 WDStatus *WDSetMobileState(int32_t active, char *account, char *organization);
 WDMeshSummary *WDMobileMeshSummary(void);

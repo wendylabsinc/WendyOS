@@ -170,3 +170,48 @@ func TestDelayedBrowserCallbackDoesNotDiscardNewAttempt(t *testing.T) {
 		t.Fatalf("current callback replay: %v", err)
 	}
 }
+
+type lockedLoginStore struct {
+	reads  int
+	record []byte
+}
+
+func (s *lockedLoginStore) Load() ([]byte, error) {
+	s.reads++
+	if s.record == nil {
+		return nil, errors.New("locked")
+	}
+	return s.record, nil
+}
+func (*lockedLoginStore) Save([]byte) error { panic("unexpected save") }
+func (*lockedLoginStore) Clear() error      { panic("unexpected clear") }
+
+func TestBrowserBeforeUnlock(t *testing.T) {
+	ctx := t.Context()
+	for _, record := range [][]byte{nil, {1}, []byte(`{"version":3}`)} {
+		store := &lockedLoginStore{}
+		a, err := deviceclient.NewAccount(deployment(), store)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start, id, err := a.BeginLoginBeforeUnlock(ctx, "", callback)
+		if err != nil || store.reads != 0 {
+			t.Fatalf("premature vault access: reads=%d, err=%v", store.reads, err)
+		}
+		u, err := url.Parse(start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := callback + "?state=" + url.QueryEscape(u.Query().Get("state")) + "&code=example&iss=https://auth.example/realms/test"
+		store.record = record
+		if _, err := a.CompleteLogin(ctx, id, result); !errors.Is(err, deviceclient.ErrStorage) || store.reads != 1 {
+			t.Fatalf("expected slot validation, got %v (%d reads)", err, store.reads)
+		}
+		if _, err := a.CompleteLogin(ctx, id, result); err == nil || store.reads != 1 {
+			t.Fatal("replayed callback")
+		}
+		if _, _, err := a.BeginLogin(ctx, "", callback); !errors.Is(err, deviceclient.ErrStorage) {
+			t.Fatalf("ordinary login skipped slot check: %v", err)
+		}
+	}
+}
