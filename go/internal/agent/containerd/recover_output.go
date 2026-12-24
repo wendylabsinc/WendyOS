@@ -17,7 +17,9 @@ import (
 )
 
 type taskOutputOwner struct {
-	pid uint32
+	pid           uint32
+	version       string
+	stopRequested time.Time // guarded by outputMu, scoped to this run
 	// cameraShared marks a run of a sharing container: its exit lets go of
 	// the container's mount namespace (camera_share_wiring.go). Set before
 	// the run's exit watcher starts and never changed.
@@ -158,7 +160,9 @@ func (c *Client) recoverTaskOutput(ctx context.Context, ctr containerdclient.Con
 	// go of when this inherited task exits, as for one this agent started.
 	cameraShared := false
 	hasSecrets := false
+	var version string
 	if labels, labelErr := ctr.Labels(ctx); labelErr == nil {
+		version = labels[labelKeyAppVersion]
 		cameraShared = sharesCamera(labels)
 		hasSecrets = labels[secretContentLabel] != ""
 	}
@@ -215,7 +219,7 @@ func (c *Client) recoverTaskOutput(ctx context.Context, ctr containerdclient.Con
 	if c.recoveredOutput == nil {
 		c.recoveredOutput = make(map[string]*recoveredTaskOutput)
 	}
-	r.owner = &taskOutputOwner{pid: pid, cameraShared: cameraShared, secretMount: secretMount}
+	r.owner = &taskOutputOwner{pid: pid, version: version, cameraShared: cameraShared, secretMount: secretMount}
 	c.outputOwners[name] = r.owner
 	c.recoveredOutput[name] = r
 	c.outputMu.Unlock()
@@ -231,14 +235,7 @@ func (c *Client) recoverTaskOutput(ctx context.Context, ctr containerdclient.Con
 			if fifos != nil {
 				_ = fifos.Close()
 			}
-			c.withTaskOutputOwner(name, r.owner, func() {
-				if r.owner.cameraShared {
-					c.releaseCameraShares(name)
-				}
-				recordCtx, recordCancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer recordCancel()
-				c.recordContainerExit(recordCtx, name, int32(code), classifyExit(code, taskOOMKilled(recordCtx, task)), exitedAt)
-			})
+			c.recordTaskExit(name, r.owner, task, code, exitedAt)
 			publish(name, c.taskOutputDone(name, r.owner))
 		}
 		r.close()
