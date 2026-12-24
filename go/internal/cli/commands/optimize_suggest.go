@@ -8,9 +8,10 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/optimize"
+	optreport "github.com/wendylabsinc/wendy/go/internal/cli/optimize"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/optimize"
 )
 
 // slowIncrementalBuildThreshold is the wall-clock above which an incremental
@@ -36,7 +37,7 @@ func maybeSuggestOptimizeAfterBuild(tally tui.BuildTally, elapsed time.Duration)
 	if err != nil {
 		return
 	}
-	cfg, _ := loadOptConfig(cwd)
+	cfg, _ := optimize.LoadConfig(cwd)
 	targets, err := optimize.DiscoverTargets(cwd, cfg, "arm64")
 	if err != nil || len(targets) == 0 {
 		return
@@ -45,7 +46,7 @@ func maybeSuggestOptimizeAfterBuild(tally tui.BuildTally, elapsed time.Duration)
 	if len(findings) == 0 {
 		return
 	}
-	rep := optimize.BuildReport(targets, findings)
+	rep := optreport.BuildReport(targets, findings)
 	_, _, _, fixable := rep.Counts()
 
 	// Surfacing the scan counts as the day's optimize nudge for this project.
@@ -53,7 +54,7 @@ func maybeSuggestOptimizeAfterBuild(tally tui.BuildTally, elapsed time.Duration)
 
 	cliNotice("\nThis incremental build took %s. A quick scan found %d build-config issue(s):",
 		elapsed.Round(time.Second), len(findings))
-	fmt.Fprint(os.Stderr, optimize.RenderHuman(rep))
+	fmt.Fprint(os.Stderr, optreport.RenderHuman(rep))
 
 	if fixable == 0 {
 		return
@@ -116,7 +117,7 @@ func maybeShowOptimizeTip(cmd *cobra.Command) {
 // (missing targets, discovery failure, etc.) so callers fall back to the
 // generic tip instead of surfacing a scan failure.
 func fixableOptimizeFindingCount(cwd string) int {
-	cfg, _ := loadOptConfig(cwd)
+	cfg, _ := optimize.LoadConfig(cwd)
 	targets, err := optimize.DiscoverTargets(cwd, cfg, "arm64")
 	if err != nil || len(targets) == 0 {
 		return 0
@@ -125,7 +126,7 @@ func fixableOptimizeFindingCount(cwd string) int {
 	if len(findings) == 0 {
 		return 0
 	}
-	_, _, _, fixable := optimize.BuildReport(targets, findings).Counts()
+	_, _, _, fixable := optreport.BuildReport(targets, findings).Counts()
 	return fixable
 }
 

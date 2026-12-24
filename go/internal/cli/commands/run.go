@@ -10,16 +10,17 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/deploy"
-	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/swifttoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/browseropen"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
@@ -1019,7 +1020,7 @@ func runCommand(ctx context.Context, opts runOptions) (retErr error) {
 	// --dockerfile implies a docker build; validate the file exists and ensure
 	// --build-type is compatible.
 	if opts.dockerfile != "" {
-		if opts.buildType != "" && normalizeBuildType(opts.buildType) != "docker" {
+		if opts.buildType != "" && projectinput.NormalizeBuildType(opts.buildType) != "docker" {
 			return markUsage(commandErrorf(errConfigInvalid, "--dockerfile cannot be used with --build-type=%s", opts.buildType))
 		}
 		if err := validateDockerfileName(opts.dockerfile); err != nil {
@@ -1273,7 +1274,7 @@ func preflightMissingAppConfigForMacTarget(ctx context.Context, target *Selected
 	if architecture == "" {
 		architecture = "arm64"
 	}
-	platform := resolveAgentPlatform("", agentOS, architecture)
+	platform := projectinput.ResolvePlatform("", agentOS, architecture)
 	if strings.EqualFold(agentOS, appconfig.PlatformDarwin) {
 		return rejectUnsupportedMacRunProject(projectType, platform)
 	}
@@ -1701,8 +1702,8 @@ func swiftBuildBinPath(ctx context.Context, cwd, buildConfig string) (string, er
 
 func assembleSwiftPMSyncEntries(binaryPath, cwd string, appCfg *appconfig.AppConfig) ([]fileSyncEntry, error) {
 	entries := []fileSyncEntry{{
-		localPath:  binaryPath,
-		remotePath: filepath.Base(binaryPath),
+		LocalPath:  binaryPath,
+		RemotePath: filepath.Base(binaryPath),
 	}}
 
 	buildDir := filepath.Dir(binaryPath)
@@ -1719,8 +1720,8 @@ func assembleSwiftPMSyncEntries(binaryPath, cwd string, appCfg *appconfig.AppCon
 			continue
 		}
 		entries = append(entries, fileSyncEntry{
-			localPath:  filepath.Join(buildDir, name),
-			remotePath: name,
+			LocalPath:  filepath.Join(buildDir, name),
+			RemotePath: name,
 		})
 	}
 
@@ -1728,8 +1729,8 @@ func assembleSwiftPMSyncEntries(binaryPath, cwd string, appCfg *appconfig.AppCon
 	sandboxPath := filepath.Join(cwd, "sandbox.sb")
 	if _, err := os.Stat(sandboxPath); err == nil {
 		entries = append(entries, fileSyncEntry{
-			localPath:  sandboxPath,
-			remotePath: "sandbox.sb",
+			LocalPath:  sandboxPath,
+			RemotePath: "sandbox.sb",
 		})
 	}
 
@@ -1737,82 +1738,18 @@ func assembleSwiftPMSyncEntries(binaryPath, cwd string, appCfg *appconfig.AppCon
 	for _, f := range appCfg.Files {
 		localAbs := filepath.Join(cwd, f.Path)
 		entries = append(entries, fileSyncEntry{
-			localPath:  localAbs,
-			remotePath: effectiveRemotePath(f.Path, f.To),
+			LocalPath:  localAbs,
+			RemotePath: projectinput.EffectiveRemotePath(f.Path, f.To),
 		})
 	}
 
-	return appendNativeBrewfileSyncEntry(entries, cwd, appCfg)
+	return projectinput.AppendNativeBrewfile(entries, cwd, appCfg)
 }
 
 func resolveRunProjectType(dir, requestedType string) (string, error) {
-	if cfg, err := appconfig.LoadFromFile(filepath.Join(dir, "wendy.json")); err == nil && cfg.Run != nil && cfg.Run.Command != "" {
-		if requestedType != "" {
-			return "", commandErrorf(errConfigInvalid, "run.command cannot be combined with --build-type")
-		}
-		return "native-process", nil
-	}
-	if strings.TrimSpace(requestedType) == "" {
-		return detectProjectType(dir)
-	}
-
-	buildType := normalizeBuildType(requestedType)
-	if buildType != "docker" && buildType != "swift" && buildType != "python" && buildType != "compose" {
-		return "", markUsage(commandErrorf(errConfigInvalid, "invalid value %q for --build-type: must be one of docker, swift, python, or compose", requestedType))
-	}
-
-	switch buildType {
-	case "compose":
-		for _, name := range []string{"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"} {
-			if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
-				return "compose", nil
-			}
-		}
-	case "docker":
-		if len(stagefile.SourceNames(dir)) > 0 {
-			return "docker", nil
-		}
-		// Accept Dockerfile/Containerfile and dot/hyphen variants.
-		entries, readErr := os.ReadDir(dir)
-		if readErr != nil {
-			for _, base := range []string{"Dockerfile", "Containerfile"} {
-				marker := filepath.Join(dir, base)
-				if _, err := os.Stat(marker); err == nil {
-					return "docker", nil
-				} else if !os.IsNotExist(err) {
-					return "", fmt.Errorf("checking for %s: %w", marker, err)
-				}
-			}
-		} else {
-			for _, e := range entries {
-				if e.IsDir() {
-					continue
-				}
-				name := e.Name()
-				if isContainerBuildFileName(name) {
-					return "docker", nil
-				}
-			}
-		}
-	case "swift":
-		marker := filepath.Join(dir, "Package.swift")
-		if _, err := os.Stat(marker); err == nil {
-			return "swift", nil
-		} else if !os.IsNotExist(err) {
-			return "", fmt.Errorf("checking for %s: %w", marker, err)
-		}
-	case "python":
-		for _, marker := range []string{"requirements.txt", "pyproject.toml", "setup.py"} {
-			path := filepath.Join(dir, marker)
-			if _, err := os.Stat(path); err == nil {
-				return "python", nil
-			} else if !os.IsNotExist(err) {
-				return "", fmt.Errorf("checking for %s: %w", path, err)
-			}
-		}
-	}
-
-	return "", commandErrorf(errConfigInvalid, "build type %q is not available in %s", requestedType, dir)
+	cfg, _ := appconfig.LoadFromFile(filepath.Join(dir, "wendy.json"))
+	kind, err := projectinput.ResolveBuildType(dir, requestedType, cfg)
+	return kind, projectInputError(err)
 }
 
 // runWithProvider builds and runs via an external device provider.
@@ -2295,7 +2232,7 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 		architecture = "arm64"
 	}
 
-	platform := resolveAgentPlatform(appCfg.Platform, agentOS, architecture)
+	platform := projectinput.ResolvePlatform(appCfg.Platform, agentOS, architecture)
 	metrics.targetPlatform = platform
 	if strings.EqualFold(agentOS, appconfig.PlatformDarwin) {
 		if err := rejectUnsupportedMacRunProject(projectType, platform); err != nil {
@@ -2348,7 +2285,7 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 	// would actually be taken.
 	if projectType == "swift" {
 		targetIsDarwin := platformOS(platform) == "darwin"
-		explicitSwift := normalizeBuildType(opts.buildType) == "swift"
+		explicitSwift := projectinput.NormalizeBuildType(opts.buildType) == "swift"
 		// Read-only existence probe: resolveDockerfile would compile a
 		// Stagefile (registry resolution, lockfile write) or write an
 		// auto-fixed Dockerfile.generated just to answer a yes/no question

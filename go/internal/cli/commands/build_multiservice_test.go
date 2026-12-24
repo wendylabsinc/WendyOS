@@ -15,14 +15,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 )
 
 // Coverage for WDY-2563: multi-service `wendy build` detection (a validated
 // wendy.json services map routes to runMultiServiceBuild instead of the
-// single-image detectBuildOptions path), --service/--max-concurrency
+// single-image projectinput.BuildOptions path), --service/--max-concurrency
 // selection, the --dockerfile/--build-type refusals, builder propagation, and
 // the no-push/no-deploy guarantee (buildServiceImage, the device-registry
 // seam, must never be invoked from this path).

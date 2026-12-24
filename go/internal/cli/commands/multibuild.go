@@ -17,9 +17,10 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -418,7 +419,7 @@ func runMultiServiceWithAgent(ctx context.Context, conn *grpcclient.AgentConnect
 		cliLogln("Warning: agent did not report CPU architecture; assuming arm64.")
 		architecture = "arm64"
 	}
-	platform := resolveAgentPlatform(appCfg.Platform, agentOS, architecture)
+	platform := projectinput.ResolvePlatform(appCfg.Platform, agentOS, architecture)
 	if strings.EqualFold(agentOS, appconfig.PlatformDarwin) {
 		if err := rejectUnsupportedMacRunProject("multi-service", platform); err != nil {
 			return err
@@ -1195,7 +1196,7 @@ func multiServiceCreateConfig(appCfg *appconfig.AppConfig, name string, svc *app
 		// Tells the device whether the app still has a sketch.
 		MCU: appCfg.MCU,
 	}
-	cfg.Entitlements = deduplicateEntitlements(appCfg.ContainerEntitlements(svc))
+	cfg.Entitlements = projectinput.DeduplicateEntitlements(appCfg.ContainerEntitlements(svc))
 	if svc.Frameworks != nil {
 		cfg.Frameworks = svc.Frameworks
 	}

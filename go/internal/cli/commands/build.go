@@ -19,6 +19,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile/gpu"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -71,7 +72,7 @@ func newBuildCmd() *cobra.Command {
 		Short: "Build the application in the current directory",
 		Long:  "Detects the project type and builds a Docker image for the target device architecture. For a wendy.json with a services map, builds one local image per service tagged <appid>-<service>:latest; nothing is pushed or deployed.",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if opts.dockerfile != "" && opts.buildType != "" && normalizeBuildType(opts.buildType) != "docker" {
+			if opts.dockerfile != "" && opts.buildType != "" && projectinput.NormalizeBuildType(opts.buildType) != "docker" {
 				return usageErrorf("--dockerfile cannot be used with --build-type=%s", opts.buildType)
 			}
 			normalizedBuilder, err := normalizeImageBuilder(opts.builder)
@@ -246,7 +247,7 @@ func newBuildCmd() *cobra.Command {
 			}
 
 			// Detect all build options and filter by target capabilities.
-			options := detectBuildOptions(cwd)
+			options := projectinput.BuildOptions(cwd)
 			if target != nil && target.Provider != nil {
 				options = filterBuildOptions(options, target.Provider)
 			}
@@ -306,7 +307,7 @@ func newBuildCmd() *cobra.Command {
 // A configured non-Linux OS (darwin, wendy-lite) is not a container platform,
 // so with no device it keeps the linux/arm64 default too.
 func resolveBuildPlatform(ctx context.Context, target *SelectedDevice, cfgPlatform string) string {
-	platform := resolveAgentPlatform(cfgPlatform, "linux", "arm64")
+	platform := projectinput.ResolvePlatform(cfgPlatform, "linux", "arm64")
 	if !strings.EqualFold(platformOS(platform), appconfig.PlatformLinux) {
 		platform = "linux/arm64"
 	}
@@ -321,7 +322,7 @@ func resolveBuildPlatform(ctx context.Context, target *SelectedDevice, cfgPlatfo
 			if arch == "" {
 				arch = "arm64"
 			}
-			platform = resolveAgentPlatform(cfgPlatform, agentOS, arch)
+			platform = projectinput.ResolvePlatform(cfgPlatform, agentOS, arch)
 		}
 	}
 	return platform
@@ -378,62 +379,21 @@ func runMultiServiceBuild(ctx context.Context, cwd string, appCfg *appconfig.App
 }
 
 func resolveDetectedBuildOption(options []BuildOption, requestedType, requestedDockerfile string) (*BuildOption, error) {
-	interactive := term.IsTerminal(int(os.Stdin.Fd()))
-
-	// --dockerfile selects a specific Dockerfile directly, bypassing type detection.
-	if strings.TrimSpace(requestedDockerfile) != "" {
-		// Normalise "./Dockerfile.prod" → "Dockerfile.prod" so the flag value
-		// matches the plain filenames stored in BuildOption.File.
-		normalizedDockerfile := filepath.Clean(requestedDockerfile)
-		for i := range options {
-			if options[i].Type == "docker" && options[i].File == normalizedDockerfile {
-				return &options[i], nil
-			}
-		}
-		return nil, fmt.Errorf("dockerfile %q not found; detected %s", requestedDockerfile, strings.Join(buildOptionLabels(options), ", "))
+	selection, err := projectinput.SelectBuild(options, requestedType, requestedDockerfile, term.IsTerminal(int(os.Stdin.Fd())))
+	if err != nil {
+		return nil, err
 	}
-
-	if strings.TrimSpace(requestedType) != "" {
-		return buildOptionForType(options, requestedType, interactive)
+	if selection.Defaulted {
+		cliNotice("multiple container build files detected; using %q. Use --dockerfile to select explicitly.", selection.Selected.File)
 	}
-
-	if preferred := preferredBuildOption(options, interactive); preferred != nil {
-		return preferred, nil
+	if selection.Selected != nil {
+		return selection.Selected, nil
 	}
-
-	// Non-interactive (CI) fallback: when all detected options are container build
-	// files, prefer the base "Dockerfile" or "Containerfile" and fall back to the
-	// first variant rather than failing with "multiple build types detected".
-	// This mirrors the run-command behaviour and lets CI pipelines that omit
-	// --dockerfile build predictably.
-	if !interactive {
-		allDocker := len(options) > 0
-		for _, opt := range options {
-			if opt.Type != "docker" {
-				allDocker = false
-				break
-			}
-		}
-		if allDocker {
-			if len(options) == 1 {
-				return &options[0], nil
-			}
-			if preferred := preferredContainerBuildFileOption(options); preferred != nil {
-				cliNotice("multiple container build files detected; using %q. Use --dockerfile to select explicitly.", preferred.File)
-				return preferred, nil
-			}
-			cliNotice("multiple container build files detected; using %q. Use --dockerfile to select explicitly.", options[0].File)
-			return &options[0], nil
-		}
+	title := "Select a build type"
+	if projectinput.NormalizeBuildType(requestedType) == "docker" {
+		title = "Select a container build file"
 	}
-
-	return pickBuildOption(options)
-}
-
-// pickBuildOption presents an interactive picker when multiple build options
-// are detected. If only one option exists, it is returned directly.
-func pickBuildOption(options []BuildOption) (*BuildOption, error) {
-	return pickBuildOptionWithTitle(options, "Select a build type")
+	return pickBuildOptionWithTitle(selection.Choices, title)
 }
 
 func pickBuildOptionWithTitle(options []BuildOption, title string) (*BuildOption, error) {
@@ -483,79 +443,6 @@ func pickBuildOptionWithTitle(options []BuildOption, title string) (*BuildOption
 		return nil, fmt.Errorf("invalid selection")
 	}
 	return opt, nil
-}
-
-func preferredBuildOption(options []BuildOption, interactive bool) *BuildOption {
-	hasLanguageMarker := false
-	dockerCount := 0
-	for i := range options {
-		switch {
-		case options[i].Type == "swift" || options[i].Type == "python":
-			hasLanguageMarker = true
-		case options[i].Type == "docker":
-			dockerCount++
-		}
-	}
-	buildFile := preferredContainerBuildFileOption(options)
-	if !hasLanguageMarker || buildFile == nil {
-		return nil
-	}
-	if dockerCount == 1 || !interactive {
-		return buildFile
-	}
-	return nil
-}
-
-func buildOptionForType(options []BuildOption, requestedType string, interactive bool) (*BuildOption, error) {
-	buildType := normalizeBuildType(requestedType)
-	if buildType == "" {
-		return nil, fmt.Errorf("build type must be one of docker, swift, or python")
-	}
-
-	var matches []BuildOption
-	for _, option := range options {
-		if option.Type == buildType {
-			matches = append(matches, option)
-		}
-	}
-	if len(matches) == 0 {
-		return nil, fmt.Errorf("build type %q is not available; detected %s", requestedType, strings.Join(buildOptionLabels(options), ", "))
-	}
-
-	if buildType == "docker" {
-		buildFile := preferredContainerBuildFileOption(matches)
-		if buildFile != nil && !interactive {
-			return buildFile, nil
-		}
-		if len(matches) > 1 {
-			if interactive {
-				return pickBuildOptionWithTitle(matches, "Select a container build file")
-			}
-			return nil, fmt.Errorf("multiple container build files detected (%s); keep only one build file or omit --build-type to choose interactively", strings.Join(buildOptionLabels(matches), ", "))
-		}
-		if buildFile != nil {
-			return buildFile, nil
-		}
-	}
-
-	return &matches[0], nil
-}
-
-func buildOptionLabels(options []BuildOption) []string {
-	labels := make([]string, 0, len(options))
-	for _, option := range options {
-		labels = append(labels, option.Label)
-	}
-	return labels
-}
-
-func normalizeBuildType(buildType string) string {
-	switch strings.ToLower(strings.TrimSpace(buildType)) {
-	case "docker", "swift", "python", "compose":
-		return strings.ToLower(strings.TrimSpace(buildType))
-	default:
-		return ""
-	}
 }
 
 // filterBuildOptions removes options whose Type is not in the provider's
@@ -618,7 +505,7 @@ func detectProjectTypeWithLanguage(dir, language string) string {
 	case "swift":
 		return "swift"
 	}
-	t, _ := detectProjectType(dir) // ignore multiple-xcodeproj error for picker pre-filtering
+	t, _ := projectinput.DetectType(dir) // ignore multiple-xcodeproj error for picker pre-filtering
 	return t
 }
 
@@ -676,7 +563,7 @@ func buildComposeProject(dir, gpuArch string, sfOpts ...stagefile.Option) error 
 	}
 	if overridePath != "" {
 		defer cleanup()
-		_, cfgName, err := parseComposeFile(dir)
+		_, cfgName, err := projectinput.ParseComposeFile(dir)
 		if err != nil {
 			return err
 		}
@@ -920,4 +807,17 @@ func buildSwiftContainerProject(ctx context.Context, dir, appID, platform string
 	}
 	cliSuccess("Build completed successfully.")
 	return nil
+}
+
+// projectInputError translates build input errors into CLI error codes.
+func projectInputError(err error) error {
+	var invalid *projectinput.InvalidInput
+	if !errors.As(err, &invalid) {
+		return err
+	}
+	err = classifyCommandError(errConfigInvalid, err)
+	if invalid.UnknownBuildType {
+		return markUsage(err)
+	}
+	return err
 }
