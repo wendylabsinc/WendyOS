@@ -1,0 +1,10 @@
+module CWendyTunnel {
+    header "VPNBridge.h"
+    link framework "AVFoundation"
+    link framework "AudioToolbox"
+    link framework "CoreBluetooth"
+    link framework "Security"
+    link framework "CoreFoundation"
+    link "resolv"
+    export *
+}

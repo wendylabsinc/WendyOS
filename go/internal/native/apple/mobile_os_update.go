@@ -1,7 +1,7 @@
 package main
 
 /*
-#include "../../../../apps/apple/Sources/Shared/Bridge.h"
+#include "../../../../sdk/swift/Host/Sources/CWendyHost/include/WendyHost.h"
 */
 import "C"
 import "encoding/json"

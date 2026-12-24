@@ -1,0 +1,12 @@
+include: [project.yml]
+targets:
+  Orchard:
+    entitlements:
+      path: Orchard.entitlements
+      properties: &browser
+        com.apple.developer.associated-domains:
+          - webcredentials:${ORCHARD_CALLBACK_HOST}
+  OrchardMac:
+    entitlements:
+      path: OrchardMac.entitlements
+      properties: *browser

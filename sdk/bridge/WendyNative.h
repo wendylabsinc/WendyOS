@@ -35,6 +35,33 @@ typedef struct {
 // on the returned account to resume the stored session.
 char *WendyCameraAccount(char *request, WendyCredentialStore store);
 
+// Status codes returned by WendySignerProvider callbacks.
+#define WENDY_SIGNER_SUCCESS 0
+#define WENDY_SIGNER_FAILED 1
+#define WENDY_SIGNER_UNSUPPORTED 2
+#define WENDY_SIGNER_LOCKED 3
+#define WENDY_SIGNER_CANCELLED 4
+#define WENDY_SIGNER_INVALIDATED 5
+
+// Static callbacks for a hardware-backed ML-DSA-65 identity. They may run
+// concurrently and outlive the account while a connected device is in use.
+// Return one of the WENDY_SIGNER_* codes above. Unknown failures map to storage.
+//
+// create transfers a malloc-owned opaque reference (1 to 131072 bytes), never
+// a private key. The bridge frees it even on failure. Other pointers are borrowed
+// only for the call. Fill publicKey and signature in full. sign receives the
+// original message (possibly empty) with no prehash or signature context.
+typedef struct {
+    int (*create)(void **reference, size_t *referenceLength, void *publicKey, size_t publicKeyLength);
+    int (*restore)(const void *reference, size_t referenceLength, void *publicKey, size_t publicKeyLength);
+    int (*sign)(const void *reference, size_t referenceLength, const void *message, size_t messageLength, void *signature, size_t signatureLength);
+} WendySignerProvider;
+
+// Like WendyCameraAccount, requiring a signer for new and restored identities.
+// Pass an all-zero store for a memory-only account. A supplied store retains
+// the same ownership rules as WendyCameraAccount.
+char *WendyCameraOpaqueAccount(char *request, WendyCredentialStore store, WendySignerProvider provider);
+
 typedef struct {
     void *data;
     size_t length;

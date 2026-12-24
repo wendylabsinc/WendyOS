@@ -266,7 +266,7 @@ func TestNotificationVideoAcceptsAnyUUIDCase(t *testing.T) {
 	b := newTestBackend()
 	b.galleryReset(true) // Stop each lookup before it connects.
 	for _, eventID := range []string{id, strings.ToUpper(id), "{" + id + "}"} {
-		_, err := b.NotificationVideoNear("device", "thermal", eventID, 0, "")
+		_, err := b.NotificationVideoNear(GalleryTarget{Selector: "device"}, "thermal", eventID, 0, "")
 		if rejected := err != nil && err.Error() == "invalid notification recording reference"; rejected != strings.HasPrefix(eventID, "{") {
 			t.Fatalf("%s: %v", eventID, err)
 		}

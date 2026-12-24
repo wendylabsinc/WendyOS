@@ -15,18 +15,18 @@ import (
 type GalleryMetadata = gallery.Metadata
 
 func (b *Backend) GalleryMetadataAt(selector, episode string) (GalleryMetadata, error) {
-	return b.galleryMetadataAt(selector, episode, false)
+	return b.GalleryMetadataFor(GalleryTarget{Selector: selector}, episode, false)
 }
 
 // GalleryMediaAt reads only the manifest; content filtering never needs event logs.
 func (b *Backend) GalleryMediaAt(selector, episode string) (GalleryMetadata, error) {
-	return b.galleryMetadataAt(selector, episode, true)
+	return b.GalleryMetadataFor(GalleryTarget{Selector: selector}, episode, true)
 }
 
-func (b *Backend) galleryMetadataAt(selector, episode string, mediaOnly bool) (GalleryMetadata, error) {
+func (b *Backend) GalleryMetadataFor(target GalleryTarget, episode string, mediaOnly bool) (GalleryMetadata, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	conn, release, err := b.galleryAcquire(ctx, selector)
+	conn, release, err := b.galleryAcquire(ctx, target)
 	if err != nil {
 		return GalleryMetadata{}, err
 	}

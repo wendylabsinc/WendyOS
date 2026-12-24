@@ -4,7 +4,7 @@ package main
 
 /*
 #include <stdlib.h>
-#include "../../../../apps/apple/Sources/Shared/SiteRobotTypes.h"
+#include "../../../../sdk/swift/Host/Sources/CWendyHost/include/SiteRobotTypes.h"
 */
 import "C"
 import (

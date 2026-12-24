@@ -1,4 +1,4 @@
-//go:build (darwin || linux) && !ios && !android
+//go:build (darwin || linux) && !ios && !android && !wendy_sdk
 
 // USB device handling for the RCM stage (bootROM level).
 // USB transfer mechanics translated from NVIDIA tegrarcm usb.c

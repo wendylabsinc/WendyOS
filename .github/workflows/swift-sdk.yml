@@ -1,0 +1,48 @@
+name: Swift camera SDK
+on:
+  pull_request:
+    paths: &inputs
+      - 'sdk/swift/**'
+      - 'sdk/bridge/**'
+      - 'sdk/testdata/**'
+      - 'go/**'
+      - '!go/apps/**'
+      - '!go/internal/cli/assets/docs/**'
+      - '!go/**/*_test.go'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/swift-sdk.yml'
+      - '!**/*.md'
+      - '!**/*.mdx'
+  push:
+    branches: [main]
+    paths: *inputs
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: swift-sdk-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  consumer:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Exercise the packaged Swift SDK on macOS
+        run: bash sdk/swift/test.sh
+      - name: Build the standalone iOS viewer against the live SDK
+        run: |
+          brew install xcodegen cmake ninja
+          SDK_OUTPUT="$RUNNER_TEMP/WendyKit" bash sdk/swift/build.sh
+          cp -R sdk/swift/Examples/Viewer "$RUNNER_TEMP/Viewer"
+          cd "$RUNNER_TEMP/Viewer"
+          xcodegen generate
+          xcodebuild -scheme Orchard -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO ARCHS=arm64 build
+          xcodebuild -scheme Orchard -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO ARCHS=arm64 build

@@ -96,6 +96,17 @@ func (b *Backend) EventReaderRead(id uint64) []Event {
 	return b.drainEvents([]Event{})
 }
 
+// EventReaderNext returns an empty batch only when the reader retires.
+// A login can be superseded between wait and read, filtering an entire batch.
+func (b *Backend) EventReaderNext(id uint64) []Event {
+	for b.EventReaderWait(id) {
+		if batch := b.EventReaderRead(id); len(batch) != 0 {
+			return batch
+		}
+	}
+	return []Event{}
+}
+
 // EventReaderCancel wakes a pending wait and immediately releases ownership.
 // A delayed cancellation from the previous owner is harmless.
 func (b *Backend) EventReaderCancel(id uint64) {

@@ -5,9 +5,9 @@ import AVFoundation
 @preconcurrency import SceneKit
 
 #if os(iOS)
-@testable import WendyMobile
+@_spi(Sites) @testable import WendyMobile
 #else
-@testable import WendyDesktop
+@_spi(Sites) @testable import WendyDesktop
 #endif
 
 @Test func siteNavigationCancellationDoesNotBecomeAnAlert() {

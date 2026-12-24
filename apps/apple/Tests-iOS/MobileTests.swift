@@ -1,12 +1,71 @@
+@_spi(Bridge) import WendyHost
+@testable import WendyPlayback
 import XCTest
 import ARKit
 import RoomPlan
 import AVFoundation
 import SwiftUI
 
-@testable import WendyMobile
+@_spi(Sites) @testable import WendyMobile
 
 final class MobileTests: XCTestCase {
+    @MainActor
+    func testDismissingAnOlderViewDoesNotPauseTheCurrentStream() {
+        let preview = AppModelPreview()
+        let feed = CameraFeed(camera: Camera(id: 1, name: "Door"))
+        preview.cameraFeeds = [feed]
+        feed.start(stream: 2)
+        preview.model.pauseCamera(feed, ownedStream: 1, manually: false)
+        preview.model.pauseCamera(feed, ownedStream: 0, manually: false)
+        XCTAssertTrue(feed.running)
+        XCTAssertEqual(feed.stream, 2)
+        preview.model.pauseCamera(feed, ownedStream: 2, manually: false)
+        XCTAssertFalse(feed.running)
+    }
+
+    @MainActor
+    func testPreviewChangesDoNotMutateLiveSelection() {
+        let live = AppModel()
+        let preview = AppModelPreview()
+        let account = CloudAccount.signedIn(context: "preview", cloud: "https://cloud.example", email: "test@example.com")
+        preview.mobileCloudAccounts = [SavedAccount(account: account, active: true)]
+        preview.mobileCloudAccount = account.context
+        preview.mobileCloudOrganizations = [CloudOrganization(id: "org", name: "Sample")]
+        preview.model.mobileCloudOrganization = "org"
+        preview.initialized = true
+
+        XCTAssertTrue(preview.model.initialized)
+        XCTAssertEqual(preview.model.mobileCloudSelectionKey, "preview|org")
+        XCTAssertEqual(preview.model.mobileCloudAccounts.first?.account.signedIn, true)
+        XCTAssertFalse(live.initialized)
+        XCTAssertTrue(live.mobileCloudAccounts.isEmpty)
+        XCTAssertEqual(live.mobileCloudSelectionKey, "|")
+    }
+
+    @MainActor
+    func testTunnelIdentityBelongsToHost() {
+        let appID = "org.example.client"
+        XCTAssertEqual(VPNController.providerIdentifier(appID: appID, override: nil), appID + ".NetProxy")
+        XCTAssertEqual(VPNController.providerIdentifier(appID: appID, override: appID + ".vpn"), appID + ".vpn")
+        for invalid in ["", appID + ".", appID + "2.vpn", "org.example.other.vpn"] {
+            XCTAssertNil(VPNController.providerIdentifier(appID: appID, override: invalid))
+        }
+        XCTAssertNil(VPNController.providerIdentifier(appID: nil, override: nil))
+        XCTAssertNil(VPNController.providerIdentifier(appID: appID, override: 1))
+    }
+
+    @MainActor
+    func testFullscreenReconnectionRequiresOneStableCameraMatch() {
+        let reused = CameraFeed(camera: Camera(id: 1, name: "Door", stableID: "other"))
+        let moved = CameraFeed(camera: Camera(id: 2, name: "Entry", stableID: "door"))
+        let duplicate = CameraFeed(camera: Camera(id: 3, name: "Door", stableID: "door"))
+        let anonymous = CameraFeed(camera: Camera(id: 4, name: "Door"))
+        XCTAssertTrue(CameraWallView.restoredFeed(stableID: "door", in: [reused, moved]) === moved)
+        XCTAssertNil(CameraWallView.restoredFeed(stableID: "door", in: [reused]))
+        XCTAssertNil(CameraWallView.restoredFeed(stableID: "door", in: [moved, duplicate]))
+        XCTAssertNil(CameraWallView.restoredFeed(stableID: "", in: [anonymous]))
+    }
+
     @MainActor
     func testOverflowMenuKeepsFullHitArea() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -36,19 +95,25 @@ final class MobileTests: XCTestCase {
         try await initializeIsolatedSandbox()
         try await client.login(development: false)
         do {
-            var loginURL: URL?
-            for _ in 0..<100 {
-                for event in try await client.poll() {
-                    switch event.payload {
-                    case .loginURL(let value): loginURL = URL(string: value)
-                    case .loginError(let error): throw error
-                    default: break
+            let url = try await withThrowingTaskGroup(of: URL.self) { group in
+                defer { group.cancelAll() }
+                group.addTask {
+                    for try await event in client.events {
+                        switch event.payload {
+                        case .loginURL(let value): return try XCTUnwrap(URL(string: value))
+                        case .loginError(let error): throw error
+                        default: break
+                        }
                     }
+                    throw WendyError(message: "Sign-in ended before the Safari URL arrived.")
                 }
-                if loginURL != nil { break }
-                try await Task.sleep(for: .milliseconds(50))
+                group.addTask {
+                    try await Task.sleep(for: .seconds(5))
+                    throw WendyError(message: "Timed out waiting for the sign-in URL.")
+                }
+                let first = try await group.next()
+                return try XCTUnwrap(first)
             }
-            let url = try XCTUnwrap(loginURL, "Sign-in must emit a URL for the Safari sheet")
             XCTAssertEqual(url.scheme, "https")
             XCTAssertTrue(url.path.hasSuffix("/authorize"))
             try await client.cancelLogin()
@@ -163,6 +228,28 @@ final class MobileTests: XCTestCase {
         XCTAssertEqual(model.mobileCloudAccount, current.id)
         XCTAssertEqual(model.mobileCloudOrganizations.map(\.id), [current.organizationID])
         XCTAssertFalse(model.mobileCloudSelectionLoading)
+    }
+
+    @MainActor
+    func testMeshGuidanceDistinguishesSavedAccountsFromCloudMembership() {
+        let model = AppModel()
+        func saved(_ id: String, cloud: String = "https://cloud.example") -> SavedAccount {
+            SavedAccount(account: CloudAccount(state: WD_ACCOUNT_SIGNED_IN, context: id, cloud: cloud,
+                email: "test@example.com"), active: id == "one", organizationID: id, organizationName: "Team " + id)
+        }
+        let one = saved("one"), two = saved("two")
+        XCTAssertNotEqual(one.mobileAccountLabel, two.mobileAccountLabel)
+        model.mobileCloudAccounts = [one, saved("two", cloud: "https://other.example")]
+        model.mobileCloudAccount = one.id
+        model.mobileCloudOrganization = one.organizationID
+        XCTAssertNil(model.mobileMeshAccountHint)
+        model.mobileCloudOrganization = two.organizationID
+        XCTAssertTrue(model.mobileMeshAccountHint?.contains("Add account") == true)
+        model.mobileCloudAccounts = [one, two]
+        XCTAssertTrue(model.mobileMeshAccountHint?.contains("saved account") == true)
+        XCTAssertEqual(model.mobileCloudAccount, one.id)
+        model.mobileCloudAccount = two.id
+        XCTAssertNil(model.mobileMeshAccountHint)
     }
 
     @MainActor
@@ -318,9 +405,27 @@ final class MobileTests: XCTestCase {
         try await initializeIsolatedSandbox()
         let account = try await GoClient.shared.account()
         XCTAssertNotNil(account.title)
-        // Polling crosses the C archive without a CLI process or device connection.
-        let events = try await GoClient.shared.poll()
-        XCTAssertTrue(events.isEmpty)
+        // Cancelling a pending read releases the native queue for the next observer.
+        for _ in 0..<2 {
+            let started = AsyncCallback<Void>()
+            try await withThrowingTaskGroup(of: Bool.self) { group in
+                group.addTask {
+                    var reader = GoClient.shared.events.makeAsyncIterator()
+                    started.finish(.success(()))
+                    do { _ = try await reader.next(); return false }
+                    catch is CancellationError { return true }
+                }
+                try await started.value()
+                var duplicate = GoClient.shared.events.makeAsyncIterator()
+                do {
+                    _ = try await duplicate.next()
+                    XCTFail("Two host readers must never split an event batch.")
+                } catch let error as WendyError { XCTAssertEqual(error.code, .serviceBusy) }
+                group.cancelAll()
+                let cancelled = try await group.next()
+                XCTAssertEqual(cancelled, true)
+            }
+        }
     }
 
     func testEmbeddedMeshLifecycleWithoutSavedAccount() async throws {
@@ -619,8 +724,31 @@ final class MobileTests: XCTestCase {
     // Ordinary test runs use disposable sandboxes and never join a production mesh.
     func testLiveMeshDiscoveryManagementAndResume() async throws {
         let environment = ProcessInfo.processInfo.environment
-        guard let tenant = environment["WENDY_LIVE_MESH_TENANT"], !tenant.isEmpty else {
-            throw XCTSkip("Set WENDY_LIVE_MESH_TENANT after signing in on the test device.")
+        let tenant: String
+        let selector: String?
+        if let name = environment["WENDY_LIVE_MESH_DEVICE"], !name.isEmpty {
+            // Resolve a single opted-in device in the active account before
+            // isolation. Never connect to an arbitrary mesh neighbor by name.
+            let client = GoClient.shared
+            try await client.initializeMobile()
+            let accounts = try await client.accounts()
+            let saved = try XCTUnwrap(accounts.first(where: { $0.active && $0.account.signedIn }))
+            tenant = saved.organizationID
+            guard !tenant.isEmpty else { return XCTFail("The active account needs an organization.") }
+            if let expected = environment["WENDY_LIVE_MESH_TENANT"], !expected.isEmpty, expected != tenant {
+                return XCTFail("The active account belongs to a different organization. Sign in to the requested organization before discovery.")
+            }
+            let fleet = try await client.fleet(account: saved.id, org: tenant)
+            let matches = fleet.devices.filter { $0.name == name }
+            guard matches.count == 1, let device = matches.first, UUID(uuidString: device.id) != nil else {
+                return XCTFail("Choose a unique mesh gateway in the active organization.")
+            }
+            selector = "mesh://\(tenant)/\(device.id)"
+        } else if let id = environment["WENDY_LIVE_MESH_TENANT"], !id.isEmpty {
+            tenant = id
+            selector = environment["WENDY_LIVE_MESH_SELECTOR"]
+        } else {
+            throw XCTSkip("Set WENDY_LIVE_MESH_DEVICE or WENDY_LIVE_MESH_TENANT after signing in.")
         }
         if environment["WENDY_LIVE_MESH_WAIT_FOR_READY"] == "1" {
             // Launch online for development-certificate validation, then let
@@ -640,7 +768,7 @@ final class MobileTests: XCTestCase {
             try FileManager.default.removeItem(at: ready)
         }
         let client = GoClient.shared
-        try await initializeIsolatedSandbox()
+        try await client.initializeMobile()
         let account = try await client.account()
         XCTAssertTrue(account.signedIn, "Sign in using the normal app before running live tests.")
         guard account.signedIn else { return }
@@ -658,7 +786,7 @@ final class MobileTests: XCTestCase {
         )
         let device = try await discoverMeshTarget(
             tenant: tenant,
-            selector: environment["WENDY_LIVE_MESH_SELECTOR"]
+            selector: selector
         )
         let connection = try await client.connect(
             selector: device.selector,
@@ -996,5 +1124,104 @@ extension MobileTests {
         for kind: MobileRecordingKind? in [nil, .unknown, .mixed, .rosbag, .video, .images, .dataset] {
             XCTAssertEqual(MobileRecordingLoadMode.playback(for: kind), .full)
         }
+    }
+}
+
+/// Opt in with WENDY_LIVE_CAMERA_DEVICE after signing in to the installed app.
+/// Set WENDY_LIVE_CAMERA_ID to choose a stable ID on a multi-camera gateway.
+@MainActor
+final class LiveCameraTests: XCTestCase {
+    func testDisplayAndReopen() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let name = environment["WENDY_LIVE_CAMERA_DEVICE"], !name.isEmpty else {
+            throw XCTSkip("Requires a signed-in account and a live H.264 gateway.")
+        }
+        let client = HostSession.shared
+        try await client.initializeMobile()
+        let accounts = try await client.accounts()
+        let saved = try XCTUnwrap(accounts.first(where: { $0.active }), "Sign in before running the live test.")
+        guard saved.account.signedIn, !saved.organizationID.isEmpty else {
+            return XCTFail("The selected account needs a current organization.")
+        }
+
+        try await client.setMobileState(active: true, account: saved.id, organization: saved.organizationID)
+        addTeardownBlock { try await client.setMobileState(active: false, account: "", organization: "") }
+        let fleet = try await client.fleet(account: saved.id, org: saved.organizationID)
+        let matches = fleet.devices.filter { $0.name == name }
+        guard matches.count == 1, let entry = matches.first else {
+            return XCTFail("Choose a unique device name in the current organization.")
+        }
+
+        for _ in 0..<2 {
+            let session = try XCTUnwrap(PreviewSession())
+            do {
+                try await display(session, device: entry.device, stableID: environment["WENDY_LIVE_CAMERA_ID"])
+            } catch {
+                session.cancel()
+                await session.close()
+                throw error
+            }
+            session.cancel()
+            await session.close()
+        }
+    }
+
+    private func display(_ session: PreviewSession, device: Device, stableID: String?) async throws {
+        let cameras = try await session.cameras(selector: device.selector, requiresMTLS: device.requiresMTLS)
+        let matches = cameras.filter {
+            !$0.thermal && !$0.stableID.isEmpty && (stableID == nil || $0.stableID == stableID)
+        }
+        guard matches.count == 1, let camera = matches.first else {
+            return XCTFail("Select a single H.264 camera using WENDY_LIVE_CAMERA_ID.")
+        }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let player = VideoDecoder<DisplayOnly>()
+        let controller = UIHostingController(rootView: CameraSurface(player: player).ignoresSafeArea())
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previous?.makeKeyAndVisible()
+        }
+
+        try await session.play(camera.stableID)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            defer { group.cancelAll() }
+            group.addTask {
+                try await Task.sleep(for: .seconds(20))
+                session.cancel()
+            }
+            var chunks = 0
+            for try await event in session.events {
+                switch event.payload {
+                case .video(let data):
+                    player.feed(data)
+                    chunks += 1
+                case .cameraError(let error): throw error
+                default: break
+                }
+                if chunks >= 40, let view = displayView(controller.view),
+                   view.window === window, window.isKeyWindow, !view.isHidden, !view.bounds.isEmpty,
+                   let layer = view.layer as? AVSampleBufferDisplayLayer,
+                   let frame = layer.sampleBufferRenderer.displayedPixelBuffer() {
+                    XCTAssertGreaterThan(CVPixelBufferGetWidth(frame), 0)
+                    XCTAssertGreaterThan(CVPixelBufferGetHeight(frame), 0)
+                    XCTAssertNotEqual(layer.sampleBufferRenderer.status, .failed)
+                    return
+                }
+            }
+            XCTFail("No displayed frame after receiving \(chunks) video chunks.")
+        }
+    }
+
+    private func displayView(_ view: UIView) -> UIView? {
+        if view.layer is AVSampleBufferDisplayLayer { return view }
+        for child in view.subviews {
+            if let found = displayView(child) { return found }
+        }
+        return nil
     }
 }

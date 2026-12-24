@@ -40,18 +40,18 @@ type NotificationVideo struct {
 
 // Resolve and fetch together: one connection, one manifest and one event-log
 // read per candidate, then only the matching MP4. No Gallery poster work.
-func (b *Backend) NotificationVideoAt(selector, campaign, eventID string) (NotificationVideo, error) {
-	return b.NotificationVideoNear(selector, campaign, eventID, 0, "")
+func (b *Backend) NotificationVideoAt(target GalleryTarget, campaign, eventID string) (NotificationVideo, error) {
+	return b.NotificationVideoNear(target, campaign, eventID, 0, "")
 }
 
-func (b *Backend) NotificationVideoNear(selector, campaign, eventID string, notificationUnix float64, hint string) (NotificationVideo, error) {
+func (b *Backend) NotificationVideoNear(target GalleryTarget, campaign, eventID string, notificationUnix float64, hint string) (NotificationVideo, error) {
 	if id, err := uuid.Parse(eventID); err != nil || id.String() != strings.ToLower(eventID) || campaign == "" || len(campaign) > 128 {
 		return NotificationVideo{}, errors.New("invalid notification recording reference")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	connectionStart := time.Now()
-	conn, release, err := b.galleryAcquire(ctx, selector)
+	conn, release, err := b.galleryAcquire(ctx, target)
 	if err != nil {
 		return NotificationVideo{}, err
 	}

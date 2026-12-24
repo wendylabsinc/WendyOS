@@ -1,0 +1,4 @@
+module CWendyHost {
+    header "include/WendyHost.h"
+    export *
+}

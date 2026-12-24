@@ -1,0 +1,4 @@
+WendyNative.xcframework/
+WendyNative.xcframework.zip
+.build/
+.swiftpm/

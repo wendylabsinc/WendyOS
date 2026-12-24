@@ -1,0 +1,24 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "WendyKit",
+    platforms: [.iOS(.v18), .macOS(.v15)],
+    products: [
+        .library(name: "WendyKit", targets: ["WendyKit", "WendyPlayback", "WendyHost"]),
+        .library(name: "WendyUI", targets: ["WendyUI", "WendyKit", "WendyHost", "WendyPlayback"]),
+        .library(name: "WendySites", targets: [
+            "WendySites", "WendyUI", "WendyKit", "WendyHost", "WendyPlayback", "WendyResources"
+        ]),
+        .library(name: "WendyVPN", targets: ["WendyVPN"])
+    ],
+    targets: [
+        .binaryTarget(name: "WendyKit", path: "WendyKit.xcframework"),
+        .binaryTarget(name: "WendyHost", path: "WendyHost.xcframework"),
+        .binaryTarget(name: "WendyPlayback", path: "WendyPlayback.xcframework"),
+        .binaryTarget(name: "WendySites", path: "WendySites.xcframework"),
+        .binaryTarget(name: "WendyUI", path: "WendyUI.xcframework"),
+        .binaryTarget(name: "WendyVPN", path: "WendyVPN.xcframework"),
+        .target(name: "WendyResources", resources: [.copy("Notices")])
+    ]
+)
