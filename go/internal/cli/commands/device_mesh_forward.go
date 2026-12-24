@@ -3,17 +3,14 @@ package commands
 import (
 	"context"
 	"fmt"
-	"io"
+
 	"net"
-	"sync"
 
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/agent/meshsession"
-	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
-	"github.com/wendylabsinc/wendy/go/internal/shared/meshappstream"
-)
 
-const meshForwardFlows = 8
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/meshappstream"
+)
 
 var dialLiteMeshApp = sessionbroker.DialOperatorApp
 
@@ -48,7 +45,7 @@ func newDeviceMeshForwardCmd() *cobra.Command {
 			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Forwarding %s to running app port %d on %s\n", listener.Addr(), remotePort, label); err != nil {
 				return err
 			}
-			return serveMeshForward(cmd.Context(), listener, func(ctx context.Context) (net.Conn, error) {
+			return meshappstream.Forward(cmd.Context(), listener, func(ctx context.Context) (net.Conn, error) {
 				connection, err := dial(ctx)
 				if err != nil {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Mesh app connection failed: %v\n", err)
@@ -71,80 +68,4 @@ func meshAppForwardDialer(target *SelectedDevice, port uint16) (func(context.Con
 		return nil, "", fmt.Errorf("mesh app forwarding requires an authenticated WendyOS agent or routed Lite service")
 	}
 	return func(ctx context.Context) (net.Conn, error) { return meshappstream.Dial(ctx, target.Agent.Conn, port) }, target.Agent.Host, nil
-}
-
-// A full listener refuses another accepted connection rather than creating a
-// goroutine or queue for it. Ctrl+C closes the listener and every owned flow.
-func serveMeshForward(ctx context.Context, listener net.Listener, dial func(context.Context) (net.Conn, error)) error {
-	owner, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stop := context.AfterFunc(owner, func() { _ = listener.Close() })
-	defer stop()
-	var flows sync.WaitGroup
-	defer flows.Wait()
-	admission := make(chan struct{}, meshForwardFlows)
-	for {
-		local, err := listener.Accept()
-		if err != nil {
-			cancel()
-			if ctx.Err() != nil {
-				return nil
-			}
-			return err
-		}
-		select {
-		case admission <- struct{}{}:
-		default:
-			_ = local.Close()
-			continue
-		}
-		flows.Add(1)
-		go func() {
-			defer flows.Done()
-			defer func() { <-admission }()
-			defer local.Close()
-			setup, stop := context.WithTimeout(owner, meshsession.TLSAppSessionSetupTimeout)
-			remote, err := dial(setup)
-			stop()
-			if err != nil {
-				return
-			}
-			defer remote.Close()
-			relayMeshForward(owner, local, remote)
-		}()
-	}
-}
-
-func relayMeshForward(ctx context.Context, local, remote net.Conn) {
-	stop := context.AfterFunc(ctx, func() { _ = local.Close(); _ = remote.Close() })
-	defer stop()
-	completed := make(chan error, 2)
-	copyDirection := func(destination, source net.Conn) {
-		_, err := io.CopyBuffer(destination, source, make([]byte, meshappstream.ChunkSize))
-		if err == nil {
-			if half, ok := destination.(interface{ CloseWrite() error }); ok {
-				err = half.CloseWrite()
-			}
-		}
-		completed <- err
-	}
-	go copyDirection(remote, local)
-	go copyDirection(local, remote)
-	for count := 0; count < 2; count++ {
-		select {
-		case err := <-completed:
-			if err != nil {
-				_ = local.Close()
-				_ = remote.Close()
-			}
-		case <-ctx.Done():
-			_ = local.Close()
-			_ = remote.Close()
-			// Join both copies after closing their actual owned sockets.
-			for ; count < 2; count++ {
-				<-completed
-			}
-			return
-		}
-	}
 }

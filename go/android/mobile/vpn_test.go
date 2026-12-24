@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/macos/vpn"
+	"github.com/wendylabsinc/wendy/go/vpn"
 )
 
 func TestAutomaticVPNRefreshAddsAndRemovesDevices(t *testing.T) {

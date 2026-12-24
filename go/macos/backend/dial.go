@@ -8,8 +8,9 @@ import (
 	"sync"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/shared/apptunnel"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
-	"github.com/wendylabsinc/wendy/go/macos/vpn"
+	"github.com/wendylabsinc/wendy/go/vpn"
 )
 
 // Each flow owns its transport. Closing it also closes the cloud broker and
@@ -31,7 +32,7 @@ func desktopDial(ctx context.Context, selector string, port uint16) (net.Conn, e
 		agent.Close()
 		return nil, err
 	}
-	return withConnRelease(conn, func() { agent.Close() }), nil
+	return apptunnel.WithRelease(conn, func() { agent.Close() }), nil
 }
 
 // Report missing Cloud port support once per VPN session. Other dial failures
@@ -47,35 +48,3 @@ func reportVPNDialFailures(dial vpn.DialFunc, report func(error)) vpn.DialFunc {
 		return conn, err
 	}
 }
-
-// withConnRelease releases ownership on full close while preserving a
-// transport's optional write half-close.
-func withConnRelease(conn net.Conn, release func()) net.Conn {
-	owned := &ownedConn{Conn: conn, release: release}
-	if half, ok := conn.(interface{ CloseWrite() error }); ok {
-		return &ownedHalfCloseConn{ownedConn: owned, closeWrite: half.CloseWrite}
-	}
-	return owned
-}
-
-type ownedConn struct {
-	net.Conn
-	release func()
-	once    sync.Once
-}
-
-func (c *ownedConn) Close() error {
-	var err error
-	c.once.Do(func() {
-		err = c.Conn.Close()
-		c.release()
-	})
-	return err
-}
-
-type ownedHalfCloseConn struct {
-	*ownedConn
-	closeWrite func() error
-}
-
-func (c *ownedHalfCloseConn) CloseWrite() error { return c.closeWrite() }

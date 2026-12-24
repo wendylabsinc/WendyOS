@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/devicename"
+	"github.com/wendylabsinc/wendy/go/internal/shared/devicename"
 )
 
 // Provisioning is what a job writes for first boot. It carries Wi-Fi

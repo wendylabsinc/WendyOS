@@ -25,7 +25,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/meshappstream"
+	"github.com/wendylabsinc/wendy/go/meshappstream"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	v2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"go.uber.org/zap"

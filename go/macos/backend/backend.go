@@ -13,8 +13,8 @@ import (
 	cameraclient "github.com/wendylabsinc/wendy/go/camera"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
-	"github.com/wendylabsinc/wendy/go/macos/vpn"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/vpn"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"github.com/wendylabsinc/wendy/go/thermal"
 )
@@ -91,7 +91,7 @@ type Backend struct {
 	videoStops          map[uint32]cameraSubscription
 	session             uint64
 	events              chan Event
-	automaticVPN        *automaticVPN
+	automaticVPN        *vpn.Automatic
 	relay               *vpn.Relay
 	vpnProbes           *vpnProbes
 }
