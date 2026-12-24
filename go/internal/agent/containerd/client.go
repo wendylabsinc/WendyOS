@@ -375,7 +375,7 @@ func appSystemAPIOwnersFromLabels(labelSets []map[string]string) []appSystemAPIO
 }
 
 // RestoreAppSystemAPISockets reconstructs listeners and ownership from trusted,
-// persisted container labels after an Agent restart. Stopped containers count
+// persisted container metadata after an Agent restart. Stopped containers count
 // too because they retain the socket directory mount and may be started later.
 func (c *Client) RestoreAppSystemAPISockets(ctx context.Context) {
 	if c.systemAPISocketProvider == nil && c.dataSocketProvider == nil {
@@ -395,20 +395,16 @@ func (c *Client) RestoreAppSystemAPISockets(ctx context.Context) {
 			continue
 		}
 		labelSets = append(labelSets, info.Labels)
+		if c.dataSocketProvider != nil {
+			if err := restoreDataSockets(c.dataSocketProvider, info); err != nil {
+				c.logger.Warn("restore app data socket failed", zap.String(logfields.AppID, info.Labels[labelKeyAppID]), zap.Error(err))
+			}
+		}
 	}
 	for _, owner := range appSystemAPIOwnersFromLabels(labelSets) {
 		if c.systemAPISocketProvider != nil {
 			if _, err := c.systemAPISocketProvider.Ensure(owner.appID, owner.serviceName, owner.capabilities); err != nil {
 				c.logger.Warn("restore app System API socket failed", zap.String(logfields.AppID, owner.appID), zap.Error(err))
-			}
-		}
-	}
-	for _, labels := range labelSets {
-		appID, serviceName := labels[labelKeyAppID], labels[labelKeyServiceName]
-		entitlements := parseEntitlementsFromAnnotations(labels)
-		if c.dataSocketProvider != nil && entitlementsContain(entitlements, appconfig.EntitlementEpisodeWrite) {
-			if _, err := ensureDataSockets(c.dataSocketProvider, appID, serviceName, entitlements); err != nil {
-				c.logger.Warn("restore app data socket failed", zap.String(logfields.AppID, appID), zap.Error(err))
 			}
 		}
 	}
@@ -1865,6 +1861,10 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	if err := localoci.ValidateMounts(spec); err != nil {
 		return err
 	}
+	streamOption, err := recordingStreamsOption(appCfg.Entitlements)
+	if err != nil {
+		return fmt.Errorf("preparing recording stream declarations: %w", err)
+	}
 	secretOption, err := secretCreateOptions(ctx, appID, spec, labels)
 	if err != nil {
 		return err
@@ -2238,6 +2238,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		snapshotOpt,
 		containerd.WithContainerLabels(labels),
 		secretOption,
+		streamOption,
 		containerd.WithNewSpec(
 			oci.WithSpecFromBytes(specJSON),
 		),
