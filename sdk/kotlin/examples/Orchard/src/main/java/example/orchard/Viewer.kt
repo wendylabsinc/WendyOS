@@ -47,7 +47,7 @@ internal class OrchardModel(app: Application) : AndroidViewModel(app) {
     var message by mutableStateOf("")
     val account = try {
         orchardAccount(app)
-    } catch (_: CameraException) {
+    } catch (_: WendyException) {
         message = "Check the browser sign-in configuration."
         null
     }
@@ -72,7 +72,7 @@ internal class OrchardModel(app: Application) : AndroidViewModel(app) {
                     Action.RESTORE -> owner.restore()
                     Action.SIGN_OUT -> owner.signOut()
                 }
-            } catch (error: CameraException) {
+            } catch (error: WendyException) {
                 if (error.reason != Failure.SIGN_IN) {
                     retry = action
                     message = if (action == Action.SIGN_OUT) {
@@ -234,7 +234,7 @@ private fun Cameras(connect: suspend () -> Device, disconnect: (String) -> Unit)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (error: CameraException) {
+        } catch (error: WendyException) {
             disconnect(error.reason.message())
         } catch (_: Exception) {
             disconnect("Unable to read this login file.")

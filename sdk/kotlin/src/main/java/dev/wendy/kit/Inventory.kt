@@ -41,7 +41,7 @@ class Inventory<T> internal constructor(
     private val snapshot = MutableStateFlow<InventoryState<T>>(InventoryState.Inactive)
     /**
      * Observe the latest snapshot. Reading `state.value` alone starts no work.
-     * The scope passed to [Account.observeAssets] or [Device.observeCameras]
+     * The scope passed to [WendyClient.observeAssets] or [Device.observeCameras]
      * controls how long this inventory can refresh.
      */
     val state: StateFlow<InventoryState<T>> = snapshot.asStateFlow()
@@ -61,7 +61,7 @@ class Inventory<T> internal constructor(
                         snapshot.value = InventoryState.Loading
                         val result = try {
                             InventoryState.Ready(read())
-                        } catch (error: CameraException) {
+                        } catch (error: WendyException) {
                             InventoryState.Failed(error.reason)
                         }
                         currentCoroutineContext().ensureActive()

@@ -16,7 +16,7 @@ import org.json.JSONObject
 data class InstalledApp(val id: String, val version: String, val isRunning: Boolean)
 
 /**
- * Recovery choices for [CameraException] and [CameraView].
+ * Recovery choices for [WendyException] and [CameraView].
  * @property code Machine-readable reason. Prefer matching the enum in Kotlin.
  */
 enum class Failure(val code: String) {
@@ -46,7 +46,7 @@ enum class Failure(val code: String) {
  * A failed SDK operation. Handle [reason] rather than parsing the exception message.
  * Coroutine cancellation propagates separately as [kotlinx.coroutines.CancellationException].
  */
-class CameraException(val reason: Failure) : IOException(reason.code)
+class WendyException(val reason: Failure) : IOException(reason.code)
 
 /**
  * A camera listed by [Device.cameras].
@@ -56,16 +56,16 @@ class CameraException(val reason: Failure) : IOException(reason.code)
 data class Camera(val id: String, val name: String)
 
 /**
- * A Cloud device listed by [Account.assets].
- * @property id Inventory identifier to pass to [Account.connect].
+ * A Cloud device listed by [WendyClient.assets].
+ * @property id Inventory identifier to pass to [WendyClient.connect].
  * @property name Display label. It need not be unique.
  */
 data class Asset(val id: String, val name: String)
 
 /**
- * One verified connection, normally opened with [Account.connect]. Multiple
+ * One verified connection, normally opened with [WendyClient.connect]. Multiple
  * readers can share the connection and close their subscriptions independently.
- * Native calls in suspending operations run on IO threads and report [CameraException].
+ * Native calls in suspending operations run on IO threads and report [WendyException].
  *
  * ```kotlin
  * account.connect(asset).use { device ->
@@ -82,9 +82,9 @@ class Device @JvmOverloads internal constructor(private val handle: Long, privat
         /**
          * Connects to an [asset] ID using exported Wendy login JSON bytes for [tenant].
          * Treat [login] as a secret. The caller owns the array and the returned device.
-         * Prefer [Account.connect] for renewable credentials.
+         * Prefer [WendyClient.connect] for renewable credentials.
          *
-         * @throws CameraException with [Failure.SIGN_IN] when credentials need renewal.
+         * @throws WendyException with [Failure.SIGN_IN] when credentials need renewal.
          */
         suspend fun connect(tenant: String, asset: String, login: ByteArray): Device {
             val args = JSONObject().put("tenant", tenant).put("asset", asset)
@@ -133,7 +133,7 @@ class Device @JvmOverloads internal constructor(private val handle: Long, privat
     /**
      * Opens a subscription using a saved stable [id]. An empty ID selects the sole
      * compatible camera. Use [CameraStream.close] when finished, even after a failure.
-     * @throws CameraException with [Failure.MISSING] or [Failure.AMBIGUOUS] if selection fails.
+     * @throws WendyException with [Failure.MISSING] or [Failure.AMBIGUOUS] if selection fails.
      */
     suspend fun open(id: String = ""): CameraStream =
         CameraStream(Bridge.request("open", handle, JSONObject().put("id", id)).getLong("handle"))
@@ -146,7 +146,7 @@ class Device @JvmOverloads internal constructor(private val handle: Long, privat
      * A chunk may contain partial or multiple pictures. Do not conflate or drop chunks.
      * Cancelling collection releases only that subscription, including a blocked read.
      * Use a saved stable [id] or leave it empty for a single camera. A failure ends
-     * collection with [CameraException]. Collect again for a fresh subscription.
+     * collection with [WendyException]. Collect again for a fresh subscription.
      */
     fun video(id: String = ""): Flow<ByteArray> = flow {
         open(id).use { stream ->
@@ -178,7 +178,7 @@ class CameraStream internal constructor(private val handle: Long) : Closeable {
      * caller. Chunks may cross frame boundaries. Cancelling a read closes the stream.
      *
      * @throws IllegalStateException if another read is already in progress.
-     * @throws CameraException when the stream ends or fails. Reopen to resume.
+     * @throws WendyException when the stream ends or fails. Reopen to resume.
      */
     suspend fun next(): ByteArray {
         check(reading.compareAndSet(false, true)) { "Only one reader is allowed per camera stream" }

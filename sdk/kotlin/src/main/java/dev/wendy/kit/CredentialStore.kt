@@ -3,8 +3,8 @@ package dev.wendy.kit
 import java.io.IOException
 
 /**
- * App-provided storage for one [Account] on one deployment. Most apps can use
- * [Account.persistent] for Android Keystore protection instead.
+ * App-provided storage for one [WendyClient] on one deployment. Most apps can use
+ * [WendyClient.persistent] for Android Keystore protection instead.
  *
  * Give each user and deployment a separate protected slot. Keep a single account
  * open per slot and coordinate access from other processes. Records are opaque
@@ -17,10 +17,10 @@ import java.io.IOException
  * throw [IOException] and let the app request access in the foreground before
  * retrying. Returning null for a locked slot would request a new sign-in.
  *
- * An exception signals a storage failure. Account operations report [Failure.STORAGE]
+ * An exception signals a storage failure. WendyClient operations report [Failure.STORAGE]
  * or, if sign-in succeeded but persistence failed, [Profile.profileWarning].
  * The SDK retains this store until the account closes and outstanding calls finish.
- * Avoid capturing an Activity or View. [Account.close] preserves the saved login.
+ * Avoid capturing an Activity or View. [WendyClient.close] preserves the saved login.
  */
 interface CredentialStore {
     /**
@@ -45,7 +45,7 @@ interface CredentialStore {
     fun save(record: ByteArray)
 
     /**
-     * Removes this slot during [Account.signOut]. Succeed if it is already empty.
+     * Removes this slot during [WendyClient.signOut]. Succeed if it is already empty.
      * The account signs out locally even if deletion fails.
      *
      * @throws IOException if a saved login could not be removed.

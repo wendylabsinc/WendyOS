@@ -115,7 +115,7 @@ class UnlockStoreTest {
         owner.close()
         owner.close()
         assertEquals(1, closed)
-        val failure = assertThrows(CameraException::class.java) {
+        val failure = assertThrows(WendyException::class.java) {
             owner.track(Closeable { closed++ })
         }
         assertEquals(Failure.CLOSED, failure.reason)

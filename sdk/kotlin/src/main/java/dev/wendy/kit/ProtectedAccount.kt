@@ -63,18 +63,18 @@ class UnlockException internal constructor(val reason: UnlockFailure) : IOExcept
  * Android 11 or later is required to unlock. No automatic fallback to unprotected storage occurs.
  *
  * Keep one owner per deployment, policy and [slot], for example in a ViewModel.
- * Protected slots are separate from [Account.persistent] and from the other policy.
+ * Protected slots are separate from [WendyClient.persistent] and from the other policy.
  * Changing policy or slot starts a distinct login. Call [lock] when leaving the screen.
  *
- * On a button press, call [unlock] and then [Account.restore]. For a new login, call
+ * On a button press, call [unlock] and then [WendyClient.restore]. For a new login, call
  * [begin] while locked, open the URL and collect the verified callback. Back in the
- * foreground, [unlock] and pass that callback to [Account.complete]. Never persist
+ * foreground, [unlock] and pass that callback to [WendyClient.complete]. Never persist
  * the callback. Unlocking alone does not validate credentials or contact Wendy.
  *
  * Stopping the host activity (including rotation), calling [lock], closing the
  * unlocked account or reaching [validFor] closes that account and its devices.
  * In-flight storage operations may finish. Renewal cannot prompt for authentication.
- * Android checks enrollment changes at the next unlock. Use [Account.signOut]
+ * Android checks enrollment changes at the next unlock. Use [WendyClient.signOut]
  * while unlocked to revoke and clear the saved login.
  *
  * @param settings Trusted deployment settings.
@@ -107,7 +107,7 @@ class ProtectedAccount(
 
     private inner class Entry {
         val store = UnlockStore(disk, SystemClock::elapsedRealtime)
-        val account = Account(settings, store)
+        val account = WendyClient(settings, store)
         var timer: Job? = null
         var detach: () -> Unit = {}
     }
@@ -115,7 +115,7 @@ class ProtectedAccount(
     /**
      * Creates a signed-out browser attempt without opening the vault. Call this from
      * the main thread while locked. Call [lock] if the user abandons the browser.
-     * @return A private URL for the system browser. See [Account.begin].
+     * @return A private URL for the system browser. See [WendyClient.begin].
      */
     @MainThread
     suspend fun begin(email: String, redirect: String): String {
@@ -144,10 +144,10 @@ class ProtectedAccount(
      * @param title Localized reason for Android's authentication prompt.
      * @throws UnlockException for local failure, including user dismissal.
      * @throws CancellationException if the caller cancels or [lock] interrupts the prompt.
-     * @throws CameraException for invalid deployment settings.
+     * @throws WendyException for invalid deployment settings.
      */
     @MainThread
-    suspend fun <A> unlock(activity: A, title: CharSequence): Account where A : Activity, A : LifecycleOwner {
+    suspend fun <A> unlock(activity: A, title: CharSequence): WendyClient where A : Activity, A : LifecycleOwner {
         requireMain()
         require(title.isNotBlank())
         if (Build.VERSION.SDK_INT < 30) throw UnlockException(UnlockFailure.UNAVAILABLE)
@@ -262,7 +262,7 @@ internal class UnlockStore(private val disk: Any = Any(), private val now: () ->
     @Synchronized fun track(device: Closeable) {
         if (!available()) {
             device.close()
-            throw CameraException(Failure.CLOSED)
+            throw WendyException(Failure.CLOSED)
         }
         devices.add(device)
     }

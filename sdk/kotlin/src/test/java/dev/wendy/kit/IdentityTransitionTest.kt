@@ -32,13 +32,13 @@ class IdentityTransitionTest {
         assertTrue(committed.await(5, TimeUnit.SECONDS))
         suspend fun checkBlocked() {
             val result = runCatching { session.authenticated { error("Unexpected native request") } }
-            assertEquals(Failure.SIGN_IN, (result.exceptionOrNull() as CameraException).reason)
+            assertEquals(Failure.SIGN_IN, (result.exceptionOrNull() as WendyException).reason)
         }
         checkBlocked()
         handoff.cancelAndJoin()
         checkBlocked()
         release.complete(Unit)
-        assertEquals(Failure.CLOSED, (previous.await().exceptionOrNull() as CameraException).reason)
+        assertEquals(Failure.CLOSED, (previous.await().exceptionOrNull() as WendyException).reason)
         session.changeIdentity { login("b") }
         assertEquals("b", (session.value as AccountState.SignedIn).profile.tenant)
     }
