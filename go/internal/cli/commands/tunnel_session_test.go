@@ -13,11 +13,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
+
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/relaypb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -343,9 +346,9 @@ func TestHeldCloudTunnelSignsWithLoginOnDisk(t *testing.T) {
 	defer cancel()
 
 	later := time.Now().Add(2 * time.Hour) // past the held leaf's NotAfter
-	oldNow := timeNowFn
-	t.Cleanup(func() { timeNowFn = oldNow })
-	timeNowFn = func() time.Time { return later }
+	oldNow := cloudaccess.TimeNowFn
+	t.Cleanup(func() { cloudaccess.TimeNowFn = oldNow })
+	cloudaccess.TimeNowFn = func() time.Time { return later }
 	if _, err := d.openTunnel(ctx, nil, &held, 50052, cloudTCPFlow{}); err == nil || !strings.Contains(err.Error(), "wendy auth login") {
 		t.Fatalf("expired login: %v", err)
 	}
@@ -394,7 +397,7 @@ func TestHeldCloudConnectionReconnectsWithLoginOnDisk(t *testing.T) {
 	defer srv.Stop()
 	auth := oidcEnrollmentAuth(t)
 	auth.CloudGRPC = lis.Addr().String()
-	auth.OAuthIssuer = "" // no sign-in re-issue: an expired leaf stays expired
+	auth.OAuthIssuer = ""                                                          // no sign-in re-issue: an expired leaf stays expired
 	auth.Certificates[0].PemCertificateChain = auth.Certificates[0].PemCertificate // any CA; no handshake runs
 	held := *auth
 	key, err := certs.ParseSigningPrivateKeyPEM([]byte(auth.Certificates[0].PemPrivateKey))
@@ -416,9 +419,9 @@ func TestHeldCloudConnectionReconnectsWithLoginOnDisk(t *testing.T) {
 	defer conn.Close()
 
 	later := time.Now().Add(2 * time.Hour) // past the held leaf's NotAfter
-	oldNow, oldDial := timeNowFn, desktopCloudDial
-	t.Cleanup(func() { timeNowFn, desktopCloudDial = oldNow, oldDial })
-	timeNowFn = func() time.Time { return later }
+	oldNow, oldDial := cloudaccess.TimeNowFn, desktopCloudDial
+	t.Cleanup(func() { cloudaccess.TimeNowFn, desktopCloudDial = oldNow, oldDial })
+	cloudaccess.TimeNowFn = func() time.Time { return later }
 	rpcCtx, rpcCancel := context.WithTimeout(ctx, 2*time.Second)
 	_, err = conn.AgentService.GetAgentVersion(rpcCtx, &agentpb.GetAgentVersionRequest{})
 	rpcCancel()
@@ -464,10 +467,10 @@ func TestExpiredNonCurrentLoginGivesOneStep(t *testing.T) {
 	other.Name = "b"
 	other.CloudGRPC = "other.example:443"
 	seedConfig(t, &config.Config{Auth: []config.AuthConfig{held, other}, CurrentContext: "b"})
-	oldNow, oldFresh := timeNowFn, ensureFreshCertificateFn
-	t.Cleanup(func() { timeNowFn, ensureFreshCertificateFn = oldNow, oldFresh })
+	oldNow, oldFresh := cloudaccess.TimeNowFn, ensureFreshCertificateFn
+	t.Cleanup(func() { cloudaccess.TimeNowFn, ensureFreshCertificateFn = oldNow, oldFresh })
 	later := time.Now().Add(2 * time.Hour)
-	timeNowFn = func() time.Time { return later }
+	cloudaccess.TimeNowFn = func() time.Time { return later }
 	ensureFreshCertificateFn = func(context.Context, *config.AuthConfig) error { return nil }
 	_, err := currentCloudLogin(t.Context(), &held)
 	if err == nil || err.Error() != "your certificate has expired; run 'wendy auth login' to sign in again" {

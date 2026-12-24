@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/dialfailure"
@@ -208,9 +209,9 @@ func TestDesktopSecureLANRenewsExpiredSelectedAccount(t *testing.T) {
 			cfg.SetDevicePin("127.0.0.1", 7, good.CloudGRPC, "42", certs.AssetURN(7, 42))
 			setTempConfig(t, cfg)
 			setPinCache(t)
-			oldExpiry, oldRefresh := leafNotAfterFn, refreshDefaultCloudCertificateFn
-			t.Cleanup(func() { leafNotAfterFn, refreshDefaultCloudCertificateFn = oldExpiry, oldRefresh })
-			leafNotAfterFn = func(cert string) (time.Time, error) {
+			oldExpiry, oldRefresh := cloudaccess.LeafNotAfterFn, refreshDefaultCloudCertificateFn
+			t.Cleanup(func() { cloudaccess.LeafNotAfterFn, refreshDefaultCloudCertificateFn = oldExpiry, oldRefresh })
+			cloudaccess.LeafNotAfterFn = func(cert string) (time.Time, error) {
 				if cert == "expired" {
 					return time.Now().Add(-24 * time.Hour), nil
 				}

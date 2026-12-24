@@ -3,11 +3,11 @@
 package commands
 
 import (
-	"google.golang.org/grpc"
-
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"google.golang.org/grpc"
 )
 
 // authIsDPoPBound reports whether the session's access token must be presented
@@ -29,5 +29,5 @@ func dpopDialOptions(auth *config.AuthConfig) []grpc.DialOption {
 // with its bound ML-DSA key. It snapshots the session so concurrent RPCs on one
 // dialed conn do not race on shared state.
 func cliDPoPTokenProvider(auth *config.AuthConfig) cloudrequest.DPoPTokenProvider {
-	return cloudsession.TokenProvider(auth, ensureOAuthAccessToken)
+	return cloudsession.TokenProvider(auth, cloudaccess.EnsureCloudAccessToken)
 }

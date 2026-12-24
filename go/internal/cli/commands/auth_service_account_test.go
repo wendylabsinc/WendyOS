@@ -15,8 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -224,15 +225,15 @@ func TestMintServiceAccountTokenAssertionShape(t *testing.T) {
 	}
 	f := newFakeSAAuth(t, signer.Public().(*mldsa.PublicKey))
 
-	token, err := mintServiceAccountToken(context.Background(), signer, f.issuer, testSASubject, defaultDevCloudResource)
+	token, err := cloudaccess.MintServiceAccountToken(context.Background(), signer, f.issuer, testSASubject, defaultDevCloudResource)
 	if err != nil {
-		t.Fatalf("mintServiceAccountToken: %v", err)
+		t.Fatalf("cloudaccess.MintServiceAccountToken: %v", err)
 	}
 	if token.AccessToken == "" || token.RefreshToken != "" {
 		t.Fatalf("unexpected token response: %+v", token)
 	}
 	// jti is single-use at the server: a second mint must carry a fresh one.
-	if _, err := mintServiceAccountToken(context.Background(), signer, f.issuer, testSASubject, defaultDevCloudResource); err != nil {
+	if _, err := cloudaccess.MintServiceAccountToken(context.Background(), signer, f.issuer, testSASubject, defaultDevCloudResource); err != nil {
 		t.Fatalf("second mint: %v", err)
 	}
 }
@@ -374,8 +375,8 @@ func TestEnsureOAuthAccessTokenRemintsServiceAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := ensureOAuthAccessToken(context.Background(), &auth); err != nil {
-		t.Fatalf("ensureOAuthAccessToken: %v", err)
+	if err := cloudaccess.EnsureCloudAccessToken(context.Background(), &auth); err != nil {
+		t.Fatalf("cloudaccess.EnsureCloudAccessToken: %v", err)
 	}
 	if f.mints.Load() != 1 || auth.APIKey == "expired-token" {
 		t.Fatalf("mints = %d, token = %q", f.mints.Load(), auth.APIKey)
@@ -423,7 +424,7 @@ func TestEnrollServiceAccountWritesKeyFile(t *testing.T) {
 	}
 
 	// The enrolled key logs in straight away.
-	if _, err := mintServiceAccountToken(context.Background(), signer, key.Issuer, key.Subject, defaultDevCloudResource); err != nil {
+	if _, err := cloudaccess.MintServiceAccountToken(context.Background(), signer, key.Issuer, key.Subject, defaultDevCloudResource); err != nil {
 		t.Fatalf("minting with the enrolled key: %v", err)
 	}
 }
@@ -574,7 +575,7 @@ func TestServiceAccountSessionsInOneRealmStayDistinct(t *testing.T) {
 	if len(cfg.Auth) != 2 {
 		t.Fatalf("stored %d sessions, want 2", len(cfg.Auth))
 	}
-	if sameOAuthSession(&cfg.Auth[0], &monitor) {
+	if cloudaccess.SameOAuthSession(&cfg.Auth[0], &monitor) {
 		t.Fatal("a re-mint for one service account would persist over another")
 	}
 	ci.APIKey = "new"

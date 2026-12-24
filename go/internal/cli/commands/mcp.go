@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/assets"
 	climcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
@@ -102,7 +103,7 @@ func newEmbeddedServer(deviceFlag string, toolGroups []string) (*wendymcp.Server
 
 func embeddedServerForConfig(cfg *config.Config, deviceFlag string, toolGroups []string) (*wendymcp.Server, error) {
 	srv := wendymcp.NewServer(cfg, connectMCPDevice, assets.FS)
-	srv.SetCloudProfile(config.Load, EnsureCloudAccessToken)
+	srv.SetCloudProfile(config.Load, cloudaccess.EnsureCloudAccessToken)
 	srv.SetWiFiSetupConnect(connectMCPWiFiDevice)
 	srv.SetTransientConnectError(isTransientDeviceConnectError)
 	srv.SetLoginRenewer(renewConnectionLogin)

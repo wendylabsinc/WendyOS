@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
@@ -14,7 +15,9 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
+
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -30,7 +33,7 @@ type cloudDiscoverV2Info struct {
 }
 
 func fetchCloudAssetsV2(ctx context.Context, auth *config.AuthConfig, onlineOnly bool) ([]*cloudpbv2.Asset, error) {
-	return (accountops.Services{Refresh: EnsureCloudAccessToken}).Assets(ctx, auth, onlineOnly)
+	return (accountops.Services{Refresh: cloudaccess.EnsureCloudAccessToken}).Assets(ctx, auth, onlineOnly)
 }
 
 // cloudDiscoveryDevice preserves each API's identity while sharing the display,

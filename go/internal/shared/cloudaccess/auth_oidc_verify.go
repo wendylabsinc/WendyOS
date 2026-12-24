@@ -1,4 +1,4 @@
-package commands
+package cloudaccess
 
 import (
 	"context"
@@ -18,11 +18,11 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 )
 
-type oidcJWK map[string]string
+type OIDCJWK map[string]string
 
-type oidcTokenVerifier struct {
-	issuer string
-	keys   []oidcJWK
+type OIDCTokenVerifier struct {
+	Issuer string
+	Keys   []OIDCJWK
 }
 
 type verifiedJWT struct {
@@ -30,7 +30,7 @@ type verifiedJWT struct {
 	alg    string
 }
 
-func loadOIDCTokenVerifier(ctx context.Context, meta *oidcProviderMetadata) (*oidcTokenVerifier, error) {
+func LoadOIDCTokenVerifier(ctx context.Context, meta *OIDCProviderMetadata) (*OIDCTokenVerifier, error) {
 	if meta == nil || meta.Issuer == "" || meta.JWKSURI == "" {
 		return nil, fmt.Errorf("OIDC metadata does not identify issuer signing keys")
 	}
@@ -54,15 +54,15 @@ func loadOIDCTokenVerifier(ctx context.Context, meta *oidcProviderMetadata) (*oi
 		return nil, fmt.Errorf("issuer JWKS exceeds 1 MiB")
 	}
 	var document struct {
-		Keys []oidcJWK `json:"keys"`
+		Keys []OIDCJWK `json:"keys"`
 	}
 	if err := json.Unmarshal(body, &document); err != nil || len(document.Keys) == 0 {
 		return nil, fmt.Errorf("issuer JWKS contains no usable keys")
 	}
-	return &oidcTokenVerifier{issuer: meta.Issuer, keys: document.Keys}, nil
+	return &OIDCTokenVerifier{Issuer: meta.Issuer, Keys: document.Keys}, nil
 }
 
-func (v *oidcTokenVerifier) verify(raw, audience string) (*verifiedJWT, error) {
+func (v *OIDCTokenVerifier) Verify(raw, audience string) (*verifiedJWT, error) {
 	parts := strings.Split(raw, ".")
 	if len(parts) != 3 {
 		return nil, fmt.Errorf("token is not a compact JWS")
@@ -89,13 +89,13 @@ func (v *oidcTokenVerifier) verify(raw, audience string) (*verifiedJWT, error) {
 	}
 	message := []byte(parts[0] + "." + parts[1])
 	verified := false
-	for _, key := range v.keys {
+	for _, key := range v.Keys {
 		if key["kid"] != header.Kid || key["alg"] != header.Alg {
 			continue
 		}
 		switch header.Alg {
 		case "ES256":
-			verified = verifyES256JWK(key, message, signature)
+			verified = VerifyES256JWK(key, message, signature)
 		case "ML-DSA-65":
 			verified = verifyMLDSA65JWK(key, message, signature)
 		}
@@ -114,10 +114,10 @@ func (v *oidcTokenVerifier) verify(raw, audience string) (*verifiedJWT, error) {
 	if err := json.Unmarshal(payload, &claims); err != nil {
 		return nil, fmt.Errorf("parsing token claims: %w", err)
 	}
-	if issuer, _ := claims["iss"].(string); issuer != v.issuer {
-		return nil, fmt.Errorf("token issuer %q does not match %q", issuer, v.issuer)
+	if issuer, _ := claims["iss"].(string); issuer != v.Issuer {
+		return nil, fmt.Errorf("token issuer %q does not match %q", issuer, v.Issuer)
 	}
-	if !audienceContains(claims["aud"], audience) {
+	if !AudienceContains(claims["aud"], audience) {
 		return nil, fmt.Errorf("token audience does not include %s", audience)
 	}
 	now := float64(time.Now().Unix())
@@ -131,7 +131,7 @@ func (v *oidcTokenVerifier) verify(raw, audience string) (*verifiedJWT, error) {
 	return &verifiedJWT{claims: claims, alg: header.Alg}, nil
 }
 
-func verifyES256JWK(key oidcJWK, message, signature []byte) bool {
+func VerifyES256JWK(key OIDCJWK, message, signature []byte) bool {
 	if key["kty"] != "EC" || key["crv"] != "P-256" || len(signature) != 64 {
 		return false
 	}
@@ -149,7 +149,7 @@ func verifyES256JWK(key oidcJWK, message, signature []byte) bool {
 		new(big.Int).SetBytes(signature[:32]), new(big.Int).SetBytes(signature[32:]))
 }
 
-func verifyMLDSA65JWK(key oidcJWK, message, signature []byte) bool {
+func verifyMLDSA65JWK(key OIDCJWK, message, signature []byte) bool {
 	if key["kty"] != "AKP" {
 		return false
 	}
@@ -161,11 +161,11 @@ func verifyMLDSA65JWK(key oidcJWK, message, signature []byte) bool {
 	return err == nil && mldsa.Verify(publicKey, message, signature, nil) == nil
 }
 
-func verifyIDToken(verifier *oidcTokenVerifier, token *oidcTokenResponse, clientID, nonce string) (string, error) {
+func VerifyIDToken(verifier *OIDCTokenVerifier, token *OIDCTokenResponse, clientID, nonce string) (string, error) {
 	if token.IDToken == "" {
 		return "", fmt.Errorf("token response contained no id_token")
 	}
-	verified, err := verifier.verify(token.IDToken, clientID)
+	verified, err := verifier.Verify(token.IDToken, clientID)
 	if err != nil {
 		return "", fmt.Errorf("verifying ID token: %w", err)
 	}
@@ -190,12 +190,12 @@ func verifyIDToken(verifier *oidcTokenVerifier, token *oidcTokenResponse, client
 	return subject, nil
 }
 
-func verifyAccessToken(verifier *oidcTokenVerifier, raw, audience, thumbprint string) (map[string]any, error) {
-	verified, err := verifier.verify(raw, audience)
+func VerifyAccessToken(verifier *OIDCTokenVerifier, raw, audience, thumbprint string) (map[string]any, error) {
+	verified, err := verifier.Verify(raw, audience)
 	if err != nil {
 		return nil, err
 	}
-	if got := confirmationThumbprint(verified.claims); got != thumbprint {
+	if got := ConfirmationThumbprint(verified.claims); got != thumbprint {
 		return nil, fmt.Errorf("access token is not bound to the expected DPoP key")
 	}
 	if subject, _ := verified.claims["sub"].(string); subject == "" {

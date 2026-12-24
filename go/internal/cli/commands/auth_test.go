@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -81,22 +82,22 @@ func TestEnrollmentTokenIdentity_InvalidToken(t *testing.T) {
 
 func TestStoredCertIdentityURN_User(t *testing.T) {
 	cert := config.CertificateInfo{OrganizationID: 1, UserID: "user-123"}
-	if urn := storedCertIdentityURN(cert); urn != "urn:wendy:org:1:user:user-123" {
-		t.Fatalf("storedCertIdentityURN() = %q, want %q", urn, "urn:wendy:org:1:user:user-123")
+	if urn := cloudaccess.StoredCertIdentityURN(cert); urn != "urn:wendy:org:1:user:user-123" {
+		t.Fatalf("cloudaccess.StoredCertIdentityURN() = %q, want %q", urn, "urn:wendy:org:1:user:user-123")
 	}
 }
 
 func TestStoredCertIdentityURN_UserIDContainsColon(t *testing.T) {
 	cert := config.CertificateInfo{OrganizationID: 1, UserID: "user:123"}
-	if urn := storedCertIdentityURN(cert); urn != "" {
-		t.Fatalf("storedCertIdentityURN() = %q, want empty (CN-only refresh for unparseable user ID)", urn)
+	if urn := cloudaccess.StoredCertIdentityURN(cert); urn != "" {
+		t.Fatalf("cloudaccess.StoredCertIdentityURN() = %q, want empty (CN-only refresh for unparseable user ID)", urn)
 	}
 }
 
 func TestStoredCertIdentityURN_Asset(t *testing.T) {
 	cert := config.CertificateInfo{OrganizationID: 7, AssetID: 42}
-	if urn := storedCertIdentityURN(cert); urn != "urn:wendy:org:7:asset:42" {
-		t.Fatalf("storedCertIdentityURN() = %q, want %q", urn, "urn:wendy:org:7:asset:42")
+	if urn := cloudaccess.StoredCertIdentityURN(cert); urn != "urn:wendy:org:7:asset:42" {
+		t.Fatalf("cloudaccess.StoredCertIdentityURN() = %q, want %q", urn, "urn:wendy:org:7:asset:42")
 	}
 }
 
@@ -123,17 +124,17 @@ func TestCertCommonName(t *testing.T) {
 	const wantCN = "wendy/user/3VBQnKRlcFMOFjnjyw8ca7Rk6jR2"
 	certPEM := selfSignedCertPEM(t, wantCN)
 
-	got, err := certCommonName(certPEM)
+	got, err := cloudaccess.CertCommonName(certPEM)
 	if err != nil {
-		t.Fatalf("certCommonName() error = %v", err)
+		t.Fatalf("cloudaccess.CertCommonName() error = %v", err)
 	}
 	if got != wantCN {
-		t.Fatalf("certCommonName() = %q, want %q", got, wantCN)
+		t.Fatalf("cloudaccess.CertCommonName() = %q, want %q", got, wantCN)
 	}
 }
 
 func TestCertCommonName_InvalidPEM(t *testing.T) {
-	if _, err := certCommonName("not-a-pem"); err == nil {
+	if _, err := cloudaccess.CertCommonName("not-a-pem"); err == nil {
 		t.Fatal("expected error for invalid PEM")
 	}
 }

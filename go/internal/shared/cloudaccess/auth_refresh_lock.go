@@ -1,4 +1,4 @@
-package commands
+package cloudaccess
 
 import (
 	"context"
@@ -16,7 +16,7 @@ import (
 // Opening a separate file handle for each acquisition also serializes goroutines.
 // Lock order is auth-refresh.lock, then config.lock inside config.Update.
 // Config update callbacks must not acquire this auth lock.
-func acquireAuthRefreshLock(ctx context.Context) (func(), error) {
+func AcquireAuthRefreshLock(ctx context.Context) (func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -28,7 +28,7 @@ func acquireAuthRefreshLock(ctx context.Context) (func(), error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening authentication refresh lock: %w", err)
 	}
-	if err := blockLockFile(ctx, f); err != nil {
+	if err := BlockLockFile(ctx, f); err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("waiting for authentication refresh: %w", err)
 	}
@@ -42,19 +42,19 @@ func acquireAuthRefreshLock(ctx context.Context) (func(), error) {
 
 // Match AddAuth's full identity so refreshing one realm/dashboard/tenant never
 // overwrites another session on the same Cloud endpoint.
-func sameOAuthSession(a, b *config.AuthConfig) bool {
+func SameOAuthSession(a, b *config.AuthConfig) bool {
 	return a.CloudDashboard == b.CloudDashboard && a.CloudGRPC == b.CloudGRPC &&
 		a.OAuthIssuer == b.OAuthIssuer && a.ServiceAccount == b.ServiceAccount &&
 		a.OrganizationKey() == b.OrganizationKey()
 }
 
-func reloadOAuthSession(auth *config.AuthConfig) error {
+func ReloadOAuthSession(auth *config.AuthConfig) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("reloading OAuth session: %w", err)
 	}
 	for i := range cfg.Auth {
-		if sameOAuthSession(&cfg.Auth[i], auth) {
+		if SameOAuthSession(&cfg.Auth[i], auth) {
 			*auth = cfg.Auth[i]
 			// Another process may have rotated secrets without changing their
 			// Keychain references. Do not reuse this process's cached values.

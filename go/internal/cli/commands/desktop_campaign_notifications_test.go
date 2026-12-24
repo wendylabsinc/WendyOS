@@ -9,14 +9,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
-
 	"github.com/wendylabsinc/wendy/go/campaign"
-
+	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+
 	legacy "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
+
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -159,7 +161,7 @@ func TestCampaignNotificationGrantRequiresExistingNotifyingCampaign(t *testing.T
 	} {
 		// No provisioning client: these cases must fail before any Cloud access.
 		conn := &grpcclient.AgentConnection{DataService: notificationCampaignDevice{campaigns: campaigns}}
-		err := (accountops.Services{Refresh: EnsureCloudAccessToken}).EnableCampaignNotifications(context.Background(), conn, "people")
+		err := (accountops.Services{Refresh: cloudaccess.EnsureCloudAccessToken}).EnableCampaignNotifications(context.Background(), conn, "people")
 		if err == nil || strings.Contains(err.Error(), "provisioning") {
 			t.Fatalf("campaign validation was skipped: %v", err)
 		}
