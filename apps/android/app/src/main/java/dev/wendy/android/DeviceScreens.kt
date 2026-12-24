@@ -1,5 +1,11 @@
 package dev.wendy.android
 
+import dev.wendy.kit.*
+import dev.wendy.ui.*
+import dev.wendy.sites.*
+import dev.wendy.vpn.*
+import dev.wendy.kit.DiscoveredDevice as Device
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -16,11 +22,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
-
-data class FleetDevice(val id: String, val name: String, val selector: String, val siteID: String, val site: String, val hardware: String, val address: String, val online: Boolean, val lite: Boolean = false) {
-    val siteKey get() = siteID.ifEmpty { site }
-    val device get() = Device(selector, name, selector, "Cloud", lite)
-}
 
 /** The organization's fleet grouped by site (iOS SitesView on iPhone). */
 @OptIn(ExperimentalMaterial3Api::class)

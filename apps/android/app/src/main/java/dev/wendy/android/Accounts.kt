@@ -1,5 +1,10 @@
 package dev.wendy.android
 
+import dev.wendy.kit.*
+import dev.wendy.ui.*
+import dev.wendy.sites.*
+import dev.wendy.vpn.*
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -23,36 +28,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /**
- * A tall bottom sheet with its own page stack, as iOS presents a NavigationStack in a sheet.
- * [title] names the first page; pushed pages show a back arrow.
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun NavigationSheet(title: String, dismiss: () -> Unit, actions: @Composable RowScope.() -> Unit = {}, content: @Composable () -> Unit) {
-    val nav = remember { Navigator() }
-    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.background) {
-        CompositionLocalProvider(LocalNavigator provides nav) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(0.94f)) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                    val top = nav.top
-                    if (top != null) IconButton(onClick = nav::pop) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back") }
-                    Text(top?.title ?: title, Modifier.weight(1f).padding(horizontal = 8.dp), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (top == null) actions() else top.actions?.invoke(this)
-                    TextButton(onClick = dismiss) { Text("Done") }
-                }
-                androidx.activity.compose.BackHandler(nav.top != null) { nav.pop() }
-                Box(Modifier.weight(1f)) { NavigationHost(nav, content) }
-            }
-        }
-    }
-}
-
-/**
  * Settings (iOS MobileAccountsView): organization, primary lens, organization management,
  * connection settings, appearance and accounts.
  */
 @Composable
-fun SettingsSheet(model: WendyModel, dismiss: () -> Unit) {
+fun SettingsSheet(model: CompanionModel, dismiss: () -> Unit) {
     var addMenu by remember { mutableStateOf(false) }
     fun signIn(development: Boolean) { dismiss(); model.signIn(development) }
     NavigationSheet("Settings", dismiss, actions = {
@@ -67,7 +47,7 @@ fun SettingsSheet(model: WendyModel, dismiss: () -> Unit) {
 }
 
 @Composable
-private fun SettingsContent(model: WendyModel, signIn: (Boolean) -> Unit) {
+private fun SettingsContent(model: CompanionModel, signIn: (Boolean) -> Unit) {
     val nav = LocalNavigator.current
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -121,8 +101,9 @@ private fun SettingsContent(model: WendyModel, signIn: (Boolean) -> Unit) {
                 Row(Modifier.fillMaxWidth().clickable(enabled = !loading) { if (!current) model.chooseAccount(value.text("Context")) }.semantics { selected = current }
                     .padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(value.text("Email").ifEmpty { "Email unavailable" }, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(value.text("Cloud").removePrefix("https://"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(value.text("Email", "Context"), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val scope = listOf(value.text("OrganizationName", "Context"), value.text("Cloud").removePrefix("https://"))
+                        Text(scope.filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     if (current) Icon(Icons.Outlined.CheckCircle, "Selected account", tint = LensStyle.online)
                 }

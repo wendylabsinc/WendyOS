@@ -1,5 +1,11 @@
 package dev.wendy.android
 
+import dev.wendy.kit.*
+import dev.wendy.ui.*
+import dev.wendy.sites.*
+import dev.wendy.vpn.*
+import dev.wendy.kit.DiscoveredDevice as Device
+
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -366,13 +372,6 @@ private fun AddSiteModelPage(store: SitesStore, siteID: String) {
         if (busy) item { LoadingRow("Saving model…") }
         error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
     }
-}
-
-internal fun readBounded(input: java.io.InputStream, limit: Long): ByteArray {
-    val out = java.io.ByteArrayOutputStream()
-    val buffer = ByteArray(256 * 1024)
-    while (true) { val n = input.read(buffer); if (n < 0) break; out.write(buffer, 0, n); if (out.size() > limit) throw SiteException("This model is too large. Export a USDZ model smaller than 128 MB.") }
-    return out.toByteArray()
 }
 
 /** Loads one saved model's geometry for the viewer and placement pages. */

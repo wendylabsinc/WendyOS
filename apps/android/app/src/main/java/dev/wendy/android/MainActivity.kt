@@ -1,7 +1,12 @@
 package dev.wendy.android
 
+import dev.wendy.kit.*
+import dev.wendy.ui.*
+import dev.wendy.sites.*
+import dev.wendy.vpn.*
+import dev.wendy.kit.DiscoveredDevice as Device
+
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -34,11 +39,11 @@ import androidx.lifecycle.ViewModelProvider
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
-    private lateinit var model: WendyModel
+    private lateinit var model: CompanionModel
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        model = ViewModelProvider(this)[WendyModel::class.java]
+        model = ViewModelProvider(this)[CompanionModel::class.java]
         setContent {
             val dark = when (model.appearance) { "Dark" -> true; "Light" -> false; else -> androidx.compose.foundation.isSystemInDarkTheme() }
             // Status and navigation bar icons follow Wendy's appearance, not only the system's.
@@ -46,19 +51,13 @@ class MainActivity : ComponentActivity() {
                 val style = if (dark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT) else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
                 enableEdgeToEdge(style, style)
             }
-            WendyTheme(model.appearance) {
-                WendyApp(model, intent?.action == WendyVpnService.OPEN) { url ->
-                    try {
-                        val uri = Uri.parse(url)
-                        require(uri.scheme in setOf("https", "http")) { "Unsupported link" }
-                        if (uri.host in setOf("127.0.0.1", "localhost")) model.appURL = url else startActivity(Intent(Intent.ACTION_VIEW, uri))
-                    } catch (e: Exception) { model.error = e.message }
+            WendySession(model) {
+                WendyTheme(model.appearance) {
+                    WendyApp(model, intent?.action == WendyVpnService.OPEN) { url -> model.openLink(this, url) }
                 }
             }
         }
     }
-    override fun onStart() { super.onStart(); model.setForeground(true) }
-    override fun onStop() { model.setForeground(false); super.onStop() }
     // singleTop: the VPN notification and system VPN settings reuse this Activity
     // and its model instead of stacking a second one that fights over visibility.
     override fun onNewIntent(intent: Intent) {
@@ -72,7 +71,7 @@ class MainActivity : ComponentActivity() {
  * first pushed page, and device pages sit above it.
  */
 @Stable
-private class RootRoutes(val model: WendyModel, val nav: Navigator) {
+private class RootRoutes(val model: CompanionModel, val nav: Navigator) {
     var devicesTab by mutableStateOf(DevicesTab.Home)
     var activitySegment by mutableStateOf(ActivitySegment.Alerts)
     var chat by mutableStateOf(false)
@@ -121,7 +120,7 @@ private class RootRoutes(val model: WendyModel, val nav: Navigator) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun WendyApp(model: WendyModel, openVpn: Boolean = false, openURL: (String) -> Unit) {
+fun WendyApp(model: CompanionModel, openVpn: Boolean = false, openURL: (String) -> Unit) {
     val context = LocalContext.current
     val nav = remember { Navigator() }
     val routes = remember { RootRoutes(model, nav) }
@@ -269,17 +268,3 @@ private fun AskWendySheet(model: WendyModel, dismiss: () -> Unit, chooseDevice: 
 }
 
 @Composable private fun rememberSaveableState(initial: String) = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(initial) }
-
-@Composable fun PageTitle(title: String, subtitle: String = "") {
-    Column(Modifier.padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Text(title, style = MaterialTheme.typography.headlineLarge)
-        if (subtitle.isNotEmpty()) Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-@Composable fun EmptyMessage(title: String, message: String, icon: androidx.compose.ui.graphics.vector.ImageVector = Icons.Outlined.Sensors) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        IconTile(icon, Modifier.size(56.dp))
-        Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-        Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-    }
-}

@@ -8,6 +8,9 @@ void *WendyPlatform(void *input, int length, int *outputLength);
 */
 import "C"
 import (
+	// Include the camera and account entry points in this platform's single runtime.
+	_ "github.com/wendylabsinc/wendy/sdk/bridge"
+
 	"errors"
 	"github.com/wendylabsinc/wendy/go/internal/native/host"
 	"github.com/wendylabsinc/wendy/go/internal/native/mobile"

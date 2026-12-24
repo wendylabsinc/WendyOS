@@ -1,5 +1,11 @@
 package dev.wendy.android
 
+import dev.wendy.kit.*
+import dev.wendy.ui.*
+import dev.wendy.sites.*
+import dev.wendy.vpn.*
+
+
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
@@ -33,29 +39,66 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.nio.ByteBuffer
 
+/** A session's numeric index may belong to a different camera after reconnect. */
+internal class FullscreenCamera(private val session: Long, camera: JSONObject) {
+    private val stableID = camera.text("stable_id")
+    private val key = cameraKey(camera)
+
+    fun resolve(current: Long, cameras: List<JSONObject>): JSONObject? = when {
+        current == 0L -> null
+        session == current -> cameras.singleOrNull { cameraKey(it) == key }
+        stableID.isNotEmpty() -> cameras.singleOrNull { it.text("stable_id") == stableID }
+        else -> null
+    }
+}
+
+/** Native disconnect already stops all streams. Disposal can race that disconnect in either direction. */
+internal suspend fun stopCameraIfCurrent(session: Long, current: () -> Long, stop: suspend () -> Unit) {
+    if (session == 0L || session != current()) return
+    try {
+        stop()
+    } catch (failure: BackendFailure) {
+        if (session == current()) throw failure
+    }
+}
+
 /** Live tiles, full screen on tap, and each camera's controls (iOS CameraWallView). */
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable fun CamerasScreen(model: WendyModel) {
+@Composable internal fun CamerasScreen(
+    model: WendyModel,
+    selection: MutableState<FullscreenCamera?> = remember(model.session) { mutableStateOf(null) },
+) {
     val nav = LocalNavigator.current
     val scope = rememberCoroutineScope()
     var refreshing by remember { mutableStateOf(false) }
-    var fullscreen by remember { mutableStateOf<JSONObject?>(null) }
     val session = model.session
-    LaunchedEffect(session) { fullscreen = null }
-    LaunchedEffect(model.cameras) { fullscreen?.let { current -> if (model.cameras.none { cameraKey(it) == cameraKey(current) }) fullscreen = null } }
+    val fullscreen = selection.value?.resolve(session, model.cameras)
+    // Keep the selection through the empty list while the next session loads.
+    LaunchedEffect(session, model.cameras, model.detailsSession, model.camerasError) {
+        if (session != 0L && session == model.session && model.detailsSession == session && model.camerasError == null &&
+            selection.value?.resolve(session, model.cameras) == null) selection.value = null
+    }
     PullToRefreshBox(refreshing, onRefresh = { scope.launch { refreshing = true; model.refreshDetails(); refreshing = false } }) {
         PageColumn {
             model.camerasError?.let { item { FormSection { FailureNote(it) } } }
             if (model.cameras.isEmpty() && model.camerasError == null && model.detailsSession != session) item { LoadingPlaceholder("Loading cameras…", PlaceholderStyle.Camera) }
             else if (model.cameras.isEmpty() && model.camerasError == null) item { EmptyMessage("No cameras attached", "Connect a camera or pair an IP camera in device settings.", Icons.Outlined.VideocamOff) }
             // A full-screen camera owns the stream, so the wall pauses its tile meanwhile.
-            items(model.cameras, key = { cameraKey(it) }) { camera -> if (fullscreen?.let(::cameraKey) != cameraKey(camera)) CameraTile(model, camera, onOpen = { fullscreen = camera }, onExpand = { fullscreen = camera }) else Box(Modifier.fillMaxWidth().aspectRatio(4f / 3f).clip(RoundedCornerShape(16.dp)).background(Color.Black)) }
+            items(model.cameras, key = { "$session/${cameraKey(it)}" }) { camera ->
+                if (camera === fullscreen) {
+                    Box(Modifier.fillMaxWidth().aspectRatio(4f / 3f).clip(RoundedCornerShape(16.dp)).background(Color.Black))
+                } else {
+                    val expand = { selection.value = FullscreenCamera(session, camera) }
+                    CameraTile(model, camera, onOpen = expand, onExpand = expand)
+                }
+            }
             if (model.cameras.isNotEmpty()) item {
                 LensSection("Camera controls") {
                     model.cameras.forEachIndexed { index, camera ->
@@ -73,10 +116,10 @@ import java.nio.ByteBuffer
         }
     }
     fullscreen?.let { camera ->
-        androidx.compose.ui.window.Dialog(onDismissRequest = { fullscreen = null }, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = { selection.value = null }, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
             Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-                CameraTile(model, camera)
-                IconButton(onClick = { fullscreen = null }, Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.systemBars).padding(12.dp).size(44.dp).background(Color.Black.copy(alpha = .6f), CircleShape)) {
+                key(session, cameraKey(camera)) { CameraTile(model, camera) }
+                IconButton(onClick = { selection.value = null }, Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.systemBars).padding(12.dp).size(44.dp).background(Color.Black.copy(alpha = .6f), CircleShape)) {
                     Icon(Icons.Outlined.Close, "Close full screen", tint = Color.White)
                 }
             }
@@ -211,7 +254,13 @@ class ThermalOverlay(frame: JSONObject, private val receivedAt: Long) {
         val next = model.nextID()
         error = null; received = false
         stream = next
-        try { model.backend.call("StartCamera", id, next, session, camera.text("stable_id")) } catch (e: Exception) { if (stream == next) error = e.message }
+        try {
+            model.backend.call("StartCamera", id, next, session, camera.text("stable_id"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (model.session == session && stream == next) error = e.message
+        }
     }
     LaunchedEffect(stream) { calibration?.reset(); onStream(stream) }
     DisposableEffect(stream) {
@@ -220,7 +269,9 @@ class ThermalOverlay(frame: JSONObject, private val receivedAt: Long) {
         onDispose {
             if (current != 0L) {
                 model.videoConsumers.remove(current); model.cameraEvents.remove(current)
-                model.task { model.backend.call("StopCamera", id, current, session) }
+                model.task {
+                    stopCameraIfCurrent(session, { model.session }) { model.backend.call("StopCamera", id, current, session) }
+                }
             }
         }
     }

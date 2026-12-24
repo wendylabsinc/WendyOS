@@ -1,5 +1,10 @@
 package dev.wendy.android
 
+import dev.wendy.kit.*
+import dev.wendy.ui.*
+import dev.wendy.sites.*
+import dev.wendy.vpn.*
+
 import org.junit.Assert.*
 import org.junit.Test
 
