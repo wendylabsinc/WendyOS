@@ -14,6 +14,8 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/chunk"
 	"github.com/wendylabsinc/wendy/go/internal/shared/chunkupload"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -97,7 +99,7 @@ func TestPushLayersByChunksRoutesStatusToOutput(t *testing.T) {
 		},
 	}
 	var output bytes.Buffer
-	_, err := pushLayersByChunksWithPrepareOutput(context.Background(), fake, []localLayer{{
+	_, err := pushLayersByChunksWithPrepareOutput(context.Background(), fake, []imagebuild.LocalLayer{{
 		DiffID: diffID,
 	}}, nil, &output)
 	if err != nil {
@@ -152,7 +154,7 @@ func TestPushLayersByChunksTimesUploadAndDevicePhases(t *testing.T) {
 		},
 	}
 	prog := newChunkPushProgress()
-	_, err := pushLayersByChunksWithPrepareMode(ctx, fake, []localLayer{{
+	_, err := pushLayersByChunksWithPrepareMode(ctx, fake, []imagebuild.LocalLayer{{
 		Digest:    "sha256:" + sha256Hex(layerTar),
 		MediaType: "application/vnd.oci.image.layer.v1.tar",
 		Blob:      layerTar,
@@ -201,7 +203,7 @@ func TestPushLayersByChunksDoesNotReportAFailedPreparation(t *testing.T) {
 		},
 	}
 	prog := newChunkPushProgress()
-	_, err := pushLayersByChunksWithPrepareMode(ctx, fake, []localLayer{{
+	_, err := pushLayersByChunksWithPrepareMode(ctx, fake, []imagebuild.LocalLayer{{
 		Digest:    "sha256:" + sha256Hex(layerTar),
 		MediaType: "application/vnd.oci.image.layer.v1.tar",
 		Blob:      layerTar,
@@ -261,7 +263,7 @@ func TestPushLayersByChunksPreparesDuringUpload(t *testing.T) {
 		return nil
 	}
 
-	headers, err := pushLayersByChunksWithPrepare(context.Background(), fake, []localLayer{{
+	headers, err := pushLayersByChunksWithPrepare(context.Background(), fake, []imagebuild.LocalLayer{{
 		Digest:    "sha256:" + sha256Hex(layerTar),
 		DiffID:    "sha256:" + sha256Hex(layerTar),
 		MediaType: "application/vnd.oci.image.layer.v1.tar",
@@ -285,7 +287,7 @@ func TestPushLayersByChunksPrepareUnimplementedFallsBack(t *testing.T) {
 			return &agentpb.QueryChunksResponse{}
 		},
 	}
-	_, err := pushLayersByChunksWithPrepare(context.Background(), fake, []localLayer{{
+	_, err := pushLayersByChunksWithPrepare(context.Background(), fake, []imagebuild.LocalLayer{{
 		Digest:    "sha256:" + sha256Hex(layerTar),
 		MediaType: "application/vnd.oci.image.layer.v1.tar",
 		Blob:      layerTar,
@@ -307,7 +309,7 @@ func TestPushLayersByChunksStrictPrepareReturnsUnimplemented(t *testing.T) {
 			return &agentpb.QueryChunksResponse{}
 		},
 	}
-	_, err := pushLayersByChunksWithStrictPrepareOutput(context.Background(), fake, []localLayer{{
+	_, err := pushLayersByChunksWithStrictPrepareOutput(context.Background(), fake, []imagebuild.LocalLayer{{
 		Digest:    "sha256:" + sha256Hex(layerTar),
 		MediaType: "application/vnd.oci.image.layer.v1.tar",
 		Blob:      layerTar,
@@ -333,7 +335,7 @@ func TestPushLayersByChunksReportsPostUploadPreparation(t *testing.T) {
 	recorder := &imagePreparationRecorder{Writer: io.Discard, called: make(chan struct{})}
 	done := make(chan error, 1)
 	go func() {
-		_, err := pushLayersByChunksWithStrictPrepareOutput(context.Background(), fake, []localLayer{{DiffID: diffID}}, func(context.Context, []*agentpb.RunContainerLayerHeader) error {
+		_, err := pushLayersByChunksWithStrictPrepareOutput(context.Background(), fake, []imagebuild.LocalLayer{{DiffID: diffID}}, func(context.Context, []*agentpb.RunContainerLayerHeader) error {
 			<-release
 			return nil
 		}, recorder, gzipChunkUploadConfig)
@@ -377,7 +379,7 @@ func TestPushLayersByChunksStrictPrepareCancelsUploadOnPrepareFailure(t *testing
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	started := time.Now()
-	_, err = pushLayersByChunksWithStrictPrepareOutput(ctx, fake, []localLayer{{
+	_, err = pushLayersByChunksWithStrictPrepareOutput(ctx, fake, []imagebuild.LocalLayer{{
 		Digest:    "sha256:" + sha256Hex(layerTar),
 		MediaType: "application/vnd.oci.image.layer.v1.tar",
 		Blob:      layerTar,
@@ -466,7 +468,7 @@ func TestPushLayerByChunksSurfacesTerminalWriteStatusAfterSendEOF(t *testing.T) 
 			"chunk staging exceeds the device limit"),
 	}
 
-	_, err := pushLayerByChunks(context.Background(), fake, localLayer{
+	_, err := pushLayerByChunks(context.Background(), fake, imagebuild.LocalLayer{
 		Digest:    "sha256:" + sha256Hex(layerTar),
 		MediaType: "application/vnd.oci.image.layer.v1.tar",
 		Blob:      layerTar,
@@ -491,7 +493,7 @@ func TestPushLayerByChunksBatchesLongUploads(t *testing.T) {
 			return &agentpb.QueryChunksResponse{MissingHashes: req.GetChunkHashes()}
 		},
 	}
-	if _, err := pushLayerByChunks(context.Background(), fake, localLayer{
+	if _, err := pushLayerByChunks(context.Background(), fake, imagebuild.LocalLayer{
 		Digest:    "sha256:" + sha256Hex(layerTar),
 		MediaType: "application/vnd.oci.image.layer.v1.tar",
 		Blob:      layerTar,
@@ -581,7 +583,7 @@ func TestPushLayersByChunksWritesOnlyMissing(t *testing.T) {
 	}
 	// An uncompressed layer: the blob bytes are the raw tar, so decompress()
 	// returns them as-is. Digest is the (compressed==uncompressed) blob digest.
-	headers, err := pushLayersByChunks(context.Background(), fake, []localLayer{{
+	headers, err := pushLayersByChunks(context.Background(), fake, []imagebuild.LocalLayer{{
 		Digest:    "sha256:" + sha256Hex(layerTar),
 		MediaType: "application/vnd.oci.image.layer.v1.tar",
 		Blob:      layerTar,
@@ -633,7 +635,7 @@ func TestPushLayersByChunksSkipsPresentLayer(t *testing.T) {
 
 	// The blob is intentionally NOT valid gzip: if the push tried to decompress
 	// this layer it would fail, proving the present layer was skipped.
-	headers, err := pushLayersByChunks(context.Background(), fake, []localLayer{{
+	headers, err := pushLayersByChunks(context.Background(), fake, []imagebuild.LocalLayer{{
 		Digest:    "sha256:" + sha256Hex([]byte("compressed-bytes")),
 		DiffID:    diffID,
 		MediaType: "application/vnd.oci.image.layer.v1.tar+gzip",
@@ -698,7 +700,7 @@ func TestPushLayersByChunksOverlapsRemotePreflightAndLocalCacheReads(t *testing.
 	done := make(chan error, 1)
 	go func() {
 		_, err := pushLayersByChunksWithPrepareModeAndCache(
-			context.Background(), fake, []localLayer{{Digest: "sha256:cached", DiffID: diffID}},
+			context.Background(), fake, []imagebuild.LocalLayer{{Digest: "sha256:cached", DiffID: diffID}},
 			nil, nil, false, nil,
 			func(string) (*cachedManifest, bool) {
 				close(cacheStarted)
@@ -741,7 +743,7 @@ func TestPushLayersByChunksProbeUnimplemented(t *testing.T) {
 	t.Cleanup(func() { manifestCacheTestDir = "" })
 
 	fake := &probeUnsupportedClient{}
-	_, err := pushLayersByChunks(context.Background(), fake, []localLayer{{
+	_, err := pushLayersByChunks(context.Background(), fake, []imagebuild.LocalLayer{{
 		Digest:    "sha256:" + sha256Hex([]byte("x")),
 		MediaType: "application/vnd.oci.image.layer.v1.tar",
 		Blob:      []byte("not gzip either"),
@@ -813,7 +815,7 @@ func TestPushLayersByChunksReportsProgress(t *testing.T) {
 	}
 
 	prog := newChunkPushProgress()
-	_, err = pushLayersByChunksWithPrepareMode(context.Background(), fake, []localLayer{
+	_, err = pushLayersByChunksWithPrepareMode(context.Background(), fake, []imagebuild.LocalLayer{
 		{
 			// Present layer: skipped whole by the pre-check. Blob is
 			// intentionally not valid gzip so a decompress attempt would fail.
@@ -883,7 +885,7 @@ func TestPushLayersByChunksReuseLineSkipsInteractive(t *testing.T) {
 	}
 	// A single present layer: the whole push resolves via the layer pre-check
 	// (skipped > 0), which is exactly the case that fires the "Reusing" line.
-	layers := []localLayer{{
+	layers := []imagebuild.LocalLayer{{
 		Digest:    "sha256:" + sha256Hex([]byte("compressed-bytes")),
 		DiffID:    diffID,
 		MediaType: "application/vnd.oci.image.layer.v1.tar+gzip",
@@ -932,7 +934,7 @@ func TestChunkPushWatchdogStopsAWedgedUncompressedUpload(t *testing.T) {
 	t.Cleanup(func() { manifestCacheTestDir = "" })
 
 	layerTar := variedChunkTestData(200 * 64 << 10)
-	layers := []localLayer{{
+	layers := []imagebuild.LocalLayer{{
 		Digest:    "sha256:" + sha256Hex(layerTar),
 		MediaType: "application/vnd.oci.image.layer.v1.tar",
 		Blob:      layerTar,
@@ -986,7 +988,7 @@ func TestPushLayersByChunksWithStrictPrepareOutputRecordsAStall(t *testing.T) {
 	t.Cleanup(func() { manifestCacheTestDir = ""; chunkStallTestDir = "" })
 
 	layerTar := variedChunkTestData(200 * 64 << 10)
-	layers := []localLayer{{
+	layers := []imagebuild.LocalLayer{{
 		Digest:    "sha256:" + sha256Hex(layerTar),
 		MediaType: "application/vnd.oci.image.layer.v1.tar",
 		Blob:      layerTar,

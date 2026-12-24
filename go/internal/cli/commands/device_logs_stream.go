@@ -7,9 +7,8 @@ import (
 	"io"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/telemetry"
-
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/telemetry"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )

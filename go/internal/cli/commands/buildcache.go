@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildcache"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 )
 
 const defaultBuildCacheMaxBytes int64 = 100 << 30 // 100 GiB
@@ -46,7 +47,7 @@ func pruneBuildkitDaemonCache(ctx context.Context, maxBytes int64) {
 	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
 	defer cancel()
 	_ = exec.CommandContext(pctx, "docker", "buildx", "prune",
-		"--builder", ociBuilderName(),
+		"--builder", imagebuild.OCIBuilderName(),
 		"--max-used-space", strconv.FormatInt(maxBytes, 10),
 		"--force",
 	).Run()

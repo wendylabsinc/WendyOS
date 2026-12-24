@@ -6,20 +6,12 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
-
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/deviceconnect"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
-
-	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
-
-	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 var confirmEnrollmentTrustFn = func() (bool, error) {
@@ -98,86 +90,16 @@ func isUnboundSetupSelection(ctx context.Context) bool {
 	return unboundSetupScopeFrom(ctx) != unboundSetupNone
 }
 
-// connectUnboundSetupTarget is used by enrollment and Wi-Fi setup before the
-// ordinary management dial. It never overrides a saved identity, including an
-// older incomplete pin, or treats an enrolled or unknown state as a setup endpoint.
-//
-// Enrollment reports every failure here (handled=true), except a Closed device:
-// it is left to the ordinary resolver, which dials it over the local key.
-// Wi-Fi setup reports handled=false unless it produced a connection, so the ordinary resolver keeps
-// its typed refusals, Cloud name fallback, recovery and Bluetooth fallback, and
-// a CLI without certificates keeps its existing plaintext behavior.
 func connectUnboundSetupTarget(ctx context.Context, pinKey, addr string, extraCandidates ...string) (*SelectedDevice, bool, error) {
-	wifi := unboundSetupScopeFrom(ctx) == unboundSetupWiFi
-	cfg, err := config.Load()
-	if err != nil {
-		return nil, true, err
+	purpose := deviceconnect.SetupEnrollment
+	if unboundSetupScopeFrom(ctx) == unboundSetupWiFi {
+		purpose = deviceconnect.SetupWiFi
 	}
-	if _, _, pinned := agentdial.LookupPin(cfg, pinKey); pinned {
-		return nil, false, nil
+	conn, handled, err := deviceconnect.UnboundSetup(ctx, cliDial, purpose, pinKey, addr, extraCandidates...)
+	if err != nil || !handled {
+		return nil, handled, err
 	}
-	// A device key pinned locally (Closed when last reached) is a saved
-	// identity too; the ladder refuses to reach it in the clear.
-	if pinKey != "" {
-		store, err := cliDial.OpenLocalPinStore()
-		if err != nil {
-			return nil, true, agentdial.RefuseIdentity("cannot check the device key for %q: %v", pinKey, err)
-		}
-		if store.Has(devicepin.LocalPinKey(pinKey)) {
-			return nil, false, nil
-		}
-	}
-	if wifi && !hasStoredCLICerts(cfg) {
-		// The ordinary ladder already dials plaintext without certificates.
-		return nil, false, nil
-	}
-	conn, err := connectEnrollmentPlaintext(ctx, append(cliDial.ResolveAddrCandidates(ctx, addr), extraCandidates...))
-	if err != nil {
-		// A Closed device refuses a caller without a key (PermissionDenied).
-		if (wifi && ctx.Err() == nil) || (!wifi && status.Code(err) == codes.PermissionDenied) {
-			return nil, false, nil
-		}
-		return nil, true, err
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, agentdial.AgentPlaintextProbeTimeout)
-	defer cancel()
-	state, err := agentdial.DeviceProvisioning(probeCtx, conn)
-	if err != nil || state.GetNotProvisioned() == nil {
-		conn.Close()
-		if wifi && ctx.Err() == nil {
-			return nil, false, nil
-		}
-		if err == nil {
-			err = fmt.Errorf("explicit setup requires an unprovisioned device; enrolled-device management requires a trusted expected identity")
-		}
-		return nil, true, err
-	}
-	// A Closed device with keyless apps can answer the plaintext probe.
-	// Management commands must use the ordinary authenticated resolver.
-	access, err := agentpbv2.NewWendyAccessServiceClient(conn.Conn).GetAccess(probeCtx, &agentpbv2.GetAccessRequest{})
-	if err != nil && status.Code(err) != codes.Unimplemented {
-		conn.Close()
-		if wifi && ctx.Err() == nil {
-			return nil, false, nil
-		}
-		return nil, true, err
-	}
-	if err == nil && access.GetShape() != agentpbv2.AccessShape_ACCESS_SHAPE_OPEN {
-		conn.Close()
-		return nil, false, nil
-	}
-	conn.DevicePinKey = pinKey
 	return &SelectedDevice{Agent: conn, unverifiedSetup: true}, true, nil
-}
-
-// hasStoredCLICerts mirrors loadStoredCLICerts for an already loaded config.
-func hasStoredCLICerts(cfg *config.Config) bool {
-	for _, auth := range cfg.Auth {
-		if len(auth.Certificates) > 0 {
-			return true
-		}
-	}
-	return false
 }
 
 func recoverEnrollmentTrust(ctx context.Context, cause error) (*SelectedDevice, *enrollmentTrust, error) {
@@ -216,7 +138,7 @@ func recoverEnrollmentTrust(ctx context.Context, cause error) (*SelectedDevice, 
 
 	// The failed authenticated dial captured these addresses. Do not reopen
 	// the picker or consult a newly selected default after consent.
-	conn, err := connectEnrollmentPlaintext(ctx, failure.Candidates)
+	conn, err := deviceconnect.EnrollmentPlaintext(ctx, cliDial, failure.Candidates)
 	if err != nil {
 		return nil, nil, fmt.Errorf("connecting to trusted device %q for enrollment: %w", failure.PinKey, err)
 	}
@@ -224,34 +146,6 @@ func recoverEnrollmentTrust(ctx context.Context, cause error) (*SelectedDevice, 
 	// it a PinKey would reapply the old identity before enrollment can replace it.
 	conn.DevicePinKey = failure.PinKey
 	return &SelectedDevice{Agent: conn}, trust, nil
-}
-
-func connectEnrollmentPlaintext(ctx context.Context, candidates []string) (*grpcclient.AgentConnection, error) {
-	var failures []error
-	for _, addr := range candidates {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		conn, err := cliDial.ConnectPlaintext(ctx, addr)
-		if err == nil {
-			// Connect is lazy. Require a live agent before sending enrollment
-			// material, and give each candidate a bounded probe.
-			probeCtx, cancel := context.WithTimeout(ctx, agentdial.AgentPlaintextProbeTimeout)
-			version, probeErr := conn.AgentService.GetAgentVersion(probeCtx, &agentpb.GetAgentVersionRequest{})
-			cancel()
-			if probeErr == nil {
-				conn.CacheAgentVersion(version)
-				return conn, nil
-			}
-			conn.Close()
-			err = probeErr
-		}
-		failures = append(failures, fmt.Errorf("%s: %w", addr, err))
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return nil, errors.Join(failures...)
 }
 
 func (t *enrollmentTrust) clearPreviousIdentity() error {

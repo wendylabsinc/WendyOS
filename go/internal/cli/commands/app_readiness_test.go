@@ -14,8 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 )
@@ -532,7 +533,7 @@ func TestDetachedPathsWaitForReadinessWhenAsked(t *testing.T) {
 	})
 	t.Run("no-change fast path", func(t *testing.T) {
 		isolateFingerprintCache(t)
-		saveDeployFingerprint("app", "device", deployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
+		imagebuild.SaveDeployFingerprint("app", "device", imagebuild.DeployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
 		fake := &fastPathContainerClient{appName: "app", state: agentpb.AppRunningState_RUNNING, presentLayers: map[string]bool{"layer": true}}
 		conn := &grpcclient.AgentConnection{Host: "dev", ContainerService: fake}
 		done, err := tryDeployFastPath(context.Background(), conn, cfg, "device", "inputs", opts)
@@ -542,7 +543,7 @@ func TestDetachedPathsWaitForReadinessWhenAsked(t *testing.T) {
 	})
 	t.Run("no-change fast path starting a stopped app", func(t *testing.T) {
 		isolateFingerprintCache(t)
-		saveDeployFingerprint("app", "device", deployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
+		imagebuild.SaveDeployFingerprint("app", "device", imagebuild.DeployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
 		conn := &grpcclient.AgentConnection{Host: "dev", ContainerService: fastPathScriptedClient{stoppedThenStarted(crashed...)}}
 		done, err := tryDeployFastPath(context.Background(), conn, cfg, "device", "inputs", opts)
 		if !done || ErrorClass(err) != "app_crashed" {
@@ -651,7 +652,7 @@ func detachedStartPaths(cfg *appconfig.AppConfig, opts runOptions, lookups ...*a
 		}},
 		{"no-change fast path starting a stopped app", append([]*agentpb.AppContainer{stopped}, lookups...), func(t *testing.T, conn *grpcclient.AgentConnection, _ *outputThenHoldStream) error {
 			isolateFingerprintCache(t)
-			saveDeployFingerprint(cfg.AppID, "device", deployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
+			imagebuild.SaveDeployFingerprint(cfg.AppID, "device", imagebuild.DeployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
 			done, err := tryDeployFastPath(context.Background(), conn, cfg, "device", "inputs", opts)
 			if !done {
 				t.Fatalf("fast path fell back to a full deploy (err %v)", err)
@@ -755,7 +756,7 @@ func TestDetachedWaitReadyJSONStdoutIsExactlyOneObject(t *testing.T) {
 	fastPath := func(client agentpb.WendyContainerServiceClient) func(*testing.T) error {
 		return func(t *testing.T) error {
 			isolateFingerprintCache(t)
-			saveDeployFingerprint("app", "device", deployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
+			imagebuild.SaveDeployFingerprint("app", "device", imagebuild.DeployFingerprint{InputHash: "inputs", LayerDiffIDs: []string{"layer"}})
 			done, err := tryDeployFastPath(context.Background(), &grpcclient.AgentConnection{Host: "dev", ContainerService: client}, cfg, "device", "inputs", opts)
 			if !done {
 				// Errorf, not Fatalf: this runs inside captureStdout.

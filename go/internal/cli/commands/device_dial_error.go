@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+	"github.com/wendylabsinc/wendy/go/internal/shared/deviceconnect"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -14,7 +15,7 @@ import (
 // errDeviceNotResolved classifies a device host name that resolved to no
 // address. Unlike an unreachable device, retrying the same name cannot help
 // until the name or DNS changes.
-var errDeviceNotResolved = errors.New("device host not resolved")
+var errDeviceNotResolved = deviceconnect.ErrDeviceNotResolved
 
 // deviceDialError records the address a failed device connection was aimed
 // at. It never changes the message: the connect ladder's retry predicates

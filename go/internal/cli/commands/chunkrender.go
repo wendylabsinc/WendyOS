@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -37,7 +39,7 @@ var chunkPushPlainHeartbeatInterval = tui.PlainHeartbeatInterval
 //
 // observe, when non-nil, receives the push's final snapshot — on failure too
 // — so the caller can record upload and device timings (WDY-3215).
-func pushLayersWithProgress(ctx context.Context, cs agentpb.WendyContainerServiceClient, layers []localLayer, prepare imagePrepareFunc, cfg chunkUploadConfig, observe func(chunkPushSnapshot)) ([]*agentpb.RunContainerLayerHeader, error) {
+func pushLayersWithProgress(ctx context.Context, cs agentpb.WendyContainerServiceClient, layers []imagebuild.LocalLayer, prepare imagePrepareFunc, cfg chunkUploadConfig, observe func(chunkPushSnapshot)) ([]*agentpb.RunContainerLayerHeader, error) {
 	prog := newChunkPushProgress()
 	if observe != nil {
 		defer func() {

@@ -7,13 +7,8 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 )
-
-func userVMForConnection(conn *grpcclient.AgentConnection) (string, error) {
-	return managedvm.MatchingVM(conn, cliDial.VMStatuses)
-}
 
 var forwardVMPorts = func(ctx context.Context, name string, ports []int) error {
 	s, err := vm.NewStore()
@@ -28,7 +23,7 @@ func prepareVMAppPorts(ctx context.Context, conn *grpcclient.AgentConnection, co
 	if len(ports) == 0 {
 		return nil
 	}
-	name, err := userVMForConnection(conn)
+	name, err := cliBuilder.UserVMForConnection(conn)
 	if err != nil {
 		return fmt.Errorf("finding simulator for app port forwarding: %w", err)
 	}

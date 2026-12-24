@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 )
 
 func TestIsTransientPushError(t *testing.T) {
@@ -19,7 +21,7 @@ func TestIsTransientPushError(t *testing.T) {
 		`429 Too Many Requests`,
 	}
 	for _, s := range transient {
-		if !isTransientPushError(s) {
+		if !imagebuild.IsTransientPushError(s) {
 			t.Errorf("expected transient for %q", s)
 		}
 	}
@@ -31,7 +33,7 @@ func TestIsTransientPushError(t *testing.T) {
 		`undefined: someSymbol`,
 	}
 	for _, s := range notTransient {
-		if isTransientPushError(s) {
+		if imagebuild.IsTransientPushError(s) {
 			t.Errorf("did not expect transient for %q", s)
 		}
 	}
@@ -97,11 +99,11 @@ func TestShouldRetryPush(t *testing.T) {
 		{"refused dial never retries", nil, 1, transientOut, refused, false},
 		{"non-transient output does not retry", nil, 1, buildFailOut, nil, false},
 		{"cancelled context does not retry", context.Canceled, 1, transientOut, nil, false},
-		{"final attempt does not retry", nil, maxBuildPushAttempts, transientOut, nil, false},
+		{"final attempt does not retry", nil, imagebuild.MaxBuildPushAttempts, transientOut, nil, false},
 		{"non-refused dial error still retries transient", nil, 1, transientOut, fmt.Errorf("dial tcp: i/o timeout"), true},
 	}
 	for _, tt := range tests {
-		if got := shouldRetryPush(tt.ctxErr, tt.attempt, tt.output, tt.dialErr); got != tt.want {
+		if got := imagebuild.ShouldRetryPush(tt.ctxErr, tt.attempt, tt.output, tt.dialErr); got != tt.want {
 			t.Errorf("%s: shouldRetryPush = %v, want %v", tt.name, got, tt.want)
 		}
 	}

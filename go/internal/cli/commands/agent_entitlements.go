@@ -7,7 +7,9 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectcheck"
+
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 

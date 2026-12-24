@@ -13,11 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+
 	tea "github.com/charmbracelet/bubbletea"
+
 	containerdlog "github.com/containerd/log"
 	"github.com/sirupsen/logrus"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 
 type buildLibraryLogModel struct {
@@ -381,7 +384,7 @@ func TestRunBuildWithProgressReturnsTheStepAndCause(t *testing.T) {
 	defer func() { persistBuildFailureLog = originalPersist }()
 	persistBuildFailureLog = func(string, string) (string, error) { return "/tmp/wendy-build-image-test.log", nil }
 
-	buildErr := &imageBuildFailedError{errors.New("docker buildx build (OCI export) failed: exit status 1")}
+	buildErr := &imagebuild.ImageBuildFailedError{Err: errors.New("docker buildx build (OCI export) failed: exit status 1")}
 	err := runBuildWithProgress(context.Background(), "Building image (OCI layout)...", shouldDumpChunkDiffBuildLog(chunkingAuto), func(_ context.Context, stream, _ io.Writer) error {
 		io.WriteString(stream, readBuildFailureFixture(t, "go-compile.log"))
 		return buildErr
@@ -477,7 +480,7 @@ func TestChunkDiffBuildLogDumpedForImageBuildFailureUnderAutoChunking(t *testing
 		return "/tmp/wendy-build-image-test.log", nil
 	}
 
-	wantErr := &imageBuildFailedError{errors.New("container build (OCI layout) failed: exit status 1")}
+	wantErr := &imagebuild.ImageBuildFailedError{Err: errors.New("container build (OCI layout) failed: exit status 1")}
 	err := runBuildWithProgress(context.Background(), "Building image (OCI layout)...", shouldDumpChunkDiffBuildLog(chunkingAuto), func(_ context.Context, stream, logw io.Writer) error {
 		io.WriteString(stream, "#5 [3/5] COPY Package.swift .\n")
 		io.WriteString(stream, "#5 ERROR: failed to compute cache key: \"/Package.swift\": not found\n")
@@ -498,10 +501,10 @@ func TestChunkDiffBuildLogDumpedForImageBuildFailureUnderAutoChunking(t *testing
 }
 
 func TestAppleContainerContextMonitorDiagnosesEmptyTmpTransfer(t *testing.T) {
-	m := &appleContainerBuildContextMonitor{
-		contextPath: "/tmp/ctxprobe",
-		pathInTmp:   true,
-		stats:       appleContainerContextStats{fileCount: 2},
+	m := &imagebuild.AppleContainerBuildContextMonitor{
+		ContextPath: "/tmp/ctxprobe",
+		PathInTmp:   true,
+		Stats:       imagebuild.AppleContainerContextStats{FileCount: 2},
 	}
 	if _, err := m.Write([]byte("#4 [internal] load build context\n#4 transferring context: 2")); err != nil {
 		t.Fatal(err)
@@ -510,7 +513,7 @@ func TestAppleContainerContextMonitorDiagnosesEmptyTmpTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	diagnosis := m.diagnosis()
+	diagnosis := m.Diagnosis()
 	for _, want := range []string{"transferred an empty build context", "known apple-container issue", "non-/tmp directory"} {
 		if !strings.Contains(diagnosis, want) {
 			t.Fatalf("diagnosis missing %q:\n%s", want, diagnosis)
@@ -521,22 +524,22 @@ func TestAppleContainerContextMonitorDiagnosesEmptyTmpTransfer(t *testing.T) {
 func TestAppleContainerContextMonitorIgnoresNonTmpOrNonEmptyTransfer(t *testing.T) {
 	cases := []struct {
 		name string
-		m    appleContainerBuildContextMonitor
+		m    imagebuild.AppleContainerBuildContextMonitor
 		line string
 	}{
 		{
 			name: "non tmp path",
-			m:    appleContainerBuildContextMonitor{contextPath: "/Users/me/app", pathInTmp: false, stats: appleContainerContextStats{fileCount: 2}},
+			m:    imagebuild.AppleContainerBuildContextMonitor{ContextPath: "/Users/me/app", PathInTmp: false, Stats: imagebuild.AppleContainerContextStats{FileCount: 2}},
 			line: "#4 transferring context: 2B\n",
 		},
 		{
 			name: "normal context transfer",
-			m:    appleContainerBuildContextMonitor{contextPath: "/tmp/app", pathInTmp: true, stats: appleContainerContextStats{fileCount: 2}},
+			m:    imagebuild.AppleContainerBuildContextMonitor{ContextPath: "/tmp/app", PathInTmp: true, Stats: imagebuild.AppleContainerContextStats{FileCount: 2}},
 			line: "#4 transferring context: 40B\n",
 		},
 		{
 			name: "empty local project",
-			m:    appleContainerBuildContextMonitor{contextPath: "/tmp/app", pathInTmp: true, stats: appleContainerContextStats{}},
+			m:    imagebuild.AppleContainerBuildContextMonitor{ContextPath: "/tmp/app", PathInTmp: true, Stats: imagebuild.AppleContainerContextStats{}},
 			line: "#4 transferring context: 2B\n",
 		},
 	}
@@ -545,7 +548,7 @@ func TestAppleContainerContextMonitorIgnoresNonTmpOrNonEmptyTransfer(t *testing.
 			if _, err := tc.m.Write([]byte(tc.line)); err != nil {
 				t.Fatal(err)
 			}
-			if got := tc.m.diagnosis(); got != "" {
+			if got := tc.m.Diagnosis(); got != "" {
 				t.Fatalf("diagnosis = %q, want empty", got)
 			}
 		})
@@ -553,7 +556,7 @@ func TestAppleContainerContextMonitorIgnoresNonTmpOrNonEmptyTransfer(t *testing.
 }
 
 func TestShouldDumpChunkDiffBuildLog(t *testing.T) {
-	buildErr := &imageBuildFailedError{errors.New("boom")}
+	buildErr := &imagebuild.ImageBuildFailedError{Err: errors.New("boom")}
 	setupErr := errors.New("creating buildx builder: boom")
 	cases := []struct {
 		chunking string
@@ -573,7 +576,7 @@ func TestShouldDumpChunkDiffBuildLog(t *testing.T) {
 }
 
 func TestDumpRawUnlessRegistryUnavailable(t *testing.T) {
-	friendly := &registryUnavailableError{host: "mac.local", dialErr: errors.New("connection refused")}
+	friendly := &imagebuild.RegistryUnavailableError{Host: "mac.local", DialErr: errors.New("connection refused")}
 	if dumpRawUnlessRegistryUnavailable(friendly) {
 		t.Error("raw dump not suppressed for a bare registryUnavailableError")
 	}

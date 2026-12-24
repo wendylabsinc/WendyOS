@@ -14,9 +14,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
@@ -89,13 +90,13 @@ func serviceGPUArch(ctx context.Context, cwd string, services map[string]*appcon
 	for _, svc := range services {
 		dirs = append(dirs, filepath.Join(cwd, svc.Context))
 	}
-	return resolveGPUArchForDirs(ctx, dirs, "", conn)
+	return imagebuild.ResolveGPUArchForDirs(ctx, dirs, "", conn)
 }
 
 // planResolveDockerfile is the build-file resolution step used while planning.
 // Like buildServiceImage it is a package var so concurrency tests can substitute
 // a stub and exercise the parallel scheduling without a real project on disk.
-var planResolveDockerfile = resolveDockerfile
+var planResolveDockerfile = (*imagebuild.Builder).ResolveDockerfile
 
 // maxConcurrentPlans bounds how many services are planned at once. Planning is
 // local work — a build-file resolve (a Stagefile compile, for a Stagefile
@@ -130,7 +131,7 @@ type servicePlan struct {
 // plan as "don't skip this service, and don't reuse anything for it", so the
 // real error surfaces from the build path instead of aborting the whole group
 // during planning.
-func computeServicePlans(cwd, platform, backend, gpuArch string, serviceEnvs map[string][]string, services map[string]*appconfig.ServiceConfig, buildArgs map[string]string, sfOpts ...stagefile.Option) map[string]servicePlan {
+func computeServicePlans(ctx context.Context, cwd, platform, backend, gpuArch string, serviceEnvs map[string][]string, services map[string]*appconfig.ServiceConfig, buildArgs map[string]string, sfOpts ...stagefile.Option) map[string]servicePlan {
 	var mu sync.Mutex
 	plans := make(map[string]servicePlan, len(services))
 
@@ -142,13 +143,13 @@ func computeServicePlans(cwd, platform, backend, gpuArch string, serviceEnvs map
 			defer func() { <-sem }()
 
 			contextDir := filepath.Join(cwd, svc.Context)
-			dockerfile, err := planResolveDockerfile(contextDir, "", false, gpuArch, sfOpts...)
+			dockerfile, err := planResolveDockerfile(cliBuilder.ForBuild(ctx), contextDir, "", false, gpuArch, sfOpts...)
 			if err != nil {
 				return
 			}
 			// An unpinned service keeps its plan (the build reuses its resolved
 			// build file) but is never hashed: it can never be skipped.
-			hash, contentPinned, err := pinnedBuildInputHash(contextDir, dockerfile, platform, backend, buildArgs, serviceEnvs[name])
+			hash, contentPinned, err := cliBuilder.PinnedBuildInputHash(contextDir, dockerfile, platform, backend, buildArgs, serviceEnvs[name])
 			if err != nil {
 				return
 			}
@@ -265,11 +266,11 @@ func planServicePushSkips(ctx context.Context, conn *grpcclient.AgentConnection,
 		return skip, hashes, dockerfiles
 	}
 
-	plans := computeServicePlans(cwd, platform, resolvedStagefileBackend(ctx), serviceGPUArch(ctx, cwd, services, conn), serviceEnvs, services, buildArgs, sfOpts...)
+	plans := computeServicePlans(ctx, cwd, platform, imagebuild.ResolvedStagefileBackend(ctx), serviceGPUArch(ctx, cwd, services, conn), serviceEnvs, services, buildArgs, sfOpts...)
 	present := deviceContainerNames(ctx, conn)
 	type candidate struct {
 		name string
-		fp   *deployFingerprint
+		fp   *imagebuild.DeployFingerprint
 	}
 	var candidates []candidate
 	allDiffIDs := map[string]struct{}{}
@@ -287,7 +288,7 @@ func planServicePushSkips(ctx context.Context, conn *grpcclient.AgentConnection,
 			continue
 		}
 
-		fp, ok := loadDeployFingerprint(serviceFingerprintKey(appID, name), deviceKey)
+		fp, ok := imagebuild.LoadDeployFingerprint(serviceFingerprintKey(appID, name), deviceKey)
 		if !ok || fp.InputHash != plan.inputHash {
 			continue
 		}
@@ -338,7 +339,7 @@ func planServicePushSkips(ctx context.Context, conn *grpcclient.AgentConnection,
 // QueryLayers can verify. Registry-only builds do not expose an equivalent
 // device-verifiable identity yet, so their fingerprints omit diff IDs and this
 // returns false.
-func contentPresentForService(ctx context.Context, conn *grpcclient.AgentConnection, fp *deployFingerprint) bool {
+func contentPresentForService(ctx context.Context, conn *grpcclient.AgentConnection, fp *imagebuild.DeployFingerprint) bool {
 	if fp == nil {
 		return false
 	}
@@ -394,7 +395,7 @@ func runMultiServiceWithAgent(ctx context.Context, conn *grpcclient.AgentConnect
 		}
 	}
 
-	if err := requireRegistryAuth(ctx, conn); err != nil {
+	if err := cliBuilder.RequireRegistryAuth(ctx, conn); err != nil {
 		return err
 	}
 
@@ -407,7 +408,7 @@ func runMultiServiceWithAgent(ctx context.Context, conn *grpcclient.AgentConnect
 		cliLogln("Warning: building with WENDY_DEBUG=true — do not deploy to production.")
 		buildArgs["WENDY_DEBUG"] = "true"
 	}
-	applyDeviceBuildArgHints(buildArgs, versionResp)
+	cliBuilder.ApplyDeviceBuildArgHints(buildArgs, versionResp)
 	buildArgs, err = mergeBuildArgFlags(buildArgs, opts.buildArgs)
 	if err != nil {
 		return err
@@ -430,7 +431,7 @@ func runMultiServiceWithAgent(ctx context.Context, conn *grpcclient.AgentConnect
 	// Compose and records its layer diff IDs; registry-only builds continue to
 	// fail closed because they do not provide a verifiable content identity.
 	deviceKey := deviceFingerprintKey(versionResp)
-	sfOpts := debugStagefileOptions(opts.debug)
+	sfOpts := imagebuild.DebugStagefileOptions(opts.debug)
 	serviceEnvs := effectiveServiceEnvs(appCfg, services, opts.env)
 	skip, hashes, dockerfiles := planServicePushSkips(ctx, conn, cwd, appCfg.AppID, deviceKey, platform, serviceEnvs, services, buildArgs, sfOpts...)
 	// A remote build cannot report the layer identities required to create or
@@ -701,7 +702,7 @@ func recordServiceDeployFingerprints(appID, appVersion, deviceKey string, servic
 		// IDs. Leave any existing verifiable fingerprint intact instead of
 		// replacing it with one that can never authorize a content check.
 		if h, ok := hashes[name]; ok && len(preparedContent[name]) > 0 {
-			saveDeployFingerprint(serviceFingerprintKey(appID, name), deviceKey, deployFingerprint{
+			imagebuild.SaveDeployFingerprint(serviceFingerprintKey(appID, name), deviceKey, imagebuild.DeployFingerprint{
 				InputHash:    h,
 				AppVersion:   appVersion,
 				LayerDiffIDs: preparedContent[name],
@@ -832,7 +833,7 @@ func buildServicesParallelCore(
 			dockerfile, planned := dockerfiles[name]
 			var dockerfileErr error
 			if !planned {
-				dockerfile, dockerfileErr = planResolveDockerfile(contextDir, "", false, gpuArch, sfOpts...)
+				dockerfile, dockerfileErr = planResolveDockerfile(cliBuilder.ForBuild(ctx), contextDir, "", false, gpuArch, sfOpts...)
 			}
 
 			var buildOut io.Writer
@@ -921,7 +922,7 @@ func buildServicesParallelCore(
 			// Skip rendering after UI/context cancellation and for the friendly
 			// "no registry on the Mac agent" error, where retried-push spam would
 			// bury the actionable message.
-			if progressErr == nil && buildCtx.Err() == nil && r.log != "" && !isRegistryUnavailable(r.err) {
+			if progressErr == nil && buildCtx.Err() == nil && r.log != "" && !imagebuild.IsRegistryUnavailable(r.err) {
 				failed[r.name] = renderBuildFailure(os.Stderr, r.name, r.log, r.err)
 			}
 		}
@@ -995,7 +996,7 @@ func buildServicesParallelWithContent(
 	build := func(ctx context.Context, contextDir, repo, dockerfile string, buildOut, logOut io.Writer) error {
 		buildImage := buildServiceImage
 		if chunking == chunkingOff {
-			buildImage = buildAndPushImageForAgent
+			buildImage = cliBuilder.BuildAndPushImageForAgent
 		} else if chunking == chunkingForce {
 			buildImage = buildAndPrepareComposeImageForAgentForce
 		}

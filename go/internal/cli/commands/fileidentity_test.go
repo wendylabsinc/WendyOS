@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 )
 
 // requireFileIdentity skips a test on platforms without inode and ctime,
@@ -17,13 +19,13 @@ func requireFileIdentity(t *testing.T) {
 	}
 }
 
-func statIdentity(t *testing.T, p string) fileIdentity {
+func statIdentity(t *testing.T, p string) imagebuild.FileIdentity {
 	t.Helper()
 	info, err := os.Stat(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, ok := fileIdentityOf(info)
+	id, ok := imagebuild.FileIdentityOf(info)
 	if !ok {
 		t.Fatalf("no identity for %s on %s", p, runtime.GOOS)
 	}
@@ -35,19 +37,19 @@ func TestFileIdentitySettled(t *testing.T) {
 	at := func(d time.Duration) int64 { return now.Add(d).UnixNano() }
 	for _, tc := range []struct {
 		name string
-		id   fileIdentity
+		id   imagebuild.FileIdentity
 		want bool
 	}{
-		{"both old", fileIdentity{MtimeNs: at(-time.Hour), CtimeNs: at(-time.Hour)}, true},
-		{"exactly the window", fileIdentity{MtimeNs: at(-digestRacyWindow), CtimeNs: at(-digestRacyWindow)}, true},
-		{"mtime inside the window", fileIdentity{MtimeNs: at(-time.Second), CtimeNs: at(-time.Hour)}, false},
-		{"ctime inside the window (mtime reset by cp -p)", fileIdentity{MtimeNs: at(-time.Hour), CtimeNs: at(-time.Second)}, false},
-		{"mtime in the future", fileIdentity{MtimeNs: at(time.Hour), CtimeNs: at(-time.Hour)}, false},
-		{"untracked mtime", fileIdentity{MtimeNs: 0, CtimeNs: at(-time.Hour)}, false},
-		{"untracked ctime", fileIdentity{MtimeNs: at(-time.Hour), CtimeNs: 0}, false},
+		{"both old", imagebuild.FileIdentity{MtimeNs: at(-time.Hour), CtimeNs: at(-time.Hour)}, true},
+		{"exactly the window", imagebuild.FileIdentity{MtimeNs: at(-imagebuild.DigestRacyWindow), CtimeNs: at(-imagebuild.DigestRacyWindow)}, true},
+		{"mtime inside the window", imagebuild.FileIdentity{MtimeNs: at(-time.Second), CtimeNs: at(-time.Hour)}, false},
+		{"ctime inside the window (mtime reset by cp -p)", imagebuild.FileIdentity{MtimeNs: at(-time.Hour), CtimeNs: at(-time.Second)}, false},
+		{"mtime in the future", imagebuild.FileIdentity{MtimeNs: at(time.Hour), CtimeNs: at(-time.Hour)}, false},
+		{"untracked mtime", imagebuild.FileIdentity{MtimeNs: 0, CtimeNs: at(-time.Hour)}, false},
+		{"untracked ctime", imagebuild.FileIdentity{MtimeNs: at(-time.Hour), CtimeNs: 0}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.id.settled(now); got != tc.want {
+			if got := tc.id.Settled(now); got != tc.want {
 				t.Fatalf("settled = %v, want %v", got, tc.want)
 			}
 		})
@@ -113,7 +115,7 @@ func TestFileIdentityOfIsOffWithoutInodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := fileIdentityOf(info); ok {
+	if _, ok := imagebuild.FileIdentityOf(info); ok {
 		t.Fatalf("fileIdentityOf reported an identity on %s", runtime.GOOS)
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/deploy"
 	"io"
 	"net"
 	"net/url"
@@ -12,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/deploy"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
@@ -74,7 +75,7 @@ func (o runOptions) reportDetachedRun(ctx context.Context, conn *grpcclient.Agen
 	// Bound best-effort routing lookups independently of app boot time.
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	name, err := userVMForConnection(conn)
+	name, err := cliBuilder.UserVMForConnection(conn)
 	if conn.SimulatorName != "" {
 		result.Device = "vm:" + conn.SimulatorName
 	}

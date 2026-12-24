@@ -12,14 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-
-	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
-	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
 // captureDeployEvents records every deploy_completed event for the test.
@@ -441,8 +441,8 @@ func TestDeployByChunkDiffTimesTheNativeRebuild(t *testing.T) {
 	t.Setenv("LocalAppData", filepath.Join(home, "AppData", "Local"))
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("WENDY_BUILD_CACHE_MAX_BYTES", "0")
-	t.Setenv(chunkExportModeEnv, "")
-	t.Setenv(nativeLayersEnv, "")
+	t.Setenv(imagebuild.ChunkExportModeEnv, "")
+	t.Setenv(imagebuild.NativeLayersEnv, "")
 	t.Setenv(imageSignaturePathEnv, "")
 	manifestCacheTestDir = t.TempDir()
 	t.Cleanup(func() { manifestCacheTestDir = "" })
@@ -467,20 +467,20 @@ stages:
 	if err != nil {
 		t.Fatal(err)
 	}
-	layout := chunkLayoutDir(userCache, appID, platform)
+	layout := imagebuild.ChunkLayoutDir(userCache, appID, platform)
 	writeTwoLayerLayoutDir(t, layout,
 		tarBytes(t, map[string]string{"usr/lib/python/dep.py": "dep"}),
 		tarBytes(t, map[string]string{"app/": "", "app/main.py": "print('v1')\n"}), "")
-	sf, ok := nativeBuildEligibility(proj, dockerfile)
+	sf, ok := imagebuild.NativeBuildEligibility(proj, dockerfile)
 	if !ok {
 		t.Fatal("the Stagefile project should be eligible for native layers")
 	}
 	ctx := context.Background()
-	depsHash, err := nativeDepsHash(proj, dockerfile, platform, resolvedStagefileBackend(ctx), nil, sf)
+	depsHash, err := cliBuilder.NativeDepsHash(proj, dockerfile, platform, imagebuild.ResolvedStagefileBackend(ctx), nil, sf)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if adopted, err := adoptNativeLayers(layout, platform, proj, sf, depsHash); err != nil || !adopted {
+	if adopted, err := cliBuilder.AdoptNativeLayers(layout, platform, proj, sf, depsHash); err != nil || !adopted {
 		t.Fatalf("adoptNativeLayers = %v, %v", adopted, err)
 	}
 	writeFile(t, proj, "main.py", "print('v2')\n") // an app-only edit, rebuilt natively

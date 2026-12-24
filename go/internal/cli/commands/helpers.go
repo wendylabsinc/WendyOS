@@ -19,13 +19,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/projectload"
-
-	"github.com/wendylabsinc/wendy/go/internal/shared/lanprobe"
-
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentplatform"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentupgrade"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+	"github.com/wendylabsinc/wendy/go/internal/shared/lanprobe"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectload"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -36,8 +35,6 @@ import (
 	ble "github.com/wendylabsinc/wendy/go/internal/shared/ble/management"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/timeproof"
-
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
@@ -45,6 +42,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/nearby"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
+	"github.com/wendylabsinc/wendy/go/internal/shared/timeproof"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"golang.org/x/term"
@@ -438,7 +436,7 @@ func connectAgentAtAddressWithProvisionedHint(ctx context.Context, addr string, 
 // dialling under pinKey, a key the caller already derived for addr (see
 // cliDial.ConnectKeyed); "" derives it here, as always.
 func connectAgentAtAddressKeyed(ctx context.Context, addr, pinKey string, provisionedMTLS func() bool, extraCandidates ...string) (*grpcclient.AgentConnection, error) {
-	tm := phaseTimer()
+	tm := imagebuild.PhaseTimer()
 	conn, mtlsErr, err := cliDial.ConnectKeyed(ctx, addr, pinKey, extraCandidates...)
 	if err != nil {
 		return nil, err
@@ -1590,7 +1588,7 @@ func resolveTargetInner(ctx context.Context, opts ...resolveOption) (*SelectedDe
 		return nil, err
 	}
 
-	rt := phaseTimer()
+	rt := imagebuild.PhaseTimer()
 
 	if picked, matched, err := connectNamedDeviceSelector(ctx, device, cfg.suppressUpdateCheck); matched {
 		return picked, err

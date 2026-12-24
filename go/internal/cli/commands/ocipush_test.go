@@ -12,6 +12,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 )
 
 // TestOciLayoutManifestForPlatform_PicksNewestForPlatform verifies
@@ -40,7 +41,7 @@ func TestOciLayoutManifestForPlatform_PicksNewestForPlatform(t *testing.T) {
 	newEntry := `{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"` + newDigest + `","size":` + strconv.Itoa(len(newManifest)) + `,"platform":{"architecture":"arm64","os":"linux"}}`
 	writeLayoutIndex(t, dir, oldEntry, newEntry)
 
-	img, err := ociLayoutManifestForPlatform(dir, "linux/arm64")
+	img, err := imagebuild.OCILayoutManifestForPlatform(dir, "linux/arm64")
 	if err != nil {
 		t.Fatalf("ociLayoutManifestForPlatform: %v", err)
 	}
@@ -64,7 +65,7 @@ func TestOciLayoutManifestForPlatform_NoDeployableManifest(t *testing.T) {
 	writeLayoutIndex(t, dir, entry)
 	writeOCILayoutDir(t, dir, map[string][]byte{"oci-layout": []byte(`{"imageLayoutVersion":"1.0.0"}`)})
 
-	if _, err := ociLayoutManifestForPlatform(dir, "linux/arm64"); err == nil {
+	if _, err := imagebuild.OCILayoutManifestForPlatform(dir, "linux/arm64"); err == nil {
 		t.Fatal("want an error for a layout with only an attestation manifest, got nil")
 	}
 }
@@ -76,19 +77,19 @@ func TestOciLayoutManifestForPlatform_NoDeployableManifest(t *testing.T) {
 // chunk-diff deploy's OCI layout is safe to reuse for the registry-push
 // fallback (it was only ever built with Docker/buildx).
 func TestRegistryPushWouldUseDocker(t *testing.T) {
-	if !registryPushWouldUseDocker("docker") {
+	if !cliBuilder.RegistryPushWouldUseDocker("docker") {
 		t.Error(`registryPushWouldUseDocker("docker") = false, want true`)
 	}
-	if registryPushWouldUseDocker("apple-container") {
+	if cliBuilder.RegistryPushWouldUseDocker("apple-container") {
 		t.Error(`registryPushWouldUseDocker("apple-container") = true, want false`)
 	}
-	if registryPushWouldUseDocker("not-a-real-builder") {
+	if cliBuilder.RegistryPushWouldUseDocker("not-a-real-builder") {
 		t.Error(`registryPushWouldUseDocker("not-a-real-builder") = true, want false (invalid builder)`)
 	}
 	// The empty (default) builder's outcome is host-dependent — it mirrors
 	// buildAndPushImageForAgent's own precedence exactly, so assert against
 	// that same helper rather than a fixed boolean.
-	if got, want := registryPushWouldUseDocker(""), !shouldAutoAttemptAppleContainerBuilder(); got != want {
+	if got, want := cliBuilder.RegistryPushWouldUseDocker(""), !imagebuild.ShouldAutoAttemptAppleContainerBuilder(); got != want {
 		t.Errorf(`registryPushWouldUseDocker("") = %v, want %v`, got, want)
 	}
 }
@@ -109,7 +110,7 @@ func TestPushOCILayoutToRegistry_PlaintextRoundTrip(t *testing.T) {
 	entries := minimalOCILayoutEntries(t, layerData, "application/vnd.oci.image.layer.v1.tar", layerData)
 	writeOCILayoutDir(t, dir, entries)
 
-	img, err := ociLayoutManifestForPlatform(dir, "linux/amd64")
+	img, err := imagebuild.OCILayoutManifestForPlatform(dir, "linux/amd64")
 	if err != nil {
 		t.Fatalf("ociLayoutManifestForPlatform: %v", err)
 	}
@@ -120,7 +121,7 @@ func TestPushOCILayoutToRegistry_PlaintextRoundTrip(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := pushOCILayoutToRegistry(ctx, dir, "linux/amd64", registryAddr, "wendy/reuse-test", false); err != nil {
+	if err := cliBuilder.PushOCILayoutToRegistry(ctx, dir, "linux/amd64", registryAddr, "wendy/reuse-test", false); err != nil {
 		t.Fatalf("pushOCILayoutToRegistry: %v", err)
 	}
 

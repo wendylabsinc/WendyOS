@@ -1,6 +1,9 @@
 package commands
 
-import "github.com/wendylabsinc/wendy/go/internal/shared/buildpreflight"
+import (
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildpreflight"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+)
 
 var (
 	localBuildDiskAvail = diskAvailBytes
@@ -12,7 +15,7 @@ const wendyCacheClearStep = "Run `wendy cache clear` to delete Wendy's cached bu
 
 func buildProbes() buildpreflight.Probes {
 	p := buildpreflight.DefaultProbes()
-	p.GOOS, p.GOARCH = imageBuilderHostGOOS(), imageBuilderHostGOARCH()
+	p.GOOS, p.GOARCH = imagebuild.ImageBuilderHostGOOS(), imagebuild.ImageBuilderHostGOARCH()
 	p.AvailableBytes, p.DockerRoot = localBuildDiskAvail, dockerDataRoot
 	p.Warn = func(free int64, path string) {
 		cliNotice("Warning: only %s free on the disk holding %s; a large build may run out of space.", humanBytes(uint64(free)), path)
@@ -32,7 +35,7 @@ func toolchainBuildSpaceDirs(projectDir string) []string {
 // Wendy's cache, and building on another device where the project allows it.
 func imageBuildSpaceSteps(builder string, buildHost bool) []string {
 	var steps []string
-	if b, err := resolveOCIExportBuilder(builder); err != nil || b == imageBuilderDocker {
+	if b, err := resolveOCIExportBuilder(builder); err != nil || b == imagebuild.ImageBuilderDocker {
 		steps = append(steps, "Run `docker system prune` to delete Docker data nothing uses: stopped containers, dangling images and build cache.")
 	}
 	steps = append(steps, wendyCacheClearStep)

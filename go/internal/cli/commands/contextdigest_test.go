@@ -10,14 +10,16 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 )
 
 // useContextDigestCacheDir points the digest cache at a fresh directory.
 func useContextDigestCacheDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	contextDigestCacheTestDir = dir
-	t.Cleanup(func() { contextDigestCacheTestDir = "" })
+	imagebuild.ContextDigestCacheTestDir = dir
+	t.Cleanup(func() { imagebuild.ContextDigestCacheTestDir = "" })
 	return dir
 }
 
@@ -30,22 +32,22 @@ func digestOf(t *testing.T, cwd, rel string, now time.Time) (string, int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := openContextDigestCache(cwd, filepath.Join(cwd, "Dockerfile"), now)
-	d, err := c.fileDigest(abs, rel, info)
+	c := imagebuild.OpenContextDigestCache(cwd, filepath.Join(cwd, "Dockerfile"), now)
+	d, err := c.FileDigest(abs, rel, info)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.save()
-	return d, c.reads
+	c.Save()
+	return d, c.Reads
 }
 
 // useContextDigestRoot stands in for the check of the context root's file
 // system (contextDigestRootDevice) until the test ends.
 func useContextDigestRoot(t *testing.T, f func(root string) (uint64, bool)) {
 	t.Helper()
-	orig := contextDigestRootDevice
-	contextDigestRootDevice = f
-	t.Cleanup(func() { contextDigestRootDevice = orig })
+	orig := imagebuild.ContextDigestRootDevice
+	imagebuild.ContextDigestRootDevice = f
+	t.Cleanup(func() { imagebuild.ContextDigestRootDevice = orig })
 }
 
 // setCachedDigest rewrites rel's digest in the cache file p, so a test can
@@ -56,7 +58,7 @@ func setCachedDigest(t *testing.T, p, rel, digest string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var f contextDigestFile
+	var f imagebuild.ContextDigestFile
 	if err := json.Unmarshal(data, &f); err != nil {
 		t.Fatal(err)
 	}
@@ -182,10 +184,10 @@ func TestContextDigestCacheSkipsFilesOnAnotherDevice(t *testing.T) {
 	}
 	// A cached entry whose identity still matches, but whose digest a lookup
 	// would now put in the hash.
-	p, _ := contextDigestCachePath(cwd, filepath.Join(cwd, "Dockerfile"))
+	p, _ := imagebuild.ContextDigestCachePath(cwd, filepath.Join(cwd, "Dockerfile"))
 	setCachedDigest(t, p, "mnt/model.bin", sha256HexOf("stale"))
 
-	sameFS := contextDigestRootDevice
+	sameFS := imagebuild.ContextDigestRootDevice
 	useContextDigestRoot(t, func(root string) (uint64, bool) {
 		dev, ok := sameFS(root)
 		return dev + 1, ok // the root is on another device than the file
@@ -195,8 +197,8 @@ func TestContextDigestCacheSkipsFilesOnAnotherDevice(t *testing.T) {
 			t.Fatalf("run %d: digest %s (want %s), reads %d (want 1)", run, d, want, reads)
 		}
 	}
-	if c := openContextDigestCache(cwd, filepath.Join(cwd, "Dockerfile"), settledNow()); len(c.prev) != 0 {
-		t.Fatalf("a file on another device was cached: %v", c.prev)
+	if c := imagebuild.OpenContextDigestCache(cwd, filepath.Join(cwd, "Dockerfile"), settledNow()); len(c.Prev) != 0 {
+		t.Fatalf("a file on another device was cached: %v", c.Prev)
 	}
 }
 
@@ -205,7 +207,7 @@ func TestContextDigestCacheToleratesACorruptFile(t *testing.T) {
 	useContextDigestCacheDir(t)
 	cwd := t.TempDir()
 	writeFile(t, cwd, "app.py", "print('v1')\n")
-	p, ok := contextDigestCachePath(cwd, filepath.Join(cwd, "Dockerfile"))
+	p, ok := imagebuild.ContextDigestCachePath(cwd, filepath.Join(cwd, "Dockerfile"))
 	if !ok {
 		t.Fatal("no cache path")
 	}
@@ -239,12 +241,12 @@ func TestContextDigestCacheRejectsABadDigest(t *testing.T) {
 	writeFile(t, cwd, "app.py", "print('v1')\n")
 	digestOf(t, cwd, "app.py", settledNow())
 
-	p, _ := contextDigestCachePath(cwd, filepath.Join(cwd, "Dockerfile"))
+	p, _ := imagebuild.ContextDigestCachePath(cwd, filepath.Join(cwd, "Dockerfile"))
 	data, err := os.ReadFile(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var f contextDigestFile
+	var f imagebuild.ContextDigestFile
 	if err := json.Unmarshal(data, &f); err != nil {
 		t.Fatal(err)
 	}
@@ -265,11 +267,11 @@ func TestContextDigestCacheIsBounded(t *testing.T) {
 	dir := useContextDigestCacheDir(t)
 
 	// Per file: a context over the entry cap is hashed without a cache.
-	orig := contextDigestMaxEntries
-	contextDigestMaxEntries = 2
-	t.Cleanup(func() { contextDigestMaxEntries = orig })
+	orig := imagebuild.ContextDigestMaxEntries
+	imagebuild.ContextDigestMaxEntries = 2
+	t.Cleanup(func() { imagebuild.ContextDigestMaxEntries = orig })
 	cwd := t.TempDir()
-	c := openContextDigestCache(cwd, filepath.Join(cwd, "Dockerfile"), settledNow())
+	c := imagebuild.OpenContextDigestCache(cwd, filepath.Join(cwd, "Dockerfile"), settledNow())
 	for i := range 3 {
 		rel := fmt.Sprintf("f%d", i)
 		writeFile(t, cwd, rel, rel)
@@ -277,20 +279,20 @@ func TestContextDigestCacheIsBounded(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.fileDigest(filepath.Join(cwd, rel), rel, info); err != nil {
+		if _, err := c.FileDigest(filepath.Join(cwd, rel), rel, info); err != nil {
 			t.Fatal(err)
 		}
 	}
-	c.save()
-	if p, _ := contextDigestCachePath(cwd, filepath.Join(cwd, "Dockerfile")); fileExists(p) {
+	c.Save()
+	if p, _ := imagebuild.ContextDigestCachePath(cwd, filepath.Join(cwd, "Dockerfile")); fileExists(p) {
 		t.Fatal("a cache over contextDigestMaxEntries was written")
 	}
-	contextDigestMaxEntries = orig
+	imagebuild.ContextDigestMaxEntries = orig
 
 	// Across projects: at most contextDigestMaxFiles cache files, least
 	// recently used out first. Fill the directory with stale caches, then
 	// save a new one.
-	for i := range contextDigestMaxFiles + 2 {
+	for i := range imagebuild.ContextDigestMaxFiles + 2 {
 		p := filepath.Join(dir, fmt.Sprintf("stale%02d.json", i))
 		if err := os.WriteFile(p, []byte("{}"), 0o644); err != nil {
 			t.Fatal(err)
@@ -307,13 +309,13 @@ func TestContextDigestCacheIsBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != contextDigestMaxFiles {
-		t.Fatalf("%d cache files, want %d", len(entries), contextDigestMaxFiles)
+	if len(entries) != imagebuild.ContextDigestMaxFiles {
+		t.Fatalf("%d cache files, want %d", len(entries), imagebuild.ContextDigestMaxFiles)
 	}
-	if p, _ := contextDigestCachePath(proj, filepath.Join(proj, "Dockerfile")); !fileExists(p) {
+	if p, _ := imagebuild.ContextDigestCachePath(proj, filepath.Join(proj, "Dockerfile")); !fileExists(p) {
 		t.Fatal("the newest cache was pruned")
 	}
-	for _, gone := range []int{contextDigestMaxFiles + 1, contextDigestMaxFiles, contextDigestMaxFiles - 1} {
+	for _, gone := range []int{imagebuild.ContextDigestMaxFiles + 1, imagebuild.ContextDigestMaxFiles, imagebuild.ContextDigestMaxFiles - 1} {
 		if fileExists(filepath.Join(dir, fmt.Sprintf("stale%02d.json", gone))) {
 			t.Fatalf("stale%02d.json, among the oldest, survived", gone)
 		}
@@ -328,15 +330,15 @@ func TestContextDigestCacheDropsAnOversizedFile(t *testing.T) {
 	useContextDigestCacheDir(t)
 	cwd := t.TempDir()
 	writeFile(t, cwd, "app.py", "print('v1')\n")
-	p, _ := contextDigestCachePath(cwd, filepath.Join(cwd, "Dockerfile"))
+	p, _ := imagebuild.ContextDigestCachePath(cwd, filepath.Join(cwd, "Dockerfile"))
 	digestOf(t, cwd, "app.py", settledNow())
 	if !fileExists(p) {
 		t.Fatal("test setup: no cache was written")
 	}
 
-	orig := contextDigestMaxFileBytes
-	contextDigestMaxFileBytes = 64 // below any one-entry cache
-	t.Cleanup(func() { contextDigestMaxFileBytes = orig })
+	orig := imagebuild.ContextDigestMaxFileBytes
+	imagebuild.ContextDigestMaxFileBytes = 64 // below any one-entry cache
+	t.Cleanup(func() { imagebuild.ContextDigestMaxFileBytes = orig })
 	if _, reads := digestOf(t, cwd, "app.py", settledNow()); reads != 1 {
 		t.Fatalf("an oversized cache was used: reads %d", reads)
 	}
@@ -347,7 +349,7 @@ func TestContextDigestCacheDropsAnOversizedFile(t *testing.T) {
 	fresh := t.TempDir()
 	writeFile(t, fresh, "app.py", "print('v1')\n")
 	digestOf(t, fresh, "app.py", settledNow())
-	if p, _ := contextDigestCachePath(fresh, filepath.Join(fresh, "Dockerfile")); fileExists(p) {
+	if p, _ := imagebuild.ContextDigestCachePath(fresh, filepath.Join(fresh, "Dockerfile")); fileExists(p) {
 		t.Fatal("an oversized cache file was written")
 	}
 }
@@ -365,7 +367,7 @@ func TestContextDigestCacheConcurrentRuns(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			c := openContextDigestCache(cwd, filepath.Join(cwd, "Dockerfile"), now)
+			c := imagebuild.OpenContextDigestCache(cwd, filepath.Join(cwd, "Dockerfile"), now)
 			for i := range 20 {
 				rel := fmt.Sprintf("src/f%02d.py", i)
 				abs := filepath.Join(cwd, filepath.FromSlash(rel))
@@ -374,17 +376,17 @@ func TestContextDigestCacheConcurrentRuns(t *testing.T) {
 					t.Error(err)
 					return
 				}
-				d, err := c.fileDigest(abs, rel, info)
+				d, err := c.FileDigest(abs, rel, info)
 				if err != nil || d != sha256HexOf(fmt.Sprintf("print(%d)\n", i)) {
 					t.Errorf("%s: digest %s, err %v", rel, d, err)
 				}
 			}
-			c.save()
+			c.Save()
 		})
 	}
 	wg.Wait()
-	c := openContextDigestCache(cwd, filepath.Join(cwd, "Dockerfile"), now)
-	if len(c.prev) != 20 {
-		t.Fatalf("cache holds %d entries after concurrent runs, want 20", len(c.prev))
+	c := imagebuild.OpenContextDigestCache(cwd, filepath.Join(cwd, "Dockerfile"), now)
+	if len(c.Prev) != 20 {
+		t.Fatalf("cache holds %d entries after concurrent runs, want 20", len(c.Prev))
 	}
 }

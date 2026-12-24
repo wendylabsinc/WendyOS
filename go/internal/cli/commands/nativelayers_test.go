@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile/spec"
 )
 
@@ -55,7 +56,7 @@ func TestBuildNativeCopyLayerFileToFile(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "main.py", "print('hello')\n")
 
-	l, err := buildNativeCopyLayer(dir, spec.CopyEntry{From: "local", Paths: []string{"main.py"}}, "")
+	l, err := imagebuild.BuildNativeCopyLayer(dir, spec.CopyEntry{From: "local", Paths: []string{"main.py"}}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +72,7 @@ func TestBuildNativeCopyLayerFileToFile(t *testing.T) {
 	if h.Uid != 0 || h.Gid != 0 || h.Uname != "" || h.Gname != "" {
 		t.Fatalf("ownership must be numeric root:root, got %d:%d %q:%q", h.Uid, h.Gid, h.Uname, h.Gname)
 	}
-	if !h.ModTime.Equal(nativeLayerEpoch) {
+	if !h.ModTime.Equal(imagebuild.NativeLayerEpoch) {
 		t.Fatalf("mtime must be the fixed epoch, got %v", h.ModTime)
 	}
 	if want := "sha256:" + sha256Hex(raw); l.DiffID != want {
@@ -88,7 +89,7 @@ func TestBuildNativeCopyLayerDestForms(t *testing.T) {
 	writeFile(t, dir, "util.py", "u\n")
 
 	t.Run("file into dir dest", func(t *testing.T) {
-		l, err := buildNativeCopyLayer(dir, spec.CopyEntry{From: "local", Paths: []string{"main.py"}, Dest: "app/"}, "")
+		l, err := imagebuild.BuildNativeCopyLayer(dir, spec.CopyEntry{From: "local", Paths: []string{"main.py"}, Dest: "app/"}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -102,7 +103,7 @@ func TestBuildNativeCopyLayerDestForms(t *testing.T) {
 	})
 
 	t.Run("multi-source forces dir dest", func(t *testing.T) {
-		l, err := buildNativeCopyLayer(dir, spec.CopyEntry{From: "local", Paths: []string{"main.py", "util.py"}, Dest: "app"}, "")
+		l, err := imagebuild.BuildNativeCopyLayer(dir, spec.CopyEntry{From: "local", Paths: []string{"main.py", "util.py"}, Dest: "app"}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -116,7 +117,7 @@ func TestBuildNativeCopyLayerDestForms(t *testing.T) {
 	})
 
 	t.Run("relative dest resolves against workdir", func(t *testing.T) {
-		l, err := buildNativeCopyLayer(dir, spec.CopyEntry{From: "local", Paths: []string{"main.py"}}, "/srv")
+		l, err := imagebuild.BuildNativeCopyLayer(dir, spec.CopyEntry{From: "local", Paths: []string{"main.py"}}, "/srv")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -132,7 +133,7 @@ func TestBuildNativeCopyLayerDirSourceCopiesContents(t *testing.T) {
 	writeFile(t, dir, "srcpkg/mod.py", "mod\n")
 	writeFile(t, dir, "srcpkg/sub/deep.py", "deep\n")
 
-	l, err := buildNativeCopyLayer(dir, spec.CopyEntry{From: "local", Paths: []string{"srcpkg"}, Dest: "/app"}, "")
+	l, err := imagebuild.BuildNativeCopyLayer(dir, spec.CopyEntry{From: "local", Paths: []string{"srcpkg"}, Dest: "/app"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +161,7 @@ func TestBuildNativeCopyLayerPreservesModeAndSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	l, err := buildNativeCopyLayer(dir, spec.CopyEntry{From: "local", Paths: []string{"tool"}, Dest: "/tool"}, "")
+	l, err := imagebuild.BuildNativeCopyLayer(dir, spec.CopyEntry{From: "local", Paths: []string{"tool"}, Dest: "/tool"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,11 +181,11 @@ func TestBuildNativeCopyLayerDeterministic(t *testing.T) {
 	writeFile(t, dir, "main.py", "m\n")
 
 	entry := spec.CopyEntry{From: "local", Paths: []string{"main.py", "a"}, Dest: "app/"}
-	l1, err := buildNativeCopyLayer(dir, entry, "")
+	l1, err := imagebuild.BuildNativeCopyLayer(dir, entry, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	l2, err := buildNativeCopyLayer(dir, entry, "")
+	l2, err := imagebuild.BuildNativeCopyLayer(dir, entry, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +215,7 @@ func TestNativeDepsHash(t *testing.T) {
 
 	hash := func(args map[string]string, platform string) string {
 		t.Helper()
-		h, err := nativeDepsHash(dir, "Dockerfile.generated", platform, "", args, sf)
+		h, err := cliBuilder.NativeDepsHash(dir, "Dockerfile.generated", platform, "", args, sf)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -264,7 +265,7 @@ func TestNativeSemanticDepsKeyTracksDependencyFrontier(t *testing.T) {
 
 	key := func() string {
 		t.Helper()
-		got, err := nativeSemanticDepsKey(dir, "Dockerfile.generated", "linux/arm64", sf)
+		got, err := imagebuild.NativeSemanticDepsKey(dir, "Dockerfile.generated", "linux/arm64", sf)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -313,7 +314,7 @@ func TestNativeDepsHashCoversUvManifests(t *testing.T) {
 
 	hash := func() string {
 		t.Helper()
-		h, err := nativeDepsHash(dir, "Dockerfile.generated", "linux/arm64", "", nil, sf)
+		h, err := cliBuilder.NativeDepsHash(dir, "Dockerfile.generated", "linux/arm64", "", nil, sf)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -347,7 +348,7 @@ func TestNativeDepsHashIncludesNonFinalCopies(t *testing.T) {
 
 	hash := func() string {
 		t.Helper()
-		h, err := nativeDepsHash(dir, "Dockerfile.generated", "linux/arm64", "", nil, sf)
+		h, err := cliBuilder.NativeDepsHash(dir, "Dockerfile.generated", "linux/arm64", "", nil, sf)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -367,24 +368,24 @@ func TestNativeDepsHashIncludesNonFinalCopies(t *testing.T) {
 
 func TestNativeStateRoundTrip(t *testing.T) {
 	dir := t.TempDir()
-	if _, ok := loadNativeState(dir); ok {
+	if _, ok := imagebuild.LoadNativeState(dir); ok {
 		t.Fatal("missing state must load as not-ok")
 	}
-	want := nativeState{
+	want := imagebuild.NativeState{
 		DepsHash:          "sha256:aaa",
 		ManifestDigest:    "sha256:bbb",
 		AppLayerDigests:   []string{"sha256:ccc"},
 		AppLayerPositions: []int{2},
 	}
-	if err := saveNativeState(dir, want); err != nil {
+	if err := imagebuild.SaveNativeState(dir, want); err != nil {
 		t.Fatal(err)
 	}
-	got, ok := loadNativeState(dir)
+	got, ok := imagebuild.LoadNativeState(dir)
 	if !ok || got.DepsHash != want.DepsHash || got.ManifestDigest != want.ManifestDigest || len(got.AppLayerDigests) != 1 || got.AppLayerDigests[0] != "sha256:ccc" || len(got.AppLayerPositions) != 1 || got.AppLayerPositions[0] != 2 {
 		t.Fatalf("round-trip mismatch: %+v ok=%v", got, ok)
 	}
 
-	for name, state := range map[string]nativeState{
+	for name, state := range map[string]imagebuild.NativeState{
 		"missing positions": {
 			DepsHash: "sha256:aaa", ManifestDigest: "sha256:bbb", AppLayerDigests: []string{"sha256:ccc"},
 		},
@@ -393,10 +394,10 @@ func TestNativeStateRoundTrip(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := saveNativeState(dir, state); err != nil {
+			if err := imagebuild.SaveNativeState(dir, state); err != nil {
 				t.Fatal(err)
 			}
-			if _, ok := loadNativeState(dir); ok {
+			if _, ok := imagebuild.LoadNativeState(dir); ok {
 				t.Fatal("invalid position mapping must load as not-ok")
 			}
 		})
@@ -405,7 +406,7 @@ func TestNativeStateRoundTrip(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte("{corrupt"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := loadNativeState(dir); ok {
+	if _, ok := imagebuild.LoadNativeState(dir); ok {
 		t.Fatal("corrupt state must load as not-ok")
 	}
 }
@@ -478,14 +479,14 @@ func writeLayerLayoutDir(t *testing.T, dir string, layerTars [][]byte, workingDi
 	t.Helper()
 	digests := make([]string, len(layerTars))
 	diffIDs := make([]string, len(layerTars))
-	descs := make([]ociManifestDesc, len(layerTars))
+	descs := make([]imagebuild.OCIManifestDesc, len(layerTars))
 	entries := map[string][]byte{
 		"oci-layout": []byte(`{"imageLayoutVersion":"1.0.0"}`),
 	}
 	for i, layer := range layerTars {
 		digests[i] = "sha256:" + sha256Hex(layer)
 		diffIDs[i] = digests[i]
-		descs[i] = ociManifestDesc{
+		descs[i] = imagebuild.OCIManifestDesc{
 			MediaType: "application/vnd.oci.image.layer.v1.tar",
 			Digest:    digests[i],
 			Size:      int64(len(layer)),
@@ -502,10 +503,10 @@ func writeLayerLayoutDir(t *testing.T, dir string, layerTars [][]byte, workingDi
 		t.Fatal(err)
 	}
 	configDigest := "sha256:" + sha256Hex(config)
-	manifest, err := json.Marshal(ociManifest{
+	manifest, err := json.Marshal(imagebuild.OCIManifest{
 		SchemaVersion: 2,
 		MediaType:     "application/vnd.oci.image.manifest.v1+json",
-		Config: ociManifestDesc{
+		Config: imagebuild.OCIManifestDesc{
 			MediaType: "application/vnd.oci.image.config.v1+json",
 			Digest:    configDigest,
 			Size:      int64(len(config)),
@@ -541,15 +542,15 @@ func TestNativeAppLayerPositions(t *testing.T) {
 		{From: "builder", Paths: []string{"/out"}},
 		{From: "local", Paths: []string{"b"}},
 	}}}}
-	got, ok := nativeAppLayerPositions(7, sf)
+	got, ok := imagebuild.NativeAppLayerPositions(7, sf)
 	if !ok || len(got) != 2 || got[0] != 4 || got[1] != 6 {
 		t.Fatalf("nativeAppLayerPositions = %v, %v; want [4 6], true", got, ok)
 	}
-	if _, ok := nativeAppLayerPositions(2, sf); ok {
+	if _, ok := imagebuild.NativeAppLayerPositions(2, sf); ok {
 		t.Fatal("a manifest shorter than the complete final copy list must be rejected")
 	}
 	sf.Stages[0].Build = &spec.Build{Lang: "go"}
-	if _, ok := nativeAppLayerPositions(7, sf); ok {
+	if _, ok := imagebuild.NativeAppLayerPositions(7, sf); ok {
 		t.Fatal("a final-stage build after copy layers must be rejected")
 	}
 }
@@ -577,18 +578,18 @@ func TestAdoptNativeLayersInterleavedWithStageCopies(t *testing.T) {
 	dir := t.TempDir()
 	original := writeLayerLayoutDir(t, dir, [][]byte{baseTar, aTar, crossStageTar, bTar}, "/")
 
-	ok, err := adoptNativeLayers(dir, "linux/arm64", proj, sf, "sha256:deps1")
+	ok, err := cliBuilder.AdoptNativeLayers(dir, "linux/arm64", proj, sf, "sha256:deps1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !ok {
 		t.Fatal("adoption should accept verified local copies interleaved with stage copies")
 	}
-	st, stateOK := loadNativeState(dir)
+	st, stateOK := imagebuild.LoadNativeState(dir)
 	if !stateOK || len(st.AppLayerPositions) != 2 || st.AppLayerPositions[0] != 1 || st.AppLayerPositions[1] != 3 {
 		t.Fatalf("state positions = %+v, ok=%v; want [1 3]", st, stateOK)
 	}
-	layers, _, err := readOCILayoutDirLayers(dir, "linux/arm64")
+	layers, _, err := imagebuild.ReadOCILayoutDirLayers(dir, "linux/arm64")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -601,14 +602,14 @@ func TestAdoptNativeLayersInterleavedWithStageCopies(t *testing.T) {
 
 	firstNative := layers[1].Digest
 	writeFile(t, proj, "b.txt", "b-v2\n")
-	rebuilt, err := tryNativeRebuild(dir, "linux/arm64", proj, sf, st)
+	rebuilt, err := imagebuild.TryNativeRebuild(dir, "linux/arm64", proj, sf, st)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !rebuilt {
 		t.Fatal("interleaved local copies should rebuild without buildx")
 	}
-	layers, _, err = readOCILayoutDirLayers(dir, "linux/arm64")
+	layers, _, err = imagebuild.ReadOCILayoutDirLayers(dir, "linux/arm64")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -636,7 +637,7 @@ func TestAdoptAndSpliceNativeLayers(t *testing.T) {
 	appTar := tarBytes(t, map[string]string{"app/": "", "app/main.py": "print('v1')\n"})
 	oldAppDigest := writeTwoLayerLayoutDir(t, dir, depsTar, appTar, "")
 
-	ok, err := adoptNativeLayers(dir, "linux/arm64", proj, sf, "sha256:deps1")
+	ok, err := cliBuilder.AdoptNativeLayers(dir, "linux/arm64", proj, sf, "sha256:deps1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -644,7 +645,7 @@ func TestAdoptAndSpliceNativeLayers(t *testing.T) {
 		t.Fatal("adoption should accept a matching file set")
 	}
 
-	st, stOK := loadNativeState(dir)
+	st, stOK := imagebuild.LoadNativeState(dir)
 	if !stOK || st.DepsHash != "sha256:deps1" || len(st.AppLayerDigests) != 1 {
 		t.Fatalf("state not recorded: %+v ok=%v", st, stOK)
 	}
@@ -654,7 +655,7 @@ func TestAdoptAndSpliceNativeLayers(t *testing.T) {
 
 	// The layout must remain readable and now expose the native layer with the
 	// deps layer untouched.
-	layers, cfg, err := readOCILayoutDirLayers(dir, "linux/arm64")
+	layers, cfg, err := imagebuild.ReadOCILayoutDirLayers(dir, "linux/arm64")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -677,14 +678,14 @@ func TestAdoptAndSpliceNativeLayers(t *testing.T) {
 	// Now the iteration loop: edit the app file, rebuild natively without any
 	// buildx involvement.
 	writeFile(t, proj, "main.py", "print('v2')\n")
-	rebuilt, err := tryNativeRebuild(dir, "linux/arm64", proj, sf, st)
+	rebuilt, err := imagebuild.TryNativeRebuild(dir, "linux/arm64", proj, sf, st)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !rebuilt {
 		t.Fatal("native rebuild should succeed after an app-only edit")
 	}
-	layers2, cfg2, err := readOCILayoutDirLayers(dir, "linux/arm64")
+	layers2, cfg2, err := imagebuild.ReadOCILayoutDirLayers(dir, "linux/arm64")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -697,7 +698,7 @@ func TestAdoptAndSpliceNativeLayers(t *testing.T) {
 	if !bytes.Contains(cfg2, []byte(layers2[1].DiffID)) {
 		t.Fatal("config diff_ids must track the rebuilt layer")
 	}
-	st2, _ := loadNativeState(dir)
+	st2, _ := imagebuild.LoadNativeState(dir)
 	if st2 == nil || st2.AppLayerDigests[0] != layers2[1].Digest {
 		t.Fatal("state must track the rebuilt layer")
 	}
@@ -706,7 +707,7 @@ func TestAdoptAndSpliceNativeLayers(t *testing.T) {
 	// particular, do not rewrite index/state merely because the native fast path
 	// was entered; those writes made zero-change Compose runs look dirty.
 	indexPath := filepath.Join(dir, "index.json")
-	statePath := filepath.Join(dir, nativeStateName)
+	statePath := filepath.Join(dir, imagebuild.NativeStateName)
 	indexBefore, err := os.Stat(indexPath)
 	if err != nil {
 		t.Fatal(err)
@@ -716,7 +717,7 @@ func TestAdoptAndSpliceNativeLayers(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(20 * time.Millisecond)
-	unchanged, err := tryNativeRebuild(dir, "linux/arm64", proj, sf, st2)
+	unchanged, err := imagebuild.TryNativeRebuild(dir, "linux/arm64", proj, sf, st2)
 	if err != nil || !unchanged {
 		t.Fatalf("unchanged native rebuild = %v, %v", unchanged, err)
 	}
@@ -751,19 +752,19 @@ stages:
 		return nil
 	}
 
-	native, err := buildOrUpdateOCILayout(proj, "Dockerfile.generated", "linux/arm64", "", nil, layout, buildx)
+	native, err := cliBuilder.BuildOrUpdateOCILayout(proj, "Dockerfile.generated", "linux/arm64", "", nil, layout, buildx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if native || buildxCalls != 1 {
 		t.Fatalf("first build: native=%v buildxCalls=%d, want false/1", native, buildxCalls)
 	}
-	if _, ok := loadNativeState(layout); !ok {
+	if _, ok := imagebuild.LoadNativeState(layout); !ok {
 		t.Fatal("first build should adopt native app layers")
 	}
 
 	writeFile(t, proj, "main.py", "print('v2')\n")
-	native, err = buildOrUpdateOCILayout(proj, "Dockerfile.generated", "linux/arm64", "", nil, layout, buildx)
+	native, err = cliBuilder.BuildOrUpdateOCILayout(proj, "Dockerfile.generated", "linux/arm64", "", nil, layout, buildx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -788,7 +789,7 @@ func TestAdoptNativeLayersRejectsFileSetMismatch(t *testing.T) {
 	writeTwoLayerLayoutDir(t, dir, depsTar, appTar, "")
 
 	before, _ := os.ReadFile(filepath.Join(dir, "index.json"))
-	ok, err := adoptNativeLayers(dir, "linux/arm64", proj, sf, "sha256:deps1")
+	ok, err := cliBuilder.AdoptNativeLayers(dir, "linux/arm64", proj, sf, "sha256:deps1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -799,7 +800,7 @@ func TestAdoptNativeLayersRejectsFileSetMismatch(t *testing.T) {
 	if !bytes.Equal(before, after) {
 		t.Fatal("a rejected adoption must leave the layout untouched")
 	}
-	if _, stOK := loadNativeState(dir); stOK {
+	if _, stOK := imagebuild.LoadNativeState(dir); stOK {
 		t.Fatal("a rejected adoption must not record state")
 	}
 }
@@ -818,8 +819,8 @@ func TestTryNativeRebuildRefusesExternalManifestChange(t *testing.T) {
 
 	// A state whose manifest digest doesn't match the dir (someone rebuilt
 	// behind our back) must refuse the native path.
-	stale := &nativeState{DepsHash: "sha256:d", ManifestDigest: "sha256:not-the-real-one", AppLayerDigests: []string{"sha256:x"}}
-	ok, err := tryNativeRebuild(dir, "linux/arm64", proj, sf, stale)
+	stale := &imagebuild.NativeState{DepsHash: "sha256:d", ManifestDigest: "sha256:not-the-real-one", AppLayerDigests: []string{"sha256:x"}}
+	ok, err := imagebuild.TryNativeRebuild(dir, "linux/arm64", proj, sf, stale)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -836,7 +837,7 @@ func TestNativeBuildEligibility(t *testing.T) {
 	t.Run("eligible python project", func(t *testing.T) {
 		dir := t.TempDir()
 		writeFile(t, dir, "build.stagefile.yaml", eligibleYAML)
-		sf, ok := nativeBuildEligibility(dir, "Dockerfile.generated")
+		sf, ok := imagebuild.NativeBuildEligibility(dir, "Dockerfile.generated")
 		if !ok || sf == nil {
 			t.Fatal("python-style stagefile project should be eligible")
 		}
@@ -845,13 +846,13 @@ func TestNativeBuildEligibility(t *testing.T) {
 	t.Run("plain dockerfile name is ineligible", func(t *testing.T) {
 		dir := t.TempDir()
 		writeFile(t, dir, "build.stagefile.yaml", eligibleYAML)
-		if _, ok := nativeBuildEligibility(dir, "Dockerfile"); ok {
+		if _, ok := imagebuild.NativeBuildEligibility(dir, "Dockerfile"); ok {
 			t.Fatal("non-generated dockerfile must be ineligible")
 		}
 	})
 
 	t.Run("no stagefile is ineligible", func(t *testing.T) {
-		if _, ok := nativeBuildEligibility(t.TempDir(), "Dockerfile.generated"); ok {
+		if _, ok := imagebuild.NativeBuildEligibility(t.TempDir(), "Dockerfile.generated"); ok {
 			t.Fatal("missing stagefile must be ineligible")
 		}
 	})
@@ -859,7 +860,7 @@ func TestNativeBuildEligibility(t *testing.T) {
 	t.Run("final-stage build.lang is ineligible", func(t *testing.T) {
 		dir := t.TempDir()
 		writeFile(t, dir, "build.stagefile.yaml", "version: 1\nstages:\n  - name: app\n    from: rust:1\n    copy:\n      - from: local\n        paths: [src]\n    build:\n      lang: rust\n")
-		if _, ok := nativeBuildEligibility(dir, "Dockerfile.generated"); ok {
+		if _, ok := imagebuild.NativeBuildEligibility(dir, "Dockerfile.generated"); ok {
 			t.Fatal("a compiling final stage must be ineligible")
 		}
 	})
@@ -867,7 +868,7 @@ func TestNativeBuildEligibility(t *testing.T) {
 	t.Run("no local copies is ineligible", func(t *testing.T) {
 		dir := t.TempDir()
 		writeFile(t, dir, "build.stagefile.yaml", "version: 1\nstages:\n  - name: builder\n    from: golang:1\n    copy:\n      - from: local\n        paths: [main.go]\n  - name: app\n    from: debian:12\n    copy:\n      - from: builder\n        paths: [/out]\n        dest: /out\n")
-		if _, ok := nativeBuildEligibility(dir, "Dockerfile.generated"); ok {
+		if _, ok := imagebuild.NativeBuildEligibility(dir, "Dockerfile.generated"); ok {
 			t.Fatal("a final stage without local copies must be ineligible")
 		}
 	})
@@ -875,7 +876,7 @@ func TestNativeBuildEligibility(t *testing.T) {
 	t.Run("local copy before a stage copy is eligible", func(t *testing.T) {
 		dir := t.TempDir()
 		writeFile(t, dir, "build.stagefile.yaml", "version: 1\nstages:\n  - name: builder\n    from: golang:1\n    copy:\n      - from: local\n        paths: [main.go]\n  - name: app\n    from: debian:12\n    copy:\n      - from: local\n        paths: [main.go]\n      - from: builder\n        paths: [/out]\n        dest: /out\n")
-		if _, ok := nativeBuildEligibility(dir, "Dockerfile.generated"); !ok {
+		if _, ok := imagebuild.NativeBuildEligibility(dir, "Dockerfile.generated"); !ok {
 			t.Fatal("interleaved local and stage copies should be eligible")
 		}
 	})
@@ -884,7 +885,7 @@ func TestNativeBuildEligibility(t *testing.T) {
 		dir := t.TempDir()
 		writeFile(t, dir, "build.stagefile.yaml", eligibleYAML)
 		t.Setenv("WENDY_NATIVE_LAYERS", "off")
-		if _, ok := nativeBuildEligibility(dir, "Dockerfile.generated"); ok {
+		if _, ok := imagebuild.NativeBuildEligibility(dir, "Dockerfile.generated"); ok {
 			t.Fatal("WENDY_NATIVE_LAYERS=off must disable the native path")
 		}
 	})
@@ -892,13 +893,13 @@ func TestNativeBuildEligibility(t *testing.T) {
 
 func TestBuildNativeCopyLayerRejectsEscapes(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := buildNativeCopyLayer(dir, spec.CopyEntry{From: "local", Paths: []string{"../outside"}}, ""); err == nil {
+	if _, err := imagebuild.BuildNativeCopyLayer(dir, spec.CopyEntry{From: "local", Paths: []string{"../outside"}}, ""); err == nil {
 		t.Fatal("want error for source escaping the context")
 	}
-	if _, err := buildNativeCopyLayer(dir, spec.CopyEntry{From: "local", Paths: []string{"/etc/passwd"}}, ""); err == nil {
+	if _, err := imagebuild.BuildNativeCopyLayer(dir, spec.CopyEntry{From: "local", Paths: []string{"/etc/passwd"}}, ""); err == nil {
 		t.Fatal("want error for absolute source path")
 	}
-	if _, err := buildNativeCopyLayer(dir, spec.CopyEntry{From: "local", Paths: []string{"missing.py"}}, ""); err == nil {
+	if _, err := imagebuild.BuildNativeCopyLayer(dir, spec.CopyEntry{From: "local", Paths: []string{"missing.py"}}, ""); err == nil {
 		t.Fatal("want error for missing source")
 	}
 }

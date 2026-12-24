@@ -1,12 +1,14 @@
 package commands
 
 import (
-	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 )
 
 // writeFiles creates each named file in dir with placeholder content.
@@ -91,8 +93,8 @@ func TestDetectBuildOptionsExcludesGeneratedArtifactsAndLockfiles(t *testing.T) 
 		"prod.stagefile.yaml",
 		"build.stagefile.lock.yaml",
 		"prod.stagefile.lock.yaml",
-		generatedDockerfileName,
-		generatedDockerignoreName,
+		imagebuild.GeneratedDockerfileName,
+		imagebuild.GeneratedDockerignoreName,
 		"Dockerfile.generated.prod",
 		"Dockerfile.generated.prod.dockerignore",
 	)
@@ -124,7 +126,7 @@ func TestDetectProjectTypeRecognisesAVariantOnlyProject(t *testing.T) {
 // to accept the Stagefiles the picker now lists.
 func TestValidateDockerfileNameAcceptsStagefiles(t *testing.T) {
 	for _, name := range []string{"build.stagefile.yaml", "prod.stagefile.yaml", "Dockerfile", "Dockerfile.prod", "Containerfile-arm"} {
-		if err := validateDockerfileName(name); err != nil {
+		if err := cliBuilder.ValidateDockerfileName(name); err != nil {
 			t.Errorf("validateDockerfileName(%q) = %v, want nil", name, err)
 		}
 	}
@@ -134,7 +136,7 @@ func TestValidateDockerfileNameAcceptsStagefiles(t *testing.T) {
 		"../Dockerfile",
 		"Dockerfile.dockerignore",
 	} {
-		if err := validateDockerfileName(name); err == nil {
+		if err := cliBuilder.ValidateDockerfileName(name); err == nil {
 			t.Errorf("validateDockerfileName(%q) = nil, want an error", name)
 		}
 	}
@@ -144,14 +146,14 @@ func TestValidateDockerfileNameAcceptsStagefiles(t *testing.T) {
 // services at one build context, so a shared artifact name would let two
 // concurrent builds overwrite each other's compiled Dockerfile.
 func TestGeneratedBuildFileForIsDistinctPerVariant(t *testing.T) {
-	canonicalDF, canonicalDI := generatedBuildFileFor("build.stagefile.yaml")
-	if canonicalDF != generatedDockerfileName || canonicalDI != generatedDockerignoreName {
+	canonicalDF, canonicalDI := imagebuild.GeneratedBuildFileFor("build.stagefile.yaml")
+	if canonicalDF != imagebuild.GeneratedDockerfileName || canonicalDI != imagebuild.GeneratedDockerignoreName {
 		t.Fatalf("canonical source = (%q, %q), want (%q, %q) for backwards compatibility",
-			canonicalDF, canonicalDI, generatedDockerfileName, generatedDockerignoreName)
+			canonicalDF, canonicalDI, imagebuild.GeneratedDockerfileName, imagebuild.GeneratedDockerignoreName)
 	}
 
-	prodDF, prodDI := generatedBuildFileFor("prod.stagefile.yaml")
-	gpuDF, _ := generatedBuildFileFor("gpu.stagefile.yaml")
+	prodDF, prodDI := imagebuild.GeneratedBuildFileFor("prod.stagefile.yaml")
+	gpuDF, _ := imagebuild.GeneratedBuildFileFor("gpu.stagefile.yaml")
 	if prodDF == canonicalDF || prodDF == gpuDF {
 		t.Fatalf("variant artifacts collide: canonical=%q prod=%q gpu=%q", canonicalDF, prodDF, gpuDF)
 	}
@@ -162,20 +164,20 @@ func TestGeneratedBuildFileForIsDistinctPerVariant(t *testing.T) {
 	// Every generated artifact must round-trip back to the source that made it,
 	// and must be excluded from build-file detection.
 	for _, source := range []string{"build.stagefile.yaml", "prod.stagefile.yaml", "gpu.stagefile.yaml"} {
-		df, _ := generatedBuildFileFor(source)
+		df, _ := imagebuild.GeneratedBuildFileFor(source)
 		if !projectinput.IsGeneratedBuildFileName(df) {
 			t.Errorf("projectinput.IsGeneratedBuildFileName(%q) = false, want true", df)
 		}
 		if projectinput.IsContainerBuildFileName(df) {
 			t.Errorf("projectinput.IsContainerBuildFileName(%q) = true; the artifact would reappear as a rival build file", df)
 		}
-		back, ok := stagefileSourceForGenerated(df)
+		back, ok := imagebuild.StagefileSourceForGenerated(df)
 		if !ok || back != source {
 			t.Errorf("stagefileSourceForGenerated(%q) = %q, %v; want %q, true", df, back, ok, source)
 		}
 	}
 
-	if _, ok := stagefileSourceForGenerated("Dockerfile.prod"); ok {
+	if _, ok := imagebuild.StagefileSourceForGenerated("Dockerfile.prod"); ok {
 		t.Error("stagefileSourceForGenerated(\"Dockerfile.prod\") = ok; a user Dockerfile is not a generated artifact")
 	}
 }
@@ -209,12 +211,12 @@ func TestResolveDockerfileCompilesAnExplicitlyNamedStagefileVariant(t *testing.T
 	}
 	writeFiles(t, dir, "Dockerfile", "Dockerfile.dev")
 
-	got, err := resolveDockerfile(dir, "prod.stagefile.yaml", false, "")
+	got, err := cliBuilder.ResolveDockerfile(dir, "prod.stagefile.yaml", false, "")
 	if err != nil {
 		t.Fatalf("resolveDockerfile(--dockerfile prod.stagefile.yaml): %v", err)
 	}
 
-	wantName, wantIgnore := generatedBuildFileFor("prod.stagefile.yaml")
+	wantName, wantIgnore := imagebuild.GeneratedBuildFileFor("prod.stagefile.yaml")
 	if got != wantName {
 		t.Fatalf("resolveDockerfile = %q, want the compiled %q", got, wantName)
 	}
@@ -230,8 +232,8 @@ func TestResolveDockerfileCompilesAnExplicitlyNamedStagefileVariant(t *testing.T
 	}
 	// The canonical artifact belongs to the canonical source; compiling a variant
 	// must not squat on it.
-	if _, err := os.Stat(filepath.Join(dir, generatedDockerfileName)); !os.IsNotExist(err) {
-		t.Errorf("compiling a variant wrote %s (err=%v)", generatedDockerfileName, err)
+	if _, err := os.Stat(filepath.Join(dir, imagebuild.GeneratedDockerfileName)); !os.IsNotExist(err) {
+		t.Errorf("compiling a variant wrote %s (err=%v)", imagebuild.GeneratedDockerfileName, err)
 	}
 }
 

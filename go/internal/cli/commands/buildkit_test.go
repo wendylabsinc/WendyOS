@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 )
 
 func TestNormalizeImageBuilder_Buildkit(t *testing.T) {
@@ -18,13 +19,13 @@ func TestNormalizeImageBuilder_Buildkit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("normalizeImageBuilder(buildkit) error = %v", err)
 	}
-	if got != imageBuilderBuildkit {
-		t.Fatalf("got %q, want %q", got, imageBuilderBuildkit)
+	if got != imagebuild.ImageBuilderBuildkit {
+		t.Fatalf("got %q, want %q", got, imagebuild.ImageBuilderBuildkit)
 	}
 }
 
 func TestBuildkitOCIArgs(t *testing.T) {
-	args := buildkitOCIArgs("/work", "/work", "Dockerfile", "linux/arm64",
+	args := imagebuild.BuildkitOCIArgs("/work", "/work", "Dockerfile", "linux/arm64",
 		map[string]string{"FOO": "bar", "ABC": "1"}, "/tmp/out.tar")
 	want := []string{
 		"build",
@@ -43,7 +44,7 @@ func TestBuildkitOCIArgs(t *testing.T) {
 }
 
 func TestBuildkitOCIDirArgs(t *testing.T) {
-	args := buildkitOCIDirArgs("/work", "/work", "Dockerfile", "linux/arm64", nil, "/tmp/layout")
+	args := imagebuild.BuildkitOCIDirArgs("/work", "/work", "Dockerfile", "linux/arm64", nil, "/tmp/layout")
 	if !slices.Contains(args, "type=oci,dest=/tmp/layout,compression=uncompressed,tar=false") {
 		t.Fatalf("buildkitOCIDirArgs = %v, want persistent directory output", args)
 	}
@@ -69,17 +70,17 @@ func TestBuildkitImageStoreArgs(t *testing.T) {
 }
 
 func TestBuildkitOCIExportUsesManagedRuntimeEndpoint(t *testing.T) {
-	original := localBuildkitCommandContext
-	t.Cleanup(func() { localBuildkitCommandContext = original })
+	original := imagebuild.LocalBuildkitCommandContext
+	t.Cleanup(func() { imagebuild.LocalBuildkitCommandContext = original })
 
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM scratch\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(wendyBuildkitHostEnv, "unix:///tmp/wendy-buildkitd.sock")
+	t.Setenv(imagebuild.WendyBuildkitHostEnv, "unix:///tmp/wendy-buildkitd.sock")
 
 	var gotArgs []string
-	localBuildkitCommandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+	imagebuild.LocalBuildkitCommandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
 		if name != "buildctl" {
 			t.Fatalf("command = %q, want buildctl", name)
 		}
@@ -89,7 +90,7 @@ func TestBuildkitOCIExportUsesManagedRuntimeEndpoint(t *testing.T) {
 		return cmd
 	}
 
-	err := buildImageToOCILayoutWithBuildkit(
+	err := cliBuilder.BuildImageToOCILayoutWithBuildkit(
 		context.Background(), dir, "Dockerfile", "linux/arm64", nil,
 		filepath.Join(dir, "image.tar"), &bytes.Buffer{}, &bytes.Buffer{},
 	)
@@ -105,17 +106,17 @@ func TestBuildkitOCIExportUsesManagedRuntimeEndpoint(t *testing.T) {
 }
 
 func TestBuildkitPersistentOCIExportUsesDirectoryOutput(t *testing.T) {
-	original := localBuildkitCommandContext
-	t.Cleanup(func() { localBuildkitCommandContext = original })
+	original := imagebuild.LocalBuildkitCommandContext
+	t.Cleanup(func() { imagebuild.LocalBuildkitCommandContext = original })
 
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM scratch\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(wendyBuildkitHostEnv, "unix:///tmp/wendy-buildkitd.sock")
+	t.Setenv(imagebuild.WendyBuildkitHostEnv, "unix:///tmp/wendy-buildkitd.sock")
 
 	var gotArgs []string
-	localBuildkitCommandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+	imagebuild.LocalBuildkitCommandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
 		if name != "buildctl" {
 			t.Fatalf("command = %q, want buildctl", name)
 		}
@@ -126,9 +127,9 @@ func TestBuildkitPersistentOCIExportUsesDirectoryOutput(t *testing.T) {
 	}
 
 	layout := filepath.Join(dir, "layout")
-	err := buildImageToOCILayoutDir(
+	err := cliBuilder.BuildImageToOCILayoutDir(
 		context.Background(), dir, "Dockerfile", "linux/arm64", nil,
-		imageBuilderBuildkit, layout, &bytes.Buffer{}, &bytes.Buffer{},
+		imagebuild.ImageBuilderBuildkit, layout, &bytes.Buffer{}, &bytes.Buffer{},
 	)
 	if err != nil {
 		t.Fatalf("buildImageToOCILayoutDir(buildkit): %v", err)
@@ -146,8 +147,8 @@ func TestBuildkitPersistentOCIExportUsesDirectoryOutput(t *testing.T) {
 
 func TestBuildkitCommandArgsWendyEndpointTakesPrecedence(t *testing.T) {
 	t.Setenv("BUILDKIT_HOST", "tcp://generic.example:1234")
-	t.Setenv(wendyBuildkitHostEnv, "unix:///tmp/wendy-buildkitd.sock")
-	got, err := buildkitCommandArgs([]string{"build", "--frontend", "dockerfile.v0"})
+	t.Setenv(imagebuild.WendyBuildkitHostEnv, "unix:///tmp/wendy-buildkitd.sock")
+	got, err := imagebuild.BuildkitCommandArgs([]string{"build", "--frontend", "dockerfile.v0"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,9 +160,9 @@ func TestBuildkitCommandArgsWendyEndpointTakesPrecedence(t *testing.T) {
 
 func TestBuildkitCommandArgsLeavesBuildkitHostToBuildctl(t *testing.T) {
 	t.Setenv("BUILDKIT_HOST", "tcp://generic.example:1234")
-	t.Setenv(wendyBuildkitHostEnv, "")
+	t.Setenv(imagebuild.WendyBuildkitHostEnv, "")
 	in := []string{"build", "--frontend", "dockerfile.v0"}
-	got, err := buildkitCommandArgs(in)
+	got, err := imagebuild.BuildkitCommandArgs(in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,20 +172,20 @@ func TestBuildkitCommandArgsLeavesBuildkitHostToBuildctl(t *testing.T) {
 }
 
 func TestBuildkitCommandArgsDiscoversManagedRuntimeSocket(t *testing.T) {
-	originalCacheDir := wendyRuntimeCacheDir
-	originalSocketPresent := managedBuildkitSocketPresent
+	originalCacheDir := imagebuild.WendyRuntimeCacheDir
+	originalSocketPresent := imagebuild.ManagedBuildkitSocketPresent
 	t.Cleanup(func() {
-		wendyRuntimeCacheDir = originalCacheDir
-		managedBuildkitSocketPresent = originalSocketPresent
+		imagebuild.WendyRuntimeCacheDir = originalCacheDir
+		imagebuild.ManagedBuildkitSocketPresent = originalSocketPresent
 	})
 
 	cacheDir := "/cache/wendy"
 	socket := filepath.Join(cacheDir, "runtime", "buildkitd.sock")
-	wendyRuntimeCacheDir = func() (string, error) { return cacheDir, nil }
-	managedBuildkitSocketPresent = func(path string) bool { return path == socket }
-	t.Setenv(wendyBuildkitHostEnv, "")
+	imagebuild.WendyRuntimeCacheDir = func() (string, error) { return cacheDir, nil }
+	imagebuild.ManagedBuildkitSocketPresent = func(path string) bool { return path == socket }
+	t.Setenv(imagebuild.WendyBuildkitHostEnv, "")
 	t.Setenv("BUILDKIT_HOST", "")
-	got, err := buildkitCommandArgs([]string{"build"})
+	got, err := imagebuild.BuildkitCommandArgs([]string{"build"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,19 +196,19 @@ func TestBuildkitCommandArgsDiscoversManagedRuntimeSocket(t *testing.T) {
 }
 
 func TestBuildkitCommandArgsPreservesDefaultLocalDaemon(t *testing.T) {
-	originalCacheDir := wendyRuntimeCacheDir
-	originalSocketPresent := managedBuildkitSocketPresent
+	originalCacheDir := imagebuild.WendyRuntimeCacheDir
+	originalSocketPresent := imagebuild.ManagedBuildkitSocketPresent
 	t.Cleanup(func() {
-		wendyRuntimeCacheDir = originalCacheDir
-		managedBuildkitSocketPresent = originalSocketPresent
+		imagebuild.WendyRuntimeCacheDir = originalCacheDir
+		imagebuild.ManagedBuildkitSocketPresent = originalSocketPresent
 	})
 
-	wendyRuntimeCacheDir = func() (string, error) { return "/cache/wendy", nil }
-	managedBuildkitSocketPresent = func(string) bool { return false }
-	t.Setenv(wendyBuildkitHostEnv, "")
+	imagebuild.WendyRuntimeCacheDir = func() (string, error) { return "/cache/wendy", nil }
+	imagebuild.ManagedBuildkitSocketPresent = func(string) bool { return false }
+	t.Setenv(imagebuild.WendyBuildkitHostEnv, "")
 	t.Setenv("BUILDKIT_HOST", "")
 	in := []string{"build"}
-	got, err := buildkitCommandArgs(in)
+	got, err := imagebuild.BuildkitCommandArgs(in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,19 +218,19 @@ func TestBuildkitCommandArgsPreservesDefaultLocalDaemon(t *testing.T) {
 }
 
 func TestBuildDockerProjectWithBuildkitStoresAndUnpacksInContainerd(t *testing.T) {
-	original := localBuildkitCommandContext
-	t.Cleanup(func() { localBuildkitCommandContext = original })
+	original := imagebuild.LocalBuildkitCommandContext
+	t.Cleanup(func() { imagebuild.LocalBuildkitCommandContext = original })
 
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "Containerfile"), []byte("FROM scratch\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(wendyBuildkitHostEnv, "unix:///tmp/wendy-buildkitd.sock")
+	t.Setenv(imagebuild.WendyBuildkitHostEnv, "unix:///tmp/wendy-buildkitd.sock")
 
 	var gotName string
 	var gotArgs []string
 	var gotCmd *exec.Cmd
-	localBuildkitCommandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+	imagebuild.LocalBuildkitCommandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
 		gotName = name
 		gotArgs = append([]string(nil), args...)
 		gotCmd = exec.CommandContext(ctx, os.Args[0], "-test.run=TestBuildkitStoreHelperProcess")
@@ -274,16 +275,16 @@ func TestBuildDockerProjectWithBuildkitStoresAndUnpacksInContainerd(t *testing.T
 }
 
 func TestBuildDockerProjectWithBuildkitMarksSolveFailure(t *testing.T) {
-	original := localBuildkitCommandContext
-	t.Cleanup(func() { localBuildkitCommandContext = original })
-	localBuildkitCommandContext = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+	original := imagebuild.LocalBuildkitCommandContext
+	t.Cleanup(func() { imagebuild.LocalBuildkitCommandContext = original })
+	imagebuild.LocalBuildkitCommandContext = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
 		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestBuildkitStoreHelperProcess")
 		cmd.Env = append(os.Environ(), "GO_WANT_BUILDKIT_STORE_HELPER=1", "BUILDKIT_STORE_HELPER_FAIL=1")
 		return cmd
 	}
 
 	dir := t.TempDir()
-	t.Setenv(wendyBuildkitHostEnv, "unix:///tmp/wendy-buildkitd.sock")
+	t.Setenv(imagebuild.WendyBuildkitHostEnv, "unix:///tmp/wendy-buildkitd.sock")
 	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM scratch\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -297,17 +298,17 @@ func TestBuildDockerProjectWithBuildkitMarksSolveFailure(t *testing.T) {
 }
 
 func TestBuildServiceImageLocallyUsesBuildkitContainerdStore(t *testing.T) {
-	original := localBuildkitCommandContext
-	t.Cleanup(func() { localBuildkitCommandContext = original })
+	original := imagebuild.LocalBuildkitCommandContext
+	t.Cleanup(func() { imagebuild.LocalBuildkitCommandContext = original })
 
 	dir := t.TempDir()
-	t.Setenv(wendyBuildkitHostEnv, "unix:///tmp/wendy-buildkitd.sock")
+	t.Setenv(imagebuild.WendyBuildkitHostEnv, "unix:///tmp/wendy-buildkitd.sock")
 	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM scratch\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	var gotArgs []string
-	localBuildkitCommandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+	imagebuild.LocalBuildkitCommandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
 		if name != "buildctl" {
 			t.Fatalf("command = %q, want buildctl", name)
 		}
@@ -317,7 +318,7 @@ func TestBuildServiceImageLocallyUsesBuildkitContainerdStore(t *testing.T) {
 		return cmd
 	}
 
-	if err := buildServiceImageLocally(context.Background(), imageBuilderBuildkit, dir, "foo-api:latest", "linux/arm64", "Dockerfile", &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+	if err := buildServiceImageLocally(context.Background(), imagebuild.ImageBuilderBuildkit, dir, "foo-api:latest", "linux/arm64", "Dockerfile", &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
 		t.Fatalf("buildServiceImageLocally: %v", err)
 	}
 	if !slices.Contains(gotArgs, "type=image,name=foo-api:latest,store=true,unpack=true,oci-mediatypes=true") {
@@ -337,7 +338,7 @@ func TestBuildkitStoreHelperProcess(t *testing.T) {
 
 func TestRedactBuildctlArgsForLog(t *testing.T) {
 	in := []string{"--opt", "build-arg:TOKEN=secret", "--output", "type=oci,dest=/x"}
-	out := redactBuildctlArgsForLog(in)
+	out := imagebuild.RedactBuildctlArgsForLog(in)
 	for _, a := range out {
 		if a == "build-arg:TOKEN=secret" {
 			t.Fatal("build-arg value was not redacted")
@@ -356,31 +357,31 @@ func TestRedactBuildctlArgsForLog(t *testing.T) {
 }
 
 func TestBuildkitRejectsFlagInjectionBuildArg(t *testing.T) {
-	if _, err := sortedValidatedBuildArgKeys(map[string]string{"FOO": "-rm-rf"}); err == nil {
+	if _, err := imagebuild.SortedValidatedBuildArgKeys(map[string]string{"FOO": "-rm-rf"}); err == nil {
 		t.Fatal("expected a build-arg value starting with '-' to be rejected")
 	}
 }
 
 func TestShouldUseBuildkitOnDevice(t *testing.T) {
-	origLook := imageBuilderLookPath
-	t.Cleanup(func() { imageBuilderLookPath = origLook })
+	origLook := imagebuild.ImageBuilderLookPath
+	t.Cleanup(func() { imagebuild.ImageBuilderLookPath = origLook })
 
 	// On-device (socket set) + docker absent → use buildkit.
 	t.Setenv("WENDY_AGENT_SOCKET", "/run/wendy/agent/agent.sock")
-	imageBuilderLookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+	imagebuild.ImageBuilderLookPath = func(string) (string, error) { return "", exec.ErrNotFound }
 	if !shouldUseBuildkitOnDevice() {
 		t.Error("on-device with no docker should select buildkit")
 	}
 
 	// docker present → do not auto-select (let docker handle it).
-	imageBuilderLookPath = func(string) (string, error) { return "/usr/bin/docker", nil }
+	imagebuild.ImageBuilderLookPath = func(string) (string, error) { return "/usr/bin/docker", nil }
 	if shouldUseBuildkitOnDevice() {
 		t.Error("docker present must not auto-select buildkit")
 	}
 
 	// Off-device (no socket) → never auto-select, regardless of docker.
 	t.Setenv("WENDY_AGENT_SOCKET", "")
-	imageBuilderLookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+	imagebuild.ImageBuilderLookPath = func(string) (string, error) { return "", exec.ErrNotFound }
 	if shouldUseBuildkitOnDevice() {
 		t.Error("off-device must not auto-select buildkit")
 	}
@@ -398,12 +399,14 @@ func TestComposeServiceBuildsWithBuildkit(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("XDG_CACHE_HOME", t.TempDir())
 			t.Setenv("WENDY_AGENT_SOCKET", tc.socket)
-			origLook, origBuildctl := imageBuilderLookPath, localBuildkitCommandContext
-			t.Cleanup(func() { imageBuilderLookPath, localBuildkitCommandContext = origLook, origBuildctl })
-			imageBuilderLookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+			origLook, origBuildctl := imagebuild.ImageBuilderLookPath, imagebuild.LocalBuildkitCommandContext
+			t.Cleanup(func() {
+				imagebuild.ImageBuilderLookPath, imagebuild.LocalBuildkitCommandContext = origLook, origBuildctl
+			})
+			imagebuild.ImageBuilderLookPath = func(string) (string, error) { return "", exec.ErrNotFound }
 
 			called := false
-			localBuildkitCommandContext = func(ctx context.Context, name string, _ ...string) *exec.Cmd {
+			imagebuild.LocalBuildkitCommandContext = func(ctx context.Context, name string, _ ...string) *exec.Cmd {
 				if name != "buildctl" {
 					t.Fatalf("command = %q, want buildctl", name)
 				}
