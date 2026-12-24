@@ -22,6 +22,9 @@ func WDPreviewPlay(id C.uint64_t, stableID *C.char) *C.WDStatus {
 //export WDPreviewPoll
 func WDPreviewPoll(id C.uint64_t) *C.WDEvents { return events(desktop.PreviewPoll(uint64(id))) }
 
+//export WDPreviewWait
+func WDPreviewWait(id C.uint64_t) *C.WDEvents { return events(desktop.PreviewWait(uint64(id))) }
+
 //export WDPreviewCancel
 func WDPreviewCancel(id C.uint64_t) { desktop.PreviewCancel(uint64(id)) }
 

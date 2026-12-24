@@ -212,3 +212,26 @@ func TestCameraROSIdentitySurvivesBridge(t *testing.T) {
 		t.Fatal("camera name inferred a ROS transport")
 	}
 }
+
+func TestNativeEventReaderCancellation(t *testing.T) {
+	original := desktop
+	desktop = backend.New()
+	defer func() { desktop = original }()
+	reader := WDEventReaderCreate()
+	preview := WDPreviewCreate()
+	if reader == 0 || preview == 0 {
+		t.Fatal("failed to create native readers")
+	}
+	WDEventReaderCancel(reader)
+	WDPreviewClose(preview)
+	if WDEventReaderWait(reader) != 0 {
+		t.Fatal("retired reader reported readiness")
+	}
+	host := WDEventReaderRead(reader)
+	defer WDEventsFree(host)
+	stream := WDPreviewWait(preview)
+	defer WDEventsFree(stream)
+	if host == nil || stream == nil || host.count != 0 || stream.count != 0 {
+		t.Fatal("terminal batches must be owned, empty results")
+	}
+}

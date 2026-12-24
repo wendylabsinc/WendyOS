@@ -7,19 +7,18 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/apptunnel"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/vpn"
 )
 
 // Each flow owns its transport. Closing it also closes the cloud broker and
-// agent connection. The CLI enforces the selected device's TLS identity.
-func desktopDial(ctx context.Context, selector string, port uint16) (net.Conn, error) {
+// agent connection. The session connector enforces the selected device's TLS identity.
+func (p *vpnProbes) dial(ctx context.Context, selector string, port uint16) (net.Conn, error) {
 	if !strings.HasPrefix(selector, "mesh:") && !strings.HasPrefix(selector, "cloud://") {
 		return nil, errors.New("VPN routes require a mesh or cloud device")
 	}
-	agent, err := commands.DesktopConnectTunnel(ctx, selector)
+	agent, err := p.connect(ctx, selector)
 	if err != nil {
 		return nil, err
 	}
