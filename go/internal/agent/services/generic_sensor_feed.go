@@ -46,8 +46,8 @@ func NewGenericSensorFeed(logger *zap.Logger, channelIDPath string) *GenericSens
 }
 
 // NewSensorReadServer deliberately excludes all control-plane RPCs and reflection.
-func NewSensorReadServer(feed *GenericSensorFeed) *grpc.Server {
-	s := grpc.NewServer(grpc.MaxRecvMsgSize(4096), grpc.MaxConcurrentStreams(16))
+func NewSensorReadServer(feed *GenericSensorFeed, opts ...grpc.ServerOption) *grpc.Server {
+	s := grpc.NewServer(append(opts, grpc.MaxRecvMsgSize(4096), grpc.MaxConcurrentStreams(16))...)
 	agentpbv2.RegisterWendySensorServiceServer(s, feed)
 	return s
 }

@@ -11,11 +11,8 @@ import (
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -111,34 +108,6 @@ func (s *ShellService) HostShell(stream grpc.BidiStreamingServer[agentpb.HostShe
 	return sender.send(&agentpb.HostShellResponse{
 		ResponseType: &agentpb.HostShellResponse_ExitCode{ExitCode: int32(code)},
 	})
-}
-
-// ClientAuditFields extracts best-effort, non-PII caller identity for the audit
-// log. Per the data-minimisation policy in interceptor/mtls.go it records the
-// org id, entity type/id, cert serial, and remote address — never the subject/CN.
-// It returns whatever is available: over the plaintext server or the admin unix
-// socket there is no client certificate, so only the remote address (if any) is
-// logged.
-func ClientAuditFields(ctx context.Context) []zap.Field {
-	p, ok := peer.FromContext(ctx)
-	if !ok {
-		return nil
-	}
-	fields := []zap.Field{zap.String("remote", p.Addr.String())}
-	tlsInfo, ok := p.AuthInfo.(credentials.TLSInfo)
-	if !ok || len(tlsInfo.State.PeerCertificates) == 0 {
-		return fields
-	}
-	cert := tlsInfo.State.PeerCertificates[0]
-	fields = append(fields, zap.String("cert_serial", cert.SerialNumber.String()))
-	if ident, found, err := certs.IdentityFromCert(cert); err == nil && found {
-		fields = append(fields,
-			zap.String("scope", ident.Scope().String()),
-			zap.String("entity_type", ident.EntityType),
-			zap.String("entity_id", ident.EntityID),
-		)
-	}
-	return fields
 }
 
 // shellSender serializes Send on the host shell bidi stream.

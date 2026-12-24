@@ -352,6 +352,7 @@ func (s *TelemetryService) Broadcaster() *TelemetryBroadcaster {
 
 func (s *TelemetryService) StreamLogs(req *agentpb.StreamLogsRequest, stream grpc.ServerStreamingServer[agentpb.StreamLogsResponse]) error {
 	ctx := stream.Context()
+	reader, _ := ctx.Value(accessConnKey{}).(*accessConn)
 
 	// When replaying history, subscribe without cache prefill first so that
 	// live telemetry published during replay is buffered rather than lost,
@@ -374,7 +375,7 @@ func (s *TelemetryService) StreamLogs(req *agentpb.StreamLogsRequest, stream grp
 		// which would replay nothing for the requested app.
 		entries := s.buffer.ReadLastNMatching(SignalLogs, int(*req.LastN), func(m proto.Message) proto.Message {
 			logs, ok := m.(*collogspb.ExportLogsServiceRequest)
-			if !ok {
+			if !ok || reader.isReaderSetup(logs) {
 				return nil
 			}
 			if req.AppName != nil || req.ServiceName != nil || req.MinSeverity != nil {
@@ -399,6 +400,9 @@ func (s *TelemetryService) StreamLogs(req *agentpb.StreamLogsRequest, stream grp
 	// channel with IsHistory set. Filter before limiting the tail window.
 	filteredRecent := make([]*collogspb.ExportLogsServiceRequest, 0, len(recent))
 	for _, logs := range recent {
+		if req.GetLastN() > 0 && reader.isReaderSetup(logs) {
+			continue
+		}
 		if req.AppName != nil || req.ServiceName != nil || req.MinSeverity != nil {
 			logs = filterLogs(logs, req)
 			if logs == nil {
