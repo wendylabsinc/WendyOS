@@ -3,6 +3,7 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/deploy"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
@@ -10,16 +11,7 @@ import (
 
 // The child writes its receipt on stdout and progress on stderr. Only a whole,
 // valid stdout document is a receipt: JSON mentioned inside build logs is not.
-type runReceipt struct {
-	Status            string          `json:"status"`
-	App               string          `json:"app,omitempty"`
-	Readiness         string          `json:"readiness"`
-	URL               string          `json:"url,omitempty"`
-	Endpoints         json.RawMessage `json:"endpoints,omitempty"`
-	ExitCode          *int32          `json:"exit_code,omitempty"`
-	TerminationReason string          `json:"termination_reason,omitempty"`
-	Message           string          `json:"message,omitempty"`
-}
+type runReceipt = deploy.Receipt
 
 type runReceiptEnvelope struct {
 	Schema  string      `json:"schema"`

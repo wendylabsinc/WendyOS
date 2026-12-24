@@ -2,7 +2,8 @@ package commands
 
 import (
 	"context"
-	"errors"
+	"github.com/wendylabsinc/wendy/go/deploy"
+
 	"io"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
@@ -16,7 +17,7 @@ import (
 // container RPC and are written raw by their existing code paths.
 type runLogSubscription struct {
 	cancel context.CancelFunc
-	done   chan struct{}
+	done   <-chan struct{}
 }
 
 // runCycleOwnsLogSubscription reports whether an individual deploy cycle
@@ -32,35 +33,14 @@ func startRunLogSubscription(ctx context.Context, conn *grpcclient.AgentConnecti
 		return nil
 	}
 
-	streamCtx, cancel := context.WithCancel(ctx)
-	lastN := int32(0)
-	stream, err := conn.TelemetryService.StreamLogs(streamCtx, &agentpb.StreamLogsRequest{
-		AppName: &appName,
-		LastN:   &lastN,
-	})
+	sub, err := deploy.Follow(ctx, conn.TelemetryService, appName, func(resp *agentpb.StreamLogsResponse) { writeRunLogResponse(output, resp) }, onError)
 	if err != nil {
-		cancel()
 		if onError != nil {
 			onError(err)
 		}
 		return nil
 	}
-
-	sub := &runLogSubscription{cancel: cancel, done: make(chan struct{})}
-	go func() {
-		defer close(sub.done)
-		for {
-			resp, recvErr := stream.Recv()
-			if recvErr != nil {
-				if !errors.Is(recvErr, io.EOF) && streamCtx.Err() == nil && onError != nil {
-					onError(recvErr)
-				}
-				return
-			}
-			writeRunLogResponse(output, resp)
-		}
-	}()
-	return sub
+	return &runLogSubscription{cancel: sub.Close, done: sub.Done()}
 }
 
 func (s *runLogSubscription) stop() {

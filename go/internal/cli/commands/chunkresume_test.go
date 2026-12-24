@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/chunkupload"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -449,14 +449,21 @@ func (a *probeAgent) WriteChunks(stream grpc.ClientStreamingServer[agentpb.Write
 		}
 		var h [32]byte
 		copy(h[:], msg.GetHash())
-		if a.stallAfter > 0 && a.received.Load() >= a.stallAfter {
+		// Freeze the simulated device at the drop boundary. Stop runs
+		// asynchronously and other streams may already have buffered messages.
+		// They must not stage new chunks after the replacement has queried
+		// the shared store for missing hashes.
+		a.dev.mu.Lock()
+		if (a.stallAfter > 0 && a.received.Load() >= a.stallAfter) ||
+			(a.dropAfter > 0 && a.received.Load() >= a.dropAfter) {
+			a.dev.mu.Unlock()
 			<-stream.Context().Done()
 			return stream.Context().Err()
 		}
-		a.dev.mu.Lock()
 		a.dev.staged[h]++
+		total := a.received.Add(1)
 		a.dev.mu.Unlock()
-		if total := a.received.Add(1); a.dropAfter > 0 && total == a.dropAfter {
+		if a.dropAfter > 0 && total == a.dropAfter {
 			a.dropOnce.Do(func() { go a.drop() })
 		}
 		time.Sleep(100 * time.Microsecond) // device slower than the link, so streams overlap
@@ -545,6 +552,9 @@ func TestPushLayersResumingTunnelDropsResumesWithSeveralStreamsOpen(t *testing.T
 		dev.mu.Unlock()
 		t.Logf("iter %d: unique=%d A received=%d (max %d streams open) B received=%d re-sent duplicates=%d",
 			iter, len(unique), agentA.received.Load(), agentA.maxOpen.Load(), agentB.received.Load(), dups)
+		if got := agentA.received.Load(); got != agentA.dropAfter {
+			t.Fatalf("iter %d: dropped after %d chunks, want %d", iter, got, agentA.dropAfter)
+		}
 		if agentA.maxOpen.Load() < 2 {
 			t.Fatalf("iter %d: the drop happened with %d stream(s) open; this test did not exercise several streams", iter, agentA.maxOpen.Load())
 		}
