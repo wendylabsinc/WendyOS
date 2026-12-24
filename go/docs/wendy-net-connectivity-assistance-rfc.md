@@ -1,132 +1,40 @@
-# RFC: Help an enrolled device recover connectivity without sharing Wi-Fi passwords
+# RFC: Opt-in direct Wi-Fi provisioning with nearby Wendy Net peers
 
-**Status: design for review only.** This does not introduce a command, entitlement,
-configuration field, wire message, credential exchange, or deployed feature.
+**Status: design for review only.** No configuration field, protocol, secret-handling implementation, entitlement, or deployed behavior is added by this RFC.
 
 ## Outcome
 
-An enrolled WendyOS or Wendy Lite device that has lost its independent Internet
-connection should be able to ask an opted-in, nearby Wendy Net peer for help,
-including over Bluetooth on supported hardware. It should reach its management
-or enrollment-recovery service without the owner having to discover and type a
-shared Wi-Fi password again. Recovering a route and joining an infrastructure
-Wi-Fi network are separate outcomes: this RFC prioritizes the former, without
-copying the donor's saved network credentials.
+An authorized WendyOS or Wendy Lite device that needs Wi-Fi should be able to ask a nearby opted-in Wendy Net peer for help joining its **own** infrastructure Wi-Fi network. Once provisioned, the recipient associates independently and retains ordinary local control of its connection. It does not merely borrow the donor's Internet route.
 
-## Starting point in the current product
+The network owner explicitly authorizes a shareable provisioning profile for this purpose, including any association credential the owner chooses to share. Opting in is separate from ordinary Wendy Net participation, Internet sharing and roaming, and is off by default. It is not consent to export arbitrary saved Wi-Fi passwords.
 
-- [Wendy Net Internet sharing](../internal/cli/assets/docs/wendy-net/internet-sharing.mdx)
-  already offers a healthy independent uplink and authenticated, leased access
-  through a gateway. [Sharing and roaming](../internal/cli/assets/docs/guides/wendy-net.mdx)
-  are independent opt-ins; peer participation alone does not grant Internet
-  access. A donor cannot offer an uplink it is borrowing.
-- [Bluetooth transport](../internal/cli/assets/docs/wendy-net/bluetooth.mdx) and
-  [peer identity](../internal/cli/assets/docs/wendy-net/how-it-works.mdx) describe
-  enrolled same-organization mutual TLS and signed manifests. Radio announcements
-  and service descriptions are discovery hints, not permission to provision a network.
-- [WendyOS Wi-Fi setup](../internal/cli/assets/docs/device/connecting-to-wifi.mdx)
-  is operator-driven. [Wi-Fi mutations](../internal/agent/interceptor/access_table.go)
-  are operator RPCs, not ordinary device-peer authority. Preserve that boundary.
-- [Wendy Lite enrollment](../internal/cli/assets/docs/cli/lite-enrollment.md)
-  currently requires USB and a working Wi-Fi connection before Cloud enrollment.
-  A previously enrolled board that loses Wi-Fi is not the same as a factory
-  board or a board whose enrollment is pending. Carrier and Internet-sharing
-  support vary by Lite profile; do not assume every Lite board can roam or donate.
+## Reuse the current product
 
-## Proposed experience
+- [Peer identity and discovery](../internal/cli/assets/docs/wendy-net/how-it-works.mdx) and [Bluetooth transport](../internal/cli/assets/docs/wendy-net/bluetooth.mdx) are the existing Wendy Net foundations. Gossip announces provisioning availability only; it is never authorization and never carries network identifiers or credential material.
+- Existing authenticated, end-to-end protected Wendy Net communication is the proposed delivery boundary for an approved provisioning profile to its exact intended recipient. Proximity or same-tenant membership alone confers no permission.
+- [WendyOS Wi-Fi setup](../internal/cli/assets/docs/device/connecting-to-wifi.mdx) and the existing [operator permission boundary](../internal/agent/interceptor/access_table.go) stay intact. [Wendy Lite enrollment](../internal/cli/assets/docs/cli/lite-enrollment.md) still supplies the supported trust bootstrap/manual fallback.
+- [Wendy Net Internet sharing and roaming](../internal/cli/assets/docs/guides/wendy-net.mdx) are separate features, not substitutes for direct Wi-Fi association.
 
-1. An administrator may explicitly enable connectivity assistance on a donor,
-   for a selected local uplink/network policy, approved recipient identities,
-   and a bounded validity period. Default off. Selecting a network is a local
-   administrative choice, not disclosure of its name or credentials. Existing
-   broad Internet-sharing settings are not automatically changed by this proposal.
-2. A supported recipient with no healthy independent uplink may explicitly request
-   assistance. Discovery advertises only an assistance capability/availability
-   hint; no SSID, BSSID, saved profile list, password, credential reference,
-   request-specific recipient identifiers, or request details in public advertisements or gossip.
-   A hint must never grant access or cause a configuration change.
-3. The donor checks the recipient's verified enrolled identity, current tenant,
-   specific authorization, recipient intent, applicable uplink policy, current
-   validity and revocation evidence, request freshness, and supported capabilities.
-   Same tenant alone is insufficient. A validated request is not permission to
-   invoke operator Wi-Fi RPCs. Rate-limit denied or repeated requests, and give
-   a non-sensitive reason/status to the authorized operator.
-4. If all checks pass, use the existing authenticated gateway lease for temporary
-   connectivity, **only** if its admission can enforce the recipient-specific
-   policy. Establish that enforcement in a separately reviewed implementation
-   before enabling any new behavior; do not silently enable a tenant-wide uplink
-   or alter unrelated routes, profiles, or device settings. Prefer a working
-   independent uplink and end assistance when it returns, policy is withdrawn,
-   the donor uplink changes or fails, or the lease expires. Do not redistribute
-   another device's shared connection.
-5. If the recipient must associate directly with infrastructure Wi-Fi, leave
-   credential issuance to the network administrator and an approved OS/platform
-   provisioning mechanism. Prefer a revocable per-device credential supplied
-   directly by the network authority over copying a shared password from a peer.
-   Any future provisioning capability involving credential material requires
-   separate security/PKI review and explicit operator approval for the specific
-   recipient and network, with recipient-bound, authenticated protected delivery,
-   bounded validity, revocation and audit. No peer extraction, saved-profile
-   export, reusable password forwarding, credential broadcast, or background
-   redistribution is part of this RFC. If managed provisioning is unavailable,
-   use the existing explicit operator-mediated Wi-Fi setup.
+## Proposed experience and boundaries
 
-## Offline trust and platform limits
+1. An authorized administrator opts in on a participating peer and explicitly approves a network-owner-authorized provisioning profile, intended recipient policy and validity. No generic saved-profile extraction, export, or background redistribution. A profile received by one peer is not automatically shareable.
+2. A nearby supported recipient explicitly requests provisioning over Wendy Net. Discovery is a capability hint only: no SSID, BSSID, profile list, password, credential reference, or recipient-specific request data in gossip or broadcast discovery.
+3. Before any profile may be shared, establish the recipient's verified enrolled identity, same tenant, explicit network-owner/operator authorization for that exact recipient, recipient consent, current profile policy and revocation evidence, and fresh request. Use the existing authenticated end-to-end protected channel to the intended recipient only; no new general peer authority over Wi-Fi configuration.
+4. The authorized recipient uses its supported local provisioning capability to associate directly and verifies independent connectivity. Decline or return to ordinary manual setup if any gate fails. Withdrawal/revocation prevents further provisioning; network credential revocation and any already-associated connection remain subject to the network owner's policy.
 
-The existing [Wendy Net transport identity contract](../internal/agent/localmesh/README.md)
-uses verified enrollment principals, not discovery identifiers or a Cloud asset
-record alone. It also documents a boot-clock recovery policy and that its current
-revocation check does not query a dynamic Cloud revocation service. Do not treat
-that baseline or a stale cached allow decision as sufficient authorization for
-new connectivity assistance. Require a reviewed, currently valid authority/policy
-and revocation/freshness proof for this operation. If time, identity, issuer,
-revocation evidence or recipient policy cannot be verified offline, fail closed
-and offer manual provisioning. Never use an unenrolled or partially provisioned
-identity, skip certificate checks, weaken operator restrictions, or increase
-trust solely because the boards are physically near each other.
+## Offline trust and platform scope
 
-For WendyOS, begin with a supported already-enrolled device and an opted-in
-independent gateway. For Wendy Lite, verify the specific firmware/profile's
-existing authenticated carrier, enrollment identity, ability to obtain connectivity
-and resource bounds before eligibility. An unsupported profile is reported as
-unsupported; a factory board still uses the documented USB/operator enrollment
-path. No firmware, radio mode, or network change is made automatically to qualify
-an otherwise unsupported recipient.
+Party identity, authorization, freshness and revocation must be verifiable when offline. The existing [Wendy Net identity contract](../internal/agent/localmesh/README.md) is not by itself proof of a current authorization decision. Unknown or stale evidence fails closed. A new factory, unenrolled, or partially enrolled device cannot receive a profile solely because it is nearby; use the supported trusted enrollment/manual setup path first. A future offline trust bootstrap needs separate review, not a bypass.
 
-## Security boundaries and acceptance
+Begin with supported WendyOS and Wendy Lite profiles that can prove the above trust conditions and direct association. Unsupported hardware/firmware does not receive a profile and must not silently change mode or configuration. Candidate implementation, provisioning-profile custody and consent UX require security/PKI and platform owner review before enabling anything.
 
-The [threat model](../../security/THREAT_MODEL.md) explicitly includes a compromised
-same-tenant device and a radio-range attacker; proximity, tenant membership or an
-advertised name cannot replace authorization. No donor infrastructure Wi-Fi identifiers or credential
-material from this feature may appear in discovery, manifests, telemetry, audit, crash reports,
-request/error diagnostics or intermediaries. Retain only authorized, minimal
-assistance decision/lease audit metadata with expiry; no assistance records may
-become a credential store. A withdrawal must prevent new grants and retire the
-active assistance authorization; prove actual connectivity rather than relying on
-an advertisement alone. Existing operator Wi-Fi configuration remains unchanged.
+## Acceptance (synthetic design criteria)
 
-The companion [synthetic eligibility cases](wendy-net-connectivity-assistance-cases.json)
-are a specification fixture, not runtime tests. They cover default-off, explicit
-consent, donor network policy, unsupported profiles, identity and tenant checks,
-revocation/clock uncertainty, stale/replayed requests, invalid uplinks, and
-manual fallback. Before a production implementation, require transport-level
-and policy-negative tests on WendyOS and supported Lite profiles using fabricated
-non-secret inputs only: denied peers never gain egress; replay cannot extend a
-lease; revocation and donor disable retire access; an independently healthy
-uplink wins; logs and packet captures contain no credential/SSID material. Test
-actual availability from the recipient over supported carriers in a controlled
-non-production network, and verify an unsupported board does not alter its
-configuration. Credential issuance (if ever separately proposed) needs its own
-security review and tests; no credential transfer is exercised here.
+Use fabricated non-secret fixtures only, on a controlled non-production network when implementation is reviewed. The [companion cases](wendy-net-connectivity-assistance-cases.json) are a policy specification, not an implementation or evidence of live behavior.
 
-## Open design questions
+- A consenting, authorized enrolled WendyOS recipient and a supported Wendy Lite recipient each independently associate with the approved test network after provisioning; no gateway borrowing. Confirm recipient-specific local configuration and actual connectivity.
+- Default off, unapproved profile/recipient, missing consent, untrusted or unenrolled identity, mismatched intended recipient, cross-tenant scope, unsupported profile, revoked/expired or offline-unknown authorization and stale/replayed requests all deny provisioning without changing recipient Wi-Fi configuration.
+- No network identifiers or profile/credential material in gossip, telemetry, audit, crash reports, or diagnostics. Synthetic capture and log checks show no unauthorized disclosure; only non-sensitive decision status is reported. Withdrawal prevents later grants.
+- Existing Wi-Fi operator permission, Internet-sharing, enrollment and roaming behavior remain unchanged; manual provisioning works when peer trust, policy, channel or platform capability is unavailable.
 
-- Should the first version only surface an assistance request to an operator,
-  or extend existing gateway admission with an explicit recipient allowlist?
-- What authority and freshness contract can both WendyOS and supported Lite
-  profiles verify offline? Until resolved, unknown evidence remains a denial.
-- Which Lite profiles support a bounded, authenticated gateway lease without
-  changing their resource or radio configuration, and how should unsupported
-  profiles surface the operator fallback?
-
-No network-sharing default is changed; no secret-handling mechanism is specified.
+Do not infer success from discovery or a lease. No actual credential transfer or live network test has been conducted.
