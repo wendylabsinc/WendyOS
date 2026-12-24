@@ -1,4 +1,4 @@
-package commands
+package agentupgrade
 
 import (
 	"archive/tar"
@@ -43,7 +43,7 @@ func TestFetchAgentManifestDecodes(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	m, err := fetchAgentManifestFrom(srv.URL)
+	m, err := fetchAgentManifestFrom(context.Background(), srv.URL)
 	if err != nil {
 		t.Fatalf("fetchAgentManifestFrom: %v", err)
 	}
@@ -64,7 +64,7 @@ func TestFetchAgentManifest404IsError(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer srv.Close()
-	if _, err := fetchAgentManifestFrom(srv.URL); err == nil {
+	if _, err := fetchAgentManifestFrom(context.Background(), srv.URL); err == nil {
 		t.Fatal("expected error on 404, got nil")
 	}
 }
@@ -106,7 +106,7 @@ func TestExtractAgentFromTarGzMissing(t *testing.T) {
 }
 
 func TestAgentVersionFromManifest(t *testing.T) {
-	m := &agentManifest{Latest: "2026.07.01-120000", LatestNightly: "2026.07.03-093000"}
+	m := &Manifest{Latest: "2026.07.01-120000", LatestNightly: "2026.07.03-093000"}
 
 	v, err := agentVersionFromManifest(m, false)
 	if err != nil || v != "2026.07.01-120000" {
@@ -119,10 +119,10 @@ func TestAgentVersionFromManifest(t *testing.T) {
 }
 
 func TestAgentVersionFromManifestEmptyIsError(t *testing.T) {
-	if _, err := agentVersionFromManifest(&agentManifest{}, false); err == nil {
+	if _, err := agentVersionFromManifest(&Manifest{}, false); err == nil {
 		t.Fatal("expected error when no stable version present")
 	}
-	if _, err := agentVersionFromManifest(&agentManifest{Latest: "x"}, true); err == nil {
+	if _, err := agentVersionFromManifest(&Manifest{Latest: "x"}, true); err == nil {
 		t.Fatal("expected error when no nightly version present")
 	}
 }
@@ -146,13 +146,13 @@ func TestDownloadAgentFromGCS(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	m, err := fetchAgentManifestFrom(srv.URL)
+	m, err := fetchAgentManifestFrom(context.Background(), srv.URL)
 	if err != nil {
 		t.Fatalf("fetch manifest: %v", err)
 	}
-	bin, ver, err := downloadAgentArtifactFromGCS(context.Background(), srv.URL, m, "", "amd64", false)
+	bin, ver, err := (Resolver{}).DownloadFromGCS(context.Background(), srv.URL, m, "", "amd64", false)
 	if err != nil {
-		t.Fatalf("downloadAgentArtifactFromGCS: %v", err)
+		t.Fatalf("DownloadFromGCS: %v", err)
 	}
 	if ver != "v1" || !bytes.Equal(bin, payload) {
 		t.Fatalf("ver=%q bin=%q", ver, bin)
@@ -160,10 +160,10 @@ func TestDownloadAgentFromGCS(t *testing.T) {
 }
 
 func TestDownloadAgentFromGCSMissingArch(t *testing.T) {
-	m := &agentManifest{Latest: "v1", Versions: map[string]agentManifestVersion{
-		"v1": {Artifacts: map[string]agentManifestArtifact{"amd64": {Path: "p"}}},
+	m := &Manifest{Latest: "v1", Versions: map[string]ManifestVersion{
+		"v1": {Artifacts: map[string]ManifestArtifact{"amd64": {Path: "p"}}},
 	}}
-	if _, _, err := downloadAgentArtifactFromGCS(context.Background(), "http://unused", m, "", "arm64", false); err == nil {
+	if _, _, err := (Resolver{}).DownloadFromGCS(context.Background(), "http://unused", m, "", "arm64", false); err == nil {
 		t.Fatal("expected error for missing arch")
 	}
 }
@@ -178,10 +178,10 @@ func TestDownloadAgentFromGCSChecksumMismatch(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer srv.Close()
-	m := &agentManifest{Latest: "v1", Versions: map[string]agentManifestVersion{
-		"v1": {Artifacts: map[string]agentManifestArtifact{"amd64": {Path: "agent/v1/a.tar.gz", Checksum: "deadbeef"}}},
+	m := &Manifest{Latest: "v1", Versions: map[string]ManifestVersion{
+		"v1": {Artifacts: map[string]ManifestArtifact{"amd64": {Path: "agent/v1/a.tar.gz", Checksum: "deadbeef"}}},
 	}}
-	if _, _, err := downloadAgentArtifactFromGCS(context.Background(), srv.URL, m, "", "amd64", false); err == nil {
+	if _, _, err := (Resolver{}).DownloadFromGCS(context.Background(), srv.URL, m, "", "amd64", false); err == nil {
 		t.Fatal("expected checksum mismatch error")
 	}
 }
@@ -211,7 +211,7 @@ func TestFetchAgentManifestDecodesDarwinArtifact(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	m, err := fetchAgentManifestFrom(srv.URL)
+	m, err := fetchAgentManifestFrom(context.Background(), srv.URL)
 	if err != nil {
 		t.Fatalf("fetchAgentManifestFrom: %v", err)
 	}
@@ -263,15 +263,15 @@ func TestAgentPlatformLabel(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := agentPlatformLabel(tt.osName, tt.arch); got != tt.want {
-				t.Fatalf("agentPlatformLabel(%q, %q) = %q, want %q", tt.osName, tt.arch, got, tt.want)
+			if got := PlatformLabel(tt.osName, tt.arch); got != tt.want {
+				t.Fatalf("PlatformLabel(%q, %q) = %q, want %q", tt.osName, tt.arch, got, tt.want)
 			}
 		})
 	}
 }
 
-func sampleReleaseAssets() []githubReleaseAsset {
-	return []githubReleaseAsset{
+func sampleReleaseAssets() []ReleaseAsset {
+	return []ReleaseAsset{
 		{Name: "wendy-agent-linux-amd64-v1.tar.gz"},
 		{Name: "wendy-agent-linux-arm64-v1.tar.gz"},
 		{Name: "wendy-agent-macos-arm64-v1.zip"},
@@ -343,15 +343,15 @@ func TestDownloadAgentArtifactFromGCSDarwinReturnsRawZipBytes(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	m := &agentManifest{Latest: "v1", Versions: map[string]agentManifestVersion{
-		"v1": {Artifacts: map[string]agentManifestArtifact{
+	m := &Manifest{Latest: "v1", Versions: map[string]ManifestVersion{
+		"v1": {Artifacts: map[string]ManifestArtifact{
 			"darwin-arm64": {Path: "agent/v1/a.zip", Checksum: checksum, SizeBytes: int64(len(zipPayload))},
 		}},
 	}}
 
-	got, ver, err := downloadAgentArtifactFromGCS(context.Background(), srv.URL, m, "darwin", "arm64", false)
+	got, ver, err := (Resolver{}).DownloadFromGCS(context.Background(), srv.URL, m, "darwin", "arm64", false)
 	if err != nil {
-		t.Fatalf("downloadAgentArtifactFromGCS: %v", err)
+		t.Fatalf("DownloadFromGCS: %v", err)
 	}
 	if ver != "v1" {
 		t.Fatalf("version = %q, want v1", ver)
@@ -372,24 +372,24 @@ func TestDownloadAgentArtifactFromGCSDarwinChecksumMismatch(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	m := &agentManifest{Latest: "v1", Versions: map[string]agentManifestVersion{
-		"v1": {Artifacts: map[string]agentManifestArtifact{
+	m := &Manifest{Latest: "v1", Versions: map[string]ManifestVersion{
+		"v1": {Artifacts: map[string]ManifestArtifact{
 			"darwin-arm64": {Path: "agent/v1/a.zip", Checksum: "deadbeef"},
 		}},
 	}}
-	if _, _, err := downloadAgentArtifactFromGCS(context.Background(), srv.URL, m, "darwin", "arm64", false); err == nil {
+	if _, _, err := (Resolver{}).DownloadFromGCS(context.Background(), srv.URL, m, "darwin", "arm64", false); err == nil {
 		t.Fatal("expected checksum mismatch error")
 	}
 }
 
 func TestDownloadAgentArtifactFromGCSMissingDarwinKey(t *testing.T) {
 	// Only the bare-arch (linux) key is present; the darwin-<arch> key is
-	// absent, which is what drives resolveAgentArtifact's GitHub fallback for
+	// absent, which is what drives ResolveArtifact's GitHub fallback for
 	// a darwin caller against an old manifest.
-	m := &agentManifest{Latest: "v1", Versions: map[string]agentManifestVersion{
-		"v1": {Artifacts: map[string]agentManifestArtifact{"arm64": {Path: "agent/v1/a.tar.gz"}}},
+	m := &Manifest{Latest: "v1", Versions: map[string]ManifestVersion{
+		"v1": {Artifacts: map[string]ManifestArtifact{"arm64": {Path: "agent/v1/a.tar.gz"}}},
 	}}
-	_, _, err := downloadAgentArtifactFromGCS(context.Background(), "http://unused", m, "darwin", "arm64", false)
+	_, _, err := (Resolver{}).DownloadFromGCS(context.Background(), "http://unused", m, "darwin", "arm64", false)
 	if err == nil {
 		t.Fatal("expected error for missing darwin-arm64 key")
 	}
@@ -400,10 +400,10 @@ func TestDownloadAgentArtifactFromGCSMissingDarwinKey(t *testing.T) {
 }
 
 func TestDownloadAgentArtifactFromGCSMissingLinuxKeyKeepsExistingWording(t *testing.T) {
-	m := &agentManifest{Latest: "v1", Versions: map[string]agentManifestVersion{
-		"v1": {Artifacts: map[string]agentManifestArtifact{"amd64": {Path: "p"}}},
+	m := &Manifest{Latest: "v1", Versions: map[string]ManifestVersion{
+		"v1": {Artifacts: map[string]ManifestArtifact{"amd64": {Path: "p"}}},
 	}}
-	_, _, err := downloadAgentArtifactFromGCS(context.Background(), "http://unused", m, "", "arm64", false)
+	_, _, err := (Resolver{}).DownloadFromGCS(context.Background(), "http://unused", m, "", "arm64", false)
 	if err == nil {
 		t.Fatal("expected error for missing arch")
 	}
@@ -417,8 +417,8 @@ func TestDownloadAgentArtifactFromGCSMissingLinuxKeyKeepsExistingWording(t *test
 // vs non-darwin transfer-error noun: "agent artifact" on darwin (finding 3),
 // "agent tarball" everywhere else, byte-identical to the pre-existing wording.
 func TestDownloadAgentArtifactFromGCSErrorWordingIsPlatformAware(t *testing.T) {
-	m := &agentManifest{Latest: "v1", Versions: map[string]agentManifestVersion{
-		"v1": {Artifacts: map[string]agentManifestArtifact{
+	m := &Manifest{Latest: "v1", Versions: map[string]ManifestVersion{
+		"v1": {Artifacts: map[string]ManifestArtifact{
 			"arm64":        {Path: "agent/v1/missing.tar.gz"},
 			"darwin-arm64": {Path: "agent/v1/missing.zip"},
 		}},
@@ -428,7 +428,7 @@ func TestDownloadAgentArtifactFromGCSErrorWordingIsPlatformAware(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, _, err := downloadAgentArtifactFromGCS(context.Background(), srv.URL, m, "", "arm64", false)
+	_, _, err := (Resolver{}).DownloadFromGCS(context.Background(), srv.URL, m, "", "arm64", false)
 	if err == nil {
 		t.Fatal("expected error for 404 linux download")
 	}
@@ -436,7 +436,7 @@ func TestDownloadAgentArtifactFromGCSErrorWordingIsPlatformAware(t *testing.T) {
 		t.Fatalf("linux wording changed: got %q, want %q", err.Error(), wantMsg)
 	}
 
-	_, _, err = downloadAgentArtifactFromGCS(context.Background(), srv.URL, m, "darwin", "arm64", false)
+	_, _, err = (Resolver{}).DownloadFromGCS(context.Background(), srv.URL, m, "darwin", "arm64", false)
 	if err == nil {
 		t.Fatal("expected error for 404 darwin download")
 	}
@@ -472,13 +472,13 @@ func TestDownloadAgentArtifactFromGCSDarwinZipSanityCheck(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			m := &agentManifest{Latest: "v1", Versions: map[string]agentManifestVersion{
-				"v1": {Artifacts: map[string]agentManifestArtifact{
+			m := &Manifest{Latest: "v1", Versions: map[string]ManifestVersion{
+				"v1": {Artifacts: map[string]ManifestArtifact{
 					"darwin-arm64": {Path: "agent/v1/a.zip", Checksum: checksum, SizeBytes: int64(len(tt.payload))},
 				}},
 			}}
 
-			bin, ver, err := downloadAgentArtifactFromGCS(context.Background(), srv.URL, m, "darwin", "arm64", false)
+			bin, ver, err := (Resolver{}).DownloadFromGCS(context.Background(), srv.URL, m, "darwin", "arm64", false)
 			if tt.wantErr {
 				if err == nil {
 					t.Fatal("expected error, got nil")
@@ -521,7 +521,7 @@ func TestCheckDarwinArtifactVersion(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := checkDarwinArtifactVersion(tt.osName, tt.target, tt.actual)
+			err := CheckDarwinArtifactVersion(tt.osName, tt.target, tt.actual)
 			if tt.wantErr && err == nil {
 				t.Fatal("expected error, got nil")
 			}
@@ -533,7 +533,7 @@ func TestCheckDarwinArtifactVersion(t *testing.T) {
 }
 
 func TestCheckDarwinArtifactVersionMismatchMessage(t *testing.T) {
-	err := checkDarwinArtifactVersion("darwin", "v2", "v1")
+	err := CheckDarwinArtifactVersion("darwin", "v2", "v1")
 	if err == nil {
 		t.Fatal("expected error")
 	}
