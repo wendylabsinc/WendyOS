@@ -1,0 +1,59 @@
+{
+  "description": "Non-secret synthetic eligibility specification for direct Wi-Fi provisioning review, not a credential transfer, grant, wire format, or runtime test.",
+  "defaults": {
+    "donor_opted_in": false,
+    "owner_profile_shareable": false,
+    "operator_authorized": false,
+    "recipient_requested": false,
+    "recipient_authorized": false,
+    "recipient_identity_verified": false,
+    "exact_recipient_match": false,
+    "same_tenant": false,
+    "authority_and_revocation_current": false,
+    "clock_trusted": false,
+    "request_fresh": false,
+    "authenticated_protected_channel": false,
+    "platform_supported": false
+  },
+  "positive_fixture": {
+    "donor_opted_in": true,
+    "owner_profile_shareable": true,
+    "operator_authorized": true,
+    "recipient_requested": true,
+    "recipient_authorized": true,
+    "recipient_identity_verified": true,
+    "exact_recipient_match": true,
+    "same_tenant": true,
+    "authority_and_revocation_current": true,
+    "clock_trusted": true,
+    "request_fresh": true,
+    "authenticated_protected_channel": true,
+    "platform_supported": true
+  },
+  "cases": [
+    {"name":"default_disabled","base":"defaults","override":{},"expected":"not_eligible"},
+    {"name":"wendyos_direct_association_review","base":"positive_fixture","platform":"WendyOS","override":{},"expected":"eligible_for_direct_provisioning_review"},
+    {"name":"supported_wendy_lite_direct_association_review","base":"positive_fixture","platform":"Wendy Lite","override":{},"expected":"eligible_for_direct_provisioning_review"},
+    {"name":"donor_disabled_or_withdrawn","base":"positive_fixture","override":{"donor_opted_in":false},"expected":"not_eligible"},
+    {"name":"profile_not_owner_approved_or_shareable","base":"positive_fixture","override":{"owner_profile_shareable":false},"expected":"not_eligible"},
+    {"name":"operator_not_authorized","base":"positive_fixture","override":{"operator_authorized":false},"expected":"not_eligible"},
+    {"name":"recipient_did_not_consent","base":"positive_fixture","override":{"recipient_requested":false},"expected":"not_eligible"},
+    {"name":"unapproved_recipient_same_tenant","base":"positive_fixture","override":{"recipient_authorized":false},"expected":"not_eligible"},
+    {"name":"discovery_spoof_or_unenrolled","base":"positive_fixture","override":{"recipient_identity_verified":false},"expected":"not_eligible"},
+    {"name":"wrong_intended_recipient","base":"positive_fixture","override":{"exact_recipient_match":false},"expected":"not_eligible"},
+    {"name":"cross_tenant","base":"positive_fixture","override":{"same_tenant":false},"expected":"not_eligible"},
+    {"name":"revoked_expired_or_offline_unknown","base":"positive_fixture","override":{"authority_and_revocation_current":false},"expected":"not_eligible"},
+    {"name":"untrusted_or_unknown_clock","base":"positive_fixture","override":{"clock_trusted":false},"expected":"not_eligible"},
+    {"name":"stale_or_replayed_request","base":"positive_fixture","override":{"request_fresh":false},"expected":"not_eligible"},
+    {"name":"authenticated_protected_channel_unavailable","base":"positive_fixture","override":{"authenticated_protected_channel":false},"expected":"not_eligible"},
+    {"name":"unsupported_platform","base":"positive_fixture","override":{"platform_supported":false},"expected":"not_eligible"},
+    {"name":"factory_wendy_lite_without_trusted_enrollment","base":"positive_fixture","platform":"Wendy Lite","override":{"recipient_identity_verified":false,"platform_supported":false},"expected":"not_eligible"}
+  ],
+  "acceptance_observations": [
+    "Both supported WendyOS and Wendy Lite independently associate with the approved synthetic network; gateway borrowing is not success.",
+    "Every denied case changes no recipient Wi-Fi configuration and discloses no profile material.",
+    "Discovery, gossip, telemetry, audit, crash reports and diagnostics contain no network identifiers or profile/credential material.",
+    "Withdrawal prevents subsequent provisioning; replay never creates new permission.",
+    "Manual setup remains available; existing operator Wi-Fi, enrollment, Internet-sharing and roaming controls remain unchanged."
+  ]
+}
