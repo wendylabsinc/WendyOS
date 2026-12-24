@@ -4,9 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,13 +16,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/recordings"
+
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	recording "github.com/wendylabsinc/wendy/go/proto/gen/recordingpb"
 	"google.golang.org/protobuf/proto"
 )
 
-const visualFileLimit = 16 << 20
+const visualFileLimit = recordings.ManifestLimit
 const visualTotalLimit = 64 << 20
 const visualSampleLimit = 20000
 const visualVideoFileLimit = 512 << 20
@@ -68,7 +68,7 @@ func (b *Backend) VisualEpisodesAt(selector string) ([]*pb.DataEpisode, error) {
 	}
 	defer func() { release(err) }()
 
-	result, err := recordingEpisodeIndex(ctx, conn.DataService, true)
+	result, err := recordings.Index(ctx, conn.DataService, true)
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +174,7 @@ func (b *Backend) VisualEpisodes(session uint64) ([]*pb.DataEpisode, error) {
 	if err != nil {
 		return nil, err
 	}
-	r, err := recordingEpisodeIndex(ctx, conn.DataService, false)
+	r, err := recordings.Index(ctx, conn.DataService, false)
 	if err != nil {
 		return nil, err
 	}
@@ -394,7 +394,7 @@ func readVisualEpisodeMode(ctx context.Context, client pb.DataServiceClient, epi
 // No untrusted relative path is used as a filesystem path.
 func visualDownload(ctx context.Context, client pb.DataServiceClient, episode string, file data.File) ([]byte, error) {
 	var body bytes.Buffer
-	if err := visualDownloadTo(ctx, client, episode, file, visualFileLimit, &body); err != nil {
+	if err := recordings.Download(ctx, client, episode, file, visualFileLimit, &body); err != nil {
 		return nil, err
 	}
 	return body.Bytes(), nil
@@ -412,60 +412,13 @@ func visualDownloadVideo(ctx context.Context, client pb.DataServiceClient, episo
 			_ = os.Remove(f.Name())
 		}
 	}()
-	if err = visualDownloadTo(ctx, client, episode, file, visualVideoFileLimit, f); err != nil {
+	if err = recordings.Download(ctx, client, episode, file, visualVideoFileLimit, f); err != nil {
 		return "", err
 	}
 	if err = f.Close(); err != nil {
 		return "", err
 	}
 	return f.Name(), nil
-}
-
-func visualDownloadTo(ctx context.Context, client pb.DataServiceClient, episode string, file data.File, limit int64, target io.Writer) error {
-	if file.Size < 0 || file.Size > limit || file.Path == "" || path.Clean(file.Path) != file.Path || strings.HasPrefix(file.Path, "/") || strings.HasPrefix(file.Path, "../") {
-		return errors.New("invalid episode file metadata")
-	}
-	want, err := hex.DecodeString(file.SHA256)
-	if err != nil || len(want) != sha256.Size {
-		return errors.New("file has no valid checksum")
-	}
-	s, err := client.Download(ctx, &pb.DataDownloadRequest{Episode: episode, Path: file.Path})
-	if err != nil {
-		return err
-	}
-	digest := sha256.New()
-	writer := io.MultiWriter(target, digest)
-	var received int64
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		chunk, err := s.Recv()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		if chunk.GetPath() != file.Path || chunk.GetOffset() != received || chunk.GetSize() != file.Size || chunk.GetSha256() != file.SHA256 || int64(len(chunk.GetData())) > file.Size-received {
-			return errors.New("download metadata or offsets do not match the manifest")
-		}
-		n, err := writer.Write(chunk.GetData())
-		if err != nil {
-			return err
-		}
-		received += int64(n)
-		if chunk.GetEof() {
-			break
-		}
-	}
-	if received != file.Size {
-		return errors.New("download ended before the complete file arrived")
-	}
-	if !bytes.Equal(digest.Sum(nil), want) {
-		return errors.New("download checksum mismatch")
-	}
-	return nil
 }
 
 // Skip media atoms with positional reads; only the bounded timing metadata is

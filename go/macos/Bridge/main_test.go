@@ -6,6 +6,7 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/wendylabsinc/wendy/go/fleet"
 	invite "github.com/wendylabsinc/wendy/go/proto/gen/cloudinvitepb"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"github.com/wendylabsinc/wendy/go/telemetry"
@@ -155,10 +156,10 @@ func TestOrganizationResultOwnsNestedValues(t *testing.T) {
 	WDOrganizationFree(nil)
 }
 
-func cloudFixture() *commands.DesktopOrganization {
-	return &commands.DesktopOrganization{
+func cloudFixture() *fleet.Organization {
+	return &fleet.Organization{
 		Organization: &cloudpb.Organization{Name: "Example"},
-		Members:      []commands.DesktopCloudMember{{Member: &cloudpb.OrganizationMember{UserId: "user", RoleId: "role"}, Email: "person@example.com"}},
+		Members:      []fleet.CloudMember{{Member: &cloudpb.OrganizationMember{UserId: "user", RoleId: "role"}, Email: "person@example.com"}},
 		Roles:        []*cloudpb.Role{{Id: "role", Permissions: []string{"device:read"}}},
 		Devices:      []*cloudpb.Asset{{Id: "device", Name: "Camera"}},
 		Access:       []*cloudpb.AccessEntry{{Id: "entry", PrincipalId: "user", Effect: cloudpb.AccessEffect_ACCESS_EFFECT_DENY}},

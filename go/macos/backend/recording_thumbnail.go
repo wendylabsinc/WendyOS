@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/recordings"
+
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
 	"github.com/wendylabsinc/wendy/go/internal/episodeexport"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -129,7 +131,7 @@ func (b *Backend) RecordingThumbnail(id uint64, selector string, secure bool, ep
 
 func readRecordingThumbnail(ctx context.Context, client pb.DataServiceClient, episode string, file data.File) ([]byte, error) {
 	var buf bytes.Buffer
-	if err := visualDownloadTo(ctx, client, episode, file, thumbnailFileLimit, &buf); err != nil {
+	if err := recordings.Download(ctx, client, episode, file, thumbnailFileLimit, &buf); err != nil {
 		return nil, err
 	}
 	raw := buf.Bytes()

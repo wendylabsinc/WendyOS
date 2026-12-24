@@ -7,9 +7,11 @@ import (
 	"sort"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/agent/data"
+	"github.com/wendylabsinc/wendy/go/campaign"
+
 	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/agent/data"
+
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
@@ -96,11 +98,11 @@ func readChatNotifications(ctx context.Context, t *deviceDataTools, raw json.Raw
 		if t.conn.ProvisioningService == nil {
 			unavailable["cloud_permission"] = "device enrollment service unavailable"
 		} else {
-			grants, err := commands.DesktopCampaignNotifications(ctx, t.conn)
+			grants, err := savedAccounts().CampaignNotifications(t.conn).List(ctx)
 			if err != nil {
 				unavailable["cloud_permission"] = err.Error()
 			} else {
-				filtered := []commands.DesktopCampaignNotification{}
+				filtered := []campaign.Notification{}
 				for _, g := range grants {
 					if a.Campaign == "" || a.Campaign == g.Name {
 						filtered = append(filtered, g)
