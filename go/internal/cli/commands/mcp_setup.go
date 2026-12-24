@@ -39,6 +39,15 @@ func newMCPSetupCmd() *cobra.Command {
 			// Record the CLI version so the root command can auto-refresh the
 			// configuration and skills after a later upgrade.
 			recordMCPSetupVersion()
+			var failed []string
+			for _, r := range results {
+				if r.err != nil {
+					failed = append(failed, r.tool)
+				}
+			}
+			if len(failed) > 0 {
+				return fmt.Errorf("setup is incomplete: %s could not be set up (marked ✗ above)", strings.Join(failed, ", "))
+			}
 			return nil
 		},
 	}
