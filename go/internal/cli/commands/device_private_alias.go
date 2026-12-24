@@ -4,22 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshname"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/privatealias"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc/codes"
@@ -30,7 +29,7 @@ const privateAliasDiscoveryTimeout = 3 * time.Second
 const privateAliasLANHeadStart = 500 * time.Millisecond
 const privateAliasMeshDiscoveryTimeout = 15 * time.Second
 const privateAliasMeshProbeTimeout = 15 * time.Second
-const privateAliasScopePrefix = "private-alias/"
+const privateAliasScopePrefix = privatealias.ScopePrefix
 
 type privateDeviceAlias struct {
 	host   string
@@ -39,8 +38,12 @@ type privateDeviceAlias struct {
 	tenant meshid.Tenant
 }
 
+func (a privateDeviceAlias) sharedAlias() privatealias.Alias {
+	return privatealias.Alias{Host: a.host, Label: a.label, UUID: a.uuid, Tenant: a.tenant}
+}
+
 func (a privateDeviceAlias) pinKey(tenant meshid.Tenant) string {
-	return privateAliasScopePrefix + tenant.String() + "/" + a.host
+	return a.sharedAlias().PinKey(tenant)
 }
 
 func privateAliasPinIdentity(cfg *config.Config, key string) (*certs.WendyIdentity, bool) {
@@ -67,79 +70,15 @@ func (a privateDeviceAlias) expectedIdentity(cfg *config.Config, tenant meshid.T
 	return nil, nil
 }
 
-// Private device aliases select an enrolled identity, rather than asking the
-// operating system to resolve the private suffix. In particular, no desktop VPN
-// is necessary for CLI selection. The previous private namespace keeps its
-// existing resolution behavior.
 func parsePrivateDeviceAlias(value string) (privateDeviceAlias, bool, error) {
-	if scoped, found := strings.CutPrefix(value, privateAliasScopePrefix); found {
-		tenantText, host, hasHost := strings.Cut(scoped, "/")
-		tenant, err := meshid.ParseTenant(tenantText)
-		if !hasHost || strings.Contains(host, "/") || err != nil {
-			return privateDeviceAlias{}, true, fmt.Errorf("invalid scoped private device alias %q", value)
-		}
-		alias, matched, err := parsePrivateDeviceAlias(host)
-		if err != nil {
-			return privateDeviceAlias{}, true, err
-		}
-		if !matched {
-			return privateDeviceAlias{}, true, fmt.Errorf("invalid scoped private device alias %q", value)
-		}
-		alias.tenant = tenant
-		return alias, true, nil
-	}
-	host := strings.ToLower(strings.TrimSuffix(value, "."))
-	if bare, _, err := net.SplitHostPort(value); err == nil {
-		parsed, matched, parseErr := parsePrivateDeviceAlias(bare)
-		if matched {
-			if parseErr != nil {
-				return parsed, true, parseErr
-			}
-			return parsed, true, fmt.Errorf("private device alias %q selects an enrolled agent; omit the explicit port", value)
-		}
-	}
-	if strings.HasSuffix(host, "."+meshname.Suffix) {
-		return privateDeviceAlias{}, false, nil
-	}
-	if !strings.HasSuffix(host, "."+meshname.ShortSuffix) && host != meshname.ShortSuffix {
-		return privateDeviceAlias{}, false, nil
-	}
-	alias := privateDeviceAlias{host: host, label: strings.TrimSuffix(host, "."+meshname.ShortSuffix)}
-	for _, c := range value {
-		if c > 127 {
-			return alias, true, fmt.Errorf("invalid private device alias %q: ASCII DNS labels are required", value)
-		}
-	}
-	if strings.HasPrefix(alias.label, "device-") {
-		if id, err := meshid.ParseDeviceUUID(strings.TrimPrefix(alias.label, "device-")); err == nil {
-			alias.uuid = id.String()
-			return alias, true, nil
-		}
-	}
-	label, ok := meshname.FriendlyLabel(alias.label)
-	if !ok || host == meshname.ShortSuffix {
-		return alias, true, fmt.Errorf("invalid private device alias %q", value)
-	}
-	alias.label = label
-	return alias, true, nil
+	a, matched, err := privatealias.Parse(value)
+	return privateDeviceAlias{host: a.Host, label: a.Label, uuid: a.UUID, tenant: a.Tenant}, matched, err
 }
 
+func privateAliasRefusal(format string, args ...any) error { return refuseIdentity(format, args...) }
+
 func (a privateDeviceAlias) authScope(cfg *config.Config) (*config.AuthConfig, meshid.Tenant, error) {
-	auth, err := config.ResolveAuth(cfg, "", nil)
-	if err != nil {
-		return nil, meshid.Tenant{}, err
-	}
-	if len(auth.Certificates) == 0 {
-		return nil, meshid.Tenant{}, certs.ErrExpectedDeviceIdentity
-	}
-	tenant, err := meshid.ParseTenant(auth.Certificates[0].TenantUUID())
-	if err != nil {
-		return nil, meshid.Tenant{}, fmt.Errorf("private device aliases require a selected enrolled organization: %w", err)
-	}
-	if a.tenant.IsValid() && a.tenant != tenant {
-		return nil, meshid.Tenant{}, refuseIdentity("private device alias %q was saved for organization %s; select that organization or choose a device explicitly", a.host, a.tenant)
-	}
-	return auth, tenant, nil
+	return a.sharedAlias().AuthScope(cfg, privateAliasRefusal)
 }
 
 var privateAliasMeshRead = func(ctx context.Context) (sessionbroker.OperatorDirectory, error) { return meshDirectoryRead(ctx) }

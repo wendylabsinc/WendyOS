@@ -2,15 +2,12 @@ package commands
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
-	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -75,65 +72,8 @@ var fetchDefaultCloudAssetsV2Fn = fetchCloudAssetsV2
 var connectDefaultCloudAssetV2Fn = connectCloudAssetV2
 var refreshDefaultCloudCertificateFn = refreshCertsForAuth
 
-// Prepare the selected session before discovery or dialing. Shared by the
-// auth picker, Cloud selectors and direct-device connection recovery.
-// X.509 renewal remains first; sign-in re-issuance is current-context only.
 func prepareDefaultCloudCertificate(ctx context.Context, auth *config.AuthConfig) error {
-	if auth == nil || len(auth.Certificates) == 0 {
-		return nil
-	}
-	// Renewal saves the whole config, even for non-OAuth sessions. Serialize
-	// it with token rotation and reload before using or persisting credentials.
-	unlock, err := cloudaccess.AcquireAuthRefreshLock(ctx)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	if err := cloudaccess.ReloadOAuthSession(auth); err != nil {
-		return err
-	}
-	if err := cloudaccess.RequireAppTunnelOperator(ctx, auth); err != nil {
-		return err
-	}
-	if len(auth.Certificates) == 0 {
-		return nil
-	}
-	// A future held leaf is a clock problem, not issuance authority. Refuse
-	// before either renewal path can spend. Malformed leaves are diagnosed
-	// by the connection as before.
-	if auth.OAuthIssuer != "" {
-		if leaf, parseErr := certs.ParseStoredLeaf(auth.Certificates[0].PemCertificate); parseErr == nil {
-			if err := clockskew.NotBefore("operator certificate", leaf.NotBefore, cloudaccess.TimeNowFn()); err != nil {
-				return fmt.Errorf("%w; check this computer's clock", err)
-			}
-		}
-	}
-	previous := auth.Certificates[0].PemCertificate
-	err = ensureFreshCertificateFn(ctx, auth)
-	if len(auth.Certificates) == 0 {
-		return err
-	}
-	// Preserve successful X.509 renewal, even if PKI deliberately returns a
-	// short lifetime. Never immediately follow it with another issuance.
-	if auth.Certificates[0].PemCertificate != previous {
-		return err
-	}
-	notAfter, expiryErr := cloudaccess.LeafNotAfterFn(auth.Certificates[0].PemCertificate)
-	if expiryErr != nil {
-		return err
-	}
-	now := cloudaccess.TimeNowFn()
-	if !cloudaccess.CertNeedsRenewal(notAfter, now, cloudaccess.CertificateRenewalMargin(auth.Certificates[0].PemCertificate)) {
-		return err
-	}
-	if auth.OAuthIssuer != "" && auth.ServiceAccount == "" {
-		err = reissueCurrentCertificate(ctx, auth)
-		var persistence certificatePersistenceError
-		if err == nil || cloudaccess.IsOIDCSignInRefused(err) || errors.As(err, &persistence) || ctx.Err() != nil {
-			return err
-		}
-	}
-	if cloudaccess.TimeNowFn().Before(notAfter) {
+	return cloudaccess.PrepareCertificate(ctx, auth, ensureFreshCertificateFn, reissueCurrentCertificate, func(err error) {
 		if err != nil {
 			if auth.OAuthIssuer == "" {
 				reportStaleCertificate(err)
@@ -141,12 +81,7 @@ func prepareDefaultCloudCertificate(ctx context.Context, auth *config.AuthConfig
 				plainNotice("Certificate replacement failed; using the still-valid certificate: %v", err)
 			}
 		}
-		return nil
-	}
-	if err == nil {
-		err = cloudaccess.ErrCertExpired
-	}
-	return err
+	})
 }
 
 func connectCloudDeviceSelector(ctx context.Context, selector cloudDeviceSelector) (*SelectedDevice, error) {

@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/cli/assets"
 	"github.com/wendylabsinc/wendy/go/chat"
+	"github.com/wendylabsinc/wendy/go/internal/shared/assets"
 	"github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 )
 

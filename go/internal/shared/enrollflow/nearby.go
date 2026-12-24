@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/devicename"
 	"strings"
 	"time"
 
@@ -28,17 +29,7 @@ type NearbyCredential struct {
 	RequestedAt                                time.Time
 }
 
-func NearbyEnrollmentNameValid(name string) bool {
-	if len(name) < 1 || len(name) > 63 || name[0] < 'a' || name[0] > 'z' || strings.HasSuffix(name, "-") {
-		return false
-	}
-	for _, c := range name {
-		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
-			return false
-		}
-	}
-	return true
-}
+func NearbyEnrollmentNameValid(name string) bool { return devicename.ValidateHostname(name) == nil }
 
 // beforeMint is called only at the first potentially mutating Cloud request.
 // The caller must retain that fact even when the response is lost.

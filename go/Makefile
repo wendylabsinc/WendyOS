@@ -153,7 +153,7 @@ licenses-update:
 # Sync embedded docs and skills from sibling repos (requires them checked out at ../../docs and ../claude-skills)
 # Note: go/ is a subdirectory; DOCS_SRC is two levels up, ASSETS is relative to go/
 sync-assets:
-	@DOCS_SRC=../../docs SKILLS_SRC=../claude-skills ASSETS=internal/cli/assets; \
+	@DOCS_SRC=../../docs SKILLS_SRC=../claude-skills ASSETS=internal/cli/assets SKILLS=internal/shared/assets/skills; \
 	if [ ! -d "$$DOCS_SRC" ]; then echo "Docs repo not found at $$DOCS_SRC — skipping"; else \
 	  rm -rf "$$ASSETS/docs" && mkdir -p "$$ASSETS/docs" && \
 	  rsync -a --exclude='.git' --exclude='superpowers/' --exclude='operations/' \
@@ -161,11 +161,11 @@ sync-assets:
 	    "$$DOCS_SRC/" "$$ASSETS/docs/" && \
 	  echo "Synced $$(find $$ASSETS/docs -name '*.md' | wc -l) doc files"; fi; \
 	if [ ! -d "$$SKILLS_SRC" ]; then echo "Skills repo not found at $$SKILLS_SRC — skipping"; else \
-	  rm -rf "$$ASSETS/skills" && mkdir -p "$$ASSETS/skills" && \
-	  cp "$$SKILLS_SRC/.claude-plugin/marketplace.json" "$$ASSETS/skills/marketplace.json" && \
+	  rm -rf "$$SKILLS" && mkdir -p "$$SKILLS" && \
+	  cp "$$SKILLS_SRC/.claude-plugin/marketplace.json" "$$SKILLS/marketplace.json" && \
 	  for skill in wendy wendy-lite wendy-contributing wendy-swift swift swift-concurrency \
 	               swift-nio swift-library-design swift-valkey postgres-nio hummingbird \
 	               deckset linear database-driver-design; do \
-	    [ -d "$$SKILLS_SRC/$$skill" ] && rsync -a --exclude='.DS_Store' "$$SKILLS_SRC/$$skill/" "$$ASSETS/skills/$$skill/"; \
+	    [ -d "$$SKILLS_SRC/$$skill" ] && rsync -a --exclude='.DS_Store' "$$SKILLS_SRC/$$skill/" "$$SKILLS/$$skill/"; \
 	  done && \
-	  echo "Synced $$(find $$ASSETS/skills -type f | wc -l) skill files"; fi
+	  echo "Synced $$(find $$SKILLS -type f | wc -l) skill files"; fi

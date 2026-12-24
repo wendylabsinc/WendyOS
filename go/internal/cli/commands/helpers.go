@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/pintarget"
 	"io"
 	"io/fs"
 	"net"
@@ -34,7 +35,7 @@ import (
 	ble "github.com/wendylabsinc/wendy/go/internal/shared/ble/management"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
+
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
@@ -1899,8 +1900,7 @@ func resolveMDNSHostAll(ctx context.Context, host string) (ips, wired []string) 
 // normalizeMDNSHost lowercases a hostname and strips a trailing dot and ".local"
 // suffix so "Wendy-Thor.local." and "wendy-thor" compare equal.
 func normalizeMDNSHost(host string) string {
-	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-	return strings.TrimSuffix(h, ".local")
+	return pintarget.NormalizeMDNSHost(host)
 }
 
 // deviceCacheLoadFn is a seam over discoverycache.Load for tests.
@@ -1916,18 +1916,7 @@ var deviceCacheLoadFn = discoverycache.Load
 // connect-success write always lands under a real device's existing
 // identity.
 func cachedDeviceEntry(cache *discoverycache.Cache, host string) (discoverycache.Entry, bool) {
-	want := normalizeMDNSHost(host)
-	var best discoverycache.Entry
-	var found bool
-	for _, e := range cache.Entries() {
-		if normalizeMDNSHost(e.Hostname) != want {
-			continue
-		}
-		if !found || e.LastSeen.After(best.LastSeen) {
-			best, found = e, true
-		}
-	}
-	return best, found
+	return pintarget.CachedEntry(cache, host)
 }
 
 // cachedDeviceHostEntry loads the device cache and returns the entry whose
@@ -1937,11 +1926,7 @@ func cachedDeviceEntry(cache *discoverycache.Cache, host string) (discoverycache
 // Returns the empty entry and false when the cache is unavailable or nothing
 // matches.
 func cachedDeviceHostEntry(host string) (discoverycache.Entry, bool) {
-	cache, err := deviceCacheLoadFn()
-	if err != nil || cache == nil {
-		return discoverycache.Entry{}, false
-	}
-	return cachedDeviceEntry(cache, host)
+	return pintarget.CachedHost(host, deviceCacheLoadFn)
 }
 
 // lkgTCPConnectTimeout bounds the last-known-good fast path's TCP
@@ -2840,7 +2825,7 @@ func dialAgentLadderWithCerts(ctx context.Context, target dialTarget, allCerts [
 	// first RPC — walking here would spend dials that cannot report which of them
 	// actually worked. The authenticated walk above is where reachability gets
 	// established; cacheFastPathReachable is what proves a plaintext one.
-	if local.keyErr != nil && !errors.Is(local.keyErr, fs.ErrNotExist) && !jsonOutput {
+	if local.keyErr != nil && !errors.Is(local.keyErr, fs.ErrNotExist) && !isNativeDial(ctx) && !jsonOutput {
 		fmt.Fprintf(os.Stderr, "Warning: this computer's local key was not used: %v\n", local.keyErr)
 	}
 	conn, err := plaintextConnectFn(ctx, target.Addr)
@@ -3313,15 +3298,7 @@ func loadCLIAuth() *config.AuthConfig {
 // Returns nil (without error) if the store cannot be opened, so callers can
 // treat nil PinChecker as "pinning disabled" without failing the connection.
 func openPinStore() certs.PinChecker {
-	dir, err := config.ConfigDir()
-	if err != nil {
-		return nil
-	}
-	store, err := devicepin.Open(dir)
-	if err != nil {
-		return nil
-	}
-	return store
+	return pintarget.OpenPinStore()
 }
 
 // findCertByOrgID returns the first CertificateInfo across all auth entries

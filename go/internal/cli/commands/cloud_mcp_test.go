@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
-	"github.com/wendylabsinc/wendy/go/internal/cli/assets"
+	"github.com/wendylabsinc/wendy/go/internal/shared/assets"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"

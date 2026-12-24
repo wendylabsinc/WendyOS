@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/unpin"
 	"net"
 	"strings"
 	"testing"
@@ -122,7 +123,7 @@ func TestDesktopUnpinClearsOnlySelectedDevice(t *testing.T) {
 		"other":  {OrgID: 77, CloudGRPC: "grpc.a.sh:443", AssetID: "538"},
 	})
 	seedSPKIPins(t, "urn:wendy:org:77:asset:537", "urn:wendy:org:77:asset:538")
-	if err := DesktopUnpin("ci-iq8.local"); err != nil {
+	if err := unpin.Device("ci-iq8.local"); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := readPins()["ci-iq8"]; ok {

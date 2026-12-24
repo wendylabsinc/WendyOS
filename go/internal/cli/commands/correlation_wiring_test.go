@@ -61,7 +61,7 @@ func TestServiceHTTPFailuresCarryTheReceivedCorrelationID(t *testing.T) {
 			return err
 		}},
 		{"pki-core identity", 500, func(base string) error {
-			_, err := requestPKIIdentityCertificate(ctx, base+"/v1/identity/certificate",
+			_, err := cloudaccess.RequestPKIIdentityCertificate(ctx, base+"/v1/identity/certificate",
 				keyPEM, key, "token", testOperatorTenant, testOperatorSubject)
 			return err
 		}},

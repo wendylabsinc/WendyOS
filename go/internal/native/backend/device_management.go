@@ -2,7 +2,6 @@ package backend
 
 import (
 	"errors"
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 )
 
 func (b *Backend) ManageDevice(session uint64, account, organization, device, name string, remove bool) error {
@@ -15,5 +14,5 @@ func (b *Backend) ManageDevice(session uint64, account, organization, device, na
 	if err != nil {
 		return err
 	}
-	return commands.DesktopManageDevice(ctx, conn, account, organization, device, name, remove)
+	return savedAccounts().ManageDevice(ctx, conn, account, organization, device, name, remove)
 }

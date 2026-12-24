@@ -23,12 +23,12 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/mtls"
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	"github.com/wendylabsinc/wendy/go/internal/cli/closedtest"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/localkey"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/localkey"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -363,7 +363,7 @@ func TestUnpinClearsLocalDeviceKeyPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	cleared := clearPinsGoverning(&config.Config{}, "box")
-	if len(cleared) != 1 || cleared[0].key != devicepin.LocalPinKey("box") {
+	if len(cleared) != 1 || cleared[0].Key != devicepin.LocalPinKey("box") {
 		t.Fatalf("cleared = %+v", cleared)
 	}
 	if store, _ = openLocalPinStoreFn(); store.Has(devicepin.LocalPinKey("box")) {
@@ -665,5 +665,47 @@ func TestCloudRosterCannotReplaceClosedKeyBeforeEnrollment(t *testing.T) {
 	conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), target, credentials)
 	if err != nil || conn == nil || !conn.IsMTLS {
 		t.Fatalf("cloud dial after verified enrollment: conn=%v err=%v", conn, err)
+	}
+}
+
+func TestLocalKeyWarningStaysInTextCLI(t *testing.T) {
+	setTempConfig(t, &config.Config{})
+	setPinCache(t)
+	t.Setenv("WENDY_AGENT_SOCKET", "")
+	t.Setenv("WENDY_TLS_DEBUG", "")
+	oldKey, oldJSON := localOperatorKeyFn, jsonOutput
+	t.Cleanup(func() { localOperatorKeyFn, jsonOutput = oldKey, oldJSON })
+	jsonOutput = false
+	const path = "/private/test/operator.pem"
+	attempts := 0
+	localOperatorKeyFn = func() (crypto.Signer, error) {
+		attempts++
+		return nil, &os.PathError{Op: "open", Path: path, Err: os.ErrPermission}
+	}
+
+	ctx := ladderCtx(t)
+	addr := closedtest.Start(t, t.TempDir()).Addr
+	var conn *grpcclient.AgentConnection
+	var err error
+	native := captureStderr(t, func() {
+		conn, _, err = DesktopConnectTarget(ctx, addr)
+	})
+	if err != nil || conn == nil || attempts != 1 {
+		t.Fatalf("native dial failed or bypassed local key, attempts = %d, err = %v", attempts, err)
+	}
+	conn.Close()
+	if native != "" {
+		t.Errorf("native dial wrote to stderr: %q", native)
+	}
+
+	cli := captureStderr(t, func() {
+		conn, err = connectWithAutoTLS(ctx, addr)
+	})
+	if err != nil || conn == nil {
+		t.Fatalf("CLI dial failed: %v", err)
+	}
+	conn.Close()
+	if !strings.Contains(cli, "local key was not used") || !strings.Contains(cli, path) {
+		t.Errorf("missing local key warning in CLI stderr: %q", cli)
 	}
 }

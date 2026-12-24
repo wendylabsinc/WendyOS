@@ -42,7 +42,7 @@ func liteLeafPEM(t *testing.T, key crypto.Signer, principal string, notAfter tim
 		URIs:         []*url.URL{u},
 	}
 	if marked {
-		template.UnknownExtKeyUsage = []asn1.ObjectIdentifier{oidLiteOperator}
+		template.UnknownExtKeyUsage = []asn1.ObjectIdentifier{cloudaccess.OidLiteOperator}
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
 	if err != nil {
@@ -250,16 +250,16 @@ func TestRequestLiteLeafUsesP256CSROverMLDSASession(t *testing.T) {
 			}
 			_, _ = io.WriteString(w, leafPEM)
 		}))
-		got, err := requestPKIIdentityCertificate(
+		got, err := cloudaccess.RequestPKIIdentityCertificate(
 			context.Background(), server.URL+"/v1/identity/certificate", liteKeyPEM, sessionKey,
 			"identity-access-token", testOperatorTenant, testOperatorSubject,
 		)
 		server.Close()
 		if err != nil {
-			t.Fatalf("requestPKIIdentityCertificate: %v", err)
+			t.Fatalf("cloudaccess.RequestPKIIdentityCertificate: %v", err)
 		}
-		if err := checkLiteOperatorLeaf(got.PemCertificate); (err == nil) != marked {
-			t.Fatalf("marked=%v: checkLiteOperatorLeaf = %v", marked, err)
+		if err := cloudaccess.CheckLiteOperatorLeaf(got.PemCertificate); (err == nil) != marked {
+			t.Fatalf("marked=%v: cloudaccess.CheckLiteOperatorLeaf = %v", marked, err)
 		}
 	}
 }
@@ -316,7 +316,7 @@ func liteIssuingSession(t *testing.T, refuse bool) (*config.AuthConfig, func() *
 			}
 			*issued++
 			// Self-signed by the CA stand-in, for the CSR's key.
-			tmpl := &x509.Certificate{SerialNumber: big.NewInt(9), NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, UnknownExtKeyUsage: []asn1.ObjectIdentifier{oidLiteOperator}}
+			tmpl := &x509.Certificate{SerialNumber: big.NewInt(9), NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, UnknownExtKeyUsage: []asn1.ObjectIdentifier{cloudaccess.OidLiteOperator}}
 			u, _ := url.Parse(principal)
 			tmpl.URIs = []*url.URL{u}
 			der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, leafKey, authority)
@@ -349,7 +349,7 @@ func TestLiteOperatorCertificateIssuesAndPersists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkLiteOperatorLeaf(cert.PemCertificate); err != nil {
+	if err := cloudaccess.CheckLiteOperatorLeaf(cert.PemCertificate); err != nil {
 		t.Fatal(err)
 	}
 	saved := reload().Auth[0]
