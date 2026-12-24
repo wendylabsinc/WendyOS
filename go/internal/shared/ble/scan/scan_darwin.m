@@ -20,7 +20,6 @@
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDictionary *> *discovered;
 @property (nonatomic, strong) NSLock *discoveredLock;
 @property (nonatomic) dispatch_semaphore_t readySem;
-@property (nonatomic) BOOL isReady;
 
 @end
 
@@ -32,7 +31,6 @@
         _discovered = [NSMutableDictionary new];
         _discoveredLock = [[NSLock alloc] init];
         _readySem = dispatch_semaphore_create(0);
-        _isReady = NO;
         _bleQueue = dispatch_queue_create("sh.wendy.ble.scan.session", DISPATCH_QUEUE_SERIAL);
         _centralManager = [[CBCentralManager alloc] initWithDelegate:self
                                                                queue:_bleQueue
@@ -46,13 +44,10 @@
 - (void)centralManagerDidUpdateState:(CBCentralManager *)central {
     switch (central.state) {
         case CBManagerStatePoweredOn:
-            self.isReady = YES;
-            dispatch_semaphore_signal(self.readySem);
-            break;
         case CBManagerStatePoweredOff:
         case CBManagerStateUnauthorized:
         case CBManagerStateUnsupported:
-            // Bluetooth not usable — unblock the caller rather than hang.
+            // A definitive adapter state is available.
             dispatch_semaphore_signal(self.readySem);
             break;
         default:
@@ -142,9 +137,40 @@
 
 #pragma mark - Session control
 
-- (void)waitForReady:(int)timeoutSeconds {
+static WendyBLEState authorizationState(CBManagerAuthorization authorization) {
+    switch (authorization) {
+        case CBManagerAuthorizationRestricted: return WendyBLERestricted;
+        case CBManagerAuthorizationDenied: return WendyBLEDenied;
+        default: return WendyBLEReady; // Let CoreBluetooth resolve undetermined access.
+    }
+}
+
+static WendyBLEState authorizationFailure(void) {
+    if (@available(macOS 10.15, iOS 13.1, *)) {
+        return authorizationState(CBManager.authorization);
+    }
+    return WendyBLEReady;
+}
+
+static WendyBLEState adapterState(CBManagerState state) {
+    switch (state) {
+        case CBManagerStatePoweredOn: return WendyBLEReady;
+        case CBManagerStatePoweredOff: return WendyBLEPoweredOff;
+        case CBManagerStateUnsupported: return WendyBLEUnsupported;
+        case CBManagerStateUnauthorized:
+            return authorizationFailure() == WendyBLERestricted ? WendyBLERestricted : WendyBLEDenied;
+        default: return WendyBLETimeout;
+    }
+}
+
+- (WendyBLEState)waitForReady:(int)timeoutSeconds {
     dispatch_semaphore_wait(self.readySem,
         dispatch_time(DISPATCH_TIME_NOW, (int64_t)timeoutSeconds * NSEC_PER_SEC));
+    __block WendyBLEState state;
+    dispatch_sync(self.bleQueue, ^{
+        state = adapterState(self.centralManager.state);
+    });
+    return state;
 }
 
 - (BOOL)startScanning {
@@ -174,11 +200,13 @@
 
 - (WendyBLEScanSnapshot)buildSnapshot {
     __block BOOL active;
+    __block WendyBLEState state;
     dispatch_sync(self.bleQueue, ^{
-        active = self.centralManager.state == CBManagerStatePoweredOn && self.centralManager.isScanning;
+        state = adapterState(self.centralManager.state);
+        active = state == WendyBLEReady && self.centralManager.isScanning;
     });
     if (!active) {
-        return (WendyBLEScanSnapshot){NULL, 0, strdup("Bluetooth discovery is no longer running")};
+        return (WendyBLEScanSnapshot){NULL, 0, strdup("Bluetooth discovery is no longer running"), state};
     }
     [self.discoveredLock lock];
     NSArray<NSString *> *addresses = [self.discovered allKeys];
@@ -240,22 +268,27 @@
 
 #pragma mark - C entry points
 
-int wendy_blescan_check(void) {
+WendyBLEState wendy_blescan_check(void) {
     @autoreleasepool {
+        WendyBLEState state = authorizationFailure();
+        if (state != WendyBLEReady) return state;
         // A full session with a delegate, not just a manager: the abort from a
         // sandboxed terminal happens asynchronously when CoreBluetooth reaches
         // bluetoothd over XPC, so the state callback has to actually fire.
         WendyBLEScanSession *session = [[WendyBLEScanSession alloc] init];
-        [session waitForReady:5];
-        return session.isReady ? 0 : 1;
+        return [session waitForReady:5];
     }
 }
 
-WendyBLEScanHandle wendy_blescan_start(int ready_timeout_seconds) {
+WendyBLEScanHandle wendy_blescan_start(int ready_timeout_seconds, WendyBLEState *state) {
     @autoreleasepool {
+        *state = authorizationFailure();
+        if (*state != WendyBLEReady) return NULL;
         WendyBLEScanSession *session = [[WendyBLEScanSession alloc] init];
-        [session waitForReady:ready_timeout_seconds];
-        if (!session.isReady || ![session startScanning]) {
+        *state = [session waitForReady:ready_timeout_seconds];
+        if (*state != WendyBLEReady) return NULL;
+        if (![session startScanning]) {
+            *state = WendyBLEFailed;
             return NULL;
         }
         // Hand ARC's reference to the caller; wendy_blescan_stop takes it back.

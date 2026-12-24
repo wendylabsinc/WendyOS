@@ -49,6 +49,32 @@ func wait[T any](t *testing.T, ch <-chan T) T {
 	}
 }
 
+func TestNamedSourceReportsFailedSetup(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	events := make(chan string, 4)
+	cfg := testConfig(func(context.Context, Candidate) error { return nil }, NamedSource(BLE, func(context.Context, func([]Candidate)) error { return errors.New("adapter unavailable") }))
+	cfg.SourceStarting = func(name string) { events <- "starting " + name }
+	cfg.SourceReady = func(name string, available func() bool, err error) {
+		if err == nil || err.Error() != "adapter unavailable" {
+			t.Errorf("lost adapter failure: %v", err)
+		}
+		if available != nil {
+			t.Error("failed check reported ready")
+		}
+		events <- "unavailable " + name
+		cancel()
+	}
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg) }()
+	if wait(t, events) != "starting ble" || wait(t, events) != "unavailable ble" {
+		t.Fatal("missing source transition")
+	}
+	if err := wait(t, done); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+}
+
 func TestRunKeepsAttachedLinkAfterAdvertisementDisappears(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

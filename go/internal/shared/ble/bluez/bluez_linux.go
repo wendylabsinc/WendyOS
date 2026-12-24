@@ -163,16 +163,21 @@ type Caller interface {
 // property is not a bool, which callers polling for a state change should treat
 // as "not yet" rather than as false.
 func LiveBoolProp(ctx context.Context, obj Caller, iface, prop string) (value, ok bool) {
-	call := obj.CallWithContext(ctx, PropsIface+".Get", 0, iface, prop)
-	if call.Err != nil {
-		return false, false
-	}
+	value, err := ReadBoolProp(ctx, obj, iface, prop)
+	return value, err == nil
+}
+
+// ReadBoolProp preserves D-Bus access failures for callers that report them.
+func ReadBoolProp(ctx context.Context, obj Caller, iface, prop string) (bool, error) {
 	var v dbus.Variant
-	if call.Store(&v) != nil {
-		return false, false
+	if err := obj.CallWithContext(ctx, PropsIface+".Get", 0, iface, prop).Store(&v); err != nil {
+		return false, err
 	}
-	b, isBool := v.Value().(bool)
-	return b, isBool
+	b, ok := v.Value().(bool)
+	if !ok {
+		return false, fmt.Errorf("invalid boolean property %s", prop)
+	}
+	return b, nil
 }
 
 // ErrorInfo pulls the D-Bus error name and message out of a godbus error,

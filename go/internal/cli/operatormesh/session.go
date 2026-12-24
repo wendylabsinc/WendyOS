@@ -49,6 +49,7 @@ type Options struct {
 	// ReportCarrierFailure is an optional local diagnostics sink. It receives
 	// no certificate or request payload and must not change attachment policy.
 	ReportCarrierFailure func(transport string, err error)
+	ReportStartup        func(grpcclient.OperatorCarrierStatus)
 }
 type Info struct {
 	Address  string `json:"address" cbor:"a"`
@@ -57,8 +58,9 @@ type Info struct {
 }
 type Session struct {
 	carrierMu         sync.Mutex
-	readySources      map[string]func() bool
+	sources           map[string]sourceState
 	initialScanDone   chan struct{}
+	partialReadyAt    time.Time
 	pendingCandidates bool // published by closing initialScanDone
 	agentMu           sync.Mutex
 	agentClients      map[meshid.Device]*grpcclient.AgentConnection
@@ -161,6 +163,9 @@ func (s *Session) Start(ctx context.Context) (<-chan error, error) {
 	done := make(chan struct{})
 	result := make(chan error, 1)
 	s.initialScanDone = make(chan struct{})
+	// Give fast sources time to report together. A stuck source must not
+	// hold up a usable connection for the entire foreground deadline.
+	s.partialReadyAt = time.Now().Add(2 * time.Second)
 	s.started = true
 	s.runCancel = cancel
 	s.runDone = done

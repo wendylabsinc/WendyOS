@@ -87,6 +87,25 @@ func (c Candidate) sameAdvertisement(d Candidate) bool {
 type Source func(context.Context, func([]Candidate)) error
 
 type sourceReadyKey struct{}
+type sourceReport func(name string, available func() bool, err error)
+type sourceStartingKey struct{}
+
+// NamedSource identifies a check before the first result, even when adapter
+// setup blocks. A source that exits before reporting readiness is unavailable.
+func NamedSource(name string, source Source) Source {
+	return func(ctx context.Context, emit func([]Candidate)) error {
+		if start, ok := ctx.Value(sourceStartingKey{}).(func(string)); ok {
+			start(name)
+		}
+		err := source(ctx, emit)
+		// Publish the cause with the withdrawal, before the initial scan
+		// can complete and a foreground caller reads the result.
+		if report, ok := ctx.Value(sourceReadyKey{}).(sourceReport); ok {
+			report(name, nil, err)
+		}
+		return err
+	}
+}
 
 // ReportSourceReady records local setup by the source that owns this name.
 // A scan can start successfully before any device is advertising.
@@ -100,8 +119,8 @@ func ReportSourceReady(ctx context.Context, name string, up bool) {
 
 // Polled sources can check that an observed interface still exists between scans.
 func reportSourceAvailability(ctx context.Context, name string, available func() bool) {
-	if report, ok := ctx.Value(sourceReadyKey{}).(func(string, func() bool)); ok {
-		report(name, available)
+	if report, ok := ctx.Value(sourceReadyKey{}).(sourceReport); ok {
+		report(name, available, nil)
 	}
 }
 
@@ -131,8 +150,10 @@ type Config struct {
 	SupportedTransports []string
 	Limits              Limits
 	Status              func(error)
+	// SourceStarting identifies the local check before it reports readiness.
+	SourceStarting func(name string)
 	// SourceReady registers a current availability check. A nil check withdraws the source.
-	SourceReady func(name string, available func() bool)
+	SourceReady func(name string, available func() bool, err error)
 	// InitialScanComplete runs once after every source has reported local readiness,
 	// emitted its first candidate snapshot, or returned. Candidate-only sources
 	// still need an authenticated link to establish which carrier is usable.

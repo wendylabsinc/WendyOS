@@ -77,6 +77,9 @@ func (a *operatorAttachment) open(ctx context.Context) (*operatorAttachmentState
 		cancel()
 	}
 	options.ReportCarrierFailure = operatorCarrierReporter(ctx)
+	if d, ok := ctx.Value(operatorDiagnosticsKey{}).(*operatorDiagnostics); ok {
+		options.ReportStartup = d.reportStartup
+	}
 	session, err := openOperatorSession(ctx, options)
 	if err != nil {
 		return nil, err

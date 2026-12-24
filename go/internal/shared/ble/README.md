@@ -252,17 +252,13 @@ WENDY_BLE_LIVE_SCAN=1 go test ./internal/shared/ble/scan -run TestLiveScan -v
 
 ## Permission preflight (the [`permission`](permission/) subpackage)
 
-`permission.Preflight(ctx)` is meant to be wired into `scan.Options.Preflight` (or run before any
-other first touch of the platform BLE stack) by a caller that wants a clean error instead of a
-crash on macOS. It re-execs the running binary as the hidden `__ble-check` subcommand
-(`permission.CheckArg`) — `cmd/wendy` registers that subcommand to run `scan.RunBLECheck()` and
-exit with its result — so the CoreBluetooth touch that can `SIGABRT` a process with no Bluetooth
-TCC permission kills a disposable child instead of the caller. The result is cached with
-`sync.Once` for the life of the process, since terminal Bluetooth permission cannot change while a
-`wendy` invocation is running.
+`permission.Preflight(ctx)` can run before scanning or connecting. On macOS the CLI runs
+`scan.RunBLECheck()` in a disposable `__ble-check` subprocess because CoreBluetooth can
+abort a process without Bluetooth permission. The helper returns distinct codes for denied
+or restricted access, powered-off or unsupported adapters, and timeouts.
 
-It has no platform build tags and no dependency on `scan` or `central` — it only knows how to
-re-exec itself and interpret an exit code, so it is safe for any caller in this module to import.
+The desktop CLI caches success and unexpected helper failures to avoid repeated crashes.
+It rechecks explicit Bluetooth failures and interrupted probes on the next attempt.
 
 ## Platform implementation notes
 

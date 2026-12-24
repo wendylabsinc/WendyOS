@@ -4,7 +4,6 @@ package permission
 
 import (
 	"context"
-	"errors"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/ble/scan"
 )
@@ -23,7 +22,7 @@ func Preflight(ctx context.Context) error {
 		return err
 	}
 	if state != 0 {
-		return errors.New("Bluetooth is unavailable; enable Bluetooth and allow Wendy access in Settings")
+		return scan.Failure(state)
 	}
 	return nil
 }

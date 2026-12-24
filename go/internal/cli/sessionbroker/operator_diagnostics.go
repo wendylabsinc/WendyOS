@@ -52,14 +52,33 @@ type operatorConnectFailure struct {
 	message, advice string
 }
 
-func (e *operatorConnectFailure) Error() string { return e.message + " " + e.step() }
+func (e *operatorConnectFailure) Error() string {
+	// Only render the bounded diagnostic. The underlying probe error may
+	// include local paths or untrusted peer text.
+	var startup *operatorStartupFailure
+	if errors.As(e.cause, &startup) {
+		message := startup.Error() + " " + e.message
+		if e.advice != "" {
+			message += " " + e.advice
+		}
+		return message
+	}
+	if errors.Is(e.cause, ErrCarrierStartupTimeout) {
+		return "The local Wendy Net service did not report a usable connection in time. " + e.message + " " + e.step()
+	}
+	return e.message + " " + e.step()
+}
+
 func (e *operatorConnectFailure) Unwrap() error { return e.cause }
 func (e *operatorConnectFailure) step() string {
 	if e.advice != "" {
 		return e.advice
 	}
 	if errors.Is(e.cause, ErrNoReadyCarrier) {
-		return carrierRecovery
+		return carrierRecoveryFor(e.cause)
+	}
+	if errors.Is(e.cause, ErrCarrierStartupTimeout) {
+		return timeoutRecovery
 	}
 	return "Run 'wendy net connect' to try again."
 }
@@ -67,7 +86,20 @@ func (e *operatorConnectFailure) step() string {
 // ErrNoReadyCarrier means every initial attempt finished and none succeeded.
 var ErrNoReadyCarrier = errors.New("Wendy Net couldn’t start a network connection on this computer.")
 
+const timeoutRecovery = "Check Wi-Fi, Ethernet or Bluetooth on this computer. Run 'wendy net connect --json' for a longer startup check."
+
 const carrierRecovery = "Connect to Wi-Fi or Ethernet, turn on Bluetooth, or plug in a USB network device. Then run 'wendy net connect' again."
+
+func carrierRecoveryFor(err error) string {
+	_, _, reasons := OperatorCarrierChecks(err)
+	switch reasons["ble"] {
+	case "bluetooth_permission_denied", "bluetooth_restricted", "bluetooth_check_failed":
+		return "Restore Bluetooth access or connect via Wi-Fi, Ethernet or USB. Then run 'wendy net connect' again."
+	case "bluetooth_unsupported", "bluetooth_no_adapter":
+		return "Connect via Wi-Fi, Ethernet or USB, then run 'wendy net connect' again."
+	}
+	return carrierRecovery
+}
 
 var errOperatorProfile = errors.New("Wendy Net couldn’t verify your sign-in on this computer.")
 
@@ -81,30 +113,38 @@ func OperatorRecovery(err error) (bool, []string) {
 	if errors.Is(err, errOperatorProfile) {
 		return false, []string{"Run 'wendy auth login' to sign in to your organization again."}
 	}
+	var connect *operatorConnectFailure
+	if errors.As(err, &connect) && connect.advice != "" {
+		return false, []string{connect.advice}
+	}
 	var startup *operatorStartupFailure
 	if errors.As(err, &startup) {
 		switch startup.failure.Kind {
+		case "checking":
+			return true, []string{timeoutRecovery}
 		case "no_local_carrier":
-			return true, []string{carrierRecovery}
+			return true, []string{carrierRecoveryFor(err)}
 		case "timeout", "connection_closed":
 			return true, []string{"Check that the nearby router is on and reachable over the network or Bluetooth. Then try again."}
 		case "issuer_chain", "certificate":
 			return false, []string{"Check that you selected the right organization and that the router’s clock is correct. If this continues, ask your administrator to check its certificate."}
 		case "device_pin":
 			return false, []string{"Before reconnecting, ask your administrator to confirm this is the device you expect and why its identity changed."}
-		default:
-			return false, []string{"Check that the router is on and belongs to your organization, then try again."}
+		case "attachment_failed":
+			if startup.failure.Transport != "" {
+				return false, []string{"Check the connection to the device and confirm it belongs to your organization."}
+			}
 		}
+		return false, []string{"Run 'wendy net disconnect', then 'wendy net connect --json' to restart the local service and check startup."}
 	}
-	var connect *operatorConnectFailure
-	if errors.As(err, &connect) {
+	if connect != nil {
 		return true, []string{connect.step()}
 	}
 	if errors.Is(err, ErrCarrierStartupTimeout) {
 		return true, []string{"Run 'wendy net connect' to try again."}
 	}
 	if errors.Is(err, ErrNoReadyCarrier) {
-		return true, []string{carrierRecovery}
+		return true, []string{carrierRecoveryFor(err)}
 	}
 	if errors.Is(err, errOperatorJoinPending) {
 		return true, []string{

@@ -81,6 +81,20 @@ func recv(t *testing.T, ch <-chan []BLEDeviceInfo) []BLEDeviceInfo {
 	}
 }
 
+func TestTerminalFailureReportedBeforeClose(t *testing.T) {
+	withFakeScanner(t, &fakeScanner{err: PoweredOff})
+	var cause error
+	updates, err := DiscoverBluetoothContinuous(t.Context(), Options{OnError: func(err error) { cause = err }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range updates {
+	}
+	if !errors.Is(cause, PoweredOff) {
+		t.Fatalf("lost adapter state: %v", cause)
+	}
+}
+
 func TestDiscoverEmitsFirstReadingImmediately(t *testing.T) {
 	withFakeScanner(t, &fakeScanner{readings: [][]BLEDeviceInfo{
 		{{Address: "AA:BB:CC:DD:EE:FF", Name: "one", RSSI: -50}},

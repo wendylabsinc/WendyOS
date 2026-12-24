@@ -95,3 +95,30 @@ func TestOperatorRecoveryOnlySuggestsAutomaticJoining(t *testing.T) {
 		}
 	}
 }
+
+func TestBluetoothAccessRecovery(t *testing.T) {
+	err := &operatorConnectFailure{cause: &checkFailure{cause: ErrNoReadyCarrier, checks: carrierChecks{Unavailable: []string{"ble"}, Reasons: map[string]string{"ble": "bluetooth_permission_denied"}}}, message: "Wendy Net is stopped."}
+	_, steps := OperatorRecovery(err)
+	if len(steps) != 1 || !strings.Contains(steps[0], "Restore Bluetooth access") || strings.Contains(err.Error(), "turn on Bluetooth") {
+		t.Fatalf("unexpected recovery: %v %v", err, steps)
+	}
+}
+
+func TestConnectCleanupPreservesSafeStartupDiagnosis(t *testing.T) {
+	for _, tc := range []struct{ kind, transport, want string }{
+		{"attachment_failed", "lite-usb", "connect over USB"},
+		{"attachment_failed", "", "local Wendy Net service"},
+		{"device_pin", "ble", "identity has changed"},
+		{"connection_closed", "tcp", "connection to a nearby router closed"},
+	} {
+		startup := &operatorStartupFailure{cause: errors.New("private probe details"), failure: operatorFailure{Kind: tc.kind, Transport: tc.transport}}
+		err := &operatorConnectFailure{cause: errors.Join(ErrCarrierStartupTimeout, startup), message: "Wendy Net is stopped."}
+		if got := err.Error(); !strings.Contains(got, tc.want) || !strings.Contains(got, err.message) || strings.Contains(got, "private") || strings.Contains(got, "to try again") {
+			t.Errorf("unexpected cleanup output: %s", got)
+		}
+		err.advice = "Wait for the other attempt."
+		if retry, steps := OperatorRecovery(err); retry || len(steps) != 1 || steps[0] != err.advice {
+			t.Errorf("lost cleanup advice: %v", steps)
+		}
+	}
+}
