@@ -260,7 +260,7 @@ func newInitCmd() *cobra.Command {
 	cmd.Flags().StringVar(&opts.appID, "app-id", "", "Application ID to write into wendy.json")
 	cmd.Flags().BoolVar(&opts.here, "here", false, "Scaffold into the current directory instead of creating a subdirectory")
 	cmd.Flags().StringVar(&opts.target, "target", "", "Target platform: wendyos (writes \"linux\" to wendy.json), wendy-lite, or darwin")
-	cmd.Flags().StringVar(&opts.language, "language", "", "Project language: swift, c (Wendy Lite native), python, rust, node, cpp, or mojo")
+	cmd.Flags().StringVar(&opts.language, "language", "", "Project language: swift or python, or c (Wendy Lite native); rust, node, cpp and mojo only with a --template that offers them")
 	cmd.Flags().StringVar(&opts.template, "template", "", "Project template (e.g. simple-api, fullstack)")
 	cmd.Flags().BoolVar(&opts.force, "force", false, "Overwrite template files in an existing directory (requires --template)")
 	cmd.Flags().StringVar(&opts.branch, "branch", "", fmt.Sprintf("Branch of the templates repo to use (default: %s)", templateRepoBranch))
@@ -1324,6 +1324,9 @@ func resolveInitLanguage(target string, opts initOptions) (string, error) {
 			return language, nil
 		}
 		if !isValidInitLanguage(language) {
+			if slices.Contains([]string{langRust, langNode, langCpp, langMojo}, language) {
+				return "", fmt.Errorf("a project without a template is written in %s or %s; %s is available only with a --template that offers it", langSwift, langPython, language)
+			}
 			return "", fmt.Errorf("invalid language %q (valid: %s, %s)", opts.language, langSwift, langPython)
 		}
 		if err := validateInitLanguage(target, language); err != nil {
