@@ -9,7 +9,8 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
-	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/t234"
+	"github.com/wendylabsinc/wendy/go/internal/shared/mediawrite"
+	"github.com/wendylabsinc/wendy/go/internal/shared/partition"
 )
 
 // A Jetson-like image whose `data` partition ships empty, as the WendyOS
@@ -80,7 +81,7 @@ func newStaleTestDrive(t *testing.T, size int64) string {
 // partitions.
 func requireStaleDataCleared(t *testing.T, disk []byte) {
 	t.Helper()
-	headEnd, tailStart := int64(staleDataStart+t234.StaleHeadBytes), int64(staleDataEnd-t234.StaleTailBytes)
+	headEnd, tailStart := int64(staleDataStart+partition.StaleHeadBytes), int64(staleDataEnd-partition.StaleTailBytes)
 	if !isAll(disk[staleDataStart:headEnd], 0) {
 		t.Error("the start of the data partition still holds the old filesystem")
 	}
@@ -144,9 +145,9 @@ func TestSeekableBmapWriteClearsStalePartitions(t *testing.T) {
 	}
 	const driveSize = staleDataEnd + 33*512 // exactly what the partitions need
 
-	layout := readImageGPTFrom(func() (io.ReadCloser, error) { return diskimage.OpenSeekableZstd(zst) })
+	layout := mediawrite.ReadGPTFrom(func() (io.ReadCloser, error) { return diskimage.OpenSeekableZstd(zst) })
 	fit, err := fitImageToDrive(b.ImageSize, layout, drive{DevicePath: "/dev/disk8", SizeBytes: driveSize})
-	if err != nil || fit.writeLimit != driveSize {
+	if err != nil || fit.WriteLimit != driveSize {
 		t.Fatalf("fitImageToDrive = %+v, %v; want a write clipped at the drive's end", fit, err)
 	}
 	si, err := diskimage.OpenSeekableZstd(zst)
@@ -159,7 +160,7 @@ func TestSeekableBmapWriteClearsStalePartitions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := applyBmapSeekable(si, clipWrites(dev, fit.writeLimit), b, func(int64) {}); err != nil {
+	if err := (mediawrite.BmapWriter{}).ApplySeekable(si, mediawrite.ClipWrites(dev, fit.WriteLimit), b, func(int64) {}); err != nil {
 		t.Fatalf("applyBmapSeekable: %v", err)
 	}
 	dev.Close()
@@ -178,8 +179,8 @@ func TestSeekableBmapWriteClearsStalePartitions(t *testing.T) {
 func TestSequentialWriteClearsStaleData(t *testing.T) {
 	img := buildStaleTestImage(t)
 	const driveSize = 19<<20 + 64<<10 // room for the partitions, less than the 20 MiB declared
-	fit, err := fitImageToDrive(int64(len(img)), readImageGPT(imageHead{bytes.NewReader(img)}), drive{DevicePath: "/dev/sdb", SizeBytes: driveSize})
-	if err != nil || fit.writeLimit != driveSize {
+	fit, err := fitImageToDrive(int64(len(img)), mediawrite.ReadGPTBytes(img), drive{DevicePath: "/dev/sdb", SizeBytes: driveSize})
+	if err != nil || fit.WriteLimit != driveSize {
 		t.Fatalf("fitImageToDrive = %+v, %v; want a write clipped at the drive's end", fit, err)
 	}
 	path := newStaleTestDrive(t, driveSize)
@@ -187,7 +188,7 @@ func TestSequentialWriteClearsStaleData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.Copy(f, fit.limitReader(bytes.NewReader(img))); err != nil {
+	if _, err := io.Copy(f, fit.LimitReader(bytes.NewReader(img))); err != nil {
 		t.Fatal(err)
 	}
 	f.Close()

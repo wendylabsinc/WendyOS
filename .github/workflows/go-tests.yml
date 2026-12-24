@@ -148,14 +148,8 @@ jobs:
         # of the former 300s under -race on main 08a9cb01 (2026-11-11).
         run: go test -gcflags=all=-c=1 ./... -race -vet=off -count=1 -timeout 600s
 
-      - name: Keep SDKs and reusable native backends independent of the CLI
-        run: |
-          go list -deps ./go/camera ./go/viewer ./go/deviceclient ./sdk/bridge \
-            ./go/internal/native/backend ./go/internal/native/mobile > "$RUNNER_TEMP/native-deps"
-          if grep -E '^github.com/(wendylabsinc/wendy/go/internal/cli|spf13/cobra)(/|$)' "$RUNNER_TEMP/native-deps"; then
-            echo "Keep product command adapters in the host entry points."
-            exit 1
-          fi
+      - name: Check native dependency graphs with cgo
+        run: bash .github/scripts/check-native-independence.sh deps
 
       - name: Check the native SDK bridge under the race detector
         run: go test -race -tags viewerfixture ./sdk/bridge
@@ -1133,6 +1127,10 @@ jobs:
         env:
           APP_PLATFORM: ${{ matrix.platform }}
         run: bash .github/scripts/test-native-app.sh "$APP_PLATFORM"
+      - name: Build native product without CLI sources or worker
+        env:
+          APP_PLATFORM: ${{ matrix.platform }}
+        run: bash .github/scripts/check-native-independence.sh "$APP_PLATFORM"
       - name: Exercise WendyNotify HTTP and private notification socket
         if: matrix.platform == 'macos'
         timeout-minutes: 15

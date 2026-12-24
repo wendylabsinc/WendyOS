@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
+	"github.com/wendylabsinc/wendy/go/internal/shared/mediawrite"
 )
 
 // syncHandleDisk is an in-memory drive behind one shared file pointer, like a
@@ -107,14 +108,11 @@ func wrongBlocks(disk, img []byte, b *Bmap) int {
 // pointer and then writing at it misplaces chunks, and the bmap checksums,
 // which cover the image rather than the drive, do not catch it.
 func TestSeekableBmapWriteNeedsPositionalWrites(t *testing.T) {
-	oldChunk, oldWorkers := bmapChunkSize, bmapWriteConcurrency
-	bmapChunkSize = 4096
-	bmapWriteConcurrency = writersForStorage(StorageNVMe)
-	defer func() { bmapChunkSize, bmapWriteConcurrency = oldChunk, oldWorkers }()
+	writer := mediawrite.BmapWriter{ChunkSize: 4096, Writers: writersForStorage(StorageNVMe)}
 
 	img, b := buildRandomBmapImage()
 	comp := encodeSeekable(t, img, int(b.BlockSize))
-	mapped := mappedBytes(b) / b.BlockSize
+	mapped := mediawrite.MappedBytes(b) / b.BlockSize
 
 	for _, tc := range []struct {
 		name       string
@@ -136,13 +134,13 @@ func TestSeekableBmapWriteNeedsPositionalWrites(t *testing.T) {
 			if tc.positional {
 				pwrite = disk.positionalWrite
 			}
-			if err := applyBmapSeekable(si, sectorWriterAt{pwrite: pwrite}, b, func(int64) {}); err != nil {
+			if err := writer.ApplySeekable(si, sectorWriterAt{pwrite: pwrite}, b, func(int64) {}); err != nil {
 				t.Fatalf("applyBmapSeekable: %v", err)
 			}
 			wrong := wrongBlocks(disk.buf, img, b)
 			t.Logf("%d of %d mapped blocks wrong", wrong, mapped)
 			if !tc.positional && wrong == 0 {
-				t.Fatalf("seek-then-write with %d writers left the drive intact; the test no longer exercises concurrent writers", bmapWriteConcurrency)
+				t.Fatalf("seek-then-write with %d writers left the drive intact; the test no longer exercises concurrent writers", writer.Writers)
 			}
 			if tc.positional && wrong != 0 {
 				t.Fatalf("%d of %d mapped blocks written at the wrong offset", wrong, mapped)

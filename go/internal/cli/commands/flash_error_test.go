@@ -7,6 +7,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/mediawrite"
 )
 
 // TestIsDeviceFlashFailure_Table pins which fast-path failures skip the futile
@@ -43,8 +45,8 @@ func TestIsDeviceFlashFailure_Table(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := isDeviceFlashFailure(tt.err); got != tt.want {
-				t.Fatalf("isDeviceFlashFailure(%q) = %v, want %v", tt.err, got, tt.want)
+			if got := mediawrite.DeviceFailure(tt.err); got != tt.want {
+				t.Fatalf("mediawrite.DeviceFailure(%q) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
 	}
@@ -97,7 +99,7 @@ func TestFramePrimaryFlashError_PreservesCauseAndOffset(t *testing.T) {
 	}
 	// The framed error must still read as device-level so the caller skips the
 	// fallback — framing must not mask the underlying cause.
-	if !isDeviceFlashFailure(framed) {
+	if !mediawrite.DeviceFailure(framed) {
 		t.Errorf("framed device error no longer classifies as device-level: %v", framed)
 	}
 }
@@ -110,7 +112,7 @@ func TestCombineFlashFailure_BothErrorsPresent(t *testing.T) {
 	primary := framePrimaryFlashError("seekable block-map write", 16_300_000_000, 16_400_000_000, primaryCause)
 	fallback := errors.New("writing image: exit status 1\ndd: /dev/rdisk12: Permission denied")
 
-	combined := combineFlashFailure(primary, fallback)
+	combined := &mediawrite.WriteError{Primary: primary, Fallback: fallback, Retried: true}
 	msg := combined.Error()
 
 	if !errors.Is(combined, primaryCause) {

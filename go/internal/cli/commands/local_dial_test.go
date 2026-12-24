@@ -22,7 +22,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/mtls"
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
-	"github.com/wendylabsinc/wendy/go/internal/cli/closedtest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/closedtest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"

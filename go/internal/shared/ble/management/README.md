@@ -12,13 +12,11 @@ README.
 | `agent_tls_over_ble.go` | `NewClientTLSConfig` — the mTLS config for the agent path. `InsecureSkipVerify: true` with real validation in `VerifyConnection`, because there is no hostname over L2CAP and ML-DSA chain certs don't parse in Go's built-in verifier. Depends on `shared/certs`. |
 | `lite_client.go` | `LiteClient` — Wendy Lite (ESP32) Wi-Fi provisioning over GATT: write SSID, write password, subscribe to status, write the connect command, wait for `CONNECTED` or `FAILED`. |
 
-## The one that got away
+## Discovery
 
-`lite_info.go` — the Wendy Lite GATT info service, carrying the board's L2CAP PSM and the identity it
-advertises for itself — belongs with these but lives in
-[`internal/shared/ble`](../lite_info.go). `shared/discovery` reads it to decide whether
-a board is worth listing without importing the protocol clients.
-That package is *also* named `ble`; no file currently needs both, and a future one must alias.
+[The Lite information service](../lite_info.go) provides the advertised board
+identity and L2CAP PSM. Discovery reads it before connecting. Authenticate
+the peer before trusting the advertised identity.
 
 ## Two independent PSMs, both 128
 

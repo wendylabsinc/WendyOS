@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
-	"github.com/wendylabsinc/wendy/go/internal/cli/closedtest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/closedtest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/localkey"

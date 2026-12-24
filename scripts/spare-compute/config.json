@@ -7,7 +7,7 @@
       "target": "FuzzH264ChunkBoundaries"
     },
     {
-      "package": "go/internal/shared/tegraflash/t234",
+      "package": "go/internal/shared/partition",
       "target": "FuzzStaleExtentsPreserveWrittenBytes"
     },
     {

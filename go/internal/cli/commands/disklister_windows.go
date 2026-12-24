@@ -3,6 +3,8 @@
 package commands
 
 import (
+	"context"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +16,9 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 	"github.com/wendylabsinc/wendy/go/internal/shared/env"
+	"github.com/wendylabsinc/wendy/go/internal/shared/installjobs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/mediawrite"
+	"github.com/wendylabsinc/wendy/go/onboarding"
 )
 
 // Windows IOCTL codes for volume management.
@@ -114,15 +119,17 @@ func parseDiskNumber(devPath string) (int, error) {
 // We first inspect Get-Disk's PartitionStyle: an uninitialized disk reports
 // "RAW" and Clear-Disk has nothing to do. Skipping in that case avoids a
 // non-terminating error whose message text is locale-dependent.
-func clearDiskPartitions(diskNum int) error {
-	script := fmt.Sprintf(
-		"$d = Get-Disk -Number %d -ErrorAction Stop; "+
-			"if ($d.PartitionStyle -ne 'RAW') { "+
-			"Clear-Disk -Number %d -RemoveData -RemoveOEM -Confirm:$false "+
-			"}",
-		diskNum, diskNum,
-	)
-	out, err := exec.Command(env.PowershellExe(), "-NoProfile", "-Command", script).CombinedOutput()
+func clearDiskPartitions(ctx context.Context, diskNum int, j *onboarding.Job) error {
+	script := fmt.Sprintf("$d = Get-Disk -Number %d -ErrorAction Stop; ", diskNum)
+	if j != nil {
+		// Compare the same properties as Probe on the CIM object passed to
+		// Clear-Disk. Never interpolate raw device strings as PowerShell code.
+		identity := base64.StdEncoding.EncodeToString([]byte(j.Target.Identity))
+		script += "$observed = $d | Select-Object SerialNumber,UniqueId,Path | ConvertTo-Json -Compress; " +
+			"if ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($observed)) -cne '" + identity + "') { throw 'Drive identity changed' }; "
+	}
+	script += "if ($d.PartitionStyle -ne 'RAW') { $d | Clear-Disk -RemoveData -RemoveOEM -Confirm:$false -ErrorAction Stop }"
+	out, err := exec.CommandContext(ctx, env.PowershellExe(), "-NoProfile", "-Command", script).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("clearing disk %d: %s: %w", diskNum, strings.TrimSpace(string(out)), err)
 	}
@@ -216,7 +223,7 @@ func (ld *lockedDisk) close() {
 // openLockedDisk brings d online, clears its partitions, locks any lettered
 // volumes, opens the raw physical drive handle, and applies the DASD / lock
 // IOCTLs. The caller must call close() on the returned lockedDisk.
-func openLockedDisk(d drive) (*lockedDisk, error) {
+func openLockedDisk(ctx context.Context, d drive, job *onboarding.Job) (*lockedDisk, error) {
 	diskNum, err := parseDiskNumber(d.DevicePath)
 	if err != nil {
 		return nil, err
@@ -233,7 +240,15 @@ func openLockedDisk(d drive) (*lockedDisk, error) {
 	// disks (e.g. from a prior Jetson flash) may contain many partitions
 	// without drive letters that getVolumesForDisk cannot enumerate. Those
 	// hidden volumes stay mounted and cause "Access is denied" on write.
-	if err := clearDiskPartitions(diskNum); err != nil {
+	if job != nil {
+		if err := installjobs.RecheckTarget(ctx, job); err != nil {
+			return nil, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := clearDiskPartitions(ctx, diskNum, job); err != nil {
 		return nil, err
 	}
 
@@ -282,6 +297,13 @@ func openLockedDisk(d drive) (*lockedDisk, error) {
 	}
 	ld.handle = handle
 	ld.diskFile = os.NewFile(uintptr(handle), d.DevicePath)
+	if job != nil {
+		if err := installjobs.RecheckTarget(ctx, job); err != nil {
+			ld.diskFile.Close()
+			ld.closeVolumeHandles()
+			return nil, err
+		}
+	}
 
 	var bytesReturned uint32
 	// Allow writes beyond the reported partition layout. Without this,
@@ -297,7 +319,7 @@ func openLockedDisk(d drive) (*lockedDisk, error) {
 // carries its own offset rather than seeking the handle's shared file pointer
 // first (see sectorWriterAt), so the concurrent writers applyBmapSeekable
 // runs on NVMe drives can share the handle.
-func handleWriterAt(h syscall.Handle) io.WriterAt {
+func handleWriterAt(ctx context.Context, h syscall.Handle) io.WriterAt {
 	return sectorWriterAt{pwrite: func(p []byte, off int64) (int, error) {
 		// h is a synchronous handle (no FILE_FLAG_OVERLAPPED). Given an
 		// OVERLAPPED, WriteFile writes at its offset instead of the file
@@ -305,6 +327,9 @@ func handleWriterAt(h syscall.Handle) io.WriterAt {
 		// does on such a handle. Windows still runs one I/O at a time on a
 		// synchronous handle, so the writers do not deepen the drive's
 		// queue; this only keeps each chunk at its own offset.
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 		ov := syscall.Overlapped{Offset: uint32(off), OffsetHigh: uint32(off >> 32)}
 		var done uint32
 		err := syscall.WriteFile(h, p, &done, &ov)
@@ -315,37 +340,40 @@ func handleWriterAt(h syscall.Handle) io.WriterAt {
 // writeImageWithBmap flashes the image to d using the block map. It acquires
 // the same locked disk handle as writeImageToDisk and calls applyBmap to write
 // only the mapped ranges. progress is driven directly by applyBmap.
-func writeImageWithBmap(r io.Reader, totalSize int64, d drive, bmapPath string, fit imageFit, progressFn func(written int64)) error {
+func writeImageWithBmap(ctx context.Context, r io.Reader, totalSize int64, d drive, bmapPath string, fit imageFit, progressFn func(written int64)) error {
 	data, err := os.ReadFile(bmapPath)
 	if err != nil {
 		return fmt.Errorf("reading bmap: %w", err)
 	}
-	b, err := parseBmap(data)
+	b, err := mediawrite.ParseBmap(data)
 	if err != nil {
 		return err
 	}
 
-	ld, err := openLockedDisk(d)
+	ld, err := openLockedDisk(ctx, d, nil)
 	if err != nil {
 		return err
 	}
 	defer ld.close()
 
-	if err := applyBmap(r, clipWrites(handleWriterAt(ld.handle), fit.writeLimit), b, progressFn); err != nil {
+	if err := (mediawrite.BmapWriter{}).Apply(r, mediawrite.ClipWrites(handleWriterAt(ctx, ld.handle), fit.WriteLimit), b, progressFn); err != nil {
 		return err
 	}
 	_ = totalSize
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return finishLockedImageWrite(ld, d, fit)
 }
 
 // writeImageWithBmapSeekable opens the seekable source and writes only mapped
 // ranges to the locked disk handle in-process (no helper on Windows).
-func writeImageWithBmapSeekable(sourcePath, bmapPath string, d drive, fit imageFit, progressFn func(int64)) error {
+func writeImageWithBmapSeekable(ctx context.Context, sourcePath, bmapPath string, d drive, fit imageFit, progressFn func(int64)) error {
 	data, err := os.ReadFile(bmapPath)
 	if err != nil {
 		return fmt.Errorf("reading bmap: %w", err)
 	}
-	b, err := parseBmap(data)
+	b, err := mediawrite.ParseBmap(data)
 	if err != nil {
 		return err
 	}
@@ -357,7 +385,7 @@ func writeImageWithBmapSeekable(sourcePath, bmapPath string, d drive, fit imageF
 	if si.Size() != b.ImageSize {
 		return fmt.Errorf("seekable image size %d != bmap image size %d", si.Size(), b.ImageSize)
 	}
-	ld, err := openLockedDisk(d)
+	ld, err := openLockedDisk(ctx, d, nil)
 	if err != nil {
 		return err
 	}
@@ -365,26 +393,43 @@ func writeImageWithBmapSeekable(sourcePath, bmapPath string, d drive, fit imageF
 	// In-process on Windows (no helper subprocess), so set the writer
 	// concurrency directly from the storage type: parallel for NVMe, sequential
 	// for SD/USB media whose FTL is hurt by scattered concurrent writes.
-	bmapWriteConcurrency = writersForStorage(d.StorageType)
-	if err := applyBmapSeekable(si, clipWrites(handleWriterAt(ld.handle), fit.writeLimit), b, progressFn); err != nil {
+	writer := mediawrite.BmapWriter{Writers: writersForStorage(d.StorageType)}
+	if err := writer.ApplySeekable(si, mediawrite.ClipWrites(handleWriterAt(ctx, ld.handle), fit.WriteLimit), b, progressFn); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return finishLockedImageWrite(ld, d, fit)
 }
 
-func writeImageToDisk(r io.Reader, totalSize int64, d drive, fit imageFit, progressFn func(written int64)) error {
-	ld, err := openLockedDisk(d)
+func writeImageToDisk(ctx context.Context, r io.Reader, totalSize int64, d drive, fit imageFit, progressFn func(written int64)) error {
+	return writeWindowsImage(ctx, r, d, fit, progressFn, nil)
+}
+
+func writeJobImage(ctx context.Context, r io.Reader, d drive, job *onboarding.Job) error {
+	return writeWindowsImage(ctx, r, d, imageFit{}, nil, job)
+}
+
+func writeWindowsImage(ctx context.Context, r io.Reader, d drive, fit imageFit, progressFn func(int64), job *onboarding.Job) error {
+	ld, err := openLockedDisk(ctx, d, job)
 	if err != nil {
 		return err
 	}
 	defer ld.close()
 
-	r = fit.limitReader(r)
+	r = fit.LimitReader(r)
 
 	buf := make([]byte, 4*1024*1024) // 4 MiB
 	var totalWritten int64
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		n, readErr := r.Read(buf)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if n > 0 {
 			// Writes to raw disks on Windows must be sector-aligned.
 			// Pad the final chunk to a 512-byte boundary.
@@ -415,6 +460,9 @@ func writeImageToDisk(r io.Reader, totalSize int64, d drive, fit imageFit, progr
 	// Suppress unused import warning — unsafe is needed for DeviceIoControl pointer args.
 	_ = unsafe.Sizeof(0)
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return finishLockedImageWrite(ld, d, fit)
 }
 

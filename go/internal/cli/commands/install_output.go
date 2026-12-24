@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -76,20 +77,12 @@ func installResult(w io.Writer, text string) {
 
 // runProgress runs work behind prog's bar, or directly when no terminal can
 // draw one (JSON, CI, services), noting title for the log instead.
-func runProgress(title string, prog tui.ProgressModel, work func(send func(tui.ProgressUpdateMsg)) error) (workErr, uiErr error) {
+func runProgress(ctx context.Context, title string, prog tui.ProgressModel, work func(ctx context.Context, send func(tui.ProgressUpdateMsg)) error) (workErr, uiErr error) {
 	if jsonOutput || !isInteractiveTerminal() {
 		installNote(os.Stdout, "%s...", title)
-		return work(func(tui.ProgressUpdateMsg) {}), nil
+		return work(ctx, func(tui.ProgressUpdateMsg) {}), nil
 	}
-	p := tui.NewProgressProgram(prog)
-	go func() {
-		p.Send(tui.ProgressDoneMsg{Err: work(func(m tui.ProgressUpdateMsg) { p.Send(m) })})
-	}()
-	final, err := tui.RunProgram(p)
-	if err != nil {
-		return nil, fmt.Errorf("progress TUI: %w", err)
-	}
-	return final.(tui.ProgressModel).Err(), nil
+	return tui.RunProgressWork(ctx, tui.NewProgressProgram(prog), work)
 }
 
 // writtenDetail is the "Image written" detail; an unknown size is left out.

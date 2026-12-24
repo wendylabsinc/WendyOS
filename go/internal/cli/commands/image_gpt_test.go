@@ -11,9 +11,11 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"unicode/utf16"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
+	"github.com/wendylabsinc/wendy/go/internal/shared/mediawrite"
 )
 
 // testPart is a partition of a synthetic GPT image, in sectors.
@@ -41,7 +43,7 @@ func buildTestGPTImage(t *testing.T, ss, sectors int64, parts []testPart) []byte
 	pmbr[4] = 0xEE
 	pmbr[5], pmbr[6], pmbr[7] = 0xFF, 0xFF, 0xFF
 	binary.LittleEndian.PutUint32(pmbr[8:12], 1)
-	binary.LittleEndian.PutUint32(pmbr[12:16], protectiveMBRSectors(sectors))
+	binary.LittleEndian.PutUint32(pmbr[12:16], uint32(min(sectors-1, 0xFFFFFFFF)))
 	img[510], img[511] = 0x55, 0xAA
 
 	entries := make([]byte, 128*128)
@@ -99,7 +101,7 @@ func verifyTestGPT(t *testing.T, disk []byte, ss int64, parts []testPart) {
 	if disk[510] != 0x55 || disk[511] != 0xAA || pmbr[4] != 0xEE {
 		t.Fatal("protective MBR is missing")
 	}
-	if got, want := binary.LittleEndian.Uint32(pmbr[12:16]), protectiveMBRSectors(sectors); got != want {
+	if got, want := binary.LittleEndian.Uint32(pmbr[12:16]), uint32(min(sectors-1, 0xFFFFFFFF)); got != want {
 		t.Errorf("protective MBR covers %d sectors, want %d", got, want)
 	}
 	header := func(name string, h []byte, my, alt, entriesLBA int64) []byte {
@@ -243,21 +245,21 @@ const (
 
 func TestReadImageGPTMeasuresPartitions(t *testing.T) {
 	img := buildTestGPTImage(t, 512, jetsonLikeSectors, jetsonLikeParts)
-	g := readImageGPT(imageHead{bytes.NewReader(img[:imageHeadBytes])})
+	g := mediawrite.ReadGPTBytes(img[:1<<20])
 	if g == nil {
 		t.Fatal("readImageGPT found no GPT")
 	}
-	if g.sectorSize != 512 || g.declaredSize != int64(len(img)) || g.requiredSize != jetsonLikeRequired {
+	if g.SectorSize != 512 || g.DeclaredSize != int64(len(img)) || g.RequiredSize != jetsonLikeRequired {
 		t.Fatalf("readImageGPT = sector %d, declared %d, required %d; want 512, %d, %d",
-			g.sectorSize, g.declaredSize, g.requiredSize, len(img), jetsonLikeRequired)
+			g.SectorSize, g.DeclaredSize, g.RequiredSize, len(img), jetsonLikeRequired)
 	}
 }
 
 func TestImageStreamPeekGPT(t *testing.T) {
 	img := buildTestGPTImage(t, 512, jetsonLikeSectors, jetsonLikeParts)
 	s := &imageStream{ReadCloser: io.NopCloser(bytes.NewReader(img)), UncompressedSize: int64(len(img))}
-	if g := peekGPT(s); g == nil || g.requiredSize != jetsonLikeRequired {
-		t.Fatalf("peekGPT() = %+v, want the image's GPT", g)
+	if g := mediawrite.PeekGPT(s); g == nil || g.RequiredSize != jetsonLikeRequired {
+		t.Fatalf("mediawrite.PeekGPT() = %+v, want the image's GPT", g)
 	}
 	if got, err := io.ReadAll(s); err != nil || !bytes.Equal(got, img) {
 		t.Fatalf("stream after peekGPT: %d bytes, %v; want the whole image", len(got), err)
@@ -266,8 +268,8 @@ func TestImageStreamPeekGPT(t *testing.T) {
 	// A short image without a GPT comes back unchanged too.
 	short := []byte("not a disk image")
 	s = &imageStream{ReadCloser: io.NopCloser(bytes.NewReader(short))}
-	if g := peekGPT(s); g != nil {
-		t.Fatalf("peekGPT() found a GPT in %q", short)
+	if g := mediawrite.PeekGPT(s); g != nil {
+		t.Fatalf("mediawrite.PeekGPT() found a GPT in %q", short)
 	}
 	if got, err := io.ReadAll(s); err != nil || !bytes.Equal(got, short) {
 		t.Fatalf("stream after peekGPT = %q, %v; want %q", got, err, short)
@@ -275,9 +277,9 @@ func TestImageStreamPeekGPT(t *testing.T) {
 
 	// A read error is kept for the write to report, after the bytes read.
 	boom := errors.New("boom")
-	s = &imageStream{ReadCloser: io.NopCloser(io.MultiReader(bytes.NewReader(img[:4096]), errReader{boom}))}
-	if g := peekGPT(s); g != nil {
-		t.Fatal("peekGPT() parsed a GPT from a failed read")
+	s = &imageStream{ReadCloser: io.NopCloser(io.MultiReader(bytes.NewReader(img[:4096]), iotest.ErrReader(boom)))}
+	if g := mediawrite.PeekGPT(s); g != nil {
+		t.Fatal("mediawrite.PeekGPT() parsed a GPT from a failed read")
 	}
 	if got, err := io.ReadAll(s); !errors.Is(err, boom) || !bytes.Equal(got, img[:4096]) {
 		t.Fatalf("stream after a failed peek: %d bytes, %v; want 4096 bytes then boom", len(got), err)
@@ -288,12 +290,12 @@ func TestReadImageGPTFourKSectors(t *testing.T) {
 	// 4096-byte sectors: 4 sectors of entries, so the backup GPT takes 5.
 	parts := []testPart{{256, 511, "APP"}, {512, 767, "data"}}
 	img := buildTestGPTImage(t, 4096, 2048, parts)
-	g := readImageGPTFrom(func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(img)), nil })
+	g := mediawrite.ReadGPTFrom(func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(img)), nil })
 	if g == nil {
 		t.Fatal("readImageGPT found no GPT")
 	}
-	if want := int64(767+1+5) * 4096; g.sectorSize != 4096 || g.requiredSize != want {
-		t.Fatalf("readImageGPT = sector %d, required %d; want 4096, %d", g.sectorSize, g.requiredSize, want)
+	if want := int64(767+1+5) * 4096; g.SectorSize != 4096 || g.RequiredSize != want {
+		t.Fatalf("readImageGPT = sector %d, required %d; want 4096, %d", g.SectorSize, g.RequiredSize, want)
 	}
 
 	drive := int64(1024 * 4096)
@@ -302,7 +304,7 @@ func TestReadImageGPTFourKSectors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.Copy(f, imageFit{writeLimit: drive}.limitReader(bytes.NewReader(img))); err != nil {
+	if _, err := io.Copy(f, imageFit{WriteLimit: drive}.LimitReader(bytes.NewReader(img))); err != nil {
 		t.Fatal(err)
 	}
 	f.Close()
@@ -322,7 +324,7 @@ func TestReadImageGPTIgnoresMBRImages(t *testing.T) {
 	binary.LittleEndian.PutUint32(part[8:12], 8192)
 	binary.LittleEndian.PutUint32(part[12:16], 512)
 	img[510], img[511] = 0x55, 0xAA
-	if g := readImageGPTFrom(func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(img)), nil }); g != nil {
+	if g := mediawrite.ReadGPTFrom(func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(img)), nil }); g != nil {
 		t.Fatalf("readImageGPT found a GPT in an MBR image: %+v", g)
 	}
 
@@ -341,7 +343,7 @@ func TestFitImageToDrive(t *testing.T) {
 	// The numbers from WDY-3974: the Jetson Orin Nano 0.19.5 NVMe image
 	// declares a 251.3 GB disk, its partitions end at 27.64 GB, and the drive
 	// is a 128 GB SSD in a USB enclosure.
-	jetson := &imageGPT{sectorSize: 512, declaredSize: 251_255_586_816, requiredSize: 27_640_000_000}
+	jetson := &imageGPT{SectorSize: 512, DeclaredSize: 251_255_586_816, RequiredSize: 27_640_000_000}
 	ssd := drive{Name: "RTL9210C", DevicePath: "/dev/disk8", SizeBytes: 128_035_676_160}
 	tests := []struct {
 		name      string
@@ -352,16 +354,16 @@ func TestFitImageToDrive(t *testing.T) {
 		wantErr   string
 	}{
 		{"WDY-3974: GPT image on a smaller drive that holds its partitions", 251_255_586_816, jetson, ssd,
-			imageFit{writeLimit: ssd.SizeBytes, relocateGPT: true}, ""},
+			imageFit{WriteLimit: ssd.SizeBytes, RelocateGPT: true}, ""},
 		{"drive too small for the partitions", 251_255_586_816, jetson,
 			drive{Name: "SD Card", DevicePath: "/dev/disk4", SizeBytes: 15_931_539_456}, imageFit{}, "needs 27.6 GB"},
 		{"drive exactly the partitions' size", 251_255_586_816, jetson,
-			drive{DevicePath: "/dev/disk4", SizeBytes: jetson.requiredSize}, imageFit{writeLimit: jetson.requiredSize, relocateGPT: true}, ""},
+			drive{DevicePath: "/dev/disk4", SizeBytes: jetson.RequiredSize}, imageFit{WriteLimit: jetson.RequiredSize, RelocateGPT: true}, ""},
 		{"drive larger than the declared disk", 251_255_586_816, jetson,
-			drive{DevicePath: "/dev/disk4", SizeBytes: 500_107_862_016}, imageFit{relocateGPT: true}, ""},
+			drive{DevicePath: "/dev/disk4", SizeBytes: 500_107_862_016}, imageFit{RelocateGPT: true}, ""},
 		{"drive the declared disk's size", 251_255_586_816, jetson,
 			drive{DevicePath: "/dev/disk4", SizeBytes: 251_255_586_816}, imageFit{}, ""},
-		{"unknown image size", 0, jetson, ssd, imageFit{writeLimit: ssd.SizeBytes, relocateGPT: true}, ""},
+		{"unknown image size", 0, jetson, ssd, imageFit{WriteLimit: ssd.SizeBytes, RelocateGPT: true}, ""},
 		{"unknown drive size keeps the old behaviour", 251_255_586_816, jetson, drive{DevicePath: "/dev/disk4"}, imageFit{}, ""},
 		{"no GPT: image larger than drive", 18_165_548_032, nil,
 			drive{DevicePath: "/dev/sdb", SizeBytes: 7_948_206_080}, imageFit{}, "needs 18.2 GB"},
@@ -391,12 +393,12 @@ func TestBmapWriteToSmallerDrive(t *testing.T) {
 	b := bmapForImage(img, 4096)
 	const driveSize = 5 << 20
 
-	layout := readImageGPTFrom(func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(img)), nil })
+	layout := mediawrite.ReadGPTFrom(func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(img)), nil })
 	fit, err := fitImageToDrive(b.ImageSize, layout, drive{DevicePath: "/dev/disk8", SizeBytes: driveSize})
 	if err != nil {
 		t.Fatalf("fitImageToDrive: %v", err)
 	}
-	if fit != (imageFit{writeLimit: driveSize, relocateGPT: true}) {
+	if fit != (imageFit{WriteLimit: driveSize, RelocateGPT: true}) {
 		t.Fatalf("fit = %+v, want a write clipped at the drive's end and a GPT rewrite", fit)
 	}
 
@@ -406,7 +408,7 @@ func TestBmapWriteToSmallerDrive(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := newTestDrive(t, driveSize)
-	if err := runBmapWrite(path, bmapPath, bytes.NewReader(img), fit.writeLimit); err != nil {
+	if err := runBmapWrite(path, bmapPath, bytes.NewReader(img), fit.WriteLimit); err != nil {
 		t.Fatalf("runBmapWrite: %v", err)
 	}
 	if err := relocateTestDrive(t, path); err != nil {
@@ -438,7 +440,7 @@ func TestSeekableBmapWriteToSmallerDrive(t *testing.T) {
 	// Exactly what the partitions need: not even a whole 4 KiB block.
 	const driveSize = jetsonLikeRequired
 
-	layout := readImageGPTFrom(func() (io.ReadCloser, error) { return diskimage.OpenSeekableZstd(zst) })
+	layout := mediawrite.ReadGPTFrom(func() (io.ReadCloser, error) { return diskimage.OpenSeekableZstd(zst) })
 	fit, err := fitImageToDrive(b.ImageSize, layout, drive{DevicePath: "/dev/disk8", SizeBytes: driveSize})
 	if err != nil {
 		t.Fatalf("fitImageToDrive: %v", err)
@@ -455,12 +457,12 @@ func TestSeekableBmapWriteToSmallerDrive(t *testing.T) {
 		t.Fatal(err)
 	}
 	var progress int64
-	if err := applyBmapSeekable(si, clipWrites(dev, fit.writeLimit), b, func(n int64) { progress = n }); err != nil {
+	if err := (mediawrite.BmapWriter{}).ApplySeekable(si, mediawrite.ClipWrites(dev, fit.WriteLimit), b, func(n int64) { progress = n }); err != nil {
 		t.Fatalf("applyBmapSeekable: %v", err)
 	}
 	dev.Close()
-	if progress != mappedBytes(b) {
-		t.Errorf("progress = %d, want every mapped byte (%d), skipped ones included", progress, mappedBytes(b))
+	if progress != mediawrite.MappedBytes(b) {
+		t.Errorf("progress = %d, want every mapped byte (%d), skipped ones included", progress, mediawrite.MappedBytes(b))
 	}
 	if err := relocateTestDrive(t, path); err != nil {
 		t.Fatalf("relocate: %v", err)
@@ -475,11 +477,11 @@ func TestSeekableBmapWriteToSmallerDrive(t *testing.T) {
 func TestSequentialWriteToSmallerDrive(t *testing.T) {
 	img := buildTestGPTImage(t, 512, jetsonLikeSectors, jetsonLikeParts)
 	const driveSize = 6 << 20
-	fit, err := fitImageToDrive(int64(len(img)), readImageGPT(imageHead{bytes.NewReader(img)}), drive{DevicePath: "/dev/sdb", SizeBytes: driveSize})
+	fit, err := fitImageToDrive(int64(len(img)), mediawrite.ReadGPTBytes(img), drive{DevicePath: "/dev/sdb", SizeBytes: driveSize})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fit.sequentialTotal(int64(len(img))); got != driveSize {
+	if got := fit.SequentialTotal(int64(len(img))); got != driveSize {
 		t.Errorf("sequentialTotal = %d, want the drive size %d", got, driveSize)
 	}
 	path := newTestDrive(t, driveSize)
@@ -487,7 +489,7 @@ func TestSequentialWriteToSmallerDrive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, err := io.Copy(f, fit.limitReader(bytes.NewReader(img)))
+	n, err := io.Copy(f, fit.LimitReader(bytes.NewReader(img)))
 	f.Close()
 	if err != nil || n != driveSize {
 		t.Fatalf("copied %d bytes, %v; want %d", n, err, driveSize)
@@ -503,8 +505,8 @@ func TestSequentialWriteToSmallerDrive(t *testing.T) {
 func TestRelocateGPTToLargerDrive(t *testing.T) {
 	img := buildTestGPTImage(t, 512, jetsonLikeSectors, jetsonLikeParts)
 	const driveSize = 12 << 20
-	fit, err := fitImageToDrive(int64(len(img)), readImageGPT(imageHead{bytes.NewReader(img)}), drive{DevicePath: "/dev/sdb", SizeBytes: driveSize})
-	if err != nil || fit != (imageFit{relocateGPT: true}) {
+	fit, err := fitImageToDrive(int64(len(img)), mediawrite.ReadGPTBytes(img), drive{DevicePath: "/dev/sdb", SizeBytes: driveSize})
+	if err != nil || fit != (imageFit{RelocateGPT: true}) {
 		t.Fatalf("fitImageToDrive = %+v, %v; want a full write and a GPT rewrite", fit, err)
 	}
 	path := newTestDrive(t, driveSize)
@@ -512,7 +514,7 @@ func TestRelocateGPTToLargerDrive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.Copy(f, fit.limitReader(bytes.NewReader(img))); err != nil {
+	if _, err := io.Copy(f, fit.LimitReader(bytes.NewReader(img))); err != nil {
 		t.Fatal(err)
 	}
 	f.Close()
@@ -585,7 +587,7 @@ func TestRelocateGPTRefusesTruncatedPartition(t *testing.T) {
 	// The data partition ends exactly at 4 MiB, so the backup GPT cannot fit.
 	const driveSize = 4 << 20
 	d := drive{Name: "SD Card", DevicePath: "/dev/sdb", SizeBytes: driveSize}
-	if _, err := fitImageToDrive(int64(len(img)), readImageGPT(imageHead{bytes.NewReader(img)}), d); err == nil ||
+	if _, err := fitImageToDrive(int64(len(img)), mediawrite.ReadGPTBytes(img), d); err == nil ||
 		!strings.Contains(err.Error(), "/dev/sdb") || !strings.Contains(err.Error(), formatBytes(jetsonLikeRequired)) {
 		t.Fatalf("fitImageToDrive() = %v; want a refusal naming the drive and %s", err, formatBytes(jetsonLikeRequired))
 	}
@@ -608,47 +610,9 @@ func TestRelocateGPTRefusesTruncatedPartition(t *testing.T) {
 	}
 }
 
-func TestResizeProtectiveMBR(t *testing.T) {
-	newMBR := func(size uint32) *memReadWriterAt {
-		m := &memReadWriterAt{buf: make([]byte, 512)}
-		e := m.buf[446:462]
-		e[4] = 0xEE
-		binary.LittleEndian.PutUint32(e[8:12], 1)
-		binary.LittleEndian.PutUint32(e[12:16], size)
-		m.buf[510], m.buf[511] = 0x55, 0xAA
-		return m
-	}
-	size := func(m *memReadWriterAt) uint32 { return binary.LittleEndian.Uint32(m.buf[446+12:]) }
-
-	m := newMBR(490733567) // the 251 GB disk the Jetson image declares
-	if err := resizeProtectiveMBR(m, 512, 490733568, 250069680); err != nil || size(m) != 250069679 {
-		t.Fatalf("shrunk protective MBR = %d, %v; want 250069679", size(m), err)
-	}
-	// Past 2 TiB the field saturates instead of wrapping.
-	m = newMBR(490733567)
-	if err := resizeProtectiveMBR(m, 512, 490733568, 7814037168); err != nil || size(m) != 0xFFFFFFFF {
-		t.Fatalf("protective MBR for a 4 TB drive = %#x, %v; want 0xffffffff", size(m), err)
-	}
-	// An entry that did not cover the declared disk (a hybrid MBR) stays.
-	m = newMBR(2048)
-	if err := resizeProtectiveMBR(m, 512, 490733568, 250069680); err != nil || size(m) != 2048 {
-		t.Fatalf("hybrid MBR entry = %d, %v; want it left at 2048", size(m), err)
-	}
-}
-
-type memReadWriterAt struct{ buf []byte }
-
-func (m *memReadWriterAt) ReadAt(p []byte, off int64) (int, error) {
-	return copy(p, m.buf[off:]), nil
-}
-
-func (m *memReadWriterAt) WriteAt(p []byte, off int64) (int, error) {
-	return copy(m.buf[off:], p), nil
-}
-
 func TestClipWrites(t *testing.T) {
 	dst := newMemWriterAt(16)
-	w := clipWrites(dst, 10)
+	w := mediawrite.ClipWrites(dst, 10)
 	if n, err := w.WriteAt([]byte("abcdefgh"), 6); err != nil || n != 8 {
 		t.Fatalf("straddling WriteAt = %d, %v; want 8, nil", n, err)
 	}
@@ -663,7 +627,7 @@ func TestClipWrites(t *testing.T) {
 			t.Fatalf("byte %d past the limit was written", off)
 		}
 	}
-	if clipWrites(dst, 0) != io.WriterAt(dst) {
+	if mediawrite.ClipWrites(dst, 0) != io.WriterAt(dst) {
 		t.Fatal("a zero limit should not wrap the writer")
 	}
 }
@@ -675,15 +639,15 @@ func TestBmapDataEndBeforeBackupGPT(t *testing.T) {
 	jetson := &Bmap{BlockSize: bs, ImageSize: 251_255_586_816, Ranges: []BmapRange{
 		{First: 0, Last: 100}, {First: 6550784, Last: 6551807}, {First: 61341691, Last: 61341695},
 	}}
-	if end, ok := bmapDataEndBeforeBackupGPT(jetson); !ok || end != 6551808*bs {
-		t.Fatalf("bmapDataEndBeforeBackupGPT(jetson) = %d, %v; want %d, true", end, ok, 6551808*bs)
+	if end, ok := mediawrite.DataEndBeforeBackupGPT(jetson); !ok || end != 6551808*bs {
+		t.Fatalf("mediawrite.DataEndBeforeBackupGPT(jetson) = %d, %v; want %d, true", end, ok, 6551808*bs)
 	}
 	for name, b := range map[string]*Bmap{
 		"last range ends before the image": {BlockSize: bs, ImageSize: 100 * bs, Ranges: []BmapRange{{First: 0, Last: 1}, {First: 50, Last: 98}}},
 		"last range too long for a GPT":    {BlockSize: bs, ImageSize: 100 * bs, Ranges: []BmapRange{{First: 0, Last: 1}, {First: 50, Last: 99}}},
 		"single range":                     {BlockSize: bs, ImageSize: 100 * bs, Ranges: []BmapRange{{First: 95, Last: 99}}},
 	} {
-		if _, ok := bmapDataEndBeforeBackupGPT(b); ok {
+		if _, ok := mediawrite.DataEndBeforeBackupGPT(b); ok {
 			t.Errorf("%s: treated the last range as a backup GPT", name)
 		}
 	}
