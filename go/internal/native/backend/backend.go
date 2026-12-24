@@ -36,9 +36,11 @@ const (
 	EventJPEG
 	EventThermal
 	EventVPNError
+	EventAccountChanged // A retired sign-in saved credentials. Refresh without closing the current browser.
 )
 
 type Event struct {
+	loginAttempt    uint64
 	Kind            EventKind
 	Session, Stream uint64
 	Text            string
@@ -90,12 +92,14 @@ type Backend struct {
 	life                context.Context
 	stop                context.CancelFunc
 	logsStop, loginStop context.CancelFunc
+	loginAttempt        atomic.Uint64
 	logsDone            <-chan struct{}
 	logStream           uint64
 	cameraDevices       map[uint32]*pb.VideoDevice
 	videoStops          map[uint32]cameraSubscription
 	session             uint64
 	events              chan Event
+	reader              eventReader
 	automaticVPN        *vpn.Automatic
 	relay               *vpn.Relay
 	vpnProbes           *vpnProbes
@@ -129,6 +133,7 @@ func (e *IdentityRecoveryError) Unwrap() error { return e.Err }
 func (b *Backend) emit(ctx context.Context, event Event) {
 	select {
 	case b.events <- event:
+		b.reader.notify()
 	case <-ctx.Done():
 	}
 }
@@ -138,15 +143,21 @@ func (b *Backend) emitError(ctx context.Context, kind EventKind, session, stream
 func (b *Backend) emitText(ctx context.Context, kind EventKind, session, stream uint64, text string) {
 	b.emit(ctx, Event{Kind: kind, Session: session, Stream: stream, Text: text})
 }
+
+// Poll preserves the nonblocking API for hosts without an active reader.
 func (b *Backend) Poll() []Event {
-	out := make([]Event, 0)
-	for len(out) < 32 {
-		select {
-		case e := <-b.events:
-			out = append(out, e)
-		default:
-			return out
-		}
+	b.reader.mu.Lock()
+	defer b.reader.mu.Unlock()
+	if b.reader.ready != nil {
+		return []Event{}
+	}
+	return b.drainEvents([]Event{})
+}
+
+func (b *Backend) drainEvents(out []Event) []Event {
+	for len(out) < 32 && b.eventAvailable() {
+		out = append(out, b.reader.next)
+		b.reader.next, b.reader.hasNext = Event{}, false
 	}
 	return out
 }
@@ -257,35 +268,54 @@ func (b *Backend) Cloud() ([]discovery.Target, error) {
 	return commands.DesktopCloud(ctx)
 }
 func (b *Backend) Login(development bool) error {
+	return b.login(development, commands.DesktopLogin)
+}
+
+func (b *Backend) login(development bool, start func(context.Context, bool, func(string)) error) error {
 	_, done := b.begin()
 	defer done()
-	if b.loginStop != nil {
-		b.loginStop()
-	}
+	attempt := b.retireLogin()
 	loginCtx, stop := context.WithTimeout(context.Background(), 5*time.Minute)
 	b.loginStop = stop
 	go func() {
 		defer stop()
-		err := commands.DesktopLogin(loginCtx, development, func(url string) { b.emitText(loginCtx, EventLoginURL, 0, 0, url) })
-		if errors.Is(err, context.Canceled) {
+		err := start(loginCtx, development, func(url string) {
+			b.emit(loginCtx, Event{Kind: EventLoginURL, Text: url, loginAttempt: attempt})
+		})
+		if err == nil {
+			// A saved account must survive cancellation and a full event queue.
+			// Only shutting down the host can abandon its notification.
+			select {
+			case b.events <- Event{Kind: EventLoginDone, loginAttempt: attempt}:
+				b.reader.notify()
+			case <-b.reader.shutdownSignal():
+			}
+			return
+		}
+		if errors.Is(err, context.Canceled) || attempt != b.loginAttempt.Load() {
 			return
 		}
 		delivery, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		if err != nil {
-			b.emitError(delivery, EventLoginError, 0, 0, err)
-		} else {
-			b.emit(delivery, Event{Kind: EventLoginDone})
-		}
+		b.emit(delivery, Event{Kind: EventLoginError, loginAttempt: attempt, Text: err.Error(), Err: err})
 	}()
 	return nil
 }
+
+// Caller holds b.mu. Backgrounding to visit the browser keeps the attempt alive.
+func (b *Backend) retireLogin() uint64 {
+	attempt := b.loginAttempt.Add(1)
+	if b.loginStop != nil {
+		b.loginStop()
+		b.loginStop = nil
+	}
+	return attempt
+}
+
 func (b *Backend) CancelLogin() error {
 	_, done := b.begin()
 	defer done()
-	if b.loginStop != nil {
-		b.loginStop()
-	}
+	b.retireLogin()
 	return nil
 }
 
@@ -460,6 +490,7 @@ func (b *Backend) StartVPN(routes []vpn.Route, gateway ...string) (vpn.Config, e
 		// A full UI event queue must not stall a failed network flow.
 		select {
 		case b.events <- Event{Kind: EventVPNError, Text: err.Error(), Err: err}:
+			b.reader.notify()
 		default:
 		}
 	})
@@ -506,6 +537,7 @@ func (b *Backend) stopVPN() {
 	}
 }
 func (b *Backend) Shutdown() error {
+	b.reader.shutdown()
 	b.deviceWiFiReset(true)
 	b.previewsReset(true)
 	b.recordings.setActive(false)
@@ -523,9 +555,7 @@ func (b *Backend) Shutdown() error {
 	drain, stopDrain := context.WithTimeout(context.Background(), 15*time.Second)
 	defer stopDrain()
 	meshErr := sessionbroker.SetEmbeddedActive(drain, false)
-	if b.loginStop != nil {
-		b.loginStop()
-	}
+	b.retireLogin()
 	b.stopVPN()
 	return meshErr
 }

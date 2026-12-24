@@ -95,21 +95,8 @@ func TestPreviewsKeepDevicesAndInteractiveSessionSeparate(t *testing.T) {
 	if b.session != 99 || b.conn != nil {
 		t.Fatal("preview replaced interactive session")
 	}
-	seen := map[uint64]bool{}
-	deadline := time.Now().Add(time.Second)
-	for len(seen) < 2 && time.Now().Before(deadline) {
-		for _, id := range []uint64{first, second} {
-			for _, event := range b.PreviewPoll(id) {
-				if event.Stream != id || event.Kind != EventVideo {
-					t.Fatalf("crossed preview events: %+v", event)
-				}
-				seen[id] = true
-			}
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if len(seen) != 2 {
-		t.Fatal("both devices did not stream")
+	for _, id := range []uint64{first, second} {
+		previewVideo(t, b, id)
 	}
 	b.PreviewClose(first)
 	b.PreviewClose(first)
@@ -203,18 +190,20 @@ func TestPreviewThermalAppUsesExistingConnection(t *testing.T) {
 
 func previewVideo(t *testing.T, b *Backend, id uint64) []byte {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		for _, event := range b.PreviewPoll(id) {
-			if event.Kind == EventVideo {
-				return event.Bytes
-			}
+	result := make(chan []Event, 1)
+	go func() { result <- b.PreviewWait(id) }()
+	select {
+	case batch := <-result:
+		if len(batch) != 1 || batch[0].Stream != id || batch[0].Kind != EventVideo {
+			t.Fatalf("wrong event batch for preview %d: %+v", id, batch)
 		}
-		time.Sleep(time.Millisecond)
+		return batch[0].Bytes
+	case <-time.After(time.Second):
+		t.Fatal("preview sent no video")
+		return nil
 	}
-	t.Fatal("preview sent no video")
-	return nil
 }
+
 func TestPreviewPlayReplacesPlayingSensor(t *testing.T) {
 	agent := &previewAgent{ended: make(chan string, 4)}
 	b := previewAgentFixture(t, agent)

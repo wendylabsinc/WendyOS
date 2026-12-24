@@ -481,12 +481,14 @@ class WendyModel(app: Application) : AndroidViewModel(app) {
     }
     private suspend fun poll() {
         for (event in backend.call("Poll").items()) {
-            when (event.number("Kind").toInt()) {
+            when (val kind = event.number("Kind").toInt()) {
                 1 -> if (loginPending) browserURL = event.text("Text")
-                2 -> {
+                2, 11 -> { // Login completed, or a retired login saved an account.
                     try {
                         if (inForeground) { mobileReady = false; refreshAccounts(); setMobileState(true, account, organization); mobileReady = inForeground; refresh() }
-                    } finally { loginPending = false; AuthSessionService.complete() }
+                    } finally {
+                        if (kind == 2) { loginPending = false; AuthSessionService.complete() }
+                    }
                 }
                 3 -> { loginPending = false; error = event.text("Text"); AuthSessionService.complete() }
                 4 -> if (event.number("Session") == session && event.number("Stream") == logStream) {
