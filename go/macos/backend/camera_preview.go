@@ -23,6 +23,8 @@ type cameraPreview struct {
 	secure  bool
 	ctx     context.Context
 	cancel  context.CancelFunc
+
+	detections previewAppAddress
 }
 
 func (b *Backend) PreviewCreate() uint64 {
