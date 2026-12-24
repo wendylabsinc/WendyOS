@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/camera"
+	"github.com/wendylabsinc/wendy/go/containerops"
 	"github.com/wendylabsinc/wendy/go/deviceclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -23,6 +24,7 @@ import (
 var ErrSignIn = deviceclient.ErrSignIn
 
 type Device struct {
+	apps     pb.WendyContainerServiceClient
 	video    pb.WendyVideoServiceClient
 	close    func()
 	lifetime context.Context
@@ -84,7 +86,7 @@ func fromClient(ctx context.Context, client *deviceclient.Client, asset string) 
 // New wraps an existing agent connection. release is called once on Close.
 func New(conn grpc.ClientConnInterface, release func()) *Device {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Device{video: pb.NewWendyVideoServiceClient(conn), close: release, lifetime: ctx, cancel: cancel}
+	return &Device{apps: pb.NewWendyContainerServiceClient(conn), video: pb.NewWendyVideoServiceClient(conn), close: release, lifetime: ctx, cancel: cancel}
 }
 
 // Close stops this viewer's operations even when the underlying connection is
@@ -104,6 +106,48 @@ func (d *Device) scope(ctx context.Context) (context.Context, context.CancelFunc
 		cancel()
 	}
 	return ctx, func() { stop(); cancel() }
+}
+
+// Application describes one installed app, aggregated across its services.
+type Application struct {
+	ID      string `json:"id"`
+	Version string `json:"version"`
+	Running bool   `json:"running"`
+}
+
+// Apps uses the existing authenticated device connection.
+func (d *Device) Apps(ctx context.Context) ([]Application, error) {
+	ctx, done := d.scope(ctx)
+	defer done()
+	rows, err := containerops.List(ctx, d.apps)
+	if err != nil {
+		return nil, err
+	}
+	apps := make([]Application, 0, len(rows))
+	for _, row := range rows {
+		apps = append(apps, Application{ID: row.GetAppName(), Version: row.GetAppVersion(), Running: row.GetRunningState() == pb.AppRunningState_RUNNING})
+	}
+	return apps, nil
+}
+
+// StartApp waits for the agent to acknowledge startup.
+func (d *Device) StartApp(ctx context.Context, id string) error {
+	if id == "" {
+		return deviceclient.ErrInvalid
+	}
+	ctx, done := d.scope(ctx)
+	defer done()
+	return containerops.Start(ctx, d.apps, id)
+}
+
+// StopApp asks the connected agent to stop an installed app.
+func (d *Device) StopApp(ctx context.Context, id string) error {
+	if id == "" {
+		return deviceclient.ErrInvalid
+	}
+	ctx, done := d.scope(ctx)
+	defer done()
+	return containerops.Stop(ctx, d.apps, id)
 }
 
 type Camera struct {

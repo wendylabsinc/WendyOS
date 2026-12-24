@@ -17,6 +17,14 @@ import (
 	"time"
 )
 
+type appFixture struct {
+	pb.UnimplementedWendyContainerServiceServer
+}
+
+func (appFixture) ListContainers(_ *pb.ListContainersRequest, stream grpc.ServerStreamingServer[pb.ListContainersResponse]) error {
+	return stream.Send(&pb.ListContainersResponse{Container: &pb.AppContainer{AppName: "sample", AppVersion: "1.0", RunningState: pb.AppRunningState_RUNNING}})
+}
+
 type fixture struct {
 	pb.UnimplementedWendyVideoServiceServer
 	data  []byte
@@ -65,6 +73,7 @@ func init() {
 		}
 		l := bufconn.Listen(2 << 20)
 		server := grpc.NewServer()
+		pb.RegisterWendyContainerServiceServer(server, appFixture{})
 		pb.RegisterWendyVideoServiceServer(server, fixture{data: raw, block: asset == "blocked"})
 		go server.Serve(l)
 		c, e := grpc.NewClient("passthrough:///fixture", grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return l.DialContext(ctx) }))
