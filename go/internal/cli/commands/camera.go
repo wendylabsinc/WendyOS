@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/wendylabsinc/wendy/go/camera"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/streamreason"
@@ -560,10 +561,7 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 				Framerate: fps,
 				Codec:     codec,
 			}
-			startStream := func() (videoStream, error) {
-				return conn.VideoService.StreamVideo(ctx, req)
-			}
-			resolveCredentials := func(needsLogin uint32) error {
+			resolveCredentials := func(ctx context.Context, needsLogin uint32) error {
 				cwd, cwdErr := os.Getwd()
 				if cwdErr != nil {
 					cwd = "."
@@ -575,12 +573,12 @@ func newCameraStreamCmd(use string, hidden bool) *cobra.Command {
 					}, needsLogin, cwd, cameraPromptAllowed(nonInteractive))
 			}
 
-			// Server-streaming status errors normally arrive on the first Recv,
-			// not while constructing the stream. Wrap both phases so a missing IP
-			// camera login is resolved and retried exactly once wherever gRPC
-			// surfaces it. Local cameras never take this path.
+			// Closing the player can end playback before the RPC finishes.
+			// Release our subscription even if the command context stays live.
+			streamCtx, cancelStream := context.WithCancel(ctx)
+			defer cancelStream()
 			open := func() (videoStream, error) {
-				stream, err := streamVideoWithCredentialRetry(startStream, resolveCredentials)
+				stream, err := camera.Open(streamCtx, conn.VideoService, req, resolveCredentials)
 				if err != nil {
 					return nil, err
 				}
@@ -645,7 +643,7 @@ func streamCameraRejoiningRestarts(ctx context.Context, open func() (videoStream
 			cliLogln("Streaming video (Ctrl+C to stop)...")
 		}
 		err = play(stream)
-		if !streamreason.Has(err, streamreason.CameraProducerRestarted) {
+		if !camera.IsProducerRestart(err) {
 			return err
 		}
 		if ctx.Err() != nil {
@@ -665,10 +663,7 @@ func streamCameraRejoiningRestarts(ctx context.Context, open func() (videoStream
 	}
 }
 
-// videoStream is the receive side of the StreamVideo gRPC stream.
-type videoStream interface {
-	Recv() (*agentpb.VideoFrame, error)
-}
+type videoStream = camera.Stream
 
 type cameraDiagnosticStream struct{ videoStream }
 
