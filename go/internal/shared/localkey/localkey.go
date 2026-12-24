@@ -28,10 +28,11 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/keyid"
+	"github.com/wendylabsinc/wendy/go/internal/shared/profilevault"
 )
 
 // FileName is the key's file in the CLI config directory.
-const FileName = "local-operator-key.pem"
+const FileName = profilevault.LocalKey
 
 // Path is where the key lives. Under sudo it is the invoking user's key:
 // sudo resets HOME to root's, where that user's CLI never looks, and a key of
@@ -84,7 +85,12 @@ func LoadOrCreate(path string) (crypto.Signer, error) {
 		return nil, fmt.Errorf("creating local key: %w", err)
 	}
 	defer os.Remove(tmp.Name()) //nolint:errcheck
-	if _, err := tmp.WriteString(keyPEM); err != nil {
+	encoded, err := profilevault.Seal(profilevault.LocalKey, []byte(keyPEM))
+	if err != nil {
+		_ = tmp.Close()
+		return nil, err
+	}
+	if _, err := tmp.Write(encoded); err != nil {
 		tmp.Close() //nolint:errcheck
 		return nil, fmt.Errorf("writing local key: %w", err)
 	}
@@ -114,6 +120,11 @@ func load(path string) (crypto.Signer, error) {
 	if err != nil {
 		return nil, err
 	}
+	data, err = profilevault.Open(profilevault.LocalKey, data)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(data)
 	key, err := certs.ParseSigningPrivateKeyPEM(data)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)

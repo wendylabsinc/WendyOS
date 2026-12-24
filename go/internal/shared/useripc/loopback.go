@@ -14,16 +14,72 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/atomicfile"
+	"github.com/wendylabsinc/wendy/go/internal/shared/profilevault"
 )
 
 type loopbackIdentity struct {
 	Address     string `json:"address"`
 	Certificate []byte `json:"certificate"`
 	Key         []byte `json:"key"`
+}
+
+// A listener and its clients can be in different App Group processes. The
+// container path can change across launches, but the broker name is stable.
+type loopbackFiles struct {
+	seal, open func(string, []byte) ([]byte, error)
+}
+
+var identityFiles = loopbackFiles{seal: profilevault.Seal, open: profilevault.Open}
+
+func loopbackPurpose(path string) string {
+	return "useripc/" + filepath.Base(path)
+}
+
+func (f loopbackFiles) publish(path string, identity loopbackIdentity) error {
+	data, err := json.Marshal(identity)
+	if err != nil {
+		return err
+	}
+	defer clear(data)
+	sealed, err := f.seal(loopbackPurpose(path), data)
+	if err != nil {
+		return err
+	}
+	return atomicfile.Write(path, sealed, 0600)
+}
+
+func readLoopbackFile(path string) ([]byte, error) {
+	if err := ValidateFile(path, false); err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > 16*1024 {
+		return nil, errors.New("oversized IPC identity")
+	}
+	return os.ReadFile(path)
+}
+
+func (f loopbackFiles) read(path string) (loopbackIdentity, error) {
+	var identity loopbackIdentity
+	data, err := readLoopbackFile(path)
+	if err != nil {
+		return identity, err
+	}
+	plain, err := f.open(loopbackPurpose(path), data)
+	if err != nil {
+		return identity, err
+	}
+	defer clear(plain)
+	err = json.Unmarshal(plain, &identity)
+	return identity, err
 }
 
 func (i loopbackIdentity) tlsConfig(server bool) (*tls.Config, error) {
@@ -75,34 +131,16 @@ func listenLoopback(path string) (net.Listener, error) {
 		listener.Close()
 		return nil, err
 	}
-	data, err := json.Marshal(identity)
-	if err != nil {
-		listener.Close()
-		return nil, err
-	}
-	if err = atomicfile.Write(path, data, 0600); err != nil {
+	if err = identityFiles.publish(path, identity); err != nil {
 		listener.Close()
 		return nil, err
 	}
 	return &loopbackListener{Listener: tls.NewListener(listener, config), path: path}, nil
 }
+
 func dialLoopback(ctx context.Context, path string) (net.Conn, error) {
-	if err := ValidateFile(path, false); err != nil {
-		return nil, err
-	}
-	info, err := os.Stat(path)
+	identity, err := identityFiles.read(path)
 	if err != nil {
-		return nil, err
-	}
-	if info.Size() > 16*1024 {
-		return nil, errors.New("oversized IPC identity")
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	var identity loopbackIdentity
-	if err = json.Unmarshal(data, &identity); err != nil {
 		return nil, err
 	}
 	config, err := identity.tlsConfig(false)

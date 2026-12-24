@@ -3,8 +3,10 @@ package cloudrelay
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -113,21 +115,49 @@ func principalSigner(certPEM string, keyPEM []byte, subject, resolution string) 
 	if err != nil {
 		return nil, err
 	}
-	alg := scheme.Name()
-	header, err := canonicalJSON(map[string]any{"alg": alg, "typ": "tunnel-principal-request+jws", "x5c": [][]byte{leaves[0].Raw}})
+	return principalJWS(leaves[0], scheme.Name(), func(input []byte) ([]byte, error) {
+		sig := scheme.Sign(sk, input, &sign.SignatureOpts{Context: ""})
+		if !scheme.Verify(pk, input, sig, &sign.SignatureOpts{Context: ""}) {
+			return nil, fmt.Errorf("%s signing key does not match certificate", subject)
+		}
+		return sig, nil
+	})
+}
+
+// PrincipalSignerWithKey signs tunnel grants with the operator's platform key.
+func PrincipalSignerWithKey(certPEM string, key crypto.Signer) (func([]byte) ([]byte, error), error) {
+	pair, err := certs.TLSKeyPairWithSigner(certPEM, "", key)
 	if err != nil {
 		return nil, err
 	}
-	notAfter := leaves[0].NotAfter
+	pub := pair.Leaf.PublicKey.(*mldsa.PublicKey)
+	return principalJWS(pair.Leaf, mldsa65.Scheme().Name(), func(input []byte) ([]byte, error) {
+		sig, err := key.Sign(rand.Reader, input, &mldsa.Options{})
+		if err != nil {
+			return nil, err
+		}
+		if err = mldsa.Verify(pub, input, sig, nil); err != nil {
+			return nil, fmt.Errorf("invalid operator signature: %w", err)
+		}
+		return sig, nil
+	})
+}
+
+func principalJWS(leaf *x509.Certificate, alg string, signInput func([]byte) ([]byte, error)) (func([]byte) ([]byte, error), error) {
+	header, err := canonicalJSON(map[string]any{"alg": alg, "typ": "tunnel-principal-request+jws", "x5c": [][]byte{leaf.Raw}})
+	if err != nil {
+		return nil, err
+	}
+	notAfter := leaf.NotAfter
 	return func(payload []byte) ([]byte, error) {
 		// Cloud refuses an expired leaf; don't send it (WDY-4396).
 		if time.Now().After(notAfter) {
 			return nil, fmt.Errorf("operator certificate expired at %s; run 'wendy auth login' to sign in again", notAfter.UTC().Format(time.RFC3339))
 		}
 		input := []byte(b64.EncodeToString(header) + "." + b64.EncodeToString(payload))
-		sig := scheme.Sign(sk, input, &sign.SignatureOpts{Context: ""})
-		if !scheme.Verify(pk, input, sig, &sign.SignatureOpts{Context: ""}) {
-			return nil, fmt.Errorf("%s signing key does not match certificate", subject)
+		sig, err := signInput(input)
+		if err != nil {
+			return nil, err
 		}
 		return []byte(string(input) + "." + b64.EncodeToString(sig)), nil
 	}, nil

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
@@ -51,12 +52,76 @@ type WrappedKeyStore interface {
 	LoadKey(aad string) ([]byte, error)
 }
 type savedSession struct {
-	Version     int                    `json:"version"`
-	Issuer      string                 `json:"issuer"`
-	PrivateKey  string                 `json:"privateKey,omitempty"`
-	Certificate config.CertificateInfo `json:"certificate"`
-	Tokens      token                  `json:"tokens"`
-	Profile     Profile                `json:"profile"`
+	KeyReference []byte                 `json:"keyReference,omitempty"`
+	Version      int                    `json:"version"`
+	Issuer       string                 `json:"issuer"`
+	PrivateKey   string                 `json:"privateKey,omitempty"`
+	Certificate  config.CertificateInfo `json:"certificate"`
+	Tokens       token                  `json:"tokens"`
+	Profile      Profile                `json:"profile"`
+}
+
+// Native accounts reserve a credential slot for one key policy. Recheck
+// before each mutation. Credential stores still require a single writer.
+func (s *Session) checkSlot() error {
+	if s.Store == nil || (!s.Native && s.Keys == nil) {
+		return nil
+	}
+	raw, err := s.Store.Load()
+	if err != nil {
+		return storageError(err)
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	return storageError(s.checkRecord(raw))
+}
+
+var errCorruptRecord = errors.New("saved sign-in is damaged. Sign out to clear it, then sign in again")
+
+// Read top-level fields in order so a truncated record cannot hide an
+// already recognizable signing policy. Never clear another policy's slot,
+// including one written by a newer SDK.
+func (s *Session) checkRecord(raw []byte) error {
+	incompatible := errors.New("incompatible credential slot for operator signing policy")
+	if len(raw) > 1<<20 {
+		return storageError(incompatible)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := decoder.Token(); err != nil || tok != json.Delim('{') {
+		return errCorruptRecord
+	}
+	version := 0
+	for decoder.More() {
+		name, err := decoder.Token()
+		if err != nil {
+			return errCorruptRecord
+		}
+		field, ok := name.(string)
+		if !ok {
+			return errCorruptRecord
+		}
+		switch {
+		case strings.EqualFold(field, "version"):
+			if err := decoder.Decode(&version); err != nil {
+				return errCorruptRecord
+			}
+			if version > 3 || (version > 0 && (version == 3) != (s.Keys != nil)) {
+				return storageError(incompatible)
+			}
+		case strings.EqualFold(field, "keyReference") && s.Keys == nil:
+			return storageError(incompatible)
+		default:
+			var ignored json.RawMessage
+			if err := decoder.Decode(&ignored); err != nil {
+				return errCorruptRecord
+			}
+		}
+	}
+	if version < 1 || !json.Valid(raw) {
+		return errCorruptRecord
+	}
+	return nil
 }
 
 func (s *Session) saveLocked() error {
@@ -64,8 +129,16 @@ func (s *Session) saveLocked() error {
 	if s.Store == nil || s.certificate.PemCertificate == "" {
 		return nil
 	}
-	saved := savedSession{1, s.meta.Issuer, s.privatePEM, s.certificate, s.tokens, s.profile}
-	if wrapped, ok := s.Store.(WrappedKeyStore); ok {
+	if err := s.checkSlot(); err != nil {
+		return err
+	}
+	saved := savedSession{Version: 1, Issuer: s.meta.Issuer, PrivateKey: s.privatePEM, Certificate: s.certificate, Tokens: s.tokens, Profile: s.profile}
+	if s.Keys != nil {
+		if len(s.keyReference) == 0 || saved.PrivateKey != "" || saved.Certificate.PemPrivateKey != "" {
+			return storageError(errors.New("invalid opaque operator session"))
+		}
+		saved.Version, saved.KeyReference = 3, s.keyReference
+	} else if wrapped, ok := s.Store.(WrappedKeyStore); ok {
 		return saveWrapped(wrapped, saved, s.key)
 	}
 	raw, err := json.Marshal(saved)
@@ -176,9 +249,20 @@ func (s *Session) restore(ctx context.Context, rotate bool) (*Profile, error) {
 		s.clearLocked()
 		return nil, nil
 	}
+	if s.Native || s.Keys != nil {
+		if err := s.checkRecord(raw); err != nil {
+			if err == errCorruptRecord {
+				return nil, failure.Wrap(err, failure.AuthenticationRequired, failure.SignIn)
+			}
+			return nil, err
+		}
+	}
 	var saved savedSession
-	if len(raw) > 1<<20 || json.Unmarshal(raw, &saved) != nil || saved.Version < 1 || saved.Version > 2 || !s.validIssuer(saved.Issuer) || saved.Tokens.Refresh == "" || saved.Tokens.Access == "" || !canonicalUUID(saved.Profile.Tenant) || saved.Profile.Subject == "" {
+	if len(raw) > 1<<20 || json.Unmarshal(raw, &saved) != nil || saved.Version < 1 || saved.Version > 3 || !s.validIssuer(saved.Issuer) || saved.Tokens.Refresh == "" || saved.Tokens.Access == "" || !canonicalUUID(saved.Profile.Tenant) || saved.Profile.Subject == "" {
 		return nil, failure.Wrap(errors.New("Saved sign-in is invalid. Sign in again"), failure.AuthenticationRequired, failure.SignIn)
+	}
+	if (saved.Version == 3) != (s.Keys != nil) || (saved.Version != 3 && len(saved.KeyReference) != 0) {
+		return nil, storageError(errors.New("incompatible credential slot for operator signing policy"))
 	}
 	wrapped, canWrap := s.Store.(WrappedKeyStore)
 	if saved.Version == 2 {
@@ -193,7 +277,19 @@ func (s *Session) restore(ctx context.Context, rotate bool) (*Profile, error) {
 		}
 		saved.Certificate.PemPrivateKey = saved.PrivateKey
 	}
-	key, err := certs.ParseSigningPrivateKeyPEM([]byte(saved.PrivateKey))
+	var key crypto.Signer
+	if saved.Version == 3 {
+		if saved.PrivateKey != "" || saved.Certificate.PemPrivateKey != "" || len(saved.KeyReference) == 0 || len(saved.KeyReference) > 128<<10 {
+			return nil, storageError(errors.New("invalid opaque operator session"))
+		}
+		signer, e := s.Keys.RestoreSigner(bytes.Clone(saved.KeyReference))
+		key, err = checkedSigner(signer, saved.KeyReference, e)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		key, err = certs.ParseSigningPrivateKeyPEM([]byte(saved.PrivateKey))
+	}
 	if err != nil {
 		return nil, failure.Wrap(errors.New("Saved operator key is invalid. Sign in again"), failure.AuthenticationRequired, failure.SignIn)
 	}
@@ -224,7 +320,9 @@ func (s *Session) restore(ctx context.Context, rotate bool) (*Profile, error) {
 		}
 		log.Print("Saved operator key moved into wrapped storage; the plaintext copy was removed")
 	}
-	if err := clockskew.Window("saved certificate", leaf.NotBefore, leaf.NotAfter, time.Now()); err != nil {
+	// A platform signup can reissue an expired leaf after a verified,
+	// sender-constrained identity exchange. Never use the expired leaf for TLS.
+	if err := clockskew.Window("saved certificate", leaf.NotBefore, leaf.NotAfter, time.Now()); err != nil && !(s.Keys != nil && clockskew.Passed(leaf.NotAfter, time.Now()) && leaf.NotBefore.Before(leaf.NotAfter)) {
 		return nil, fmt.Errorf("%w. If this computer's clock is right, sign in again", err)
 	}
 	meta, err := s.discover(ctx, saved.Issuer)
@@ -233,7 +331,7 @@ func (s *Session) restore(ctx context.Context, rotate bool) (*Profile, error) {
 	}
 	// Validate into a temporary session; a failed restore cannot replace an
 	// authenticated in-memory identity. Store is shared to retain token rotation.
-	restored := &Session{Settings: s.Settings, Client: s.Client, Store: s.Store, RequireHostedMCPPolicy: s.RequireHostedMCPPolicy, meta: meta, key: key, privatePEM: saved.PrivateKey, certificate: saved.Certificate, tokens: saved.Tokens, profile: saved.Profile}
+	restored := &Session{Keys: s.Keys, Native: s.Native, keyReference: saved.KeyReference, Settings: s.Settings, Client: s.Client, Store: s.Store, RequireHostedMCPPolicy: s.RequireHostedMCPPolicy, meta: meta, key: key, privatePEM: saved.PrivateKey, certificate: saved.Certificate, tokens: saved.Tokens, profile: saved.Profile}
 	// Rotation can spend the active token even if this restore later fails.
 	// Drop only that stale snapshot. A successful restore installs the new
 	// token before this check, and unrelated active logins are unaffected.
@@ -242,11 +340,7 @@ func (s *Session) restore(ctx context.Context, rotate bool) (*Profile, error) {
 			s.clearLocked()
 		}
 	}()
-	refresh := restored.refreshCloudToken
-	if rotate {
-		refresh = restored.rotateCloudToken
-	}
-	if err = refresh(ctx); err != nil {
+	if err = restored.refreshNative(ctx, leaf, rotate); err != nil {
 		return nil, fmt.Errorf("Could not restore sign-in: %w", err)
 	}
 	claims, err := restored.verifyAccess(ctx, restored.tokens.Access, s.settings().CloudResource)
@@ -256,10 +350,11 @@ func (s *Session) restore(ctx context.Context, rotate bool) (*Profile, error) {
 	if claims["sub"] != saved.Profile.Subject || claims["tenant_uuid"] != saved.Profile.Tenant {
 		return nil, errors.New("Saved sign-in identity does not match its token")
 	}
+	s.keyReference = saved.KeyReference
 	s.meta = restored.meta
 	s.key = key
 	s.privatePEM = saved.PrivateKey
-	s.certificate = saved.Certificate
+	s.certificate = restored.certificate
 	s.liteCertificate = config.CertificateInfo{}
 	s.tokens = restored.tokens
 	s.profile = restored.profile
@@ -268,6 +363,7 @@ func (s *Session) restore(ctx context.Context, rotate bool) (*Profile, error) {
 }
 func (s *Session) clearLocked() {
 	s.key = nil
+	s.keyReference = nil
 	s.privatePEM = ""
 	s.tokens = token{}
 	s.certificate = config.CertificateInfo{}
@@ -312,6 +408,10 @@ func (s *Session) slotTokensLocked() (string, token) {
 func (s *Session) SignOut(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Only explicit sign-out may discard a readable but corrupt record.
+	if err := s.checkSlot(); err != nil && !errors.Is(err, errCorruptRecord) {
+		return err
+	}
 	if issuer, t := s.slotTokensLocked(); issuer != "" && t.Refresh != "" {
 		if err := s.revokeLocked(ctx, issuer, t.Refresh); err != nil {
 			log.Printf("Could not revoke the refresh token at sign-out: %v", err)

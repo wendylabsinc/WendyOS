@@ -91,25 +91,59 @@ final class GoClient: Sendable {
 
     #if os(iOS)
         func initializeMobile(directory override: URL? = nil) async throws {
-            let directory: URL
-            if let override {
-                directory = override
-            } else {
-                let legacy = try FileManager.default.url(
-                    for: .applicationSupportDirectory, in: .userDomainMask,
-                    appropriateFor: nil, create: true
-                ).appendingPathComponent("Wendy", isDirectory: true)
-                directory = FileManager.default.containerURL(
-                    forSecurityApplicationGroupIdentifier: "group.dev.wendy.WendyCompanion"
-                )?.appendingPathComponent("Wendy", isDirectory: true) ?? legacy
-                if directory != legacy && !FileManager.default.fileExists(atPath: directory.path)
-                    && FileManager.default.fileExists(atPath: legacy.path) {
-                    try FileManager.default.copyItem(at: legacy, to: directory)
-                }
-            }
             try await perform {
+                let directory: URL
+                if let override {
+                    directory = override
+                } else {
+                    let legacy = try FileManager.default.url(
+                        for: .applicationSupportDirectory, in: .userDomainMask,
+                        appropriateFor: nil, create: true
+                    ).appendingPathComponent("Wendy", isDirectory: true)
+                    guard let shared = FileManager.default.containerURL(
+                        forSecurityApplicationGroupIdentifier: "group.dev.wendy.WendyCompanion"
+                    ) else { throw WendyError(message: "Wendy requires access to the shared app profile.") }
+                    directory = shared.appendingPathComponent("Wendy", isDirectory: true)
+                    try Self.prepareMobileProfile(legacy: legacy, directory: directory)
+                }
                 try Self.withCString(directory.path) { try Self.finish(WDInitializeMobile($0)) }
             }
+        }
+
+        // Older versions copied the profile to the App Group and kept the
+        // original. Protect both copies without replacing newer shared data.
+        static func prepareMobileProfile(
+            legacy: URL, directory: URL,
+            protect: (URL, Bool) throws -> Void = { url, obsolete in
+                try GoClient.withCString(url.path) {
+                    try GoClient.finish(obsolete ? WDProtectObsoleteMobileProfile($0) : WDProtectMobileProfile($0))
+                }
+            }
+        ) throws {
+            let files = FileManager.default
+            func excludeFromBackup(_ path: URL) throws {
+                var url = path
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try url.setResourceValues(values)
+            }
+            if files.fileExists(atPath: legacy.path) {
+                try excludeFromBackup(legacy)
+                let sharedExists = files.fileExists(atPath: directory.path)
+                try protect(legacy, sharedExists)
+                if !sharedExists {
+                    // Publish the entire protected directory at once. A failed
+                    // copy must not look like a completed migration on retry.
+                    let staging = directory.deletingLastPathComponent()
+                        .appendingPathComponent(".wendy-\(UUID().uuidString)", isDirectory: true)
+                    defer { try? files.removeItem(at: staging) }
+                    try files.copyItem(at: legacy, to: staging)
+                    try excludeFromBackup(staging)
+                    try files.moveItem(at: staging, to: directory)
+                }
+            }
+            try files.createDirectory(at: directory, withIntermediateDirectories: true)
+            try excludeFromBackup(directory)
         }
         func setMobileState(active: Bool, account: String, organization: String) async throws {
             try await BlockingWork.run(on: mobileLifecycle, unlessCancelled: false) {

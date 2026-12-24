@@ -1,11 +1,13 @@
 package browserauth
 
 import (
+	"bytes"
 	"context"
 	"errors"
-	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 	"net/http"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 )
 
 func TestNativeSnapshotRenewsAndKeepsStoragePrivate(t *testing.T) {
@@ -44,5 +46,46 @@ func TestNativeSnapshotRenewsAndKeepsStoragePrivate(t *testing.T) {
 	})
 	if _, _, err := s.NativeSnapshot(t.Context()); failure.Describe(err).Remedy != failure.SignIn {
 		t.Fatalf("revoked token must require sign-in: %v", err)
+	}
+}
+
+func TestNativeRestoreRetriesInterruptedRenewalWithoutAnotherLogin(t *testing.T) {
+	ctx := t.Context()
+	s, calls := setupLogin(t, nil, func(s *Session) (string, error) {
+		return s.Begin(ctx, "", "", "https://viewer.example.invalid/auth/callback")
+	})
+	store := &memoryStore{}
+	s.Store = store
+	profile, err := s.Complete(ctx, "valid-code", s.state, testIssuer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.profile.Expires = ""
+	if err := s.saveLocked(); err != nil {
+		t.Fatal(err)
+	}
+	before, exchanges := bytes.Clone(store.raw), *calls
+	offline := errors.New("network unavailable")
+	next := &Session{Store: store, Client: doerFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == testIssuer+"/oauth2/token" {
+			return nil, offline
+		}
+		return s.Client.Do(r)
+	})}
+	if _, err := next.Restore(ctx); !errors.Is(err, offline) || failure.Describe(err).Remedy == failure.SignIn {
+		t.Fatalf("interrupted renewal should be retryable: %v", err)
+	}
+	if !bytes.Equal(before, store.raw) || next.profile.Tenant != "" {
+		t.Fatal("failed restore changed the saved login or exposed a stale profile")
+	}
+
+	next.Client = s.Client
+	got, err := next.Restore(ctx)
+	if err != nil || got == nil || got.Tenant != profile.Tenant || *calls != exchanges+1 {
+		t.Fatalf("restore should resume using a single refresh: %v", err)
+	}
+	restarted := &Session{Store: store, Client: s.Client}
+	if _, err := restarted.Restore(ctx); err != nil || *calls != exchanges+1 || restarted.tokens.Refresh != next.tokens.Refresh {
+		t.Fatalf("rotated session should survive restart without a second refresh: %v", err)
 	}
 }
