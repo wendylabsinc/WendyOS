@@ -14,7 +14,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/ble/scan"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/env"
-	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 )
@@ -65,7 +64,7 @@ func NewRootCmd() *cobra.Command {
 			// providers.ensureAvailable) rather than here: the probes shell out
 			// to `docker`/`container` and most commands never consult a
 			// provider at all.
-			premark := imagebuild.PhaseTimer()
+			premark := phaseTimer()
 
 			cfg, err := loadCLISettings()
 			if err != nil {

@@ -99,11 +99,7 @@ func waitReadyAfterDetachedStart(ctx context.Context, conn *grpcclient.AgentConn
 		noteInterruptedApp(ctx, appCfg.ContainerName(), interruptedAppLeftRunning, nil)
 		return out.Err
 	}
-	if opts.issueReceipt != nil {
-		opts.issueReceipt(out.Receipt())
-	} else {
-		reportWaitReadyOutcome(ctx, appCfg, out, true)
-	}
+	reportWaitReadyOutcome(ctx, appCfg, out, true)
 	return out.Err
 }
 

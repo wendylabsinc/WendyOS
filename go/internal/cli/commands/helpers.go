@@ -26,7 +26,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentplatform"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentupgrade"
-	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectload"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -439,7 +438,7 @@ func connectAgentAtAddressWithProvisionedHint(ctx context.Context, addr string, 
 // dialling under pinKey, a key the caller already derived for addr (see
 // cliDial.ConnectKeyed); "" derives it here, as always.
 func connectAgentAtAddressKeyed(ctx context.Context, addr, pinKey string, provisionedMTLS func() bool, extraCandidates ...string) (*grpcclient.AgentConnection, error) {
-	tm := imagebuild.PhaseTimer()
+	tm := phaseTimer()
 	conn, mtlsErr, err := cliDial.ConnectKeyed(ctx, addr, pinKey, extraCandidates...)
 	if err != nil {
 		return nil, err
@@ -1591,7 +1590,7 @@ func resolveTargetInner(ctx context.Context, opts ...resolveOption) (*SelectedDe
 		return nil, err
 	}
 
-	rt := imagebuild.PhaseTimer()
+	rt := phaseTimer()
 
 	if picked, matched, err := connectNamedDeviceSelector(ctx, device, cfg.suppressUpdateCheck); matched {
 		return picked, err

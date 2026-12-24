@@ -4,23 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/release"
 	"io"
 	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/wendylabsinc/wendy/go/appregistry"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
+	"github.com/wendylabsinc/wendy/go/release"
 )
 
 // `wendy app create` asks the dashboard's questions, in its order and words.
@@ -43,7 +42,7 @@ func validateNewAppID(id string) error { return release.ValidateNewAppID(id) }
 func appIDFromName(name string) string { return release.AppIDFromName(name) }
 
 // The picker starts with viewer. Cloud calls each built-in role app-<name>.
-var appRoles = []string{"viewer", "operator", "developer", "owner"}
+var appRoles = appregistry.Roles()
 
 func appRoleLabel(role string) string { return "App " + role }
 
@@ -229,6 +228,19 @@ func operatorOrg(auth *config.AuthConfig) (string, error) {
 	return auth.Certificates[0].TenantUUID(), nil
 }
 
+func appRegistryClient(conn grpc.ClientConnInterface, auth *config.AuthConfig, org string) appregistry.Client {
+	return appregistry.Client{
+		OrganizationID: org,
+		Conn:           conn,
+		Invoke: func(ctx context.Context, method string, req, resp proto.Message) error {
+			return cloudrequest.Invoke(ctx, conn, auth, method, req, resp)
+		},
+		Sign: func(ctx context.Context, method string, req proto.Message) (*cloudpb.SignedRequest, error) {
+			return cloudrequest.Sign(ctx, auth, method, req)
+		},
+	}
+}
+
 // createApp checks the id is free and every grant resolves, shows the
 // answers, and after confirmation (or yes) creates the app, its notification
 // choice and its bindings.
@@ -237,17 +249,16 @@ func createApp(ctx context.Context, out io.Writer, conn grpc.ClientConnInterface
 	if err != nil {
 		return err
 	}
-	_, err = cloudpb.NewAppServiceClient(conn).GetApp(ctx, &cloudpb.GetAppRequest{Id: a.id, OrganizationId: org})
-	switch status.Code(err) {
-	case codes.NotFound:
-	case codes.OK:
+	plan, err := appRegistryClient(conn, auth, org).PrepareCreate(ctx, a.id)
+	if errors.Is(err, appregistry.ErrIDTaken) {
 		return usageErrorf("The app id %s is taken. Choose another one.", a.id)
-	default:
-		return fmt.Errorf("checking app id %s: %w", a.id, err)
+	}
+	if err != nil {
+		return err
 	}
 	var roleIDs map[string]string
 	if a.pickAccess || len(a.grants) > 0 {
-		roleIDs, err = readAppRoleIDs(ctx, conn, org)
+		roleIDs, err = plan.RoleIDs(ctx)
 		if err != nil {
 			if !a.pickAccess {
 				return err
@@ -268,8 +279,13 @@ func createApp(ctx context.Context, out io.Writer, conn grpc.ClientConnInterface
 			return err
 		}
 	}
-	bindings, err := resolveGrants(ctx, conn, org, a.id, a.grants, roleIDs)
-	if err != nil {
+	grants := make([]appregistry.Grant, len(a.grants))
+	for i, g := range a.grants {
+		grants[i] = appregistry.Grant{Principal: g.who, Role: g.role, UserID: g.userID}
+	}
+	if err := plan.ResolveAccess(ctx, grants, func(ctx context.Context) (map[string]string, error) {
+		return memberEmails(ctx, conn, org)
+	}); err != nil {
 		return err
 	}
 
@@ -298,75 +314,23 @@ func createApp(ctx context.Context, out io.Writer, conn grpc.ClientConnInterface
 		}
 	}
 
-	upsert := &cloudpb.UpsertAppRequest{Id: a.id, OrganizationId: org, Name: &a.name, Details: &a.details, LifecyclePolicy: a.policy}
-	if err := cloudrequest.Invoke(ctx, conn, auth, cloudpb.AppService_UpsertApp_FullMethodName, upsert, new(cloudpb.App)); err != nil {
-		return fmt.Errorf("creating %s: %w", a.id, err)
+	plan.Name, plan.Details, plan.Notify, plan.Policy = a.name, a.details, a.notify, a.policy
+	result, err := plan.Create(ctx)
+	if result.NotificationsDenied {
+		fmt.Fprintln(out, "Your organization role doesn't allow notifications. Ask an admin.")
 	}
-	if a.notify {
-		err := cloudrequest.Invoke(ctx, conn, auth, cloudpb.AppService_UpdateApp_FullMethodName,
-			&cloudpb.UpdateAppRequest{Id: a.id, OrganizationId: org, CanSendNotifications: proto.Bool(true)}, new(cloudpb.App))
+	if err != nil {
 		switch {
-		case status.Code(err) == codes.PermissionDenied:
-			fmt.Fprintln(out, "Your organization role doesn't allow notifications. Ask an admin.")
-		case err != nil:
+		case !result.Created:
+			return fmt.Errorf("creating %s: %w", a.id, err)
+		case a.notify && !result.NotificationsEnabled && !result.NotificationsDenied:
 			return fmt.Errorf("%s is created, but its notifications were not turned on: %w", a.id, err)
-		}
-	}
-	for i, b := range bindings {
-		if err := cloudrequest.Invoke(ctx, conn, auth, cloudpb.AccessService_CreateBinding_FullMethodName, b, new(cloudpb.Binding)); err != nil {
-			return fmt.Errorf("%s is created, but %s was not given access: %w", a.id, a.grants[i].who, err)
+		default:
+			return fmt.Errorf("%s is created, but %s was not given access: %w", a.id, a.grants[result.Granted].who, err)
 		}
 	}
 	fmt.Fprintf(out, "%s is created. It has no release yet.\n", a.name)
 	return nil
-}
-
-func readAppRoleIDs(ctx context.Context, conn grpc.ClientConnInterface, org string) (map[string]string, error) {
-	roles, err := cloudpb.NewRoleServiceClient(conn).ListRoles(ctx, &cloudpb.ListRolesRequest{OrganizationId: org})
-	if err != nil {
-		return nil, fmt.Errorf("reading the app roles: %w", err)
-	}
-	ids := make(map[string]string)
-	for _, r := range roles.GetRoles() {
-		role, ok := strings.CutPrefix(r.GetName(), "app-")
-		if ok && r.GetIsBuiltin() && r.GetKind() == cloudpb.RoleKind_ROLE_KIND_APP && slices.Contains(appRoles, role) {
-			ids[role] = r.GetId()
-		}
-	}
-	return ids, nil
-}
-
-// resolveGrants turns each grant into an APP-scope binding: the built-in
-// role by its Cloud name, a group as written, a person by their email among the
-// organization's members.
-func resolveGrants(ctx context.Context, conn grpc.ClientConnInterface, org, app string, grants []appGrant, roleIDs map[string]string) ([]*cloudpb.CreateBindingRequest, error) {
-	var emails map[string]string // lower-case email -> user id, read once
-	var out []*cloudpb.CreateBindingRequest
-	for _, g := range grants {
-		b := &cloudpb.CreateBindingRequest{OrganizationId: org, ScopeType: cloudpb.BindingScopeType_BINDING_SCOPE_TYPE_APP, ScopeRef: app, Effect: cloudpb.BindingEffect_BINDING_EFFECT_ALLOW}
-		b.RoleId = roleIDs[g.role]
-		if b.RoleId == "" {
-			return nil, fmt.Errorf("your organization has no %s role", appRoleLabel(g.role))
-		}
-		if g.userID != "" {
-			b.PrincipalType, b.PrincipalId = cloudpb.BindingPrincipalType_BINDING_PRINCIPAL_TYPE_USER, g.userID
-		} else if strings.Contains(g.who, "#") {
-			b.PrincipalType, b.PrincipalId = cloudpb.BindingPrincipalType_BINDING_PRINCIPAL_TYPE_GROUP, g.who
-		} else {
-			if emails == nil {
-				var err error
-				if emails, err = memberEmails(ctx, conn, org); err != nil {
-					return nil, err
-				}
-			}
-			b.PrincipalType, b.PrincipalId = cloudpb.BindingPrincipalType_BINDING_PRINCIPAL_TYPE_USER, emails[strings.ToLower(g.who)]
-			if b.PrincipalId == "" {
-				return nil, fmt.Errorf("%s is not a member of your organization. Invite them first", g.who)
-			}
-		}
-		out = append(out, b)
-	}
-	return out, nil
 }
 
 // memberEmails resolves email addresses supplied through --access.

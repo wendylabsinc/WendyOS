@@ -20,11 +20,7 @@ import (
 )
 
 const (
-	Go2AppID         = "sh.wendy.simulator.go2"
-	G1AppID          = "sh.wendy.simulator.g1"
-	SO101AppID       = "sh.wendy.simulator.so101"
 	so101ModelBundle = "so101-follower-a758567-v1"
-	R2AppID          = "sh.wendy.simulator.rosmaster-r2"
 	r2ModelBundle    = "r2-ackermann-kinematic-v1"
 	Go2PolicyBundle  = "go2-moe-cts-164k-0.6715-v1"
 	g1PolicyBundle   = "g1-29dof-velocity-v0-4960b847-v1"
@@ -42,25 +38,25 @@ func RuntimeForKind(kind string) (Runtime, error) {
 	switch kind {
 	case vm.RobotKindGo2:
 		return Runtime{
-			Name: "Unitree Go2", AppID: Go2AppID, AgentFeature: "go2-virtual-robot",
+			Name: "Unitree Go2", AppID: vm.Go2AppID, AgentFeature: "go2-virtual-robot",
 			PolicyBundle: Go2PolicyBundle, envPrefix: "GO2_",
 			SourceDigest: go2bundle.SourceDigest, materialize: go2bundle.Materialize,
 		}, nil
 	case vm.RobotKindG1:
 		return Runtime{
-			Name: "Unitree G1", AppID: G1AppID, AgentFeature: "g1-virtual-robot",
+			Name: "Unitree G1", AppID: vm.G1AppID, AgentFeature: "g1-virtual-robot",
 			PolicyBundle: g1PolicyBundle, envPrefix: "G1_",
 			SourceDigest: g1bundle.SourceDigest, materialize: g1bundle.Materialize,
 		}, nil
 	case vm.RobotKindSO101:
 		return Runtime{
-			Name: "LeRobot SO-101 follower", AppID: SO101AppID, AgentFeature: "so101-virtual-robot",
+			Name: "LeRobot SO-101 follower", AppID: vm.SO101AppID, AgentFeature: "so101-virtual-robot",
 			PolicyBundle: so101ModelBundle, envPrefix: "SO101_",
 			SourceDigest: so101bundle.SourceDigest, materialize: so101bundle.Materialize,
 		}, nil
 	case vm.RobotKindRosmasterR2:
 		return Runtime{
-			Name: "Yahboom ROSMASTER R2", AppID: R2AppID, AgentFeature: "rosmaster-r2-virtual-robot",
+			Name: "Yahboom ROSMASTER R2", AppID: vm.R2AppID, AgentFeature: "rosmaster-r2-virtual-robot",
 			PolicyBundle: r2ModelBundle, envPrefix: "R2_",
 			SourceDigest: r2bundle.SourceDigest, materialize: r2bundle.Materialize,
 		}, nil

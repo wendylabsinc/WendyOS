@@ -48,16 +48,22 @@ func (s *firstBootWiFiProbe) ConnectToWiFi(_ context.Context, req *agentpb.Conne
 	return &agentpb.ConnectToWiFiResponse{Success: true}, nil
 }
 
+// The management resolver also tries TLS one port above the setup address.
+// Own both ports so an unrelated TLS fixture cannot answer that probe.
+func firstBootWiFiListener(t *testing.T) net.Listener {
+	t.Helper()
+	plain, adjacent := desktopEnrollmentTestPorts(t)
+	go closeAcceptedConnections(adjacent)
+	return plain
+}
+
 func TestWiFiFirstBootSetup(t *testing.T) {
 	for _, selection := range []string{"explicit", "env", "picker"} {
 		for _, state := range []string{"unprovisioned", "enrolled", "unknown", "error", "saved identity", "legacy pin"} {
 			t.Run(selection+"/"+state, func(t *testing.T) {
 				restoreDeviceGlobals(t)
 				deviceFlag, jsonOutput = "", false
-				listener, err := net.Listen("tcp", "127.0.0.1:0")
-				if err != nil {
-					t.Fatal(err)
-				}
+				listener := firstBootWiFiListener(t)
 				service := &firstBootWiFiProbe{setupIdentityProbe: setupIdentityProbe{state: state}}
 				if state == "saved identity" || state == "legacy pin" {
 					// An untrusted peer claiming to be fresh must not bypass an existing binding.
@@ -177,10 +183,7 @@ func TestWiFiFirstBootSetup(t *testing.T) {
 // serveSetupProbe serves a plaintext agent reporting state and returns its address.
 func serveSetupProbe(t *testing.T, state string) string {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener := firstBootWiFiListener(t)
 	service := &firstBootWiFiProbe{setupIdentityProbe: setupIdentityProbe{state: state}}
 	server := grpc.NewServer()
 	agentpb.RegisterWendyAgentServiceServer(server, service)

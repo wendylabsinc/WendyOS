@@ -9,6 +9,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectcheck"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 )
@@ -203,6 +204,15 @@ func TestPlanServicePushSkipsBatchesLayerChecksAcrossServices(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(fake.queryCalls[0], want) {
 		t.Fatalf("QueryLayers diff IDs = %v, want de-duplicated %v", fake.queryCalls[0], want)
+	}
+
+	// A remote delivery replaced only the api tag. Returning to the same
+	// local sources must rebuild api even while both containers and all the
+	// original layers are still present.
+	projectcheck.InvalidateServiceFingerprint(appID, "api", deviceKey)
+	skip, _, _ = planServicePushSkips(t.Context(), conn, cwd, appID, deviceKey, platform, nil, services, nil)
+	if skip["api"] || !skip["job"] {
+		t.Fatalf("skip after remote api delivery = %v, want only job", skip)
 	}
 }
 

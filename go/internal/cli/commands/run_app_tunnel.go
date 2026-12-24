@@ -11,13 +11,12 @@ import (
 	"sync"
 	"time"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
-	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectports"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // cloudAppTunnelHost is the host an attached run uses for an app it reaches
@@ -436,7 +435,7 @@ func doubleQuoteArg(s string) string {
 // Wendy Cloud: opening one per attempt cost an app that loads a model for two
 // minutes over a hundred of them. So the wait first asks the agent, over the
 // run's existing connection, whether the app listens on the forwarded port
-// (devicePortListening). Once it does, the app is ready as a TCP readiness
+// (projectports.DevicePortListening). Once it does, the app is ready as a TCP readiness
 // check on the device's network would find it, and one relay that opens
 // confirms Wendy Cloud forwards the port. Only when the agent cannot see the
 // socket does a relay have to carry a request the app answers, spaced by a
@@ -459,10 +458,8 @@ const (
 	// process outside the app.
 	tunnelSafetyRelay    = 5 * time.Second
 	tunnelSafetyRelayMax = 30 * time.Second
-	// devicePortsPollInterval spaces the agent calls, which the agent logs;
-	// devicePortsCallTimeout bounds one.
+	// devicePortsPollInterval spaces the agent calls, which the agent logs.
 	devicePortsPollInterval = time.Second
-	devicePortsCallTimeout  = 3 * time.Second
 )
 
 // waitForTunneledReadiness is waitForAttachedReadiness for an app reached
@@ -483,7 +480,7 @@ func waitForTunneledReadiness(ctx context.Context, conn *grpcclient.AgentConnect
 	}
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	r := newTunnelReadiness(time.Now, devicePortListening(conn, cfg.AppID, t.RemotePort), t.probeRelay)
+	r := newTunnelReadiness(time.Now, projectports.DevicePortListening(conn, cfg.AppID, t.RemotePort), t.probeRelay)
 	attempt := func(ctx context.Context) error {
 		err := r.attempt(ctx)
 		if errors.Is(err, errCloudRelayRefused) {
@@ -506,31 +503,6 @@ func waitForTunneledReadiness(ctx context.Context, conn *grpcclient.AgentConnect
 func tunnelReadinessProbe(attempt func(context.Context) error) readinessProbeFactory {
 	return func(hostname string, port int, _ bool) (string, func(context.Context) error, func()) {
 		return net.JoinHostPort(hostname, strconv.Itoa(port)), attempt, func() {}
-	}
-}
-
-// devicePortListening asks the agent, over conn's existing gRPC connection
-// and so without a relay, whether appID's processes hold a TCP socket
-// listening on port. GetContainerPorts reads the app's own sockets on the
-// device; it backs the ports panel of `wendy device top`. nil when conn
-// cannot ask.
-func devicePortListening(conn *grpcclient.AgentConnection, appID string, port int) func(context.Context) (bool, error) {
-	if conn == nil || conn.ContainerService == nil || appID == "" {
-		return nil
-	}
-	return func(ctx context.Context) (bool, error) {
-		ctx, cancel := context.WithTimeout(ctx, devicePortsCallTimeout)
-		defer cancel()
-		resp, err := conn.ContainerService.GetContainerPorts(ctx, &agentpb.GetContainerPortsRequest{AppName: appID})
-		if err != nil {
-			return false, err
-		}
-		for _, p := range resp.GetPorts() {
-			if strings.HasPrefix(p.GetProtocol(), "tcp") && int(p.GetPort()) == port {
-				return true, nil
-			}
-		}
-		return false, nil
 	}
 }
 
@@ -561,7 +533,7 @@ func permanentRelayError(err error) bool {
 type tunnelReadiness struct {
 	now func() time.Time
 	// listening asks the agent whether the app listens on the forwarded port
-	// (devicePortListening): nil when the connection cannot ask, or once the
+	// (projectports.DevicePortListening): nil when the connection cannot ask, or once the
 	// agent answered Unimplemented.
 	listening func(context.Context) (bool, error)
 	// relay is one relay attempt (cloudAppTunnel.probeRelay): with reply it

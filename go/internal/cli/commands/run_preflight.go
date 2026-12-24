@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildpreflight"
 	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
@@ -32,7 +33,7 @@ func runPreflightResult(ctx context.Context, err error, localSteps []string) err
 	causes := make([]error, 0, len(blockers.Causes))
 	for _, cause := range blockers.Causes {
 		if errors.Is(cause, buildpreflight.ErrBuildxMissing) {
-			cause = imagebuild.BuildxNotInstalledError()
+			cause = fmt.Errorf("%w; wendy builds images with it", imagebuild.BuildxNotInstalledError())
 		} else {
 			cause = buildSpaceError(cause, localSteps)
 		}

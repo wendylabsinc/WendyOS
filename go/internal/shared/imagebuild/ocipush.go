@@ -81,7 +81,7 @@ func (builderHost *Builder) registryPushTransport(registryAddr string, useMTLS b
 
 	certInfo := builderHost.Certificate()
 	if certInfo == nil || certInfo.PemCertificate == "" || !certInfo.HasPrivateKey() {
-		return nil, false, fmt.Errorf("mTLS connection but no CLI certificates available")
+		return nil, false, fmt.Errorf("mTLS connection but no client certificates available")
 	}
 	keyPEM, err := certInfo.PrivateKeyPEM()
 	if err != nil {

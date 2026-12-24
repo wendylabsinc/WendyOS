@@ -9,6 +9,8 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectcheck"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectlayers"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectpush"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectservices"
 
 	"io"
@@ -488,8 +490,6 @@ func resolveStagefileGPUTarget(ctx context.Context, cwd string, target *Selected
 }
 
 type runOptions struct {
-	// issueReceipt receives structured results for an in-process deployment.
-	issueReceipt func(deploy.Receipt)
 	// Managed robot provisioning owns its QMP mapping and HTTP identity check.
 	// The public run command never sets this option.
 	managedRobot     bool
@@ -876,7 +876,7 @@ func runCommand(ctx context.Context, opts runOptions) (retErr error) {
 	}
 	defer func() { retErr = runPhaseFailure(ctx, retErr) }()
 	ctx = withDevicePickerPurpose(ctx, mainDevicePicker)
-	mark := imagebuild.PhaseTimer()
+	mark := phaseTimer()
 	activationStep(ctx, "project", nil)
 	// Step 1: Load and validate wendy.json.
 	cwd, err := resolveRunWorkingDir(opts)
@@ -887,7 +887,7 @@ func runCommand(ctx context.Context, opts runOptions) (retErr error) {
 	if err != nil {
 		return err
 	}
-	useLLB, err := imagebuild.StagefileBackendLLB(opts.stagefileBackend, normalizedBuilder)
+	useLLB, err := stagefileBackendLLB(opts.stagefileBackend, normalizedBuilder)
 	if err != nil {
 		return classifyCommandError(errConfigInvalid, err)
 	}
@@ -923,7 +923,7 @@ func runCommand(ctx context.Context, opts runOptions) (retErr error) {
 	// deviceFlag is narrowed to the primary so every existing decision in this
 	// function -- GPU architecture, agent OS, build-arg hints -- keeps being made
 	// against exactly one device, as it always has been.
-	if opts.issueReceipt == nil && strings.Contains(deviceFlag, ",") {
+	if strings.Contains(deviceFlag, ",") {
 		primary, extras, splitErr := splitFleetDevices(deviceFlag)
 		if splitErr != nil {
 			return splitErr
@@ -1859,10 +1859,10 @@ func waitForDeviceReady(ctx context.Context, p providers.DeviceProvider, device 
 // runWithAgent is the existing gRPC agent pipeline. It reports each deploy it
 // attempts as one deploy_completed analytics event (WDY-3215).
 func runWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, cwd string, appCfg *appconfig.AppConfig, opts runOptions) error {
-	// Embedded callers keep the agent connection alive across deployments.
+	// Managed simulators keep the agent connection alive across deployments.
 	// Release only the RPCs owned by this operation, after readiness and
 	// release reporting finish. The caller retains the parent session.
-	if opts.issueReceipt != nil || opts.managedRobot {
+	if opts.managedRobot {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithCancel(ctx)
 		defer cancel()
@@ -1926,7 +1926,7 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 	// The start sites that receive the agent's Started acknowledgement report
 	// it here, so the event ends with the deploy, not with the log session.
 	opts.onDeployStarted = metrics.markStarted
-	mark := imagebuild.PhaseTimer()
+	mark := phaseTimer()
 	if !opts.managedRobot {
 		var err error
 		appCfg, err = prepareRobotAppConfig(conn, appCfg, opts.env)
@@ -1974,11 +1974,7 @@ func runWithAgentRecorded(ctx context.Context, conn *grpcclient.AgentConnection,
 		return err
 	}
 	if projectType != "compose" {
-		selector := deviceFlag
-		if opts.issueReceipt != nil {
-			selector = conn.Addr
-		}
-		if err := checkRunNetworkModes(versionResp, selector, appCfg); err != nil {
+		if err := checkRunNetworkModes(versionResp, deviceFlag, appCfg); err != nil {
 			return err
 		}
 	}
@@ -2810,7 +2806,7 @@ func runPostStartIfReady(ctx, hookCtx context.Context, conn *grpcclient.AgentCon
 		}
 	}()
 
-	rp := imagebuild.PhaseTimer()
+	rp := phaseTimer()
 	readiness := effectiveReadiness(appCfg)
 	hooks := synthesizedOpenURLHook(appCfg)
 
@@ -3048,7 +3044,7 @@ func streamRunContainerWithStarted(ctx context.Context, conn *grpcclient.AgentCo
 	// everything up to Started is the agent creating and starting the
 	// container, everything after is the CLI waiting on the app and firing
 	// hooks. They have completely different causes when one is slow.
-	rc := imagebuild.PhaseTimer()
+	rc := phaseTimer()
 	hookCtx, hookCancel := context.WithCancel(ctx)
 	runner := &serviceHookRunner{conn: conn, opts: hookRunnerOptions(opts)}
 	var gate *readinessGate
@@ -3073,7 +3069,7 @@ func streamRunContainerWithStarted(ctx context.Context, conn *grpcclient.AgentCo
 		},
 		Stdout: func(data []byte) {
 			recent.stdout = appendRunTail(recent.stdout, data)
-			if detachedJSONRun(ctx) || (opts.detach && opts.detachedOutput && (jsonOutput || opts.issueReceipt != nil)) {
+			if detachedJSONRun(ctx) || (opts.detach && opts.detachedOutput && jsonOutput) {
 				// Keep pre-start application logs out of the JSON result.
 				_, _ = os.Stderr.Write(data)
 			} else {
@@ -3160,7 +3156,7 @@ func shouldDumpChunkDiffBuildLog(chunking string) func(error) bool {
 // TODO(H2): once a signed-release pipeline ships, replace this env var with a
 // real sidecar/manifest convention resolved automatically alongside the build,
 // instead of requiring the caller to set it by hand.
-const imageSignaturePathEnv = "WENDY_IMAGE_SIGNATURE_PATH"
+const imageSignaturePathEnv = projectlayers.ImageSignaturePathEnv
 
 // chunkDeployStats is an out-param sink so the caller of deployByChunkDiff
 // knows what a registry-push fallback would cost even though the chunk-diff
@@ -3249,13 +3245,10 @@ func formatRegistryFallbackNotice(chunkErr error, imageBytes int64) string {
 // registry-push fallback without re-reading the layers itself, and with the
 // phase timings and push snapshot the deploy_completed event reports.
 func deployByChunkDiff(ctx context.Context, conn *grpcclient.AgentConnection, cwd string, appCfg *appconfig.AppConfig, platform, dockerfile string, buildArgs map[string]string, deployEnv []string, opts runOptions, stats *chunkDeployStats, onStarted func([]string)) ([]string, *imagebuild.OCIReuseHint, error) {
-	mark := imagebuild.PhaseTimer()
-	var hint *imagebuild.OCIReuseHint
+	mark := phaseTimer()
 
 	buildTitle := fmt.Sprintf("Building image (OCI layout) for %s...", tui.Value(platform))
 	runBuild := func(build func(context.Context, io.Writer, io.Writer) error) error {
-		began := time.Now()
-		defer func() { stats.buildTime += time.Since(began) }()
 		if opts.quietBuild {
 			// wendy watch: keep the legacy quiet behavior (buffer, surface only on
 			// genuine failure) rather than rendering a live UI under the watcher.
@@ -3271,231 +3264,52 @@ func deployByChunkDiff(ctx context.Context, conn *grpcclient.AgentConnection, cw
 		return runBuildWithProgress(ctx, buildTitle, shouldDumpChunkDiffBuildLog(opts.chunking), build)
 	}
 
-	// Docker and BuildKit export into a persistent per-app OCI layout DIRECTORY.
-	// Their exporters skip blobs already present there, so a warm rebuild writes
-	// only changed layers instead of re-serializing the whole image. Apple
-	// Container and the WENDY_CHUNK_EXPORT=tar escape hatch keep the legacy tar.
-	exportMode := cliBuilder.ChunkExportPlan(opts.builder)
-	var layoutDir string
-	if exportMode == "dir" {
+	render := projectlayers.Presentation{
+		Mark:  mark,
+		Build: runBuild,
+		BeforePush: func(count int, compressedTotal int64) projectpush.Options {
+			activationStep(ctx, "deploy", nil)
+			sizeClause := ""
+			if compressedTotal > 0 {
+				sizeClause = fmt.Sprintf(" (%s compressed)", tui.Value(tui.ByteProgress{Current: compressedTotal}.String()))
+			}
+			if !isRobotTour(ctx) {
+				cliLogln("Diffing %s layer(s)%s against device...", tui.Value(fmt.Sprintf("%d", count)), sizeClause)
+			}
+			return cliLayerPushOptions(chunkUploadConfigFor(ctx, conn), nil)
+		},
+	}
+	if conn.IsCloudV2 {
+		render.PrepareError = func(err error) error { return &cloudImagePrepareError{err} }
+	}
+	prepared, result, err := projectlayers.Prepare(ctx, conn, appCfg, deploy.Request{ProjectPath: cwd, Start: true}, projectlayers.Options{
+		Builder: cliBuilder, BuilderName: opts.builder, Platform: platform, Dockerfile: dockerfile, BuildArgs: buildArgs,
+		DeployEnv: deployEnv, UserArgs: opts.userArgs, RestartPolicy: resolveRestartPolicy(opts), Presentation: render,
+	})
+	hint := result.Hint
+	stats.imageBytes = result.ImageBytes
+	stats.buildTime, stats.pushTime = result.BuildTime, result.PushTime
+	stats.push, stats.pushCompleted = chunkPushSnapshot(result.Snapshot), result.PushCompleted
+
+	// Preserve the existing maintenance schedule. The shared layer path has
+	// already released its per-layout lease, but cross-app maintenance belongs
+	// after the attached run or detached startup, outside the critical path.
+	if hint != nil {
 		if userCache, cacheErr := os.UserCacheDir(); cacheErr == nil {
-			layoutDir = imagebuild.ChunkLayoutDir(userCache, appCfg.AppID, platform)
-		} else {
-			exportMode = "tar"
+			defer maintainBuildCaches(ctx, userCache, buildCacheMaxBytes(), map[string]bool{hint.LayoutDir: true})
 		}
-	}
-
-	var layers []imagebuild.LocalLayer
-	var imageConfig []byte
-	// fillStats snapshots the current layers into the caller's out-param
-	// (A7/WDY-2432). Called after every point below where a layer read just
-	// succeeded, so stats reflects the most recent successful read even if a
-	// later step (another rebuild, the chunk push, RunContainer) fails.
-	fillStats := func() {
-		stats.imageBytes = imagebuild.TotalCompressedLayerBytes(layers)
-	}
-	var lease *imagebuild.OCILayoutLease
-	if exportMode == "dir" {
-		acquired, err := imagebuild.AcquireOCILayoutLease(ctx, layoutDir, func() {
-			cliNotice("Waiting for another wendy run of %s to release the build cache…", appCfg.AppID)
-		})
-		if err != nil {
-			return nil, hint, err
-		}
-		lease = acquired
-		defer lease.Release()
-		build := func(buildCtx context.Context, stream, logw io.Writer) error {
-			return cliBuilder.BuildImageToOCILayoutDir(buildCtx, cwd, dockerfile, platform, buildArgs, opts.builder, layoutDir, stream, logw)
-		}
-
-		// Native fast path: for a Stagefile project whose deps inputs are
-		// unchanged since the layout dir's last build, rebuild only the app COPY
-		// layer(s) in-process and splice them into the layout — no Docker at
-		// all. Every guard failure silently falls through to buildx.
-		sf, nativeEligible := imagebuild.NativeBuildEligibility(cwd, dockerfile)
-		var depsHash string
-		if nativeEligible {
-			if h, hashErr := cliBuilder.NativeDepsHash(cwd, dockerfile, platform, imagebuild.ResolvedStagefileBackend(ctx), buildArgs, sf); hashErr == nil {
-				depsHash = h
-			} else {
-				nativeEligible = false
-			}
-		}
-		nativeDone := false
-		if nativeEligible {
-			if st, ok := imagebuild.LoadNativeState(layoutDir); ok && st.DepsHash == depsHash {
-				// The native rebuild is build time too, whether or not it succeeds;
-				// it bypasses runBuild's timer.
-				began := time.Now()
-				done, rebuildErr := imagebuild.TryNativeRebuild(layoutDir, platform, cwd, sf, st)
-				stats.buildTime += time.Since(began)
-				if rebuildErr == nil && done {
-					nativeDone = true
-					cliLogln("App layer(s) rebuilt natively (deps unchanged; container builder skipped)")
-				}
-			}
-		}
-
-		if nativeDone {
-			mark("build (native layers)")
-		} else {
-			if err := runBuild(build); err != nil {
-				return nil, hint, err
-			}
-			mark("build (oci export)")
-		}
-		layers, imageConfig, err = imagebuild.ReadOCILayoutDirLayers(layoutDir, platform)
-		if err != nil {
-			// Self-heal exactly once: a corrupt or partially-written layout dir is
-			// wiped and rebuilt from scratch, which is precisely the legacy cold
-			// behavior. A second failure is a real bug and surfaces. The wipe also
-			// removes state.json, so the native path stays off until re-adoption.
-			cliLogln("OCI layout cache unreadable (%v); rebuilding it from scratch", err)
-			if rmErr := os.RemoveAll(layoutDir); rmErr != nil {
-				return nil, hint, fmt.Errorf("resetting OCI layout cache %s: %w", layoutDir, rmErr)
-			}
-			nativeDone = false
-			if err := runBuild(build); err != nil {
-				return nil, hint, err
-			}
-			if layers, imageConfig, err = imagebuild.ReadOCILayoutDirLayers(layoutDir, platform); err != nil {
-				return nil, hint, err
-			}
-		}
-		fillStats()
-		if nativeEligible && !nativeDone {
-			// After a buildx build, take ownership of the app layers: replace them
-			// with deterministic native rebuilds (verified against the buildx
-			// layers' file sets) so every following iteration can skip buildx.
-			began := time.Now()
-			adopted, adoptErr := cliBuilder.AdoptNativeLayers(layoutDir, platform, cwd, sf, depsHash)
-			stats.buildTime += time.Since(began)
-			if adoptErr == nil && adopted {
-				if layers, imageConfig, err = imagebuild.ReadOCILayoutDirLayers(layoutDir, platform); err != nil {
-					return nil, hint, err
-				}
-				fillStats()
-			}
-		}
-		// The layout directory now holds a known-good, freshly built image —
-		// record it so a chunk-diff failure below can fall back to reusing it
-		// (see ociReuseHint) instead of a redundant second buildx build.
-		hint = &imagebuild.OCIReuseHint{LayoutDir: layoutDir, Platform: platform, ConfigDigest: imagebuild.OCIConfigDigest(imageConfig)}
-		lease.MarkBuilt()
-		// Cross-app cache maintenance (dedup identical blobs across app layout
-		// dirs, evict least-recently-used caches over the size cap, bound the
-		// daemon store) is unrelated to THIS directory's lock, so it stays on
-		// its original schedule — deployByChunkDiff's exit (after Started for a
-		// detached/watch run, after the app exits for an attached one) — rather
-		// than moving up to right after the chunk push, which would add its
-		// cost (two cache-root walks plus a `docker buildx prune`, up to 60s)
-		// to every deploy's latency. Call lease.release() first, not last, so
-		// GC always precedes maintenance even though this defer — registered
-		// after the earlier `defer lease.release()` — actually runs before it
-		// (LIFO): release() is idempotent, so the push's own early release (or
-		// the outer defer, on a failure path before the push) just makes this
-		// call a no-op. Maintenance running after the unlock is fine: this
-		// build's own layout stays protected in-process via keep, the size cap
-		// takes its own per-dir tryLockCacheUnit, and dedup swaps identical
-		// content atomically.
-		if userCache, cacheErr := os.UserCacheDir(); cacheErr == nil {
-			keep := map[string]bool{layoutDir: true}
-			defer func() {
-				lease.Release()
-				_, _ = maintainBuildCaches(ctx, userCache, buildCacheMaxBytes(), keep)
-			}()
-		}
-	} else {
-		tmp, err := os.MkdirTemp("", "wendy-oci-*")
-		if err != nil {
-			return nil, hint, err
-		}
-		defer os.RemoveAll(tmp)
-		ociTar := filepath.Join(tmp, "image.tar")
-		if err := runBuild(func(buildCtx context.Context, stream, logw io.Writer) error {
-			return cliBuilder.BuildImageToOCILayout(buildCtx, cwd, dockerfile, platform, buildArgs, opts.builder, ociTar, stream, logw)
-		}); err != nil {
-			return nil, hint, err
-		}
-		mark("build (oci export)")
-		layers, imageConfig, err = imagebuild.ReadOCILayoutLayers(ociTar, platform)
-		if err != nil {
-			return nil, hint, err
-		}
-		fillStats()
-	}
-	mark("read+decompress layers")
-	activationStep(ctx, "deploy", nil)
-
-	sizeClause := ""
-	if compressedTotal := imagebuild.TotalCompressedLayerBytes(layers); compressedTotal > 0 {
-		sizeClause = fmt.Sprintf(" (%s compressed)", tui.Value(tui.ByteProgress{Current: compressedTotal}.String()))
-	}
-	if !isRobotTour(ctx) {
-		cliLogln("Diffing %s layer(s)%s against device...", tui.Value(fmt.Sprintf("%d", len(layers))), sizeClause)
-	}
-	appConfigData, err := json.Marshal(appCfg)
-	if err != nil {
-		return nil, hint, err
-	}
-	imageSignature, err := readOptionalSignature(os.Getenv(imageSignaturePathEnv))
-	if err != nil {
-		return nil, hint, fmt.Errorf("reading image signature from %s: %w", imageSignaturePathEnv, err)
-	}
-	imageName := strings.ToLower(appCfg.AppID) + ":latest"
-	// prepareFor builds the device-side preparation func against a specific
-	// client: pushLayersResumingTunnelDrops re-derives it per attempt so a
-	// post-drop retry's PrepareImage rides the reconnected tunnel, not the
-	// dead one (WDY-2433).
-	prepareFor := func(cs agentpb.WendyContainerServiceClient) imagePrepareFunc {
-		return func(prepareCtx context.Context, headers []*agentpb.RunContainerLayerHeader) error {
-			_, prepareErr := cs.PrepareImage(prepareCtx, &agentpb.RunContainerLayersRequest{
-				ImageName:      imageName,
-				Layers:         headers,
-				ImageConfig:    imageConfig,
-				ImageSignature: imageSignature,
-			})
-			if prepareErr != nil && conn.IsCloudV2 {
-				return &cloudImagePrepareError{prepareErr}
-			}
-			return prepareErr
-		}
-	}
-
-	// pushConn may differ from conn: a tunnel drop mid-transfer reconnects to a
-	// fresh connection (WDY-2433), and everything from here on — RunContainer,
-	// its response stream, and the post-start hook — must ride that live
-	// connection rather than the one that just dropped.
-	// gzip or none per link and device; see chooseChunkUploadConfig.
-	uploadCfg := chunkUploadConfigFor(ctx, conn)
-	pushStarted := time.Now()
-	pushConn, headers, err := pushLayersResumingTunnelDrops(ctx, conn, layers, prepareFor, uploadCfg, func(snap chunkPushSnapshot) { stats.push = snap })
-	stats.pushTime = time.Since(pushStarted)
-	if pushConn != conn {
-		defer pushConn.Close()
 	}
 	if err != nil {
 		return nil, hint, err
 	}
-	stats.pushCompleted = true
-	mark("chunk+query+write+prepare")
-	// Every layer blob has been read and pushed; RunContainer sends only the
-	// headers. Release the layout now (GCing blobs this build superseded) so
-	// another `wendy run` of this app can build while this one streams logs.
-	// Cache maintenance stays deferred to this function's exit — see the
-	// defer registered where the build succeeded above.
-	if lease != nil {
-		lease.Release()
-	}
-	// Carry the post-start agent-hook metadata so the agent runs the device-host
-	// hook on start, matching the registry path's StartContainer call.
+	defer prepared.Close()
+	pushConn := prepared.Connection()
 	rpcCtx := ctx
 	var rpcCancel context.CancelFunc
 	if opts.isWatch() {
 		rpcCtx, rpcCancel = context.WithCancel(ctx)
 		defer rpcCancel()
 	}
-	runCtx := contextWithPostStartAgentHook(rpcCtx, appCfg)
 	// The log subscription rides pushConn for the same reason RunContainer
 	// does: after a mid-transfer tunnel drop, conn is dead and pushConn is the
 	// live reconnected connection (WDY-2433). Watch owns one session-wide
@@ -3510,44 +3324,19 @@ func deployByChunkDiff(ctx context.Context, conn *grpcclient.AgentConnection, cw
 		return nil, hint, err
 	}
 	runStarted := time.Now()
-	stream, err := pushConn.ContainerService.RunContainer(runCtx, &agentpb.RunContainerLayersRequest{
-		ImageName:      imageName,
-		AppName:        appCfg.AppID,
-		Layers:         headers,
-		AppConfig:      appConfigData,
-		ImageConfig:    imageConfig,
-		RestartPolicy:  resolveRestartPolicy(opts),
-		UserArgs:       opts.userArgs,
-		ImageSignature: imageSignature,
-		Env:            deployEnv,
-		ReleaseId:      releaseID,
-	})
+	stream, err := prepared.Run(rpcCtx, releaseID)
 	if err != nil {
 		return nil, hint, err
 	}
 	if err := streamRunContainerWithStarted(rpcCtx, pushConn, stream, appCfg, opts, func() {
 		stats.startTime = time.Since(runStarted)
 		if onStarted != nil {
-			onStarted(layerDiffIDs(headers))
+			onStarted(result.DiffIDs)
 		}
 	}); err != nil {
 		mark("runcontainer (assemble+create+start[+readiness])")
 		return nil, hint, err
 	}
 	mark("runcontainer (assemble+create+start[+readiness])")
-	return layerDiffIDs(headers), hint, nil
-}
-
-// layerDiffIDs extracts the ordered uncompressed diff IDs from the reassembly
-// headers that were deployed, for recording in the deploy fingerprint. Each
-// header's DiffId is the same content identity QueryLayers reports, so the next
-// run can verify the device still holds every layer before skipping (WDY-1824).
-func layerDiffIDs(headers []*agentpb.RunContainerLayerHeader) []string {
-	ids := make([]string, 0, len(headers))
-	for _, h := range headers {
-		if id := h.GetDiffId(); id != "" {
-			ids = append(ids, id)
-		}
-	}
-	return ids
+	return result.DiffIDs, hint, nil
 }

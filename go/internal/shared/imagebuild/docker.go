@@ -19,7 +19,6 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -36,7 +35,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/optimize"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectcheck"
@@ -162,7 +160,7 @@ func ShouldAutoAttemptAppleContainerBuilder() bool {
 }
 
 func LogAppleContainerFallback(w io.Writer, _ error) {
-	fmt.Fprintln(w, "[WARN] Apple Container unavailable or failed; falling back to Docker. Use --builder apple-container to require Apple Container.")
+	fmt.Fprintln(w, "[WARN] Apple Container unavailable or failed; falling back to Docker.")
 }
 
 // RedactBuildArgsForLog returns a copy of a builder command's args with every
@@ -213,13 +211,13 @@ func RegistryAddrUsesLoopback(registry string) bool {
 func AppleContainerPushScheme(registryImage string) (string, error) {
 	if !registryImageUsesLoopbackRegistry(registryImage) {
 		registry, _, _ := strings.Cut(registryImage, "/")
-		return "", failuref(ErrRegistryAuth, "Apple Container builder refuses plaintext push to non-loopback registry %q; use --builder docker", registry)
+		return "", failuref(ErrRegistryAuth, "Apple Container builder refuses plaintext push to non-loopback registry %q; use the Docker builder", registry)
 	}
 	return "http", nil
 }
 
 // The device may have authenticated with a different organization than the
-// first stored CLI credential. Use the same client identity and CA for its registry.
+// host default credential. Use the same client identity and CA for its registry.
 func (builderHost *Builder) registryCertForConnection(conn *grpcclient.AgentConnection) *config.CertificateInfo {
 	if conn.CertInfo != nil {
 		return conn.CertInfo
@@ -228,8 +226,7 @@ func (builderHost *Builder) registryCertForConnection(conn *grpcclient.AgentConn
 }
 
 // RequireRegistryAuth checks whether the device's registry requires mTLS
-// authentication and verifies the CLI has the necessary certs.
-// Returns an error if the device is provisioned but no CLI certs are available.
+// authentication and checks for client credentials.
 func (builderHost *Builder) RequireRegistryAuth(ctx context.Context, conn *grpcclient.AgentConnection) error {
 	if strings.HasPrefix(conn.Host, "unix:") {
 		// A container with the admin entitlement reaches the agent over its
@@ -244,7 +241,7 @@ func (builderHost *Builder) RequireRegistryAuth(ctx context.Context, conn *grpcc
 	}
 	if _, ok := resp.GetResponse().(*agentpb.IsProvisionedResponse_Provisioned); ok {
 		if builderHost.registryCertForConnection(conn) == nil {
-			return failuref(ErrRegistryAuth, "device is provisioned and its registry requires mTLS authentication.\nRun 'wendy auth login' to obtain client certificates before deploying")
+			return failuref(ErrRegistryAuth, "device is provisioned and its registry requires mTLS authentication.\n%s", builderHost.RegistryAuthHint)
 		}
 	}
 	return nil
@@ -350,7 +347,7 @@ func (builderHost *Builder) ConfinedDockerfilePath(base, dockerfile string) (str
 //   - If dockerfile is a Stagefile (any variant), it's compiled via the
 //     stagefile package into that variant's generated Dockerfile (plus its
 //     paired ".dockerignore") — see generatedBuildFileFor.
-//   - Otherwise, if any purely-additive `wendy project optimize` fix
+//   - Otherwise, if any purely additive optimization
 //     applies to it (see optimize.SafeAutoApplyFindings), the fixed text is
 //     written to "Dockerfile.generated" and that name is returned instead.
 //   - If neither applies, dockerfile is returned unchanged.
@@ -400,7 +397,7 @@ func Ros2StagefileOptions(ros2 *appconfig.ROS2Config) []stagefile.Option {
 // The device is the authority. A project deploys to whatever board is in front
 // of it, so the architecture is a property of this build and not something a
 // Stagefile could state without pinning itself to one board. flagArch is the
-// escape hatch for building with no device attached (CI, plain `wendy build`).
+// escape hatch for building with no device attached (CI, a local build).
 //
 // Nothing is asked of the device unless dir's Stagefile actually declares a
 // cuda: stage — an ordinary build must not pay an RPC for a question it does
@@ -488,7 +485,7 @@ func (builderHost *Builder) CompileStagefile(dir, source, gpuArch string, sfOpts
 	return generatedName, nil
 }
 
-// ApplySafeOptimizeFixes runs the `wendy project optimize` analyzers against
+// ApplySafeOptimizeFixes runs the build analyzers against
 // the Dockerfile at dir/dockerfile and, if any purely-additive fix applies
 // (see optimize.SafeAutoApplyFindings — never npm-ci or a debug->release
 // swap, both of which can change build outcome or behavior), writes the
@@ -557,7 +554,7 @@ func (builderHost *Builder) ResolveDockerfile(cwd, requested string, interactive
 	}
 	file, err := builderHost.PrepareDockerBuildFile(cwd, selected.File, gpuArch, sfOpts...)
 	if err == nil && selection.Defaulted {
-		builderHost.Notice("multiple container build files detected; using %q. Use --dockerfile to select explicitly.", file)
+		builderHost.Notice("multiple container build files detected; using %q. %s", file, builderHost.BuildFileHint)
 	}
 	return file, err
 }
@@ -821,7 +818,7 @@ func OCIBuilderRunningForUser(ctx context.Context, builderName string) bool {
 }
 
 // buildxBuilderRegistered reports whether builderName is in the buildx store
-// the CLI's own buildx commands use: $BUILDX_CONFIG, else $DOCKER_CONFIG/buildx,
+// other buildx commands use: $BUILDX_CONFIG, else $DOCKER_CONFIG/buildx,
 // else ~/.docker/buildx.
 func buildxBuilderRegistered(builderName string) bool {
 	store := os.Getenv("BUILDX_CONFIG")
@@ -936,9 +933,7 @@ func buildxMissingError(ctx context.Context) error {
 // BuildxNotInstalledError is the refusal for a Docker install without the
 // Buildx plugin, shared by the pre-build check and buildxMissingError.
 func BuildxNotInstalledError() error {
-	return failure.WithNextSteps(failuref(buildpreflight.ErrBuilderUnavailable, "%w; wendy builds images with it", buildpreflight.ErrBuildxMissing),
-		"Install the Docker Buildx plugin: https://docs.docker.com/go/buildx/ (Docker Desktop, OrbStack and Rancher Desktop include it).",
-		"Check it with `docker buildx version`, then run again.")
+	return classify(buildpreflight.ErrBuilderUnavailable, buildpreflight.ErrBuildxMissing)
 }
 
 // EnsurePlaintextBuilder ensures the "wendy" buildx builder exists with plain
@@ -1010,7 +1005,7 @@ func (builderHost *Builder) EnsureMTLSBuilder(ctx context.Context, configDir, re
 
 	certInfo := builderHost.Certificate()
 	if certInfo == nil || certInfo.PemCertificate == "" || !certInfo.HasPrivateKey() {
-		return "", failuref(ErrRegistryAuth, "mTLS connection but no CLI certificates available")
+		return "", failuref(ErrRegistryAuth, "mTLS connection but no client certificates available")
 	}
 
 	// Write cert files to host; they'll be docker-cp'd into the builder container.
@@ -1028,7 +1023,7 @@ func (builderHost *Builder) EnsureMTLSBuilder(ctx context.Context, configDir, re
 		return "", fmt.Errorf("loading client key: %w", err)
 	}
 	// Preserve the issuer chain, using the same normalization and root omission
-	// as the CLI's TLS connections. Cloud v2 peers need the intermediate to
+	// as the authenticated agent connection. Cloud v2 peers need the intermediate to
 	// verify the operator identity against their trusted root.
 	clientCert, err := certs.TLSKeyPair(certInfo.PemCertificate, certInfo.PemCertificateChain, keyPEM)
 	if err != nil {
@@ -1399,7 +1394,7 @@ func (builderHost *Builder) BuildAndPushImage(ctx context.Context, dir, registry
 		"--progress", BuildxProgressMode(ctx),
 	}
 	if dockerfile != "" {
-		// Callers validate the filename at their own boundary: the CLI flag path
+		// Callers validate the filename at their own boundary: interactive selection
 		// uses the strict validateDockerfileName, and Compose uses the broader
 		// projectinput.ValidateComposeDockerfileName so names like "Containerfile" and
 		// "web.Dockerfile" pass through. confinedDockerfilePath enforces
@@ -1569,10 +1564,9 @@ func (builderHost *Builder) BuildAndPushImageForAgent(ctx context.Context, conn 
 		// Apple Container builds don't use buildx, so the local-cache key never
 		// applies; only the Docker fallback below consumes it. The auto-attempt path
 		// must not prompt or start services as a side effect: if Apple Container is
-		// not already ready, fall back to Docker. Use --builder apple-container to
-		// require Apple Container and get the startup prompt.
+		// not already ready, fall back to Docker.
 		if err := builderHost.CheckApple(ctx); err != nil {
-			LogAppleContainerFallback(logOutput, err)
+			builderHost.AppleFallback(logOutput, err)
 		} else if err := builderHost.buildAndPushImageForAgentWithBuilder(ctx, conn, regPort, agentOS, ImageBuilderAppleContainer, dir, repo, platform, dockerfile, buildArgs, "", streamOutput, logOutput); err == nil {
 			return nil
 		} else if IsRegistryUnavailable(err) {
@@ -1581,7 +1575,7 @@ func (builderHost *Builder) BuildAndPushImageForAgent(ctx context.Context, conn 
 			// actionable error instead of burning a full rebuild.
 			return err
 		} else {
-			LogAppleContainerFallback(logOutput, err)
+			builderHost.AppleFallback(logOutput, err)
 		}
 	}
 	return builderHost.buildAndPushImageForAgentWithBuilder(ctx, conn, regPort, agentOS, ImageBuilderDocker, dir, repo, platform, dockerfile, buildArgs, cacheKey, streamOutput, logOutput)
@@ -1595,7 +1589,7 @@ func (builderHost *Builder) buildAndPushImageForAgentWithBuilder(ctx context.Con
 
 	// Docker deployments build through the stable OCI-export builder and push
 	// from the host. BuildKit therefore never receives a deployment's temporary
-	// registry address, so one `wendy run` cannot reconfigure/restart the shared
+	// registry address, so one build cannot reconfigure or restart the shared
 	// builder underneath another. Independent app/service layouts and local
 	// caches are keyed separately and may build concurrently; the same key is
 	// serialized by lockOCILayoutDir.
@@ -1625,19 +1619,8 @@ func (builderHost *Builder) buildAndPushImageForAgentWithBuilder(ctx context.Con
 	return nil
 }
 
-// QuietBuildLogKey marks a context whose build routed logOutput into a
-// failure-only buffer instead of a live-rendered destination. Compose and
-// multi-service builds do this for two unrelated reasons — an explicit quiet
-// build (wendy watch's non-verbose mode), or an interactive per-service
-// spinner that doesn't render logOutput at all (see ociLayoutBuildWaitNotice)
-// — and buildProgressInteractive() alone can only see the second one. The
-// callers that know which applies (buildComposeServicesParallel,
-// buildServicesParallelWithContent) tag ctx with it; everything downstream —
-// buildAndPrepareComposeImage AND buildAndPushImageViaOCILayout, since
-// --chunking=off routes Compose/multi-service through the latter too — reads
-// it back via ctx rather than needing a new parameter threaded through every
-// function in between (and through every test fake of buildComposeServiceImage/
-// buildServiceImage, which share those functions' signature).
+// QuietBuildLogKey marks a build whose log is buffered until failure.
+// Hosts set the context value to true to receive lock notices separately.
 type QuietBuildLogKey struct{}
 
 func quietBuildLogFromContext(ctx context.Context) bool {
@@ -1645,30 +1628,15 @@ func quietBuildLogFromContext(ctx context.Context) bool {
 	return quiet
 }
 
-// OCILayoutBuildWaitNotice returns the onWait callback for a layout lock taken
-// during a build. Interactive single-app builds render logOutput's lines live
-// as the synthetic "preparing buildx builder" step (newBuildSetupStepWriter),
-// so the notice belongs there, same as any other setup-log line. Everything
-// else goes straight to stderr instead: non-interactive builds only flush
-// logOutput through the 15s plain-progress heartbeat
-// (tui.PlainHeartbeatInterval), and a quiet build's logOutput (see
-// quietBuildLogKey) is a failure-only buffer regardless of interactivity —
-// unlike plain non-interactivity, buildProgressInteractive() can't see that
-// on its own, hence reading it from ctx.
-//
-// Interactive Compose/multi-service builds that are NOT quiet still route
-// logOutput into their own failure-only buffer (compose.go/multibuild.go's
-// per-service &logBuf), not the live per-service detail line — no existing
-// mechanism threads logOutput into that line, and adding one is out of scope
-// here, so that specific case is a known, accepted gap: the notice is
-// silently lost unless the build later fails.
+// OCILayoutBuildWaitNotice sends layout lock waits to the live build log.
+// When the log is buffered, the host receives an immediate notice instead.
 func (builderHost *Builder) OCILayoutBuildWaitNotice(ctx context.Context, repo string, logOutput io.Writer) func() {
 	return func() {
 		if !quietBuildLogFromContext(ctx) && builderHost.Interactive() {
-			fmt.Fprintf(logOutput, "Waiting for another wendy run of %s to release the build cache…\n", repo)
+			fmt.Fprintf(logOutput, "Waiting for another %s of %s to release the build cache…\n", builderHost.OperationName, repo)
 			return
 		}
-		builderHost.Notice("Waiting for another wendy run of %s to release the build cache…", repo)
+		builderHost.Notice("Waiting for another %s of %s to release the build cache…", builderHost.OperationName, repo)
 	}
 }
 
@@ -1710,7 +1678,7 @@ func (builderHost *Builder) buildAndPushImageViaOCILayout(ctx context.Context, d
 
 func (builderHost *Builder) buildAndPushImageWithAppleContainer(ctx context.Context, dir, registryImage, platform, dockerfile string, buildArgs map[string]string, streamOutput, logOutput io.Writer, useMTLS bool) error {
 	if useMTLS {
-		return failuref(ErrRegistryAuth, "Apple Container builder cannot push directly to an mTLS registry; use --builder docker or connect through a local registry proxy")
+		return failuref(ErrRegistryAuth, "Apple Container builder cannot push directly to an mTLS registry; use the Docker builder or connect through a local registry proxy")
 	}
 	if err := builderHost.CheckApple(ctx); err != nil {
 		return err
@@ -1846,7 +1814,7 @@ func (builderHost *Builder) resolveRegistryForImageBuilder(ctx context.Context, 
 // failure to reach the device registry (nil when there is no proxy or the last
 // attempt succeeded); it is non-nil on every nil-error return.
 func (builderHost *Builder) resolveRegistry(ctx context.Context, host string, port int) (registryAddr string, cleanup func(), dialErr func() error, err error) {
-	resolved := builderHost.ResolveRegistryIP(host)
+	resolved := builderHost.resolveRegistryIP(ctx, host)
 
 	// On Linux, buildkitd uses host networking (--driver-opt network=host) and
 	// can reach LAN devices directly. No proxy needed, and host.docker.internal
@@ -2001,7 +1969,7 @@ func (builderHost *Builder) ResolveRegistryForAgent(ctx context.Context, conn *g
 // rather than resolving it to an IP. Only link-local addresses (USB) still
 // need the TCP proxy.
 func (builderHost *Builder) resolveRegistryForSwift(ctx context.Context, host string, port int) (registryAddr string, cleanup func(), dialErr func() error, err error) {
-	resolved := builderHost.ResolveRegistryIP(host)
+	resolved := builderHost.resolveRegistryIP(ctx, host)
 	if !IsLinkLocalIP(resolved) {
 		// Use the original hostname (or bare IP) directly — mDNS-resolvable on the host.
 		addr := host
@@ -2044,7 +2012,7 @@ func (builderHost *Builder) ResolveRegistryForSwiftAgent(ctx context.Context, co
 			// the Swift container plugin can push via plain HTTP on 127.0.0.1.
 			certInfo := builderHost.registryCertForConnection(conn)
 			if certInfo == nil {
-				return "", false, nil, nil, failuref(ErrRegistryAuth, "mTLS connection but no CLI certificates available")
+				return "", false, nil, nil, failuref(ErrRegistryAuth, "mTLS connection but no client certificates available")
 			}
 			target := net.JoinHostPort(conn.Host, strconv.Itoa(port))
 			keyPEM, keyErr := certInfo.PrivateKeyPEM()
@@ -2078,7 +2046,7 @@ func (builderHost *Builder) ResolveRegistryForSwiftAgent(ctx context.Context, co
 	if conn.IsMTLS && !conn.IsLocalOperator {
 		certInfo := builderHost.registryCertForConnection(conn)
 		if certInfo == nil {
-			return "", false, nil, nil, failuref(ErrRegistryAuth, "mTLS connection but no CLI certificates available")
+			return "", false, nil, nil, failuref(ErrRegistryAuth, "mTLS connection but no client certificates available")
 		}
 		keyPEM, keyErr := certInfo.PrivateKeyPEM()
 		if keyErr != nil {
@@ -2182,7 +2150,7 @@ func (builderHost *Builder) ResolveRegistryForAppleContainer(ctx context.Context
 		}
 		if appleUseMTLS {
 			cleanup()
-			return "", nil, false, nil, failuref(ErrRegistryAuth, "Apple Container builder cannot push directly to an mTLS registry over this connection; use --builder docker")
+			return "", nil, false, nil, failuref(ErrRegistryAuth, "Apple Container builder cannot push directly to an mTLS registry over this connection; use the Docker builder")
 		}
 		if !RegistryAddrUsesLoopback(registryAddr) {
 			cleanup()
@@ -2191,7 +2159,7 @@ func (builderHost *Builder) ResolveRegistryForAppleContainer(ctx context.Context
 		return registryAddr, cleanup, false, proxyDialErr, nil
 	}
 
-	targetHost := builderHost.ResolveRegistryIP(conn.Host)
+	targetHost := builderHost.resolveRegistryIP(ctx, conn.Host)
 	if IsLinkLocalIP(targetHost) {
 		targetHost = conn.Host
 	}
@@ -2539,6 +2507,10 @@ func SplitIPv6RegistryAddr(registryAddr string) (effectiveAddr, ipv6IP string) {
 //     exist inside the builder container's network namespace).
 //  3. Any other IP — returned as-is.
 func (builderHost *Builder) ResolveRegistryIP(host string) string {
+	return builderHost.resolveRegistryIP(context.Background(), host)
+}
+
+func (builderHost *Builder) resolveRegistryIP(ctx context.Context, host string) string {
 	// netip.ParseAddr handles zone IDs; net.ParseIP does not.
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return addr.WithZone("").String()
@@ -2546,7 +2518,7 @@ func (builderHost *Builder) ResolveRegistryIP(host string) string {
 
 	// Not a bare IP — treat as hostname and resolve.
 	if net.ParseIP(host) == nil {
-		if resolved := builderHost.resolveHostPreferRoutable(host); resolved != "" {
+		if resolved := builderHost.resolveHostPreferRoutable(ctx, host); resolved != "" {
 			return resolved
 		}
 	}
@@ -2559,13 +2531,16 @@ func (builderHost *Builder) ResolveRegistryIP(host string) string {
 //  2. Global/ULA IPv6 addresses
 //  3. IPv4 discovered via ARP/NDP correlation (when DNS only returns link-local IPv6)
 //  4. Link-local IPv6 (stripped of zone ID, as a last resort)
-func (builderHost *Builder) resolveHostPreferRoutable(hostname string) string {
-	addrs, err := net.LookupHost(hostname)
+func (builderHost *Builder) resolveHostPreferRoutable(ctx context.Context, hostname string) string {
+	addrs, err := net.DefaultResolver.LookupHost(ctx, hostname)
+	if ctx.Err() != nil {
+		return ""
+	}
 	if err != nil || len(addrs) == 0 {
 		// The shipped CGO_ENABLED=0 binary can't resolve ".local" via the OS
 		// resolver; fall back to an mDNS browse so a device reached by its
 		// ".local" name still resolves for registry use (issue #1155).
-		if ip := builderHost.Dial.ResolveMDNSHost(context.Background(), hostname); ip != "" {
+		if ip := builderHost.Dial.ResolveMDNSHost(ctx, hostname); ip != "" {
 			addrs = []string{ip}
 		} else {
 			return ""
@@ -2604,7 +2579,7 @@ func (builderHost *Builder) resolveHostPreferRoutable(hostname string) string {
 	// mDNS only advertises an AAAA record but the device also has an
 	// IPv4 link-local address (169.254.x.x).
 	if fallbackLinkLocal != "" {
-		if ipv4 := findIPv4ViaNeighborTable(fallbackLinkLocal); ipv4 != "" {
+		if ipv4 := findIPv4ViaNeighborTable(ctx, fallbackLinkLocal); ipv4 != "" {
 			return ipv4
 		}
 	}
@@ -2620,13 +2595,9 @@ func (builderHost *Builder) resolveHostPreferRoutable(hostname string) string {
 // Note: MAC correlation is not used because USB RNDIS/ECM adapters often
 // assign different MACs to the IPv4 and IPv6 virtual interfaces.
 // Returns "" if no IPv4 address can be found.
-func findIPv4ViaNeighborTable(ipv6LinkLocal string) string {
-	// Use a context that is canceled on interrupt signals (e.g., Ctrl+C),
-	// while still enforcing a maximum 2-second timeout for the lookup.
-	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	ctx, cancel := context.WithTimeout(sigCtx, 2*time.Second)
+func findIPv4ViaNeighborTable(parent context.Context, ipv6LinkLocal string) string {
+	// The host owns signal handling. Limit each neighbor lookup independently.
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
 
 	var candidate string

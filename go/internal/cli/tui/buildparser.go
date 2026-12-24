@@ -3,11 +3,12 @@ package tui
 import (
 	"bytes"
 	"fmt"
-	"math"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprogress"
 )
 
 // BuildVertexKind classifies a buildkit vertex for display.
@@ -71,11 +72,10 @@ type BuildStepEvent struct {
 }
 
 var (
-	buildVertexLineRe      = regexp.MustCompile(`^#(\d+) (.*)$`)
-	buildDoneRe            = regexp.MustCompile(`^DONE (\d+(?:\.\d+)?)s$`)
-	buildLogLineRe         = regexp.MustCompile(`^(\d+\.\d+) `)        // "1.563 Collecting ..."
-	buildStepLabelRe       = regexp.MustCompile(`^\[[^\]]*\d+/\d+\] `) // "[4/6] ", "[stage 2/3] "
-	buildContextTransferRe = regexp.MustCompile(`\btransferring context:\s*([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?i?B|[kKmMgGtT]?B)\b`)
+	buildVertexLineRe = regexp.MustCompile(`^#(\d+) (.*)$`)
+	buildDoneRe       = regexp.MustCompile(`^DONE (\d+(?:\.\d+)?)s$`)
+	buildLogLineRe    = regexp.MustCompile(`^(\d+\.\d+) `)        // "1.563 Collecting ..."
+	buildStepLabelRe  = regexp.MustCompile(`^\[[^\]]*\d+/\d+\] `) // "[4/6] ", "[stage 2/3] "
 	// BuildKit's per-layer unpack status: "extracting sha256:3f26… 0.1s done".
 	buildExtractRe = regexp.MustCompile(`^extracting (\S+)`)
 )
@@ -152,25 +152,9 @@ func (p *BuildParser) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// ParseBuildContextTransferBytes returns the byte count from a BuildKit plain
-// progress line such as "#4 transferring context: 2B".
+// ParseBuildContextTransferBytes reads transfers from plain BuildKit progress.
 func ParseBuildContextTransferBytes(line string) (int64, bool) {
-	if len(line) > 512 {
-		return 0, false
-	}
-	m := buildContextTransferRe.FindStringSubmatch(line)
-	if m == nil {
-		return 0, false
-	}
-	value, err := strconv.ParseFloat(m[1], 64)
-	if err != nil {
-		return 0, false
-	}
-	mult, ok := byteUnitMultiplier(m[2])
-	if !ok {
-		return 0, false
-	}
-	return int64(math.Round(value * mult)), true
+	return buildprogress.ParseBuildContextTransferBytes(line)
 }
 
 func (p *BuildParser) parseLine(line string) {

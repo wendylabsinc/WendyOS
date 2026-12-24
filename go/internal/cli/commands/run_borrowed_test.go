@@ -6,7 +6,6 @@ import (
 	"io"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/deploy"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
@@ -23,24 +22,21 @@ func TestRunWithAgentReleasesEmbeddedRPCs(t *testing.T) {
 	conn := &grpcclient.AgentConnection{Host: "unix:agent", ExtraClosers: []io.Closer{closer}}
 	parent := t.Context()
 	failure := errors.New("deployment failed")
-	for _, robot := range []bool{false, true} {
+	for _, fail := range []bool{false, true} {
 		var operation context.Context
 		runWithAgentRecordedFn = func(ctx context.Context, got *grpcclient.AgentConnection, _ string, _ *appconfig.AppConfig, _ runOptions, _ *deployMetrics) error {
 			if got != conn || ctx.Err() != nil {
 				t.Fatal("expected live caller connection")
 			}
 			operation = ctx
-			if robot {
+			if fail {
 				return failure
 			}
 			return nil
 		}
-		opts := runOptions{skipCloudRegistration: true, managedRobot: robot, detach: true}
-		if !robot {
-			opts.issueReceipt = func(deploy.Receipt) {}
-		}
+		opts := runOptions{skipCloudRegistration: true, managedRobot: true, detach: true}
 		err := runWithAgent(parent, conn, t.TempDir(), &appconfig.AppConfig{AppID: "robot"}, opts)
-		if (robot && !errors.Is(err, failure)) || (!robot && err != nil) {
+		if (fail && !errors.Is(err, failure)) || (!fail && err != nil) {
 			t.Fatal(err)
 		}
 		if operation == nil || operation.Err() != context.Canceled || parent.Err() != nil || closer.calls != 0 {

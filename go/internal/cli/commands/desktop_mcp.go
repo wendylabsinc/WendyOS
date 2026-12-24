@@ -9,10 +9,11 @@ import (
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectload"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectrun"
 	"github.com/wendylabsinc/wendy/go/project/validation"
 )
 
-// MCPServices binds the device and project operations shared by command and native hosts.
+// MCPServices applies command selection, registry feedback and install worker policy to the shared MCP catalog.
 func MCPServices() wendymcp.Services {
 	return wendymcp.Services{
 		Resources:             assets.FS,
@@ -27,6 +28,6 @@ func MCPServices() wendymcp.Services {
 		StartLogin:     wendymcp.StartLogin,
 		Installation:   installationJobBackend(),
 		Simulator:      simulatorBackend(),
-		Project:        wendymcp.ProjectBackend{Run: runMCPProject, Validate: validation.Check, WaitReadyUnsupported: projectload.WaitReadyUnsupported},
+		Project:        wendymcp.ProjectBackend{Run: projectrun.Runner{Connect: connectMCPDevice}.Run, Validate: validation.Check, WaitReadyUnsupported: projectload.WaitReadyUnsupported},
 	}
 }

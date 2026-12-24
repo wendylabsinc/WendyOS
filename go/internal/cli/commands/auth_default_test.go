@@ -94,10 +94,7 @@ func TestMatchAuthSelectorAmbiguous(t *testing.T) {
 // for asserting what a command persisted.
 func seedConfig(t *testing.T, cfg *config.Config) func() *config.Config {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
-	if err := config.Save(cfg); err != nil {
-		t.Fatalf("seeding config: %v", err)
-	}
+	setTempConfig(t, cfg)
 	return func() *config.Config {
 		c, err := config.Load()
 		if err != nil {

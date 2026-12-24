@@ -81,7 +81,7 @@ func newBuildCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if _, err := imagebuild.StagefileBackendLLB(opts.stagefileBackend, normalizedBuilder); err != nil {
+			if _, err := stagefileBackendLLB(opts.stagefileBackend, normalizedBuilder); err != nil {
 				return err
 			}
 			cmd.SetContext(imagebuild.WithStagefileBuild(cmd.Context()))
@@ -521,7 +521,7 @@ func buildProject(ctx context.Context, dir string, option *BuildOption, appID, p
 
 	switch option.Type {
 	case "compose":
-		if useLLB, err := imagebuild.StagefileBackendLLB(imagebuild.StagefileBackendFromContext(ctx), normalizedBuilder); err != nil {
+		if useLLB, err := stagefileBackendLLB(imagebuild.StagefileBackendFromContext(ctx), normalizedBuilder); err != nil {
 			return err
 		} else if useLLB {
 			return fmt.Errorf("--stagefile-backend=llb is not supported by `wendy build` for Compose projects; use `wendy run` or build a Stagefile service directly")
@@ -651,10 +651,10 @@ func buildDockerProjectWithBuilder(ctx context.Context, builder, dir, imageName,
 			if err := runAppleContainerBuildWithProgress(ctx, dir, imageName, platform, dockerfile); err == nil {
 				return nil
 			} else {
-				imagebuild.LogAppleContainerFallback(os.Stderr, err)
+				logAppleContainerFallback(os.Stderr, err)
 			}
 		} else {
-			imagebuild.LogAppleContainerFallback(os.Stderr, err)
+			logAppleContainerFallback(os.Stderr, err)
 		}
 	}
 	switch normalized {
@@ -697,10 +697,10 @@ func buildServiceImageLocally(ctx context.Context, builder, contextDir, imageNam
 			if err := cliBuilder.BuildImageWithAppleContainer(ctx, contextDir, imageName, platform, dockerfile, nil, buildOut, logOut); err == nil {
 				return nil
 			} else {
-				imagebuild.LogAppleContainerFallback(logOut, err)
+				logAppleContainerFallback(logOut, err)
 			}
 		} else {
-			imagebuild.LogAppleContainerFallback(logOut, err)
+			logAppleContainerFallback(logOut, err)
 		}
 	}
 

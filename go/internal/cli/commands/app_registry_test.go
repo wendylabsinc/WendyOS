@@ -30,6 +30,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/wendylabsinc/wendy/go/deployment"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
@@ -1041,10 +1042,10 @@ func TestDeployResumesOneFailedAssignmentOfFive(t *testing.T) {
 			t.Fatal(err)
 		}
 		devices = append(devices, id)
-		recipients.verified[certs.DeviceSPIFFEURI(op.org, id)] = deviceKey.PublicKey().Bytes()
+		recipients.Verified[certs.DeviceSPIFFEURI(op.org, id)] = deviceKey.PublicKey().Bytes()
 	}
 	plan := deployPlan{appID: "sh.wendy.example", releaseID: releaseID, name: "line-3",
-		desired: cloudpb.Running_RUNNING, deviceIDs: devices, devices: devices, config: "{}"}
+		desired: cloudpb.Running_RUNNING, validity: 60 * 24 * time.Hour, deviceIDs: devices, devices: devices, config: "{}"}
 	fake.rejectAssign = certs.DeviceSPIFFEURI(op.org, vectorDevice)
 	d, err := op.deploy(ctx, plan, m, key, recipients)
 	if err == nil || !strings.Contains(err.Error(), "device assignment refused") || len(fake.assigned) != 4 {
@@ -1127,11 +1128,11 @@ func TestDeviceKeysFetchInBatches(t *testing.T) {
 	op, fake := registryFixture(t, deviceKey)
 	devices := slices.Repeat([]string{vectorDevice}, 300)
 	keys, err := op.deviceKeys(context.Background(), devices, nil)
-	if err != nil || len(keys.verified) != 1 || len(keys.blocked) != 0 {
-		t.Fatalf("deviceKeys for 300 entries: %d verified, blocked %v, error %v", len(keys.verified), keys.problems(), err)
+	if err != nil || len(keys.Verified) != 1 || len(keys.Blocked) != 0 {
+		t.Fatalf("deviceKeys for 300 entries: %d verified, blocked %v, error %v", len(keys.Verified), keys.Problems(), err)
 	}
-	if len(fake.keyCalls) != 5 || slices.Max(fake.keyCalls) > recipientKeyBatch {
-		t.Fatalf("calls %v: want 5 batches of at most %d", fake.keyCalls, recipientKeyBatch)
+	if len(fake.keyCalls) != 5 || slices.Max(fake.keyCalls) > deployment.RecipientKeyBatch {
+		t.Fatalf("calls %v: want 5 batches of at most %d", fake.keyCalls, deployment.RecipientKeyBatch)
 	}
 }
 
