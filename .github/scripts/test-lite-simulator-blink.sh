@@ -158,7 +158,7 @@ group "Create the blink template (wendy init)"
 group "Build and run the template (wendy run)"
 (
   cd "$PROJECT"
-  w run --device "vm:$VM" --yes --detach 2>&1 | tee "$OUT/run.log"
+  w run --device "vm:$VM" --yes --detach --verbose 2>&1 | tee "$OUT/run.log"
 )
 
 group "Check the app output (wendy device logs)"

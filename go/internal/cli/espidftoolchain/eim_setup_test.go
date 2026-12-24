@@ -292,8 +292,12 @@ func TestEnsureEIMToolchainProvisioning(t *testing.T) {
 
 type recordedEIMProgress struct {
 	strings.Builder
-	runs int
+	runs   int
+	clears int
+	env    []string // of the last command
 }
+
+func (p *recordedEIMProgress) ClearProgress() { p.clears++ }
 
 func (p *recordedEIMProgress) StartStep(heading string) {
 	fmt.Fprintln(p, heading)
@@ -301,6 +305,7 @@ func (p *recordedEIMProgress) StartStep(heading string) {
 
 func (p *recordedEIMProgress) Run(_ context.Context, cmd *exec.Cmd) error {
 	p.runs++
+	p.env = cmd.Env
 	cmd.Stdout, cmd.Stderr = p, p
 	return cmd.Run()
 }

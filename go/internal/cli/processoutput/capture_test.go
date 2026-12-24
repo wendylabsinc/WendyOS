@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -28,6 +30,34 @@ func readLog(t *testing.T, file *os.File) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+func TestCaptureStarted(t *testing.T) {
+	log := testLog(t)
+	capture := New(io.Discard, io.Discard, log, false, nil)
+	capture.StartStep("Building native app...")
+	io.WriteString(capture, "Preparing command\n")
+	if capture.Started() {
+		t.Fatal("a heading or status message counted as a subprocess")
+	}
+	missing := filepath.Join(t.TempDir(), "missing")
+	if err := capture.Run(t.Context(), exec.CommandContext(t.Context(), missing)); err == nil || capture.Started() {
+		t.Fatalf("failed launch: err = %v, started = %t", err, capture.Started())
+	}
+	// A command counts even if writing its output to the log fails.
+	log.Close()
+	if err := capture.Run(t.Context(), exec.CommandContext(t.Context(), os.Args[0], "-test.run=^$")); err != nil {
+		t.Fatal(err)
+	}
+	if !capture.Started() {
+		t.Fatal("did not record the subprocess")
+	}
+	if err := capture.Run(t.Context(), exec.CommandContext(t.Context(), missing)); err == nil || !capture.Started() {
+		t.Fatalf("failed retry: err = %v, started = %t", err, capture.Started())
+	}
+	if err := capture.Finish(false); err == nil {
+		t.Fatal("lost the log error")
+	}
 }
 
 func TestCaptureStderrLimit(t *testing.T) {

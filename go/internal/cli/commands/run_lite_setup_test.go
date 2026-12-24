@@ -583,21 +583,37 @@ func testProviderBuildFullclean(t *testing.T, pythonChanged bool) {
 			toolchain := &espidftoolchain.ProjectToolchain{}
 			toolchain.UseIDF("v6.1", true)
 			var changed error = &providers.IDFVersionChangedError{Configured: "v6.0.3", Version: "v6.1", Toolchain: toolchain}
+			reason := "Your native app’s build folder was configured with ESP-IDF v6.0.3, but your device uses ESP-IDF v6.1."
 			if pythonChanged {
 				changed = &providers.IDFPythonChangedError{Toolchain: toolchain}
+				reason = "The ESP-IDF Python interpreter path changed."
 			}
 			p := &sequenceProvider{errs: []error{changed}}
 			if tc.stillStale {
 				p.errs = append(p.errs, changed)
 			}
-			_, err := providerBuild(context.Background(), p, models.ExternalDevice{}, dir, "esp-idf", "test", tc.opts)
+			var err error
+			_, stderr := captureBoth(t, func() {
+				_, err = providerBuild(t.Context(), p, models.ExternalDevice{}, dir, "esp-idf", "test", tc.opts)
+			})
 			if (err != nil) != tc.wantErr || (tc.wantCancelled && !errors.Is(err, ErrUserCancelled)) || (tc.wantErr && !tc.wantCancelled && !errors.Is(err, changed)) {
 				t.Fatalf("providerBuild() = %v", err)
+			}
+			if errors.Is(err, changed) && !strings.Contains(err.Error(), "native app’s build folder") {
+				t.Errorf("unclear cleanup target in error: %v", err)
+			}
+			if tc.wantClean || tc.wantCancelled {
+				if !strings.Contains(stderr, reason) || !strings.Contains(stderr, "Wendy will clean your native app’s build folder with idf.py fullclean.") {
+					t.Errorf("missing cleanup explanation: %q", stderr)
+				}
+			}
+			if strings.Contains(stderr, "Native app build folder cleaned.") != tc.wantClean {
+				t.Errorf("unexpected cleanup status: %q", stderr)
 			}
 			if p.builds != tc.wantBuilds {
 				t.Errorf("builds = %d, want %d", p.builds, tc.wantBuilds)
 			}
-			if tc.interactive && (len(*prompts) != 1 || (*prompts)[0] != "Clean the build folder with idf.py fullclean now?") {
+			if tc.interactive && (len(*prompts) != 1 || (*prompts)[0] != "Clean your native app’s build folder now?") {
 				t.Errorf("prompts = %q", *prompts)
 			}
 			if !tc.interactive && len(*prompts) != 0 {

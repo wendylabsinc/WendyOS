@@ -555,10 +555,14 @@ func (p *MicroWendyProvider) Build(ctx context.Context, device models.ExternalDe
 	case "swift":
 		return p.buildSwift(ctx, device, projectPath, product, debug)
 	case "esp-idf":
-		return p.buildEspIdf(ctx, device, projectPath, product)
+		return p.buildEspIdf(ctx, device, projectPath, product, nil)
 	default:
 		return nil, fmt.Errorf("wendy-lite provider: unsupported project type %q", projectType)
 	}
+}
+
+func (p *MicroWendyProvider) BuildESPIDF(ctx context.Context, device models.ExternalDevice, projectPath, product string, out espidftoolchain.CommandOutput) (*BuiltApp, error) {
+	return p.buildEspIdf(ctx, device, projectPath, product, out)
 }
 
 // buildSwift compiles a Swift package to WASM for the embedded WASI target.
@@ -745,7 +749,7 @@ type IDFVersionChangedError struct {
 }
 
 func (e *IDFVersionChangedError) Error() string {
-	return fmt.Sprintf("the build folder was configured with ESP-IDF %s, but the Wendy Lite build of the device uses ESP-IDF %s; run 'idf.py fullclean', or run 'wendy run' interactively to clean it", e.Configured, e.Version)
+	return fmt.Sprintf("your native app’s build folder was configured with ESP-IDF %s, but your device uses ESP-IDF %s. Run 'idf.py fullclean' in your native app project or run 'wendy run' interactively", e.Configured, e.Version)
 }
 
 // IDFPythonChangedError reports that the active EIM interpreter path differs
@@ -755,7 +759,7 @@ type IDFPythonChangedError struct {
 }
 
 func (e *IDFPythonChangedError) Error() string {
-	return "the ESP-IDF Python interpreter path changed. Run 'wendy run' interactively or with '--yes' to clean the build folder"
+	return "the ESP-IDF Python interpreter path changed. Run 'wendy run' interactively or with '--yes' to clean your native app’s build folder"
 }
 
 // WendyCoreVersionText describes the version of a wendy_core dependency:
@@ -769,8 +773,9 @@ func WendyCoreVersionText(version string) string {
 
 // buildEspIdf builds an ESP-IDF project with idf.py (via eim) and picks up
 // the firmware binary from the project's build folder. The binary is named
-// after the CMake project() name, which may differ from the app ID.
-func (p *MicroWendyProvider) buildEspIdf(ctx context.Context, device models.ExternalDevice, projectPath, product string) (*BuiltApp, error) {
+// after the CMake project() name, which may differ from the app ID. The
+// commands run through out; nil is the terminal.
+func (p *MicroWendyProvider) buildEspIdf(ctx context.Context, device models.ExternalDevice, projectPath, product string, out espidftoolchain.CommandOutput) (*BuiltApp, error) {
 	// get device info
 	di, err := p.getDeviceInfo(ctx, device, true)
 	if err != nil {
@@ -795,6 +800,7 @@ func (p *MicroWendyProvider) buildEspIdf(ctx context.Context, device models.Exte
 	if err != nil {
 		return nil, err
 	}
+	toolchain.UseOutput(out)
 	eim := toolchain.Image == ""
 	// EIM installs ESP-IDF, so it comes first. The ESP-IDF version comes
 	// from the build profile, below.
@@ -825,6 +831,9 @@ func (p *MicroWendyProvider) buildEspIdf(ctx context.Context, device models.Exte
 	}
 	if err := checkNativeAppBuildCache(ctx, projectPath, toolchain); err != nil {
 		return nil, err
+	}
+	if out != nil {
+		out.StartStep("Building native app...")
 	}
 
 	configuredTarget := espidftoolchain.ProjectTarget(projectPath)
