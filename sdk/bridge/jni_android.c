@@ -19,15 +19,15 @@ static jbyteArray response_bytes(JNIEnv *env, char *reply) {
     return out;
 }
 
-JNIEXPORT jlong JNICALL Java_dev_wendy_camera_Bridge_start(JNIEnv *env, jobject self) {
+JNIEXPORT jlong JNICALL Java_dev_wendy_kit_Bridge_start(JNIEnv *env, jobject self) {
     return WendyCameraStart();
 }
 
-JNIEXPORT void JNICALL Java_dev_wendy_camera_Bridge_cancel(JNIEnv *env, jobject self, jlong id) {
+JNIEXPORT void JNICALL Java_dev_wendy_kit_Bridge_cancel(JNIEnv *env, jobject self, jlong id) {
     WendyCameraCancel(id);
 }
 
-JNIEXPORT jbyteArray JNICALL Java_dev_wendy_camera_Bridge_call(JNIEnv *env, jobject self, jlong id, jbyteArray request) {
+JNIEXPORT jbyteArray JNICALL Java_dev_wendy_kit_Bridge_call(JNIEnv *env, jobject self, jlong id, jbyteArray request) {
     char *buf = copy_request(env, request);
     if (!buf) {
         if (id) WendyCameraCancel(id);
@@ -121,7 +121,7 @@ static void release_store(void *context) {
     free(s);
 }
 
-JNIEXPORT jbyteArray JNICALL Java_dev_wendy_camera_Bridge_account(JNIEnv *env, jobject self, jbyteArray request, jobject store) {
+JNIEXPORT jbyteArray JNICALL Java_dev_wendy_kit_Bridge_account(JNIEnv *env, jobject self, jbyteArray request, jobject store) {
     char *buf = copy_request(env, request);
     if (!buf) return NULL;
     Store *s = calloc(1, sizeof(*s));
@@ -148,7 +148,7 @@ fail:
 
 // Return an owned Java byte[] on success or an ASCII error code on failure.
 // No JNI array is pinned while the native stream may block.
-JNIEXPORT jobject JNICALL Java_dev_wendy_camera_Bridge_next(JNIEnv *env, jobject self, jlong handle) {
+JNIEXPORT jobject JNICALL Java_dev_wendy_kit_Bridge_next(JNIEnv *env, jobject self, jlong handle) {
     WendyCameraChunk chunk = WendyCameraNext(handle);
     if (chunk.failure) {
         jstring code = (*env)->NewStringUTF(env, chunk.failure);

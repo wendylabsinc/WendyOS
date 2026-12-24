@@ -4,7 +4,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.3.20"
 }
 android {
-    namespace = "dev.wendy.camera"
+    namespace = "dev.wendy.kit"
     compileSdk = 36
     buildFeatures { compose = true }
     defaultConfig {

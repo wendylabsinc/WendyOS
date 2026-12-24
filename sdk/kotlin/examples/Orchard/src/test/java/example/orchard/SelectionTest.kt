@@ -1,6 +1,6 @@
 package example.orchard
 
-import dev.wendy.camera.Camera
+import dev.wendy.kit.Camera
 import org.junit.Assert.*
 import org.junit.Test
 

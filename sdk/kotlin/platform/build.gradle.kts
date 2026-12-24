@@ -10,7 +10,7 @@ if (projectDir.parentFile != rootProject.projectDir) {
 }
 
 android {
-    namespace = "dev.wendy.camera.platform"
+    namespace = "dev.wendy.kit.platform"
     compileSdk = 36
     defaultConfig { minSdk = 28 }
     compileOptions {

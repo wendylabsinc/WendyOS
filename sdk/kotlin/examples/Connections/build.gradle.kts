@@ -24,7 +24,7 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 
 dependencies {
     val version = providers.gradleProperty("wendyVersion").getOrElse("0.1.0-local")
-    implementation("dev.wendy:camera:$version")
+    implementation("dev.wendy:wendy-kit:$version")
     implementation("dev.wendy:wendy-ui:$version")
     implementation("dev.wendy:wendy-vpn:$version")
 }

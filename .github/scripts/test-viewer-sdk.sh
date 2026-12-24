@@ -43,10 +43,10 @@ case "${1:-}" in
         SIMULATOR_UDID="${SIMULATOR_UDID:-auto}" bash sdk/swift/test.sh
         SDK_OUTPUT="$stage/ContractDocs" bash sdk/swift/build-contract.sh
         # Check the documentation shipped with the package, including symbol links.
-        (cd "$stage/ContractDocs" && xcodebuild docbuild -scheme WendyCamera \
+        (cd "$stage/ContractDocs" && xcodebuild docbuild -scheme WendyKit \
             -destination 'platform=macOS' -derivedDataPath "$stage/Docs" \
             -jobs "${GOMAXPROCS:-3}" OTHER_DOCC_FLAGS=--warnings-as-errors)
-        bash "$repo/sdk/swift/build.sh" "$stage/WendyCamera"
+        bash "$repo/sdk/swift/build.sh" "$stage/WendyKit"
         cp -R sdk/swift/Examples/Viewer "$stage/"
         python3 - "$stage" <<'PYTHON'
 from pathlib import Path
@@ -55,7 +55,7 @@ import sys
 stage = Path(sys.argv[1])
 
 # Compile the quick start and DocC code blocks from the importing application.
-catalog = stage / 'ContractDocs/Sources/WendyCamera/WendyCamera.docc/WendyCamera.md'
+catalog = stage / 'ContractDocs/Sources/WendyKit/WendyKit.docc/WendyKit.md'
 snippets = [part.split('```', 1)[0] for part in catalog.read_text().split('```swift\n')[1:]]
 guide = (stage / 'ContractDocs/README.md').read_text()
 snippets.append(guide.split('```swift\n', 1)[1].split('```', 1)[0])
@@ -96,7 +96,7 @@ PYTHON
         bash sdk/kotlin/check.sh "$stage/Android"
         bash sdk/kotlin/test-emulator.sh "$stage/Android/debug"/build/outputs/apk/debug/*.apk \
             "${VIEWER_AVD:?Set VIEWER_AVD to a dedicated Android test AVD}" \
-            sdk/kotlin/build/outputs/apk/androidTest/debug/WendyCamera-debug-androidTest.apk
+            sdk/kotlin/build/outputs/apk/androidTest/debug/WendyKit-debug-androidTest.apk
         ;;
     *)
         echo "Usage: $0 go|swift|kotlin" >&2

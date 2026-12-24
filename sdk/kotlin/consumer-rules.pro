@@ -1,2 +1,2 @@
--keep class dev.wendy.camera.Bridge { *; }
--keep class dev.wendy.camera.CredentialStoreCallbacks { *; }
+-keep class dev.wendy.kit.Bridge { *; }
+-keep class dev.wendy.kit.CredentialStoreCallbacks { *; }

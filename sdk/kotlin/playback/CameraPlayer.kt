@@ -1,4 +1,4 @@
-package dev.wendy.camera
+package dev.wendy.kit
 
 import android.content.Context
 import android.media.MediaCodec
@@ -96,7 +96,7 @@ class CameraPlayer @JvmOverloads constructor(
         armed = false
     }
 
-    private val thread = HandlerThread("WendyCamera").apply { start() }
+    private val thread = HandlerThread("WendyKit").apply { start() }
     private val worker = Handler(thread.looper)
     private val closed = AtomicBoolean(false)
     private val queued = AtomicInteger(0)

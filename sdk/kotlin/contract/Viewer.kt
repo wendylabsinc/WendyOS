@@ -16,7 +16,7 @@ import android.view.SurfaceHolder
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import dev.wendy.camera.*
+import dev.wendy.kit.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -56,6 +56,7 @@ class Viewer : BrowserHostActivity() {
                 val login = assets.open("test.h264").use { it.readBytes() }
                 verifyReadCancellation(login)
                 Device.connect("fixture", "", login).use { device ->
+                    check(device.apps() == listOf(InstalledApp("sample", "1.0", true)))
                     val cameras = device.cameras()
                     check(cameras.map { it.id } == listOf("front", "loss", "auth"))
                     device.open(cameras.first()).use { feed ->

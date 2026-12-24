@@ -1,4 +1,4 @@
-# Wendy camera SDKs
+# Wendy SDKs
 
 Build a viewer under your own module path, bundle ID or application ID. These
 previews use a local Go module proxy, a tagged Swift package and a Maven
@@ -10,8 +10,8 @@ Use artifacts from the same commit. Each platform shares a single runtime across
 | Consumer | Dependency | Compatibility |
 | --- | --- | --- |
 | [Go](../go/examples/viewer) | `github.com/wendylabsinc/wendy/go/viewer` | Go 1.27.5 or later |
-| [Swift](swift) | `WendyCamera` at `0.1.0-local` | Swift 6, iOS 18+ or macOS 15+ |
-| [Kotlin](kotlin) | `dev.wendy:camera:0.1.0-local` | Android API 28+, arm64-v8a and x86_64, Kotlin 2.3.20, JDK 17 |
+| [Swift](swift) | `WendyKit` at `0.1.0-local` | Swift 6, iOS 18+ or macOS 15+ |
+| [Kotlin](kotlin) | `dev.wendy:wendy-kit:0.1.0-local` | Android API 28+, arm64-v8a and x86_64, Kotlin 2.3.20, JDK 17 |
 
 The staging commands below start at the root of a clean checkout and require
 Go. Once staged, the Swift and Android apps need only the corresponding
@@ -50,11 +50,11 @@ stderr and writes H.264 to stdout.
 Build the Apple package on a Mac with Xcode, CMake and Ninja.
 
 ```sh
-package=$(mktemp -d)/WendyCamera
+package=$(mktemp -d)/WendyKit
 bash sdk/swift/build.sh "$package"
 ```
 
-Add that folder as a local package in Xcode. Link `WendyCamera` for camera
+Add that folder as a local package in Xcode. Link `WendyKit` for accounts, device services and camera
 streaming or choose the other products in the [Swift guide](swift).
 
 ## Kotlin
@@ -80,7 +80,7 @@ maven {
 }
 
 // build.gradle.kts
-implementation("dev.wendy:camera:0.1.0-local")
+implementation("dev.wendy:wendy-kit:0.1.0-local")
 ```
 
 See the [Kotlin guide](kotlin) for account storage and lifecycle-aware playback.

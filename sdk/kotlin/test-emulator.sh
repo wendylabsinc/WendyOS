@@ -34,7 +34,7 @@ if [[ -n "${3:-}" ]]; then
     # The Gradle library test APK contains its own host. Check the runner's
     # result because adb can return success after a failed instrumentation run.
     device install -r -t "$3"
-    result=$(device shell am instrument -w dev.wendy.camera.test/androidx.test.runner.AndroidJUnitRunner)
+    result=$(device shell am instrument -w dev.wendy.kit.test/androidx.test.runner.AndroidJUnitRunner)
     echo "$result"
     tr -d '\r' <<<"$result" | grep -E '^OK \([1-9][0-9]* tests?\)$' >/dev/null
 fi

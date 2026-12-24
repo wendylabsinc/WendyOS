@@ -10,7 +10,7 @@ if (projectDir.parentFile != rootProject.projectDir) {
 }
 
 android {
-    namespace = "dev.wendy.camera.player"
+    namespace = "dev.wendy.kit.player"
     compileSdk = 36
     defaultConfig { minSdk = 28 }
     sourceSets["main"].java.srcDir("../playback")

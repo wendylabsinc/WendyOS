@@ -31,9 +31,9 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
     if (providers.gradleProperty("wendyRepository").isPresent) {
         val version = providers.gradleProperty("wendyVersion").getOrElse("0.1.0-local")
-        implementation("dev.wendy:camera:$version")
+        implementation("dev.wendy:wendy-kit:$version")
     } else {
-        implementation(files("WendyCamera.aar"))
+        implementation(files("WendyKit.aar"))
     }
     implementation("androidx.activity:activity-compose:1.12.1")
     implementation("androidx.compose.material3:material3")
