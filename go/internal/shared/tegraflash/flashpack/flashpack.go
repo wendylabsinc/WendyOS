@@ -541,3 +541,25 @@ func sha256File(path string) (string, error) {
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
+
+// T234RCMFiles returns the two recovery boot phases for an Orin flashpack.
+func T234RCMFiles(fp *Flashpack) (order []string, memBCT, blob string, err error) {
+	if len(fp.Manifest.RCMPhases) != 2 {
+		return nil, "", "", fmt.Errorf("T234 flashpack must contain exactly two RCM phases")
+	}
+	for _, d := range fp.Manifest.RCMPhases[0] {
+		order = append(order, filepath.FromSlash(d.File))
+	}
+	for _, d := range fp.Manifest.RCMPhases[1] {
+		switch d.Type {
+		case "bct_mem":
+			memBCT = filepath.FromSlash(d.File)
+		case "blob":
+			blob = filepath.FromSlash(d.File)
+		}
+	}
+	if len(order) == 0 || memBCT == "" || blob == "" {
+		return nil, "", "", fmt.Errorf("T234 flashpack RCM phases omit bootROM files, bct_mem, or blob")
+	}
+	return order, memBCT, blob, nil
+}

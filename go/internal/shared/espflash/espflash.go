@@ -1,6 +1,7 @@
 //go:build darwin || linux || windows
 
-package commands
+// Package espflash writes Wendy Lite images through the ESP32 ROM serial bootloader.
+package espflash
 
 import (
 	"context"
@@ -31,27 +32,28 @@ const (
 	espCmdGetSecurityInfo = 0x14
 )
 
-// chipModel identifies the ESP32 variant detected from the bootloader.
-type chipModel int
+// Chip identifies the ESP32 variant detected from the bootloader.
+type Chip int
 
 const (
-	chipUnknown chipModel = iota
+	chipUnknown Chip = iota
 	chipESP32C5
-	chipESP32C6
-	chipESP32P4
+	ESP32C6
+	ESP32P4
 	chipESP32S3
 	chipESP32C61
 	chipESP32S31
 )
 
-func chipModelForTarget(target string) (chipModel, error) {
+// ChipForTarget resolves the ESP-IDF target configured for a firmware image.
+func ChipForTarget(target string) (Chip, error) {
 	switch target {
 	case "esp32c5":
 		return chipESP32C5, nil
 	case "esp32c6":
-		return chipESP32C6, nil
+		return ESP32C6, nil
 	case "esp32p4":
-		return chipESP32P4, nil
+		return ESP32P4, nil
 	case "esp32s3":
 		return chipESP32S3, nil
 	case "esp32s31":
@@ -63,13 +65,14 @@ func chipModelForTarget(target string) (chipModel, error) {
 	}
 }
 
-func chipModelName(chip chipModel) string {
+// ChipName returns the display name of a detected or selected chip.
+func ChipName(chip Chip) string {
 	switch chip {
 	case chipESP32C5:
 		return "ESP32-C5"
-	case chipESP32C6:
+	case ESP32C6:
 		return "ESP32-C6"
-	case chipESP32P4:
+	case ESP32P4:
 		return "ESP32-P4"
 	case chipESP32S3:
 		return "ESP32-S3"
@@ -82,9 +85,9 @@ func chipModelName(chip chipModel) string {
 	}
 }
 
-func validateDetectedChip(expected, detected chipModel) error {
+func validateDetectedChip(expected, detected Chip) error {
 	if expected != detected {
-		return fmt.Errorf("connected device is %s, but the selected firmware targets %s", chipModelName(detected), chipModelName(expected))
+		return fmt.Errorf("connected device is %s, but the selected firmware targets %s", ChipName(detected), ChipName(expected))
 	}
 	return nil
 }
@@ -268,7 +271,7 @@ const (
 const (
 	espFlashBlockSize = 0x1000            // 4 KiB per flash data block
 	espFlashChunkSize = 0x80000           // 512 KiB per FLASH_BEGIN, see writeFlashChunks; a multiple of espFlashBlockSize
-	maxFlashSize      = 128 * 1024 * 1024 // 128 MiB, generous upper bound for NOR flash
+	MaxFlashSize      = 128 * 1024 * 1024 // 128 MiB, generous upper bound for NOR flash
 	espSyncTimeout    = 1 * time.Second
 	espCmdTimeout     = 10 * time.Second
 	flashBaudRate     = 921600
@@ -294,7 +297,7 @@ type JedecID struct {
 // espFlasher handles serial communication with the ESP32 bootloader.
 type espFlasher struct {
 	port        serial.Port
-	chip        chipModel
+	chip        Chip
 	regs        *chipRegs
 	readTimeout time.Duration
 }
@@ -310,12 +313,12 @@ func isPermissionDenied(err error) bool {
 	return errors.Is(err, fs.ErrPermission)
 }
 
-// errPortBusy indicates the serial port is already open by another process.
+// ErrPortBusy indicates the serial port is already open by another process.
 // Wrapped into the error chain wherever go.bug.st/serial reports
 // serial.PortBusy, so callers can detect this specific failure mode via
 // errors.Is regardless of how many layers the error has been wrapped
 // through.
-var errPortBusy = errors.New("serial port busy")
+var ErrPortBusy = errors.New("serial port busy")
 
 func isPortBusy(err error) bool {
 	var portErr *serial.PortError
@@ -377,11 +380,11 @@ func flashSize(id JedecID) uint32 {
 		return defaultSize
 	}
 	if id.capacity > 31 {
-		return maxFlashSize
+		return MaxFlashSize
 	}
 	size := uint32(1) << id.capacity
-	if size > maxFlashSize {
-		return maxFlashSize
+	if size > MaxFlashSize {
+		return MaxFlashSize
 	}
 	return size
 }
@@ -678,10 +681,10 @@ func (f *espFlasher) detectChip() error {
 		f.chip = chipESP32C5
 		f.regs = &regsESP32C5
 	case 0x000d:
-		f.chip = chipESP32C6
+		f.chip = ESP32C6
 		f.regs = &regsESP32C6
 	case 0x0012:
-		f.chip = chipESP32P4
+		f.chip = ESP32P4
 		f.regs = &regsESP32P4
 	case 0x0009:
 		f.chip = chipESP32S3
@@ -1152,7 +1155,7 @@ func openLockedPort(portPath string, mode *serial.Mode) (serial.Port, error) {
 		// permission-denied messaging (isPermissionDenied below already
 		// checks for this), not get labeled "busy".
 		if errors.Is(err, seriallock.ErrLocked) {
-			return nil, fmt.Errorf("%w: %s", errPortBusy, err)
+			return nil, fmt.Errorf("%w: %s", ErrPortBusy, err)
 		}
 		return nil, err
 	}
@@ -1179,7 +1182,7 @@ var (
 
 // openPortRetrying opens portPath, retrying while the failure looks
 // transient. Permission-denied is not transient — missing group membership
-// won't resolve itself by waiting. Nor is a flock failure (errPortBusy,
+// won't resolve itself by waiting. Nor is a flock failure (ErrPortBusy,
 // from openLockedPort): it means a different process on this host — an
 // idf.py monitor session, say — holds the port, and nothing about us
 // retrying will make it let go. Both return immediately, preserving the
@@ -1214,7 +1217,7 @@ func openPortRetryingContext(ctx context.Context, portPath string, mode *serial.
 		if err == nil {
 			return port, nil
 		}
-		if isPermissionDenied(err) || errors.Is(err, errPortBusy) || time.Now().After(deadline) {
+		if isPermissionDenied(err) || errors.Is(err, ErrPortBusy) || time.Now().After(deadline) {
 			return nil, err
 		}
 		time.Sleep(portOpenRetryInterval)
@@ -1239,9 +1242,9 @@ var connectAttemptRetries = 5
 // while it resets the ESP32 behind it, so that transport retains the same
 // locked handle across reset attempts.
 func connectAttempt(portPath string, mode *serial.Mode, transport discovery.SerialTransport) (*espFlasher, error) {
-	return connectAttemptContext(context.Background(), portPath, mode, transport)
+	return connectAttemptContext(context.Background(), portPath, mode, transport, nil)
 }
-func connectAttemptContext(ctx context.Context, portPath string, mode *serial.Mode, transport discovery.SerialTransport) (*espFlasher, error) {
+func connectAttemptContext(ctx context.Context, portPath string, mode *serial.Mode, transport discovery.SerialTransport, beforeReset func() error) (*espFlasher, error) {
 	port, err := openPortRetryingContext(ctx, portPath, mode, portOpenRetryBudget)
 	if err != nil {
 		if isPermissionDenied(err) {
@@ -1249,18 +1252,24 @@ func connectAttemptContext(ctx context.Context, portPath string, mode *serial.Mo
 				return nil, portPermissionError(portPath, group, err)
 			}
 		}
-		if errors.Is(err, errPortBusy) {
+		if errors.Is(err, ErrPortBusy) {
 			// openLockedPort's flock error already names the port and the
 			// likely holder, so it's returned as-is rather than re-wrapped.
 			return nil, err
 		}
 		if isPortBusy(err) {
 			// The underlying *serial.PortError just says "Serial port busy"
-			// again, so it is dropped rather than repeated: errPortBusy already
+			// again, so it is dropped rather than repeated: ErrPortBusy already
 			// carries that, and the path is the only new information.
-			return nil, fmt.Errorf("%w: opening USB device %s", errPortBusy, portPath)
+			return nil, fmt.Errorf("%w: opening USB device %s", ErrPortBusy, portPath)
 		}
 		return nil, fmt.Errorf("opening USB device %s: %w", portPath, err)
+	}
+	if beforeReset != nil {
+		if err := beforeReset(); err != nil {
+			port.Close()
+			return nil, err
+		}
 	}
 	f := &espFlasher{port: port}
 
@@ -1280,11 +1289,11 @@ func connectAttemptContext(ctx context.Context, portPath string, mode *serial.Mo
 
 			newPort, err := openPortRetryingContext(ctx, portPath, mode, portOpenRetryBudget)
 			if err != nil {
-				if errors.Is(err, errPortBusy) {
+				if errors.Is(err, ErrPortBusy) {
 					return nil, err
 				}
 				if isPortBusy(err) {
-					return nil, fmt.Errorf("%w: reopening port %s after reset", errPortBusy, portPath)
+					return nil, fmt.Errorf("%w: reopening port %s after reset", ErrPortBusy, portPath)
 				}
 				return nil, fmt.Errorf("reopening port after reset: %w", err)
 			}
@@ -1308,13 +1317,13 @@ func connectAttemptContext(ctx context.Context, portPath string, mode *serial.Mo
 }
 
 // flashFirmware is the main entry point: flash a .bin file to the ESP32.
-func flashFirmware(portPath, firmwarePath string, transport discovery.SerialTransport, expectedChip chipModel, progressFn func(pct float64)) error {
+func flashFirmware(portPath, firmwarePath string, transport discovery.SerialTransport, expectedChip Chip, progressFn func(pct float64)) error {
 	info, err := os.Stat(firmwarePath)
 	if err != nil {
 		return fmt.Errorf("reading firmware: %w", err)
 	}
-	if info.Size() > maxFlashSize {
-		return fmt.Errorf("firmware too large (%d bytes, max %d)", info.Size(), maxFlashSize)
+	if info.Size() > MaxFlashSize {
+		return fmt.Errorf("firmware too large (%d bytes, max %d)", info.Size(), MaxFlashSize)
 	}
 	firmware, err := os.ReadFile(firmwarePath)
 	if err != nil {
@@ -1323,15 +1332,24 @@ func flashFirmware(portPath, firmwarePath string, transport discovery.SerialTran
 	return flashFirmwareBytes(portPath, firmware, transport, expectedChip, progressFn)
 }
 
-func flashFirmwareBytes(portPath string, firmware []byte, transport discovery.SerialTransport, expectedChip chipModel, progressFn func(pct float64)) error {
-	return flashFirmwareBytesContext(context.Background(), portPath, firmware, transport, expectedChip, progressFn)
+func flashFirmwareBytes(portPath string, firmware []byte, transport discovery.SerialTransport, expectedChip Chip, progressFn func(pct float64)) error {
+	return Flash(context.Background(), portPath, firmware, transport, expectedChip, progressFn)
 }
-func flashFirmwareBytesContext(ctx context.Context, portPath string, firmware []byte, transport discovery.SerialTransport, expectedChip chipModel, progressFn func(pct float64)) error {
-	if len(firmware) > maxFlashSize {
-		return fmt.Errorf("firmware too large (%d bytes, max %d)", len(firmware), maxFlashSize)
+
+// Flash checks the physical chip and flash size before writing. A reserved
+// serial session binds all opens and retries to the selected board.
+func Flash(ctx context.Context, portPath string, firmware []byte, transport discovery.SerialTransport, expectedChip Chip, progressFn func(pct float64)) error {
+	return FlashChecked(ctx, portPath, firmware, transport, expectedChip, nil, progressFn)
+}
+
+// FlashChecked revalidates a reviewed attachment after open retries and
+// before the first reset. A native USB reset can re-enumerate the device.
+func FlashChecked(ctx context.Context, portPath string, firmware []byte, transport discovery.SerialTransport, expectedChip Chip, beforeReset func() error, progressFn func(pct float64)) error {
+	if len(firmware) > MaxFlashSize {
+		return fmt.Errorf("firmware too large (%d bytes, max %d)", len(firmware), MaxFlashSize)
 	}
 
-	f, detectedFlashSize, err := openFlasherContext(ctx, portPath, transport, expectedChip)
+	f, detectedFlashSize, err := openFlasherContext(ctx, portPath, transport, expectedChip, beforeReset)
 	if err != nil {
 		return err
 	}
@@ -1345,7 +1363,7 @@ func flashFirmwareBytesContext(ctx context.Context, portPath string, firmware []
 		return err
 	}
 
-	// Mosaico uses USB OTG. Its ROM needs a watchdog reset to boot the app;
+	// The ESP32-S31 uses USB OTG. Its ROM needs a watchdog reset to boot the app;
 	// toggling DTR/RTS only applies to the USB Serial/JTAG controller.
 	if f.chip == chipESP32S31 {
 		return f.watchdogReset()
@@ -1363,10 +1381,10 @@ func flashFirmwareBytesContext(ctx context.Context, portPath string, firmware []
 // openFlasher puts the ESP32 into its ROM bootloader and prepares it for
 // flash commands (steps 1–7 of flashing). It returns the flasher, whose port
 // the caller must close, and the flash size read from the chip.
-func openFlasher(portPath string, transport discovery.SerialTransport, expectedChip chipModel) (*espFlasher, uint32, error) {
-	return openFlasherContext(context.Background(), portPath, transport, expectedChip)
+func openFlasher(portPath string, transport discovery.SerialTransport, expectedChip Chip) (*espFlasher, uint32, error) {
+	return openFlasherContext(context.Background(), portPath, transport, expectedChip, nil)
 }
-func openFlasherContext(ctx context.Context, portPath string, transport discovery.SerialTransport, expectedChip chipModel) (*espFlasher, uint32, error) {
+func openFlasherContext(ctx context.Context, portPath string, transport discovery.SerialTransport, expectedChip Chip, beforeReset func() error) (*espFlasher, uint32, error) {
 	mode := &serial.Mode{
 		BaudRate: initialBaudRate,
 		DataBits: 8,
@@ -1375,7 +1393,7 @@ func openFlasherContext(ctx context.Context, portPath string, transport discover
 	}
 
 	// Step 1: Enter bootloader and verify that it responds.
-	f, err := connectAttemptContext(ctx, portPath, mode, transport)
+	f, err := connectAttemptContext(ctx, portPath, mode, transport, beforeReset)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1389,7 +1407,7 @@ func openFlasherContext(ctx context.Context, portPath string, transport discover
 
 // prepareFlash runs steps 2–7 of flashing on a bootloader that answered SYNC
 // and returns the flash size read from the chip.
-func (f *espFlasher) prepareFlash(expectedChip chipModel) (uint32, error) {
+func (f *espFlasher) prepareFlash(expectedChip Chip) (uint32, error) {
 	// Step 2: Increase baud rate.
 	if err := f.changeBaudRate(flashBaudRate); err != nil {
 		return 0, fmt.Errorf("change baud: %w", err)

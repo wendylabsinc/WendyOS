@@ -1,4 +1,4 @@
-package commands
+package espflash
 
 import (
 	"bytes"
@@ -27,7 +27,7 @@ const hwTestLastChunk = 0x5064
 // or without data) still works. It overwrites the start of the board's flash,
 // so the board does not boot afterwards. Run it on purpose only:
 //
-//	WENDY_ESP_FLASH_TEST_PORT=/dev/cu.usbmodem1101 go test ./internal/cli/commands -run TestESPFlashChunksOnHardware -v -count=1
+//	WENDY_ESP_FLASH_TEST_PORT=/dev/cu.usbmodem1101 go test ./internal/shared/espflash -run TestESPFlashChunksOnHardware -v -count=1
 //
 // WENDY_ESP_FLASH_TEST_TARGET selects the chip (default esp32c6), and
 // WENDY_ESP_FLASH_TEST_SAVE names a directory to save each pass's image in.
@@ -40,7 +40,7 @@ func TestESPFlashChunksOnHardware(t *testing.T) {
 	if target == "" {
 		target = "esp32c6"
 	}
-	chip, err := chipModelForTarget(target)
+	chip, err := ChipForTarget(target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestESPFlashChunksOnHardware(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("connected to %s, flash size %d KiB", chipModelName(f.chip), flashBytes/1024)
+	t.Logf("connected to %s, flash size %d KiB", ChipName(f.chip), flashBytes/1024)
 	if len(images[0]) > int(flashBytes) {
 		f.port.Close()
 		t.Fatalf("test image (%d bytes) does not fit in flash", len(images[0]))

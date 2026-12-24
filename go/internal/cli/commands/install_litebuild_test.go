@@ -7,16 +7,6 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	tea "github.com/charmbracelet/bubbletea"
-	liteinstall "github.com/wendylabsinc/wendy/go/installer/lite"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/espidftoolchain"
-	"github.com/wendylabsinc/wendy/go/internal/shared/litefirmware"
-	"github.com/wendylabsinc/wendy/go/internal/shared/processoutput"
-	"github.com/wendylabsinc/wendy/go/litebuild"
-	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
-	"google.golang.org/protobuf/proto"
 	"io"
 	"os"
 	"os/exec"
@@ -26,6 +16,19 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	liteinstall "github.com/wendylabsinc/wendy/go/installer/lite"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/espflash"
+	"github.com/wendylabsinc/wendy/go/internal/shared/espidftoolchain"
+	"github.com/wendylabsinc/wendy/go/internal/shared/litecompanion"
+	"github.com/wendylabsinc/wendy/go/internal/shared/litefirmware"
+	"github.com/wendylabsinc/wendy/go/internal/shared/processoutput"
+	"github.com/wendylabsinc/wendy/go/litebuild"
+	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
+	"google.golang.org/protobuf/proto"
 )
 
 // TestInstallPickerLiteBuildFirst checks that the configurator entry is the
@@ -129,7 +132,7 @@ func TestLiteBuildSteps(t *testing.T) {
 			if !slices.Equal(b.Configure, tc.args) {
 				t.Errorf("configure.py arguments = %v, want %v", b.Configure, tc.args)
 			}
-			if _, err := chipModelForTarget(b.Chip); err != nil {
+			if _, err := espflash.ChipForTarget(b.Chip); err != nil {
 				t.Errorf("the flasher does not know the chip: %v", err)
 			}
 			if b.CompanionIDF != tc.companionIDF {
@@ -215,7 +218,7 @@ func stubLiteCompanionBuild(t *testing.T, id string, data []byte) *int {
 func TestBuildLiteCompanion(t *testing.T) {
 	dir := t.TempDir()
 	// A build that failed: a staging folder, no build ID.
-	if err := os.MkdirAll(filepath.Join(dir, liteCompanionFolder, liteCompanionStaging, "slave"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, litecompanion.Folder, litecompanion.Staging, "slave"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	runs := stubLiteCompanionBuild(t, "wendy-abc", []byte("radio"))
@@ -456,7 +459,7 @@ func TestBuildLiteCompanionToolchainStep(t *testing.T) {
 	defer file.Close()
 	capture := processoutput.New(&console, io.Discard, file, false, nil)
 	capture.StartStep("Building Wendy Lite...")
-	if err := runLiteCompanionBuildFn(t.Context(), capture, t.TempDir(), "v6.0.3", liteCompanionStaging, false); err != nil {
+	if err := runLiteCompanionBuildFn(t.Context(), capture, t.TempDir(), "v6.0.3", litecompanion.Staging, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := capture.Finish(false); err != nil {
@@ -478,8 +481,8 @@ func TestBuildLiteCompanionWithoutVersion(t *testing.T) {
 	if _, err := buildLiteCompanion(context.Background(), io.Discard, dir, "v6.0.3", false); err == nil || !strings.Contains(err.Error(), "has no APP_PROJECT_VER") {
 		t.Fatalf("got %v, want the missing version error", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, liteCompanionFolder, liteCompanionBuildID)); !os.IsNotExist(err) {
-		t.Fatalf("%s: %v, want none", liteCompanionBuildID, err)
+	if _, err := os.Stat(filepath.Join(dir, litecompanion.Folder, litecompanion.BuildID)); !os.IsNotExist(err) {
+		t.Fatalf("%s: %v, want none", litecompanion.BuildID, err)
 	}
 }
 

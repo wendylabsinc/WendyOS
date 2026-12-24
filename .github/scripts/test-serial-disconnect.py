@@ -17,10 +17,10 @@ def main():
     if sys.platform not in ('linux','darwin'):raise ValueError('Unix PTY runtime required')
     output=args.output.resolve();output.mkdir(parents=True,exist_ok=False)
     discovery=ROOT/'go/internal/shared/discovery/serial_discovery.go'
-    flash=ROOT/'go/internal/cli/commands/espflash.go'
+    flash=ROOT/'go/internal/shared/espflash/espflash.go'
     changes=[('ghost-classification',discovery,'return nil, !errors.Is(err, liteclient.ErrSerialPortUnavailable), err','return nil, false, err','./go/internal/shared/discovery','TestSerialPTYLifecycle','opened PTY handshake failure misclassified'),
-             ('missing-is-busy',flash,'return nil, err\n\t}\n\tport, err := serial.Open(portPath, mode)','return nil, fmt.Errorf("%w: %s", errPortBusy, err)\n\t}\n\tport, err := serial.Open(portPath, mode)','./go/internal/cli/commands','TestSerialPTYRetry','missing PTY cause lost')]
-    sources=[discovery,flash,ROOT/'go/internal/shared/discovery/serial_pty_test.go',ROOT/'go/internal/cli/commands/espflash_pty_test.go']
+             ('missing-is-busy',flash,'return nil, err\n\t}\n\tport, err := serial.Open(portPath, mode)','return nil, fmt.Errorf("%w: %s", ErrPortBusy, err)\n\t}\n\tport, err := serial.Open(portPath, mode)','./go/internal/shared/espflash','TestSerialPTYRetry','missing PTY cause lost')]
+    sources=[discovery,flash,ROOT/'go/internal/shared/discovery/serial_pty_test.go',ROOT/'go/internal/shared/espflash/espflash_pty_test.go']
     (output/'sources.json').write_text(json.dumps({str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sources},indent=2)+'\n')
     for name,source,before,after,package,test,expected in changes:
         for mutant in (False,True):

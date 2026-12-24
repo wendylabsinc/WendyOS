@@ -1,6 +1,6 @@
 //go:build linux || darwin
 
-package commands
+package espflash
 
 import (
 	"errors"
@@ -25,7 +25,7 @@ func TestSerialPTYRetry(t *testing.T) {
 	defer slave.Close()
 	path := filepath.Join(t.TempDir(), "serial-reappears")
 	mode := &serial.Mode{BaudRate: 115200}
-	if _, err := openLockedPort(path, mode); !errors.Is(err, fs.ErrNotExist) || errors.Is(err, errPortBusy) {
+	if _, err := openLockedPort(path, mode); !errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrPortBusy) {
 		t.Fatalf("missing PTY cause lost: %v", err)
 	}
 	// Retain the real opener; a barrier records the first genuine missing-node
@@ -85,7 +85,7 @@ func TestSerialPTYRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := openLockedPort(path, mode); !errors.Is(err, errPortBusy) {
+	if _, err := openLockedPort(path, mode); !errors.Is(err, ErrPortBusy) {
 		holder.Release()
 		t.Fatalf("genuine PTY contention not busy: %v", err)
 	}

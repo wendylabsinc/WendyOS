@@ -10,11 +10,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/liteenroll"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteenroll"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteinstall"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 )
@@ -147,25 +148,7 @@ func waitInstalledLiteUSB(ctx context.Context, port discovery.SerialPortInfo, in
 		return discovery.SerialPortInfo{}, fmt.Errorf("Wendy Lite %s requires native USB", operation)
 	}
 	if lease := serialsession.Reserved(ctx); lease != nil {
-		boot, cancel := context.WithTimeout(ctx, installedLiteBootTimeout)
-		defer cancel()
-		for {
-			current, err := lease.Board.CurrentPort()
-			if err == nil {
-				probe, stop := context.WithTimeout(boot, 3*time.Second)
-				err = probeInstalledLiteFn(probe, current)
-				stop()
-				if err == nil {
-					port.Port = current
-					return port, nil
-				}
-			}
-			select {
-			case <-boot.Done():
-				return discovery.SerialPortInfo{}, fmt.Errorf("waiting for the selected board after flashing: %w (last probe: %v)", boot.Err(), err)
-			case <-time.After(time.Second):
-			}
-		}
+		return liteinstall.WaitUSB(ctx, lease.Board, port, installedLiteBootTimeout, probeInstalledLiteFn)
 	}
 	if err := waitInstalledLitePort(ctx, port.Port); err == nil {
 		return port, nil

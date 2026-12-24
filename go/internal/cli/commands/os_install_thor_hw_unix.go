@@ -119,15 +119,7 @@ func thorIsUSBAccessErr(err error) bool {
 
 // thorStageOne performs the stage-1 RCM boot over gousb.
 func thorStageOne(fp *flashpack.Flashpack, dev thorDevice, out io.Writer) error {
-	return bringup.Run(bringup.Options{
-		Dir:             fp.Stage1Dir(),
-		MemBCT:          fp.MemBCT(),
-		DevicePath:      dev.PathKey,
-		ExpectedProduct: uint16(rcm.ProductThor),
-		ExpectedECID:    dev.ExpectedECID,
-		SendOrder:       fp.Manifest.Stage1SendOrder,
-		Out:             out,
-	})
+	return bringup.BootThor(fp, dev.PathKey, dev.ExpectedECID, out)
 }
 
 // thorOpenGadget opens the initrd-flash ADB gadget as a stage-2 transport,

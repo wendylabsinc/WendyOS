@@ -18,6 +18,18 @@ type SerialPortInfo struct {
 	lastArrival uint64 // Windows PnP arrival timestamp for this device instance
 }
 
+// AttachmentStamp distinguishes successive arrivals at one serial port.
+// Windows supplies a PnP arrival timestamp instead of a tty creation time.
+func (p SerialPortInfo) AttachmentStamp() uint64 {
+	if p.lastArrival != 0 {
+		return p.lastArrival
+	}
+	if p.ConnectionTime.IsZero() {
+		return 0
+	}
+	return uint64(p.ConnectionTime.UnixNano())
+}
+
 // SameAttachment compares the port and the attachment identity exposed by the OS.
 func (p SerialPortInfo) SameAttachment(other SerialPortInfo) bool {
 	if p.Port != other.Port || p.instanceID != other.instanceID || p.lastArrival != other.lastArrival {

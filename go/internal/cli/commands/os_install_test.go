@@ -20,6 +20,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
+	"github.com/wendylabsinc/wendy/go/internal/shared/espflash"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	"github.com/wendylabsinc/wendy/go/osimage"
 )
@@ -1427,7 +1428,7 @@ func TestT234FlashModeItemsNameTheUSBCTransport(t *testing.T) {
 // so a cancelled flash must never come back as retryable.
 func TestFlashRetryAction(t *testing.T) {
 	genericErr := errors.New("sync: failed to sync with ESP32 bootloader")
-	busyErr := fmt.Errorf("%w: opening USB device /dev/fake", errPortBusy)
+	busyErr := fmt.Errorf("%w: opening USB device /dev/fake", espflash.ErrPortBusy)
 
 	tests := []struct {
 		name        string
@@ -1446,7 +1447,7 @@ func TestFlashRetryAction(t *testing.T) {
 		{"cancelled wrapped", fmt.Errorf("flash: %w", context.Canceled), true, false, context.Canceled},
 
 		{"busy interactive", busyErr, true, true, nil},
-		{"busy non-interactive", busyErr, false, false, errPortBusy},
+		{"busy non-interactive", busyErr, false, false, espflash.ErrPortBusy},
 
 		{"generic interactive", genericErr, true, true, nil},
 		{"generic non-interactive", genericErr, false, false, genericErr},

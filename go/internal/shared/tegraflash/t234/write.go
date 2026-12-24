@@ -19,12 +19,11 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/partition"
 )
 
-// This file is the body of the hidden `wendy __t234-write` helper: it runs as
-// root (re-exec'd via sudo, like `__bmap-write`) and performs the raw block
+// Both the CLI helper and the macOS app use this writer for the raw block
 // I/O of the flash — writing the flashpkg image, writing the GPT + partition
 // images to the exported eMMC, and dumping the flashpkg back for the status
-// readback. Progress goes to stdout as "PROGRESS <bytes> <total>" lines the
-// parent parses.
+// readback. The CLI formats progress for the parent process. Embedded hosts
+// receive the byte counts directly.
 
 // WriterOptions selects what the helper does. Exactly one of Blob,
 // WritePlan, or DumpTo is set.
@@ -68,6 +67,17 @@ func clampLabel(name string, max int) string {
 // RunWriter executes the selected operation. It requires root for raw block
 // device access on macOS and Linux, and Administrator on Windows.
 func RunWriter(opts WriterOptions) error {
+	return runWriter(context.Background(), opts, func(path string) (*os.File, error) {
+		if opts.DumpTo != "" {
+			return openDevice(path)
+		}
+		return os.OpenFile(path, rawWriteFlags, 0)
+	}, func(done, total int64) { progress(opts.Progress, done, total) })
+}
+
+type rawOpener func(string) (*os.File, error)
+
+func runWriter(ctx context.Context, opts WriterOptions, open rawOpener, report func(int64, int64)) error {
 	operations := 0
 	if opts.Blob != "" {
 		operations++
@@ -83,11 +93,11 @@ func RunWriter(opts WriterOptions) error {
 	}
 	switch {
 	case opts.Blob != "":
-		return writeBlob(opts)
+		return writeBlob(ctx, opts, open, report)
 	case opts.WritePlan:
-		return writePlan(opts)
+		return writePlan(ctx, opts, open, report)
 	case opts.DumpTo != "":
-		return dumpDevice(opts)
+		return dumpWithOpener(opts, open)
 	}
 	return nil
 }
@@ -98,10 +108,10 @@ func RunWriter(opts WriterOptions) error {
 func BlockDeviceSize(dev *os.File) (int64, error) { return blockDeviceSize(dev) }
 
 // writeBlob writes a single file verbatim at offset 0 (the flashpkg LUN).
-func writeBlob(opts WriterOptions) error {
+func writeBlob(ctx context.Context, opts WriterOptions, open rawOpener, report func(int64, int64)) error {
 	// Open read/write for Windows disk IOCTLs and filesystem writers. On Linux,
 	// also claim the block device exclusively for the lifetime of the write.
-	dev, err := os.OpenFile(opts.Device, rawWriteFlags, 0)
+	dev, err := open(opts.Device)
 	if err != nil {
 		return fmt.Errorf("opening %s (%s): %w", opts.Device, devOpenPrivilege, err)
 	}
@@ -125,7 +135,7 @@ func writeBlob(opts WriterOptions) error {
 		return fmt.Errorf("%s (%d bytes) does not fit on %s (%d bytes)", opts.Blob, st.Size(), opts.Device, size)
 	}
 	total := st.Size()
-	if err := copyFileAt(dev, opts.Blob, 0, func(done int64) { progress(opts.Progress, done, total) }); err != nil {
+	if err := copyFileAt(cancellableWriter{ctx, dev}, opts.Blob, 0, func(done int64) { report(done, total) }); err != nil {
 		return err
 	}
 	return rawSyncError(opts.Device, dev.Sync())
@@ -133,7 +143,7 @@ func writeBlob(opts WriterOptions) error {
 
 // writePlan writes the GPT (primary + backup) and every partition image at
 // its placed offset.
-func writePlan(opts WriterOptions) error {
+func writePlan(ctx context.Context, opts WriterOptions, open rawOpener, report func(int64, int64)) error {
 	if opts.LayoutPath == "" || opts.ImagesDir == "" || opts.RootfsDevice == "" {
 		return fmt.Errorf("--layout, --images, and --rootfs-device are required with --write-plan")
 	}
@@ -141,7 +151,7 @@ func writePlan(opts WriterOptions) error {
 	if err != nil {
 		return err
 	}
-	dev, err := os.OpenFile(opts.Device, rawWriteFlags, 0)
+	dev, err := open(opts.Device)
 	if err != nil {
 		return fmt.Errorf("opening %s (%s): %w", opts.Device, devOpenPrivilege, err)
 	}
@@ -197,8 +207,11 @@ func writePlan(opts WriterOptions) error {
 		if p.File == "" {
 			continue
 		}
-		err := copyFileAt(dev, filepath.Join(opts.ImagesDir, p.File), p.StartSector*sectorSize,
-			func(n int64) { progress(opts.Progress, done+n, total) })
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := copyFileAt(cancellableWriter{ctx, dev}, filepath.Join(opts.ImagesDir, p.File), p.StartSector*sectorSize,
+			func(n int64) { report(done+n, total) })
 		if err != nil {
 			return fmt.Errorf("writing partition %s: %w", p.Name, err)
 		}
@@ -210,7 +223,7 @@ func writePlan(opts WriterOptions) error {
 	// filesystem, and the device identity on it, survive the flash (see
 	// partition.StaleExtents). Before the blank filesystems below, which then land on
 	// cleared space, and before the GPT, like every other write.
-	if err := partition.ZeroExtents(dev, partition.StaleExtents(parts, written), sectorSize); err != nil {
+	if err := partition.ZeroExtents(cancellableWriter{ctx, dev}, partition.StaleExtents(parts, written), sectorSize); err != nil {
 		return fmt.Errorf("clearing stale partition data: %w", err)
 	}
 	// Create explicitly-requested blank filesystems directly at their partition
@@ -224,6 +237,9 @@ func writePlan(opts WriterOptions) error {
 	for _, p := range resolved.Partitions {
 		if p.File != "" || p.FsType == "" || p.FsType == "basic" {
 			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		partSize := p.SizeSectors * sectorSize
 		partOffset := p.StartSector * sectorSize
@@ -242,6 +258,10 @@ func writePlan(opts WriterOptions) error {
 				return fmt.Errorf("closing filesystem on partition %s: %w", p.Name, err)
 			}
 		}
+	}
+	// Commit both GPT copies, sync and verify as one final unit.
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if _, err := dev.WriteAt(gpt.Primary, 0); err != nil {
 		return fmt.Errorf("writing primary GPT: %w", err)
@@ -280,6 +300,10 @@ var dumpDeviceRetryDelay = 500 * time.Millisecond
 // second, so re-opening and retrying rides through it instead of aborting the
 // flash (WDY-2621).
 func dumpDevice(opts WriterOptions) error {
+	return dumpWithOpener(opts, openDevice)
+}
+
+func dumpWithOpener(opts WriterOptions, open rawOpener) error {
 	if opts.DumpBytes <= 0 {
 		return fmt.Errorf("--bytes must be positive with --dump")
 	}
@@ -302,7 +326,7 @@ func dumpDevice(opts WriterOptions) error {
 				return err
 			}
 		}
-		lastErr = copyDumpOnce(out, opts)
+		lastErr = copyDumpOnce(out, opts, open)
 		if lastErr == nil {
 			return out.Sync()
 		}
@@ -314,8 +338,8 @@ func dumpDevice(opts WriterOptions) error {
 }
 
 // copyDumpOnce performs one open+read of the raw device into out.
-func copyDumpOnce(out *os.File, opts WriterOptions) error {
-	dev, err := openDevice(opts.Device)
+func copyDumpOnce(out *os.File, opts WriterOptions, open rawOpener) error {
+	dev, err := open(opts.Device)
 	if err != nil {
 		return fmt.Errorf("opening %s (%s): %w", opts.Device, devOpenPrivilege, err)
 	}
@@ -326,10 +350,24 @@ func copyDumpOnce(out *os.File, opts WriterOptions) error {
 	return nil
 }
 
+// Stop between whole, sector-aligned writes. Never close the raw descriptor
+// while a buffered copy or a stale-data clear is using it.
+type cancellableWriter struct {
+	ctx context.Context
+	dev io.WriterAt
+}
+
+func (w cancellableWriter) WriteAt(p []byte, off int64) (int, error) {
+	if err := w.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return w.dev.WriteAt(p, off)
+}
+
 // copyFileAt writes path's contents to dev starting at offset, in
 // sector-padded chunks (raw devices require whole-sector writes; the zero
 // padding stays inside the partition, whose size is a sector multiple).
-func copyFileAt(dev *os.File, path string, offset int64, onProgress func(int64)) error {
+func copyFileAt(dev io.WriterAt, path string, offset int64, onProgress func(int64)) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err

@@ -108,6 +108,8 @@ import "C"
 
 import (
 	"os"
+	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -135,10 +137,16 @@ func resolveESP32SerialPorts() ([]SerialPortInfo, error) {
 			if err != nil {
 				continue
 			}
+			// Opening and using a tty can update mtime during a reservation.
+			// Its birth time stays fixed until devfs creates another node.
+			var attached time.Time
+			if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Birthtimespec.Sec > 0 {
+				attached = time.Unix(st.Birthtimespec.Sec, st.Birthtimespec.Nsec)
+			}
 			seen[path] = struct{}{}
 			result = append(result, SerialPortInfo{
 				Port:           path,
-				ConnectionTime: info.ModTime(),
+				ConnectionTime: attached,
 				Transport:      id.transport,
 				deviceNode:     info,
 			})

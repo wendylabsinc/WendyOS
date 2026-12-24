@@ -1,4 +1,4 @@
-package commands
+package espflash
 
 import (
 	"errors"
@@ -42,15 +42,15 @@ func TestIsPortBusy(t *testing.T) {
 }
 
 func TestErrPortBusyMatchesThroughWrapping(t *testing.T) {
-	wrapped := fmt.Errorf("%w: opening USB device /dev/fake", errPortBusy)
-	if !errors.Is(wrapped, errPortBusy) {
-		t.Error("errors.Is(wrapped, errPortBusy) = false, want true")
+	wrapped := fmt.Errorf("%w: opening USB device /dev/fake", ErrPortBusy)
+	if !errors.Is(wrapped, ErrPortBusy) {
+		t.Error("errors.Is(wrapped, ErrPortBusy) = false, want true")
 	}
 	// Still matches once the caller has wrapped it further.
-	if !errors.Is(fmt.Errorf("flashing failed: %w", wrapped), errPortBusy) {
-		t.Error("errors.Is(doubly wrapped, errPortBusy) = false, want true")
+	if !errors.Is(fmt.Errorf("flashing failed: %w", wrapped), ErrPortBusy) {
+		t.Error("errors.Is(doubly wrapped, ErrPortBusy) = false, want true")
 	}
-	// The *serial.PortError message is deliberately not repeated: errPortBusy
+	// The *serial.PortError message is deliberately not repeated: ErrPortBusy
 	// already carries "serial port busy".
 	if strings.Count(wrapped.Error(), "serial port busy") != 1 {
 		t.Errorf("wrapped.Error() = %q, want the busy phrase exactly once", wrapped.Error())
@@ -279,8 +279,8 @@ func TestOpenLockedPortDetectsExistingLock(t *testing.T) {
 	if err == nil {
 		t.Fatal("openLockedPort() = nil error, want failure while another lock is held")
 	}
-	if !errors.Is(err, errPortBusy) {
-		t.Errorf("openLockedPort() error = %v, want it to satisfy errors.Is(err, errPortBusy)", err)
+	if !errors.Is(err, ErrPortBusy) {
+		t.Errorf("openLockedPort() error = %v, want it to satisfy errors.Is(err, ErrPortBusy)", err)
 	}
 }
 
@@ -295,8 +295,8 @@ func TestOpenLockedPortMissingDeviceIsNotBusy(t *testing.T) {
 	if err == nil {
 		t.Fatal("openLockedPort() = nil error, want failure on a nonexistent path")
 	}
-	if errors.Is(err, errPortBusy) {
-		t.Errorf("openLockedPort() error = %v, want it to NOT satisfy errors.Is(err, errPortBusy) for a missing device", err)
+	if errors.Is(err, ErrPortBusy) {
+		t.Errorf("openLockedPort() error = %v, want it to NOT satisfy errors.Is(err, ErrPortBusy) for a missing device", err)
 	}
 }
 
@@ -325,7 +325,7 @@ func TestOpenLockedPortReleasesLockOnOpenFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("openLockedPort() = nil error, want serial.Open to fail on a plain file")
 	}
-	if errors.Is(err, errPortBusy) {
+	if errors.Is(err, ErrPortBusy) {
 		t.Errorf("openLockedPort() error = %v, want a serial.Open failure, not a lock failure", err)
 	}
 
@@ -343,15 +343,15 @@ func TestOpenPortRetryingDoesNotRetryLockFailure(t *testing.T) {
 	calls := 0
 	serialOpenFn = func(portPath string, mode *serial.Mode) (serial.Port, error) {
 		calls++
-		return nil, fmt.Errorf("%w: serial port %s is in use by another program (idf.py monitor?)", errPortBusy, portPath)
+		return nil, fmt.Errorf("%w: serial port %s is in use by another program (idf.py monitor?)", ErrPortBusy, portPath)
 	}
 
 	_, err := openPortRetrying("/dev/fake", &serial.Mode{}, time.Second)
 	if err == nil {
 		t.Fatal("openPortRetrying() = nil error, want the lock failure")
 	}
-	if !errors.Is(err, errPortBusy) {
-		t.Errorf("openPortRetrying() error = %v, want errPortBusy", err)
+	if !errors.Is(err, ErrPortBusy) {
+		t.Errorf("openPortRetrying() error = %v, want ErrPortBusy", err)
 	}
 	if calls != 1 {
 		t.Errorf("serialOpenFn called %d times, want 1 (a lock failure is terminal, unlike raw kernel busy)", calls)
@@ -362,14 +362,14 @@ func TestConnectAttemptPassesThroughLockFailure(t *testing.T) {
 	origOpen := serialOpenFn
 	defer func() { serialOpenFn = origOpen }()
 
-	wantErr := fmt.Errorf("%w: serial port /dev/fake is in use by another program (idf.py monitor?)", errPortBusy)
+	wantErr := fmt.Errorf("%w: serial port /dev/fake is in use by another program (idf.py monitor?)", ErrPortBusy)
 	serialOpenFn = func(portPath string, mode *serial.Mode) (serial.Port, error) {
 		return nil, wantErr
 	}
 
 	_, err := connectAttempt("/dev/fake", &serial.Mode{BaudRate: initialBaudRate}, discovery.SerialTransportNativeUSB)
-	if !errors.Is(err, errPortBusy) {
-		t.Errorf("connectAttempt() error = %v, want errPortBusy", err)
+	if !errors.Is(err, ErrPortBusy) {
+		t.Errorf("connectAttempt() error = %v, want ErrPortBusy", err)
 	}
 	if err.Error() != wantErr.Error() {
 		t.Errorf("connectAttempt() error = %q, want it passed through unchanged as %q", err.Error(), wantErr.Error())

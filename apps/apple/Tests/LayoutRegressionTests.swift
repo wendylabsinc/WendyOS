@@ -67,7 +67,7 @@ final class LayoutRegressionTests: XCTestCase {
             }
             let title = frame(try element("Your next device starts here"))
             let description = frame(try element("Power on a nearby device, or sign in to see your organization’s devices."))
-            let install = frame(try element("Install Wendy on new hardware"))
+            let install = frame(try element("Install or verify Wendy"))
             let subtitle = frame(try element("Pick a device and see what’s happening."))
             let header = frame(try element("Your devices"))
             let empty = title.union(description).union(install)

@@ -1,15 +1,34 @@
 //go:build darwin || linux || windows
 
-package commands
+package espflash
 
 import (
 	"encoding/binary"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"go.bug.st/serial"
 )
+
+func TestAttachmentCheckedBeforeFirstReset(t *testing.T) {
+	original := serialOpenFn
+	t.Cleanup(func() { serialOpenFn = original })
+	port := &resetTestPort{}
+	opened := false
+	serialOpenFn = func(string, *serial.Mode) (serial.Port, error) { opened = true; return port, nil }
+	changed := errors.New("attachment changed")
+	err := FlashChecked(t.Context(), "serial", nil, discovery.SerialTransportUARTBridge, ESP32C6, func() error {
+		if !opened {
+			t.Fatal("guard ran before open")
+		}
+		return changed
+	}, nil)
+	if !errors.Is(err, changed) || len(port.changes) > 0 {
+		t.Fatalf("reset before checking attachment: %v, %v", port.changes, err)
+	}
+}
 
 type modemLineChange struct {
 	line  string
@@ -164,10 +183,10 @@ func TestChangeBaudCommandDataUsesROMBootloaderLayout(t *testing.T) {
 }
 
 func TestValidateDetectedChipRejectsWrongFirmwareTarget(t *testing.T) {
-	if err := validateDetectedChip(chipESP32C6, chipESP32C6); err != nil {
+	if err := validateDetectedChip(ESP32C6, ESP32C6); err != nil {
 		t.Fatalf("matching chip rejected: %v", err)
 	}
-	err := validateDetectedChip(chipESP32C6, chipESP32C5)
+	err := validateDetectedChip(ESP32C6, chipESP32C5)
 	if err == nil {
 		t.Fatal("ESP32-C5 was accepted for ESP32-C6 firmware")
 	}
@@ -176,27 +195,27 @@ func TestValidateDetectedChipRejectsWrongFirmwareTarget(t *testing.T) {
 func TestChipModelForEveryWendyLiteTarget(t *testing.T) {
 	tests := []struct {
 		target string
-		chip   chipModel
+		chip   Chip
 		name   string
 	}{
 		{target: "esp32c5", chip: chipESP32C5, name: "ESP32-C5"},
-		{target: "esp32c6", chip: chipESP32C6, name: "ESP32-C6"},
+		{target: "esp32c6", chip: ESP32C6, name: "ESP32-C6"},
 		{target: "esp32c61", chip: chipESP32C61, name: "ESP32-C61"},
-		{target: "esp32p4", chip: chipESP32P4, name: "ESP32-P4"},
+		{target: "esp32p4", chip: ESP32P4, name: "ESP32-P4"},
 		{target: "esp32s3", chip: chipESP32S3, name: "ESP32-S3"},
 		{target: "esp32s31", chip: chipESP32S31, name: "ESP32-S31"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.target, func(t *testing.T) {
-			got, err := chipModelForTarget(tt.target)
+			got, err := ChipForTarget(tt.target)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if got != tt.chip {
-				t.Fatalf("chipModelForTarget(%q) = %v, want %v", tt.target, got, tt.chip)
+				t.Fatalf("ChipForTarget(%q) = %v, want %v", tt.target, got, tt.chip)
 			}
-			if gotName := chipModelName(got); gotName != tt.name {
-				t.Fatalf("chipModelName(%v) = %q, want %q", got, gotName, tt.name)
+			if gotName := ChipName(got); gotName != tt.name {
+				t.Fatalf("ChipName(%v) = %q, want %q", got, gotName, tt.name)
 			}
 		})
 	}

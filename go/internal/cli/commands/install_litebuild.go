@@ -4,20 +4,8 @@ package commands
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/spf13/cobra"
-	liteinstall "github.com/wendylabsinc/wendy/go/installer/lite"
-	"github.com/wendylabsinc/wendy/go/internal/cli/liteprompt"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/buildlog"
-	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
-	"github.com/wendylabsinc/wendy/go/internal/shared/espidftoolchain"
-	"github.com/wendylabsinc/wendy/go/internal/shared/litefirmware"
-	"github.com/wendylabsinc/wendy/go/internal/shared/processoutput"
-	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
-	"github.com/wendylabsinc/wendy/go/litebuild"
 	"io"
 	"io/fs"
 	"log"
@@ -29,6 +17,20 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/spf13/cobra"
+	liteinstall "github.com/wendylabsinc/wendy/go/installer/lite"
+	"github.com/wendylabsinc/wendy/go/internal/cli/liteprompt"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildlog"
+	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/espflash"
+	"github.com/wendylabsinc/wendy/go/internal/shared/espidftoolchain"
+	"github.com/wendylabsinc/wendy/go/internal/shared/litecompanion"
+	"github.com/wendylabsinc/wendy/go/internal/shared/litefirmware"
+	"github.com/wendylabsinc/wendy/go/internal/shared/processoutput"
+	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
+	"github.com/wendylabsinc/wendy/go/litebuild"
 )
 
 // liteBuildValue is the install picker value of the entry that builds Wendy
@@ -356,7 +358,7 @@ func runLiteBuild(ctx context.Context, o liteBuildOptions) error {
 	if err := fw.img.SetPartition("wendy_conf", payload); err != nil {
 		return fmt.Errorf("writing config to firmware image: %w", err)
 	}
-	fmt.Printf("\nBuilt Wendy Lite %s for the %s.\n", fw.src, chipModelName(fw.chip))
+	fmt.Printf("\nBuilt Wendy Lite %s for the %s.\n", fw.src, espflash.ChipName(fw.chip))
 
 	port, board, err := detectLiteInstallPort(o.board, interactive)
 	if err != nil {
@@ -376,7 +378,7 @@ func runLiteBuild(ctx context.Context, o liteBuildOptions) error {
 // wendy_conf partition, and the ESP-NOW companion of the board.
 type liteFirmware struct {
 	img  *EspFlashImage
-	chip chipModel
+	chip espflash.Chip
 	src  litebuild.Source
 	// companion is the firmware of the board's radio chip, which the device
 	// installs; nil when the board has none.
@@ -418,7 +420,7 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (_ *liteFirmware
 		if err != nil {
 			return nil, err
 		}
-		return &liteFirmware{img: img, chip: chipESP32C6, src: src}, nil
+		return &liteFirmware{img: img, chip: espflash.ESP32C6, src: src}, nil
 	}
 	result, err := o.configure(model, out, interactive)
 	if err != nil {
@@ -432,7 +434,7 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (_ *liteFirmware
 	if err := liteinstall.CheckCompanionHost(liteBuildGOOS, build.CompanionIDF); err != nil {
 		return nil, err
 	}
-	chip, err := chipModelForTarget(build.Chip)
+	chip, err := espflash.ChipForTarget(build.Chip)
 	if err != nil {
 		return nil, err
 	}
@@ -529,62 +531,14 @@ func (e liteBuildInterrupted) NextSteps() []string { return []string{liteBuildLo
 // liteBuildGOOS is the operating system of the build; tests replace it.
 var liteBuildGOOS = runtime.GOOS
 
-// Where buildLiteCompanion works, in the build folder of a wendy-lite commit.
-const (
-	liteCompanionFolder  = "espnow-companion"
-	liteCompanionStaging = "staging"       // build.sh's staging folder, kept for debugging
-	liteCompanionImage   = "companion.bin" // the image, kept for the next build
-	liteCompanionBuildID = "companion.id"  // its build ID, written last
-	// liteCompanionScript builds the companion; its source is the
-	// ESP-Hosted component that the main build fetched.
-	liteCompanionScript = "tools/espnow-companion/build.sh"
-	liteCompanionSource = "managed_components/espressif__esp_hosted"
-)
-
-// buildLiteCompanion returns the ESP-NOW companion firmware of the wendy-lite
-// checkout in dir: the firmware of the board's radio chip, which
-// flashLiteImage installs through the host after flashing it. It builds it
-// with tools/espnow-companion/build.sh in ESP-IDF eimVersion, after the main
-// build, which fetches its ESP-Hosted sources. The companion depends only on
-// the commit, so a build stays in the build folder, outside build/, and the
-// next build of the commit reuses it.
-//
-// build.sh does not choose an ESP-IDF version: it refuses to run unless the
-// active one is the version it names, which espnow_companion_idf must match.
 func buildLiteCompanion(ctx context.Context, out io.Writer, dir, eimVersion string, interactive bool) (*liteCompanionDownload, error) {
-	folder := filepath.Join(dir, liteCompanionFolder)
-	if companion, err := readLiteCompanion(folder); err == nil {
-		fmt.Fprintf(out, "\nReusing the ESP-NOW companion firmware %s of the build folder.\n", companion.companion.BuildID)
-		return companion, nil
-	}
-
-	// build.sh refuses a staging folder that an earlier build made.
-	if err := os.RemoveAll(folder); err != nil {
-		return nil, fmt.Errorf("removing the ESP-NOW companion folder: %w", err)
-	}
-	staging := filepath.Join(liteCompanionFolder, liteCompanionStaging)
-	if err := runLiteCompanionBuildFn(ctx, out, dir, eimVersion, staging, interactive); err != nil {
-		return nil, err
-	}
-
-	built := filepath.Join(dir, staging, "slave", "build")
-	// The version of the image, which the companion reports.
-	buildID, err := readLiteCompanionVersion(filepath.Join(built, "config", "sdkconfig.json"))
+	image, err := litecompanion.Build(ctx, out, dir, eimVersion, func(ctx context.Context, out io.Writer, dir, eimVersion, staging string) error {
+		return runLiteCompanionBuildFn(ctx, out, dir, eimVersion, staging, interactive)
+	})
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(filepath.Join(built, "network_adapter.bin"))
-	if err != nil {
-		return nil, fmt.Errorf("reading the ESP-NOW companion firmware: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(folder, liteCompanionImage), data, 0o644); err != nil {
-		return nil, err
-	}
-	// Last: the ID marks a complete build.
-	if err := os.WriteFile(filepath.Join(folder, liteCompanionBuildID), []byte(buildID+"\n"), 0o644); err != nil {
-		return nil, err
-	}
-	return newLiteCompanion(buildID, data), nil
+	return newLiteCompanion(image.BuildID, image.Data), nil
 }
 
 // runLiteCompanionBuildFn installs ESP-IDF eimVersion when it is missing,
@@ -599,49 +553,12 @@ var runLiteCompanionBuildFn = func(ctx context.Context, out io.Writer, dir, eimV
 	if capture, ok := out.(*processoutput.Capture); ok {
 		capture.StartStep("Building Wendy Lite ESP-NOW companion...")
 	}
-	args := []string{liteCompanionSource, staging}
-	cmd := espidftoolchain.EIMScriptCommandContext(ctx, eimVersion, liteCompanionScript, args...)
-	if err := runLiteEIMCommand(ctx, out, dir, cmd, eimVersion, liteCompanionScript, args); err != nil {
-		return fmt.Errorf("%s: %w", liteCompanionScript, err)
+	args := []string{litecompanion.Source, staging}
+	cmd := espidftoolchain.EIMScriptCommandContext(ctx, eimVersion, litecompanion.Script, args...)
+	if err := runLiteEIMCommand(ctx, out, dir, cmd, eimVersion, litecompanion.Script, args); err != nil {
+		return fmt.Errorf("%s: %w", litecompanion.Script, err)
 	}
 	return nil
-}
-
-// readLiteCompanion returns the companion that an earlier build kept in
-// folder, and an error when there is none.
-func readLiteCompanion(folder string) (*liteCompanionDownload, error) {
-	id, err := os.ReadFile(filepath.Join(folder, liteCompanionBuildID))
-	if err != nil {
-		return nil, err
-	}
-	buildID := strings.TrimSpace(string(id))
-	if buildID == "" {
-		return nil, fmt.Errorf("%s is empty", liteCompanionBuildID)
-	}
-	data, err := os.ReadFile(filepath.Join(folder, liteCompanionImage))
-	if err != nil {
-		return nil, err
-	}
-	return newLiteCompanion(buildID, data), nil
-}
-
-// readLiteCompanionVersion returns APP_PROJECT_VER of the sdkconfig.json of
-// the companion build: build.sh sets it to the build ID.
-func readLiteCompanionVersion(path string) (string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", fmt.Errorf("reading the ESP-NOW companion configuration: %w", err)
-	}
-	var sdkconfig struct {
-		Version string `json:"APP_PROJECT_VER"`
-	}
-	if err := json.Unmarshal(data, &sdkconfig); err != nil {
-		return "", fmt.Errorf("reading %s: %w", path, err)
-	}
-	if sdkconfig.Version == "" {
-		return "", fmt.Errorf("%s has no APP_PROJECT_VER", path)
-	}
-	return sdkconfig.Version, nil
 }
 
 // newLiteCompanion returns the companion image of a local build, for
