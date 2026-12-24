@@ -64,6 +64,7 @@ func newAuthListOrgsCmd() *cobra.Command {
 
 With --json or outside an interactive terminal, print a JSON array of organization
 IDs and names without opening the management picker or changing your default.
+The array is printed only when every signed-in session could be listed.
 
 Press 'd' on a highlighted organization to mark it as the default for commands
 that target a specific org (such as 'wendy os install --pre-enroll' and
@@ -89,6 +90,13 @@ org's ID to the clipboard; press 'q' to quit.`,
 			}
 
 			if jsonOutput || !isInteractiveTerminal() {
+				// A caller reading this array cannot see stderr's per-session
+				// errors, so an array missing a session's organizations would
+				// pass for the whole inventory. Fail instead of printing it.
+				if len(failed) > 0 {
+					return fmt.Errorf("organization list is incomplete: %d of %d sessions could not be listed: %w",
+						len(failed), len(failed)+okSessions, errors.Join(failed...))
+				}
 				// Keep the CLI output independent of the protobuf representation.
 				// An empty membership is [] rather than null or a human message.
 				type organization struct {

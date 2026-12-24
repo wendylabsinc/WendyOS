@@ -140,3 +140,54 @@ func TestAuthListOrgsJSONPropagatesLookupFailure(t *testing.T) {
 		t.Fatalf("failed lookup emitted misleading output: %q", stdout.String())
 	}
 }
+
+// A listing that one session could not answer is not a complete inventory.
+// JSON and other non-interactive output must fail instead of printing the
+// organizations of the sessions that did answer (WDY-4630 B03).
+func TestAuthListOrgsJSONRefusesPartialListing(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		json bool
+	}{
+		{name: "explicit JSON", json: true},
+		{name: "noninteractive without explicit JSON"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
+			t.Setenv("WENDY_SECRET_STORE", "file")
+			if err := config.Save(&config.Config{Auth: []config.AuthConfig{
+				tenantSession("ok.invalid:443", "11111111-1111-4111-8111-111111111111"),
+				tenantSession("broken.invalid:443", "22222222-2222-4222-8222-222222222222"),
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			oldJSON, oldInteractive := jsonOutput, isInteractiveTerminalFn
+			t.Cleanup(func() { jsonOutput, isInteractiveTerminalFn = oldJSON, oldInteractive })
+			jsonOutput = tc.json
+			isInteractiveTerminalFn = func() bool { return false }
+			lookupErr := errors.New("rpc error: code = Unavailable desc = connection refused")
+			stubListOrgsV2(t, func(a *config.AuthConfig) ([]*pb.Organization, error) {
+				if a.CloudGRPC == "broken.invalid:443" {
+					return nil, lookupErr
+				}
+				return []*pb.Organization{v2Org("org-a", "Audit")}, nil
+			})
+			var stdout, stderr bytes.Buffer
+			cmd := newAuthListOrgsCmd()
+			cmd.SilenceUsage, cmd.SilenceErrors = true, true
+			cmd.SetOut(&stdout)
+			cmd.SetErr(&stderr)
+			cmd.SetArgs(nil)
+			err := cmd.Execute()
+			if !errors.Is(err, lookupErr) {
+				t.Fatalf("partial listing exited successfully: err=%v, stdout=%q", err, stdout.String())
+			}
+			if !strings.Contains(err.Error(), "incomplete") || !strings.Contains(err.Error(), "broken.invalid:443") {
+				t.Fatalf("error does not say the listing is incomplete or name the session: %v", err)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("partial listing printed as if complete: %q", stdout.String())
+			}
+		})
+	}
+}
