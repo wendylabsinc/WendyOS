@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient/litetest"
 	"io"
 	"net"
 	"net/http/httptest"
@@ -48,20 +49,20 @@ func TestMicroWendyRunReplacesWasmWithoutStop(t *testing.T) {
 					if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 						return err
 					}
-					handshake, err := readConsoleTestMessage(conn)
+					handshake, err := litetest.Read(conn)
 					if err != nil {
 						return err
 					}
 					if handshake.GetHandshake() == nil {
 						return fmt.Errorf("missing handshake: %v", handshake)
 					}
-					if err := writeConsoleTestMessage(conn, handshake); err != nil {
+					if err := litetest.Write(conn, handshake); err != nil {
 						return err
 					}
 					state := "begin"
 					var received []byte
 					for {
-						message, err := readConsoleTestMessage(conn)
+						message, err := litetest.Read(conn)
 						if err != nil {
 							if errors.Is(err, io.EOF) && state == "done" {
 								return nil
@@ -103,7 +104,7 @@ func TestMicroWendyRunReplacesWasmWithoutStop(t *testing.T) {
 						default:
 							return fmt.Errorf("unexpected command after replacement: %v", command)
 						}
-						if err := writeConsoleTestMessage(conn, &pb.WendyComMessage{Msg: &pb.WendyComMessage_Response{
+						if err := litetest.Write(conn, &pb.WendyComMessage{Msg: &pb.WendyComMessage_Response{
 							Response: &pb.WendyComResponse{RequestId: command.RequestId, Result: result},
 						}}); err != nil {
 							return err

@@ -2,11 +2,8 @@ package providers
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,18 +14,13 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/swifttoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/espidftoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteconnect"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
-	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"github.com/wendylabsinc/wendy/go/litebuild"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 const (
@@ -119,47 +111,8 @@ func (p *MicroWendyProvider) serialExternalDevice(dev discovery.SerialDevice) mo
 	return discovery.LiteSerialDevice(dev)
 }
 
-// bleExternalDevice maps a Wendy Lite board found over BLE to an
-// ExternalDevice. The PSM the board published travels with the row, but a 0 is
-// no problem: ConnectViaBLE reads the info service itself and falls back to
-// liteclient.DefaultL2CAPPSM.
 func (p *MicroWendyProvider) bleExternalDevice(dev discovery.BLELiteDevice) models.ExternalDevice {
-	// Like LAN's principal=, the advertised principal only picks the pin; the
-	// TLS leaf must still match it. Without one, connectClient asks Cloud.
-	var tenant, enrolledDeviceID string
-	if identity, err := certs.ParseDevicePrincipal(dev.Info.Principal); err == nil {
-		tenant, enrolledDeviceID = identity.TenantUUID, identity.EntityID
-	}
-	return models.ExternalDevice{
-		ID:          fmt.Sprintf("wendy-lite:%s", dev.Address),
-		DisplayName: bleLiteDisplayName(dev),
-		ProviderKey: p.Key(),
-		ConnectionInfo: map[string]string{
-			"type":     "BLE",
-			"deviceId": dev.Info.DeviceID,
-			"name":     dev.Info.DeviceName,
-			"address":  dev.Address,
-			"psm":      strconv.FormatUint(uint64(dev.Info.PSM), 10),
-			"mtls":     fmt.Sprintf("%t", dev.Info.MTLSEnabled),
-			"tenantId": tenant,
-			// The device UUID from the advertised principal.
-			"enrolledDeviceId": enrolledDeviceID,
-		},
-		IsWendyDevice: true,
-	}
-}
-
-// bleLiteDisplayName picks the friendliest label the board offered. The
-// identity characteristics are best-effort reads (see ble.ReadLiteInfo), so
-// each one can be empty; the advertised local name is the last real fallback
-// before the generic label the other BLE paths already use.
-func bleLiteDisplayName(dev discovery.BLELiteDevice) string {
-	for _, name := range []string{dev.Info.DisplayName, dev.Info.DeviceName, dev.Name} {
-		if name != "" {
-			return name
-		}
-	}
-	return "Wendy Lite"
+	return liteconnect.BLEDevice(dev)
 }
 
 // DiscoverDevicesContinuous streams wendy-lite devices as they are found:
@@ -477,28 +430,8 @@ func espIdfBinaryPath(projectPath, product string) (string, error) {
 	return binPath, nil
 }
 
-// AppRequirementsUnsupportedError reports that the device firmware does not
-// support what the app being deployed requires. Missing names the unsupported
-// capability (e.g. "native apps", "WASM apps").
-type AppRequirementsUnsupportedError struct {
-	Device  models.ExternalDevice
-	Missing string
-	// Target is the chip of the device ("esp32c61"), when its firmware
-	// reports it; empty for a device without Wendy Lite firmware.
-	Target string
-}
-
-func (e *AppRequirementsUnsupportedError) Error() string {
-	message := fmt.Sprintf("device %s does not support %s", e.Device.DisplayName, e.Missing)
-	if strings.HasPrefix(e.Device.ID, "vm:") {
-		profile := "wendy-lite"
-		if e.Missing == "native apps" {
-			profile = "wendy-lite-native"
-		}
-		message += fmt.Sprintf("; create a compatible simulator with 'wendy vm create <name> --profile %s', then run with 'wendy run --device vm:<name>'", profile)
-	}
-	return message
-}
+// AppRequirementsUnsupportedError identifies unsupported firmware capabilities.
+type AppRequirementsUnsupportedError = liteconnect.AppRequirementsUnsupportedError
 
 // MissingWendyCoreError lets the CLI offer to configure an ESP-IDF project.
 // Toolchain is the one that configured the project, so setup uses it too.
@@ -1043,470 +976,21 @@ func (p *MicroWendyProvider) ConnectSensorLink(device models.ExternalDevice) (*l
 
 // ConnectSensorLinkContext opens a cancellable authenticated WendyCom connection.
 func (p *MicroWendyProvider) ConnectSensorLinkContext(ctx context.Context, device models.ExternalDevice) (*liteclient.WendyLiteClient, error) {
-	if device.ConnectionInfo["needsInstall"] == "true" {
-		return nil, &AppRequirementsUnsupportedError{Device: device, Missing: "Wendy Lite firmware (none installed)"}
-	}
-	return p.connectClient(ctx, device)
+	return LiteTransport.ConnectSensorLink(ctx, device)
 }
 
-// ConnectEnrollment opens a physical USB serial connection for enrollment and
-// status checks. Enrollment credentials and trust bundles must stay off network
-// transports, even if a peer claims to support enrollment.
-// The caller must close the client.
+// ConnectEnrollment opens only the physical USB transport for enrollment.
 func (p *MicroWendyProvider) ConnectEnrollment(device models.ExternalDevice) (*liteclient.WendyLiteClient, error) {
 	return p.ConnectEnrollmentContext(context.Background(), device)
 }
 
 func (p *MicroWendyProvider) ConnectEnrollmentContext(ctx context.Context, device models.ExternalDevice) (*liteclient.WendyLiteClient, error) {
-	if device.ConnectionType() != "USB" {
-		return nil, fmt.Errorf("Wendy Lite enrollment requires a USB connection; select the board's USB device")
-	}
-	// Enrollment always uses the physical board, including when the picker
-	// also identified a signed mesh route for it.
-	return connectSelectedUSB(ctx, liteclient.NewWendyLiteClient(), device)
+	return LiteTransport.ConnectEnrollment(ctx, device)
 }
 
-// CloudRelayDialer opens the Wendy Cloud connection that a "Cloud" device's
-// relay runs over, already set up with the user's Cloud credentials, and the
-// context whose call metadata carries them. The commands package owns Cloud
-// sessions and sets it; this package cannot import commands.
-// renew asks for a fresh Lite operator leaf instead of the stored one.
-var CloudRelayDialer func(ctx context.Context, device models.ExternalDevice, renew bool) (*grpc.ClientConn, context.Context, liteclient.RelayOptions, error)
-
-// LiteIdentityResolver refreshes a session's primary identity for direct
-// LAN/BLE connections and returns device trust separately from the client chain.
-// The commands package owns credential persistence and installs this hook.
-var LiteIdentityResolver func(ctx context.Context, auth *config.AuthConfig) (config.CertificateInfo, string, error)
-
-// LiteLeafResolver returns the session's P-256 Lite operator leaf, presented
-// over LAN, BLE and mesh only to a board that cannot verify the primary. A zero
-// value means none. The commands package installs this hook.
-var LiteLeafResolver func(ctx context.Context, auth *config.AuthConfig) (config.CertificateInfo, error)
-
-// LiteBoardIdentityResolver maps the hardware id a Lite board advertises to the
-// tenant and device UUID of its single enrollment in the signed-in Wendy Cloud
-// organization. The commands package installs it.
-var LiteBoardIdentityResolver func(ctx context.Context, hardwareID string) (tenant, deviceID string, err error)
-
-// LiteDeviceCAChainResolver returns the session tenant's Lite Device CA chain
-// loader, so LAN and BLE verify Lite-issued boards like the Cloud relay does.
-// The commands package installs it; nil leaves only the session's trust.
-var LiteDeviceCAChainResolver func(auth *config.AuthConfig) liteclient.LiteDeviceCAChain
-
-// connectClient opens a WendyLiteClient connection to the device over serial,
-// LAN or BLE (with mTLS when the device advertises it), or through the Wendy
-// Cloud relay. The caller must Close the client.
 func (p *MicroWendyProvider) connectClient(ctx context.Context, device models.ExternalDevice) (*liteclient.WendyLiteClient, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	client := liteclient.NewWendyLiteClient()
-	switch device.ConnectionInfo["type"] {
-	case "Mesh":
-		if err := connectMeshLite(ctx, client, device); err != nil {
-			return nil, fmt.Errorf("connect to mesh Wendy Lite: %w", err)
-		}
-	case "USB":
-		if device.MeshSelector != "" {
-			routed, err := preferredMeshLite(ctx, device)
-			if err != nil {
-				return nil, err
-			}
-			if routed != nil {
-				if err := connectMeshLite(ctx, client, *routed); err != nil {
-					return nil, err
-				}
-				return client, nil
-			}
-		}
-		return connectSelectedUSB(ctx, client, device)
-	case "LAN":
-		ip := device.ConnectionInfo["ip"]
-		port := device.ConnectionInfo["port"]
-		if ip == "" || port == "" {
-			return nil, fmt.Errorf("wendy-lite provider: missing IP or port in connection info")
-		}
-		addr := net.JoinHostPort(ip, port)
-		if device.ConnectionInfo["mtls"] == "true" {
-			legacy, err := legacyLiteIdentity(device)
-			if err != nil {
-				return nil, err
-			}
-			if legacy == nil && device.ConnectionInfo["enrolledDeviceId"] == "" {
-				return nil, fmt.Errorf("this board does not advertise its enrolled identity (mDNS principal=); update its firmware, or connect over USB or Wendy Cloud")
-			}
-			if legacy != nil {
-				if err := connectWithLegacyCLIIdentities(ctx, legacy.orgID, func(cert tls.Certificate, chain string, _ liteclient.LiteDeviceCAChain, _ liteclient.LiteOperatorLeaf) error {
-					return client.ConnectWithLegacyAuthenticationContext(ctx, addr, cert, chain, legacy.orgID, legacy.assetID)
-				}); err != nil {
-					return nil, err
-				}
-				return client, nil
-			}
-			if err := connectWithCLIIdentities(ctx, device.ConnectionInfo["tenantId"], func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain, fallback liteclient.LiteOperatorLeaf) error {
-				if tenant := device.ConnectionInfo["tenantId"]; tenant != "" {
-					leaf, err := x509.ParseCertificate(cert.Certificate[0])
-					if err != nil {
-						return err
-					}
-					identity, ok, err := certs.IdentityFromCert(leaf)
-					if err != nil {
-						return err
-					}
-					if !ok || identity.TenantUUID != tenant {
-						return fmt.Errorf("client identity does not match advertised PKI tenant; sign in to the board's organization with wendy auth login --email <email>")
-					}
-				}
-				return client.ConnectWithPKIAuthenticationContext(ctx, addr, cert, chain, device.ConnectionInfo["enrolledDeviceId"], lite, fallback)
-			}); err != nil {
-				return nil, err
-			}
-		} else {
-			if err := client.ConnectInsecureContext(ctx, addr); err != nil {
-				return nil, fmt.Errorf("connect to device: %w", err)
-			}
-		}
-	case "BLE":
-		address := device.ConnectionInfo["address"]
-		if address == "" {
-			return nil, fmt.Errorf("wendy-lite provider: missing BLE address in connection info")
-		}
-		// A missing or unparsable PSM is not an error: ConnectViaBLE reads the
-		// device's info service itself and falls back to the well-known PSM.
-		psm64, _ := strconv.ParseUint(device.ConnectionInfo["psm"], 10, 16)
-		psm := uint16(psm64)
-		if device.ConnectionInfo["mtls"] == "true" {
-			// Firmware without the principal characteristic advertises only its
-			// hardware id, so Cloud maps it to the enrolled device UUID. Either way
-			// the pin is checked against the board's TLS leaf.
-			tenant, deviceID := device.ConnectionInfo["tenantId"], device.ConnectionInfo["enrolledDeviceId"]
-			if deviceID == "" {
-				if LiteBoardIdentityResolver == nil {
-					return nil, fmt.Errorf("wendy-lite provider: Wendy Cloud board lookup is not available")
-				}
-				var err error
-				if tenant, deviceID, err = LiteBoardIdentityResolver(ctx, device.ConnectionInfo["deviceId"]); err != nil {
-					return nil, err
-				}
-			}
-			if err := connectWithCLIIdentities(ctx, tenant, func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain, fallback liteclient.LiteOperatorLeaf) error {
-				return client.ConnectViaBLEWithPKIAuthenticationContext(ctx, address, psm, cert, chain, deviceID, lite, fallback)
-			}); err != nil {
-				return nil, err
-			}
-		} else {
-			if err := client.ConnectViaBLEContext(ctx, address, psm, nil); err != nil {
-				return nil, fmt.Errorf("connect to device over BLE: %w", err)
-			}
-		}
-	case "Cloud":
-		assetID := device.ConnectionInfo["assetId"]
-		if assetID == "" {
-			return nil, fmt.Errorf("wendy-lite provider: missing Cloud asset ID in connection info")
-		}
-		if CloudRelayDialer == nil {
-			return nil, fmt.Errorf("wendy-lite provider: Wendy Cloud connections are not available")
-		}
-		connect := func(renew bool) (err error) {
-			cc, ctx, options, err := CloudRelayDialer(ctx, device, renew)
-			if err != nil {
-				return err
-			}
-			defer func() {
-				if err != nil {
-					cc.Close()
-				}
-			}()
-			if device.ConnectionInfo["tenantId"] == "" || device.ConnectionInfo["deviceId"] == "" {
-				return fmt.Errorf("wendy-lite provider: missing Cloud tenant or device identity")
-			}
-			// The one-shot relay grant binds both the operator principal and
-			// its key. Use the signer's identity, never another stored login.
-			selected := options.OperatorIdentity
-			if selected.PrincipalURI == "" {
-				return fmt.Errorf("missing selected Cloud operator identity")
-			}
-			key, err := selected.PrivateKeyPEM()
-			if err != nil {
-				return err
-			}
-			cert, err := certs.TLSKeyPair(selected.PemCertificate, selected.PemCertificateChain, key)
-			if err != nil {
-				return err
-			}
-			leaf, err := x509.ParseCertificate(cert.Certificate[0])
-			if err != nil {
-				return err
-			}
-			identity, ok, err := certs.IdentityFromCert(leaf)
-			if err != nil {
-				return err
-			}
-			if !ok || identity.TenantUUID != device.ConnectionInfo["tenantId"] {
-				return fmt.Errorf("operator identity does not match selected device tenant")
-			}
-			if identity.Principal != selected.PrincipalURI {
-				return fmt.Errorf("operator certificate does not match selected Cloud principal")
-			}
-			return client.ConnectViaRelay(ctx, cc, assetID, cert, options.DeviceTrustChainPEM, device.ConnectionInfo["deviceId"], options)
-		}
-		err := connect(false)
-		// Cloud refuses a Lite leaf it no longer accepts (revoked, or not
-		// pki-core's Lite profile) before attestation: request a fresh one once.
-		if s := status.Convert(err); s.Code() == codes.PermissionDenied && s.Message() == "invalid Lite principal request" {
-			err = connect(true)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("connect to device via Wendy Cloud: %w", err)
-		}
-
-	default:
-		return nil, fmt.Errorf("wendy-lite provider: unsupported connection type: %s", device.ConnectionInfo["type"])
-	}
-	return client, nil
+	return LiteTransport.Connect(ctx, device)
 }
 
-type liteLegacyIdentity struct {
-	orgID   int32
-	assetID int32
-}
-
-// Legacy IDs select a trust path; TLS must still authenticate the exact asset.
-// An advertised tenant always selects PKI, even if legacy hints are also present.
-func legacyLiteIdentity(device models.ExternalDevice) (*liteLegacyIdentity, error) {
-	info := device.ConnectionInfo
-	if info["tenantId"] != "" || (info["orgId"] == "" && info["assetId"] == "") {
-		return nil, nil
-	}
-	org, orgErr := strconv.ParseInt(info["orgId"], 10, 32)
-	asset, assetErr := strconv.ParseInt(info["assetId"], 10, 32)
-	if orgErr != nil || assetErr != nil || org <= 0 || asset <= 0 {
-		return nil, fmt.Errorf("legacy Wendy Lite device must advertise a valid organization and asset ID")
-	}
-	return &liteLegacyIdentity{orgID: int32(org), assetID: int32(asset)}, nil
-}
-
-// liteLeafCertificate loads the session's Lite operator leaf through
-// LiteLeafResolver. A zero certificate and nil error mean the session has none.
-func liteLeafCertificate(ctx context.Context, auth *config.AuthConfig) (tls.Certificate, error) {
-	info, err := LiteLeafResolver(ctx, auth)
-	if err != nil || info.PemCertificate == "" {
-		return tls.Certificate{}, err
-	}
-	keyPEM, err := info.PrivateKeyPEM()
-	if err != nil {
-		return tls.Certificate{}, fmt.Errorf("loading Lite operator key: %w", err)
-	}
-	cert, err := certs.TLSKeyPair(info.PemCertificate, info.PemCertificateChain, keyPEM)
-	if err != nil {
-		return tls.Certificate{}, fmt.Errorf("parsing Lite operator certificate: %w", err)
-	}
-	return cert, nil
-}
-
-// connectWithCLIIdentities tries eligible operator sessions until one connects.
-// The resolver retains the tenant credential and handles certificate renewal;
-// tenant sessions also get the Lite Device CA chain loader the relay uses.
-func connectWithCLIIdentities(ctx context.Context, advertisedTenant string, connect func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain, fallback liteclient.LiteOperatorLeaf) error) error {
-	return connectWithScopedCLIIdentities(ctx, advertisedTenant, 0, connect)
-}
-
-func connectWithLegacyCLIIdentities(ctx context.Context, orgID int32, connect func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain, fallback liteclient.LiteOperatorLeaf) error) error {
-	if orgID <= 0 {
-		return fmt.Errorf("legacy Wendy Lite connection requires an organization ID")
-	}
-	return connectWithScopedCLIIdentities(ctx, "", orgID, connect)
-}
-
-func connectWithScopedCLIIdentities(ctx context.Context, advertisedTenant string, legacyOrg int32, connect func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain, fallback liteclient.LiteOperatorLeaf) error) error {
-	return connectWithScopedCLIPrincipal(ctx, advertisedTenant, legacyOrg, "", connect)
-}
-
-// A mesh dial uses the selected primary context, rather than trying unrelated
-// saved logins in the same tenant as physical discovery historically permits.
-func connectWithScopedCLIPrincipal(ctx context.Context, advertisedTenant string, legacyOrg int32, primary string, connect func(cert tls.Certificate, chain string, lite liteclient.LiteDeviceCAChain, fallback liteclient.LiteOperatorLeaf) error) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if LiteIdentityResolver == nil {
-		return fmt.Errorf("wendy-lite provider: Lite operator identity resolver is not available")
-	}
-	cfg, err := config.Load()
-	if err != nil {
-		return fmt.Errorf("wendy-lite provider: loading operator sessions: %w", err)
-	}
-	if primary != "" {
-		auth, err := config.ResolveAuth(cfg, "", nil)
-		if err != nil {
-			return err
-		}
-		cfg.Auth = []config.AuthConfig{*auth}
-	}
-	var connectErrs []error
-	for i := range cfg.Auth {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		auth := &cfg.Auth[i]
-		if len(auth.Certificates) == 0 {
-			continue
-		}
-		leaves, err := certs.ParseCertsFromPEM([]byte(auth.Certificates[0].PemCertificate))
-		if err != nil || len(leaves) != 1 {
-			continue
-		}
-		identity, hasIdentity, err := certs.IdentityFromCert(leaves[0])
-		if err != nil || !hasIdentity {
-			continue
-		}
-		if legacyOrg > 0 {
-			if identity.TenantUUID != "" || identity.OrgID != legacyOrg || identity.EntityType != certs.EntityUser {
-				continue
-			}
-		} else if identity.TenantUUID == "" || !strings.HasPrefix(identity.Principal, "spiffe://wendy.sh/tenant/"+identity.TenantUUID+"/operator/") {
-			continue
-		}
-		if primary != "" && identity.Principal != primary {
-			continue
-		}
-		// Discovery is only a selection hint. The TLS verifier still checks the
-		// device's authenticated tenant and identity after this filtering.
-		if advertisedTenant != "" && identity.TenantUUID != advertisedTenant {
-			continue
-		}
-		name := auth.Name
-		if name == "" {
-			name = auth.CloudGRPC
-		}
-		certInfo, deviceTrust, err := LiteIdentityResolver(ctx, auth)
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			connectErrs = append(connectErrs, fmt.Errorf("context %q: %w", name, err))
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		keyPEM, err := certInfo.PrivateKeyPEM()
-		if err != nil {
-			connectErrs = append(connectErrs, fmt.Errorf("context %q: loading Lite client key: %w", name, err))
-			continue
-		}
-		cert, err := certs.TLSKeyPair(certInfo.PemCertificate, certInfo.PemCertificateChain, keyPEM)
-		if err != nil {
-			connectErrs = append(connectErrs, fmt.Errorf("context %q: parsing Lite mTLS certificate: %w", name, err))
-			continue
-		}
-		var lite liteclient.LiteDeviceCAChain
-		if legacyOrg == 0 && LiteDeviceCAChainResolver != nil {
-			lite = LiteDeviceCAChainResolver(auth)
-		}
-		var fallback liteclient.LiteOperatorLeaf
-		if legacyOrg == 0 && LiteLeafResolver != nil {
-			fallback = func(handshake context.Context) (tls.Certificate, error) {
-				return liteLeafCertificate(handshake, auth)
-			}
-		}
-		if err := connect(cert, deviceTrust, lite, fallback); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			connectErrs = append(connectErrs, fmt.Errorf("context %q: %w", name, err))
-			continue
-		}
-		return nil
-	}
-
-	if len(connectErrs) == 0 {
-		if legacyOrg > 0 {
-			return fmt.Errorf("no legacy Cloud user login matches organization %s; run 'wendy auth login' for that organization", config.OrganizationLabel("", strconv.FormatInt(int64(legacyOrg), 10)))
-		}
-		if advertisedTenant != "" {
-			return fmt.Errorf("no operator login matches the device's advertised tenant; sign in to its organization with 'wendy auth login --email <email>'")
-		}
-		return fmt.Errorf("Wendy Lite requires a tenant-scoped operator login; run 'wendy auth login'")
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "Wendy Lite connection error")
-	for i, e := range connectErrs {
-		if i == 0 {
-			fmt.Fprintf(&b, ": %v", e)
-		} else {
-			fmt.Fprintf(&b, "; %v", e)
-		}
-	}
-	return errors.New(b.String())
-}
-
-// serialConnectMaxAttempts bounds how many times connectSerialWithRetry
-// retries a USB serial handshake before giving up. A discovery pass already
-// confirmed the port completes the Wendy Lite identity handshake, but a
-// single handshake round trip can still drop — the same USB-CDC flakiness
-// documented in serial_discovery.go's probeWatchdog (WDY-2319) — so retrying
-// a few times absorbs that instead of failing the whole build/run outright.
-const serialConnectMaxAttempts = 3
-
-// serialConnectRetryDelay is the base backoff between attempts, scaled
-// linearly by attempt number. A var so tests can shrink it.
-var serialConnectRetryDelay = 400 * time.Millisecond
-
-// connectSerialFn performs a single ConnectToSerial attempt. Indirected so
-// tests can simulate transient and permanent failures without real hardware.
-var connectSerialFn = func(ctx context.Context, client *liteclient.WendyLiteClient, port string) error {
-	return client.ConnectToSerialContext(ctx, port)
-}
-
-func connectSelectedUSB(ctx context.Context, client *liteclient.WendyLiteClient, device models.ExternalDevice) (*liteclient.WendyLiteClient, error) {
-	port := device.ConnectionInfo["serialPort"]
-	if port == "" {
-		return nil, fmt.Errorf("wendy-lite provider: missing serial port in connection info")
-	}
-	if err := connectSerialWithRetry(ctx, client, port); err != nil {
-		return nil, fmt.Errorf("connect to device via serial: %w", err)
-	}
-	if device.MeshSelector != "" {
-		stop := context.AfterFunc(ctx, func() { client.Close() })
-		err := discovery.VerifySelectedSerialIdentity(client, device.ConnectionInfo["deviceId"], device.ConnectionInfo["enrolledDeviceId"], device.ConnectionInfo["tenantId"])
-		if !stop() || err != nil {
-			client.Close()
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			return nil, err
-		}
-	}
-	return client, nil
-}
-
-// connectSerialWithRetry opens a Wendy Lite serial connection, retrying on
-// failure up to serialConnectMaxAttempts times. ConnectToSerial already
-// leaves the client in a clean state after a failed attempt (port closed,
-// lock released, link cleared), so it's safe to call again on the same
-// client. A busy board and a replaced board are not retried: the latter
-// closes the client. Prints a short notice to stderr once a retry is actually needed, so
-// a transient hiccup doesn't read as a silent hang.
-func connectSerialWithRetry(ctx context.Context, client *liteclient.WendyLiteClient, serialPort string) error {
-	var lastErr error
-	for attempt := 1; attempt <= serialConnectMaxAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if lastErr = connectSerialFn(ctx, client, serialPort); lastErr == nil || errors.Is(lastErr, serialsession.ErrBusy) || errors.Is(lastErr, liteclient.ErrSelectedBoardChanged) {
-			return lastErr
-		}
-		if attempt < serialConnectMaxAttempts {
-			fmt.Fprintf(os.Stderr, "connecting to %s failed (%v), retrying (%d/%d)...\n", serialPort, lastErr, attempt+1, serialConnectMaxAttempts)
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(serialConnectRetryDelay * time.Duration(attempt)):
-			}
-		}
-	}
-	return fmt.Errorf(
-		"%w after %d attempts — if this keeps happening, make sure no other process (e.g. `idf.py monitor`, `wendy device camera view`) is using %s, or try unplugging and reconnecting the board",
-		lastErr, serialConnectMaxAttempts, serialPort,
-	)
-}
+// LiteTransport applies CLI-only prompting and retry reporting to the shared connector.
+var LiteTransport = liteconnect.New()

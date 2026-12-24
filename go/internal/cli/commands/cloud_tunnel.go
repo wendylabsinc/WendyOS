@@ -2,35 +2,27 @@ package commands
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net"
 	"strconv"
 	"strings"
-	"time"
-
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudroster"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudtransport"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/meshname"
-
-	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
-
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/backoff"
-	"google.golang.org/grpc/keepalive"
 )
 
 const maxCloudAssets = cloudsession.MaxAssets
@@ -39,19 +31,6 @@ const maxCloudAssets = cloudsession.MaxAssets
 // device TLS, and HTTP/2 startup. A borrowed BLE uplink can legitimately take
 // longer than gRPC's default 20-second connection budget across these steps.
 const cloudAgentConnectTimeout = cloudrelay.ConnectionSetupTimeout
-
-// The tunneled agent conn's keepalive is a slow END-TO-END BACKSTOP, not the
-// liveness probe: its PINGs are payload bytes inside the broker stream, subject
-// to the same flow control as a multi-GB chunk upload, so during a push their
-// RTT measures queue drain, not liveness. Link liveness/NAT warmth belongs to
-// the broker conn (real TCP, stays at 30s/20s), and a dead tunnel already fails
-// fast via broker-stream errors closing the pipe. Ping stays ≥ the agent's
-// enforced MinTime (10s, mtls/server.go:108). Numbers worth measuring against
-// broker behavior before shipping.
-const (
-	tunneledKeepalivePing       = 5 * time.Minute
-	tunneledKeepaliveACKTimeout = 1 * time.Minute
-)
 
 type closeFunc func()
 
@@ -112,129 +91,12 @@ func connectCloudAssetV2(ctx context.Context, auth *config.AuthConfig, asset *cl
 	return connectCloudDiscoveryDevice(ctx, auth, cloudDiscoveryDevice{cloudAssetMetadata: asset, v2: asset, key: asset.GetId()}, brokerURL)
 }
 
+func (d cloudDiscoveryDevice) transportAsset() cloudtransport.Asset {
+	return cloudtransport.Asset{Legacy: d.legacy, V2: d.v2}
+}
+
 func connectCloudDiscoveryDevice(ctx context.Context, auth *config.AuthConfig, asset cloudDiscoveryDevice, brokerURL string) (*grpcclient.AgentConnection, error) {
-	// Cloud selects the identity, not the transport. CLI commands also prefer
-	// authenticated LAN; only native sessions retain and share the connection.
-	if cloudTunnelOnly(ctx) {
-		cliLogln("Connecting to %s via cloud tunnel...", asset.GetName())
-		return cloudTunnelDial()(ctx, auth, asset, brokerURL)
-	}
-	if _, native := tunnelsession.FromContext(ctx); native {
-		expected := cloudDiscoveryIdentity(auth, asset)
-		desktopRememberCloudTarget(ctx, auth, asset, expected.IdentityKey())
-		return desktopSessionConnection(ctx, auth, expected.IdentityKey(), func(ctx context.Context) (*grpcclient.AgentConnection, error) {
-			return desktopReconnectableCloudConnection(ctx, auth, asset, brokerURL)
-		})
-	}
-	return connectCloudDevicePreferLAN(ctx, auth, asset, brokerURL)
-}
-
-func connectCloudDiscoveryTransport(ctx context.Context, auth *config.AuthConfig, asset cloudDiscoveryDevice, brokerURL string) (*grpcclient.AgentConnection, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	var brokerConn *grpc.ClientConn
-	if asset.legacy != nil {
-		var err error
-		brokerConn, err = clouddefaults.DialBroker(auth, brokerURL)
-		if err != nil {
-			return nil, err
-		}
-	} else if brokerURL != "" {
-		return nil, fmt.Errorf("Cloud selects the authorized relay; --broker-url is supported only for legacy sessions")
-	}
-
-	cleanupBroker := true
-	defer func() {
-		if cleanupBroker && brokerConn != nil {
-			_ = brokerConn.Close()
-		}
-	}()
-
-	// Provisioned agents serve mTLS on agentPort+1 (50052) for remote clients; the
-	// plaintext port (50051) is shut down after provisioning. (On-device containers
-	// with the admin entitlement can reach the agent via the local unix socket.)
-	features := new(cloudTCPFeatures)
-	if asset.v2 != nil {
-		features = cloudTCPFeaturesFor(ctx, auth, asset)
-	}
-	cert := auth.Certificates[0]
-	dialOpt := clouddefaults.TunnelDialer(func(tunnelCtx context.Context) (net.Conn, error) {
-		if leafExpired([]config.CertificateInfo{cert}) {
-			return nil, errHeldSignInExpired
-		}
-		// A new management transport may reach a restarted or rolled-back
-		// agent. Keep a recent negative observation to throttle failed probes.
-		if observed := features.Last.Load(); observed != nil && observed.HalfClose {
-			features.Last.CompareAndSwap(observed, nil)
-		}
-		return asset.openTunnel(tunnelsession.Carry(tunnelCtx, ctx), brokerConn, auth, defaultAgentPort+1, cloudTCPFlow{})
-	})
-
-	expectedIdentity := cloudDiscoveryIdentity(auth, asset)
-	agentConn, err := connectCloudAgentTransport(ctx, cert, expectedIdentity,
-		dialOpt,
-		grpc.WithChainUnaryInterceptor(features.ObserveVersion),
-		grpc.WithInitialWindowSize(8*1024*1024),
-		grpc.WithInitialConnWindowSize(16*1024*1024),
-		grpc.WithReadBufferSize(256*1024),
-		grpc.WithWriteBufferSize(256*1024),
-		grpc.WithKeepaliveParams(keepalive.ClientParameters{
-			Time:                tunneledKeepalivePing,
-			Timeout:             tunneledKeepaliveACKTimeout,
-			PermitWithoutStream: true,
-		}),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("creating tunnelled gRPC connection: %w", err)
-	}
-
-	// The public connection address stays empty for Cloud routing; the
-	// synthetic TLS cache target is internal to this connection.
-	agentConn.Addr = ""
-	agentConn.Host = asset.GetName()
-	if asset.legacy != nil {
-		agentConn.MeshHost = meshname.Device(asset.legacy.GetId())
-	}
-	agentConn.IsMTLS = true
-	agentConn.IsCloudV2 = asset.v2 != nil
-	if agentConn.IsCloudV2 && strings.TrimSpace(agentConn.Host) == "" {
-		// Cloud names are optional; keep the pinned device identifiable in
-		// upload and start-failure messages even without a display name.
-		agentConn.Host = asset.key
-	}
-	agentConn.CertInfo = &cert
-	agentConn.RegistryDialer = func(registryCtx context.Context, port int) (net.Conn, error) {
-		var flow cloudTCPFlow
-		if agentConn.IsCloudV2 && port != defaultAgentPort+1 {
-			flow = features.Flow(registryCtx, agentConn.AgentService)
-		}
-		return asset.openTunnel(tunnelsession.Carry(registryCtx, ctx), brokerConn, auth, uint32(port), flow)
-	}
-	// Pin reconnect to this exact asset (by id) so a post-restart reconnect
-	// can't drift to a different cloud device — the asset name may be empty or
-	// ambiguous, and re-running device discovery while the agent is mid-restart
-	// can match whichever other device happens to be reachable.
-	agentConn.Reconnect = func(rctx context.Context) (*grpcclient.AgentConnection, error) {
-		features.Last.Store(nil)
-		// Rebuild mTLS with the login on disk, not the captured one.
-		current, err := currentCloudLogin(rctx, auth)
-		if err != nil {
-			return nil, err
-		}
-		return asset.reconnect(tunnelsession.Carry(rctx, ctx), current, brokerURL)
-	}
-	if brokerConn != nil {
-		agentConn.AddCloser(brokerConn)
-	}
-	cleanupBroker = false
-	return agentConn, nil
-}
-
-func waitForCloudAgentRestart(ctx context.Context, auth *config.AuthConfig, asset *cloudpb.Asset, brokerURL string) (*grpcclient.AgentConnection, error) {
-	return waitForCloudDeviceRestart(ctx, asset.GetName(), fmt.Sprint(asset.GetId()), func(ctx context.Context) (*grpcclient.AgentConnection, error) {
-		return connectCloudAsset(ctx, auth, asset, brokerURL)
-	})
+	return cliCloudTransport().Connect(ctx, auth, asset.transportAsset(), brokerURL)
 }
 
 // cloudAgentRestartTimeout is how long waitForCloudDeviceRestart waits for an
@@ -243,45 +105,14 @@ func waitForCloudAgentRestart(ctx context.Context, auth *config.AuthConfig, asse
 // presence with the Cloud relay again, and only then can a new tunnel reach it.
 const cloudAgentRestartTimeout = agentroute.RestartBudget
 
-const cloudAgentRestartProbeTimeout = agentroute.RestartProbeBudget
-
-func waitForCloudDeviceRestart(ctx context.Context, name, id string, connect func(context.Context) (*grpcclient.AgentConnection, error)) (*grpcclient.AgentConnection, error) {
-	conn, err := agentroute.AfterRestart(ctx, cloudAgentRestartTimeout, cloudAgentRestartProbeTimeout, time.Second, connect)
-	if err != nil {
-		return nil, fmt.Errorf("timed out waiting for %s (id=%s) to restart", name, id)
-	}
-	return conn, nil
-}
-
-// connectCloudAgentTransport uses the normal agent mTLS policy over the
-// authorized relay byte stream. The cache target names the complete expected
-// device identity rather than the shared tunnel label or a Cloud display name;
-// the normal cache also binds the selected operator leaf certificate.
-func connectCloudAgentTransport(ctx context.Context, cert config.CertificateInfo, expectedIdentity certs.WendyIdentity, options ...grpc.DialOption) (*grpcclient.AgentConnection, error) {
-	target := fmt.Sprintf("passthrough:///cloud-agent-%x", sha256.Sum256([]byte(expectedIdentity.IdentityKey())))
-	options = append(options, grpc.WithConnectParams(grpc.ConnectParams{
-		Backoff: backoff.DefaultConfig, MinConnectTimeout: cloudAgentConnectTimeout,
-	}))
-	return grpcclient.ConnectWithTLSExpecting(ctx, target, &cert, nil, &expectedIdentity, options...)
-}
+var waitForCloudDeviceRestart = cloudtransport.WaitForRestart
 
 func openBrokerTunnel(ctx context.Context, brokerConn *grpc.ClientConn, auth *config.AuthConfig, assetID int32, remotePort uint32) (net.Conn, error) {
-	cloudCtx, err := cloudContext(ctx, auth)
-	if err != nil {
-		return nil, err
-	}
-	return clouddefaults.OpenBrokerTunnel(cloudCtx, brokerConn, assetID, remotePort)
+	return cloudtransport.OpenBrokerTunnel(ctx, brokerConn, auth, assetID, remotePort)
 }
 
 func (d cloudDiscoveryDevice) openTunnel(ctx context.Context, brokerConn *grpc.ClientConn, auth *config.AuthConfig, remotePort uint32, flow cloudTCPFlow) (net.Conn, error) {
-	if d.legacy != nil {
-		return openBrokerTunnel(ctx, brokerConn, auth, d.legacy.GetId(), remotePort)
-	}
-	service, err := cloudrelay.PortService("tcp", remotePort)
-	if err != nil {
-		return nil, err
-	}
-	return openAuthorizedTunnel(ctx, auth, d.key, service, flow)
+	return cliCloudTransport().OpenTunnel(ctx, d.transportAsset(), brokerConn, auth, remotePort, flow)
 }
 
 func fetchCloudAssets(ctx context.Context, auth *config.AuthConfig) ([]*cloudpb.Asset, error) {

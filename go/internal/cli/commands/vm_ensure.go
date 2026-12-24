@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
 	"github.com/wendylabsinc/wendy/go/internal/shared/pintarget"
 	"os"
 	"strings"
@@ -228,22 +229,7 @@ func waitForSimulatorReady(ctx context.Context, name, addr string, budget time.D
 	return err
 }
 
-// simulatorStillRunning reports whether name is up. A store it cannot read
-// answers true: an unreadable store is no evidence the VM died, and giving up
-// on it would abort a boot that is going fine.
-func simulatorStillRunning(name string) bool {
-	store, err := vm.NewStore()
-	if err != nil {
-		return true
-	}
-	st, err := store.Status(name)
-	if err != nil {
-		return true
-	}
-	// Only a VM the store knows about can be known to have died. No record at
-	// all is inconclusive, not evidence of death.
-	return !st.Exists || st.Running
-}
+func simulatorStillRunning(name string) bool { return managedvm.StillRunning(name) }
 
 // connectSimulatorChoice turns a Simulator-tab selection into a live agent
 // connection, provisioning and booting the VM first when needed.

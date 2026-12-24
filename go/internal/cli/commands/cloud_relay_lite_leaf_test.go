@@ -24,6 +24,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteconnect"
 )
 
 // liteLeafPEM self-signs an operator leaf for key; marked adds pki-core's Lite EKU.
@@ -88,7 +89,7 @@ func TestLiteRelayOptionsUseTheLiteLeafNotThePrimary(t *testing.T) {
 	auth.LiteCertificate = lite[0].PemCertificate + lite[0].PemCertificateChain
 	auth.LitePrivateKey = lite[0].PemPrivateKey
 
-	options, err := liteRelayOptions(context.Background(), auth, false)
+	options, err := liteconnect.RelayOptions(context.Background(), auth, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +116,7 @@ func TestLiteRelayOptionsUseTheLiteLeafNotThePrimary(t *testing.T) {
 	// A later session switch must not redirect an in-flight device handshake's
 	// trust lookup.
 	var gotEndpoint, gotTenant string
-	fallback := liteDeviceCAChainVia(auth, func(_ context.Context, endpoint, tenant string) (string, error) {
+	fallback := liteconnect.DeviceCAChainVia(auth, func(_ context.Context, endpoint, tenant string) (string, error) {
 		gotEndpoint, gotTenant = endpoint, tenant
 		return "", nil
 	})
@@ -132,11 +133,11 @@ func TestLiteDeviceCAChainKeepsSelectedDiscovery(t *testing.T) {
 	discover := func(context.Context, string, string) (string, error) {
 		return "selected device CA chain", nil
 	}
-	lookup := liteDeviceCAChainVia(liteTestAuth("cloud.example:443"), discover)
+	lookup := liteconnect.DeviceCAChainVia(liteTestAuth("cloud.example:443"), discover)
 	discover = func(context.Context, string, string) (string, error) {
 		return "replacement device CA chain", nil
 	}
-	replacement := liteDeviceCAChainVia(liteTestAuth("cloud.example:443"), discover)
+	replacement := liteconnect.DeviceCAChainVia(liteTestAuth("cloud.example:443"), discover)
 	if got, err := replacement(context.Background()); err != nil || got != "replacement device CA chain" {
 		t.Fatalf("replacement device CA chain = %q, %v; want the replacement discovery function", got, err)
 	}
@@ -173,7 +174,7 @@ func TestLiteRelayOptionsRequestInsteadOfFallingBack(t *testing.T) {
 			if tc.leaf != "" {
 				auth.LiteCertificate, auth.LitePrivateKey = tc.leaf, keyPEM
 			}
-			_, err := liteRelayOptions(context.Background(), auth, tc.renew)
+			_, err := liteconnect.RelayOptions(context.Background(), auth, tc.renew)
 			if err == nil || !strings.Contains(err.Error(), "needs a Lite operator certificate") {
 				t.Fatalf("expected a Lite leaf request, got %v", err)
 			}
@@ -345,7 +346,7 @@ func liteIssuingSession(t *testing.T, refuse bool) (*config.AuthConfig, func() *
 func TestLiteOperatorCertificateIssuesAndPersists(t *testing.T) {
 	auth, reload, issued := liteIssuingSession(t, false)
 	primary := auth.Certificates[0]
-	cert, err := liteOperatorCertificate(context.Background(), auth, false)
+	cert, err := liteconnect.OperatorCertificate(context.Background(), auth, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,14 +361,14 @@ func TestLiteOperatorCertificateIssuesAndPersists(t *testing.T) {
 		t.Fatal("Lite issuance replaced the primary")
 	}
 	// A fresh stored leaf is reused; renew asks pki-core again.
-	if _, err := liteOperatorCertificate(context.Background(), auth, false); err != nil || *issued != 1 {
+	if _, err := liteconnect.OperatorCertificate(context.Background(), auth, false); err != nil || *issued != 1 {
 		t.Fatalf("stored leaf not reused: issued=%d err=%v", *issued, err)
 	}
 }
 
 func TestLiteOperatorCertificateKeepsRotatedTokenOnRefusal(t *testing.T) {
 	auth, reload, _ := liteIssuingSession(t, true)
-	if _, err := liteOperatorCertificate(context.Background(), auth, false); err == nil || !strings.Contains(err.Error(), "403") {
+	if _, err := liteconnect.OperatorCertificate(context.Background(), auth, false); err == nil || !strings.Contains(err.Error(), "403") {
 		t.Fatalf("expected pki-core's refusal, got %v", err)
 	}
 	if saved := reload().Auth[0]; saved.RefreshToken != "refresh-2" || saved.LiteCertificate != "" {
@@ -384,11 +385,11 @@ func TestSessionLiteCertificateReusesLeafCappedByPrimary(t *testing.T) {
 	auth := liteTestAuth("cloud.example:443")
 	auth.Certificates[0].PemCertificate = liteLeafPEM(t, key, principal, expiry, false)
 	auth.LiteCertificate, auth.LitePrivateKey = liteLeafPEM(t, key, principal, expiry, true), keyPEM
-	if _, ok := sessionLiteCertificate(auth, liteRenewMargin); !ok {
+	if _, ok := liteconnect.SessionCertificate(auth, liteconnect.RenewMargin); !ok {
 		t.Fatal("leaf at the primary's notAfter was treated as stale")
 	}
 	auth.Certificates[0].PemCertificate = liteLeafPEM(t, key, principal, expiry.Add(time.Hour), false)
-	if _, ok := sessionLiteCertificate(auth, liteRenewMargin); ok {
+	if _, ok := liteconnect.SessionCertificate(auth, liteconnect.RenewMargin); ok {
 		t.Fatal("short leaf under a longer primary was reused")
 	}
 }
@@ -399,7 +400,7 @@ func TestLiteDeviceCAChainKeepsItsOwnDiscovery(t *testing.T) {
 	for _, chain := range []string{"first", "second"} {
 		t.Run(chain, func(t *testing.T) {
 			t.Parallel()
-			fallback := liteDeviceCAChainVia(liteTestAuth("cloud.example:443"), func(context.Context, string, string) (string, error) {
+			fallback := liteconnect.DeviceCAChainVia(liteTestAuth("cloud.example:443"), func(context.Context, string, string) (string, error) {
 				return chain, nil
 			})
 			for range 100 {

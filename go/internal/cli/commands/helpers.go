@@ -3234,7 +3234,7 @@ func loadCLICert() *config.CertificateInfo {
 	if auth == nil {
 		return nil
 	}
-	cert := auth.Certificates[0]
+	cert := auth.ConnectionCertificate()
 	return &cert
 }
 
@@ -3252,7 +3252,7 @@ func loadStoredCLICerts() []config.CertificateInfo {
 	var all []config.CertificateInfo
 	for _, auth := range cfg.Auth {
 		if len(auth.Certificates) > 0 {
-			all = append(all, auth.Certificates[0])
+			all = append(all, auth.ConnectionCertificate())
 		}
 	}
 	return all

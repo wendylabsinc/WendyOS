@@ -8,6 +8,9 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/apptunnel"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudconnect"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudroster"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudtransport"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
@@ -39,8 +42,8 @@ func TestDesktopAppTunnelConnectorPreservesOperatorAndDevice(t *testing.T) {
 	// Delayed browser requests must retain the initial snapshot even if
 	// the connection owner drops its credentials before the first request.
 	original.CertInfo = nil
-	oldFetch, oldConnect := fetchDefaultCloudAssetsV2Fn, connectDefaultCloudAssetV2Fn
-	t.Cleanup(func() { fetchDefaultCloudAssetsV2Fn, connectDefaultCloudAssetV2Fn = oldFetch, oldConnect })
+	oldConnect := nativeCloudConnect
+	t.Cleanup(func() { nativeCloudConnect = oldConnect })
 
 	for _, tc := range []struct {
 		name, operator, device, wantError string
@@ -54,17 +57,22 @@ func TestDesktopAppTunnelConnectorPreservesOperatorAndDevice(t *testing.T) {
 			saved := localUnenrollOperatorCert(t, tc.operator)
 			setTempConfig(t, &config.Config{Auth: []config.AuthConfig{{CloudGRPC: endpoint, Certificates: []config.CertificateInfo{*saved}}}})
 			discovered, connected := false, false
-			fetchDefaultCloudAssetsV2Fn = func(context.Context, *config.AuthConfig, bool) ([]*cloudpbv2.Asset, error) {
+			resolver := cloudconnect.Default()
+			resolver.Online = func(context.Context, *config.AuthConfig) (cloudroster.Roster, error) {
 				discovered = true
-				return []*cloudpbv2.Asset{{Id: asset, PkiDeviceName: &tc.device}}, nil
+				return cloudroster.Roster{V2: []*cloudpbv2.Asset{{Id: asset, PkiDeviceName: &tc.device}}}, nil
 			}
-			connectDefaultCloudAssetV2Fn = func(_ context.Context, auth *config.AuthConfig, _ *cloudpbv2.Asset, _ string) (*grpcclient.AgentConnection, error) {
+			resolver.Dial = func(ctx context.Context, auth *config.AuthConfig, _ cloudtransport.Asset, _ string) (*grpcclient.AgentConnection, error) {
 				connected = true
+				if !tunnelsession.TunnelOnly(ctx) {
+					t.Error("lost tunnel-only requirement")
+				}
 				if auth.Certificates[0].PemCertificate != saved.PemCertificate {
 					t.Error("did not use the replacement certificate")
 				}
 				return &grpcclient.AgentConnection{}, nil
 			}
+			nativeCloudConnect = resolver.Connect
 			conn, err := reconnect(t.Context(), selector)
 			defer conn.Close()
 			if tc.wantError == "" {

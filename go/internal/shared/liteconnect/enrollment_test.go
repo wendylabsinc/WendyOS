@@ -1,8 +1,9 @@
-package providers
+package liteconnect
 
 import (
 	"context"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient/litetest"
 	"io"
 	"net"
 	"path/filepath"
@@ -11,23 +12,22 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 	"google.golang.org/grpc"
 )
 
 func TestConnectEnrollmentRejectsNetworkTransports(t *testing.T) {
-	oldDialer := CloudRelayDialer
-	t.Cleanup(func() { CloudRelayDialer = oldDialer })
-	CloudRelayDialer = func(context.Context, models.ExternalDevice, bool) (*grpc.ClientConn, context.Context, liteclient.RelayOptions, error) {
+	connector := New()
+	connector.Relay = func(context.Context, models.ExternalDevice, bool) (*grpc.ClientConn, context.Context, liteclient.RelayOptions, error) {
 		t.Fatal("enrollment must not open a Cloud relay")
 		return nil, nil, liteclient.RelayOptions{}, nil
 	}
 	for _, transport := range []string{"LAN", "BLE", "Cloud", "", "usb", "UART"} {
 		t.Run(transport, func(t *testing.T) {
-			client, err := (&MicroWendyProvider{}).ConnectEnrollment(models.ExternalDevice{
+			client, err := connector.ConnectEnrollment(t.Context(), models.ExternalDevice{
 				ConnectionInfo: map[string]string{"type": transport},
 			})
 			if client != nil {
@@ -42,6 +42,7 @@ func TestConnectEnrollmentRejectsNetworkTransports(t *testing.T) {
 }
 
 func TestConnectEnrollmentUsesUSBSerialTransport(t *testing.T) {
+	connector := New()
 	oldConnect := connectSerialFn
 	t.Cleanup(func() { connectSerialFn = oldConnect })
 	var connected bool
@@ -52,7 +53,7 @@ func TestConnectEnrollmentUsesUSBSerialTransport(t *testing.T) {
 		connected = true
 		return nil
 	}
-	client, err := (&MicroWendyProvider{}).ConnectEnrollment(models.ExternalDevice{
+	client, err := connector.ConnectEnrollment(t.Context(), models.ExternalDevice{
 		ConnectionInfo: map[string]string{
 			"type":       "USB",
 			"serialPort": "/dev/cu.usbmodem-test",
@@ -68,6 +69,7 @@ func TestConnectEnrollmentUsesUSBSerialTransport(t *testing.T) {
 }
 
 func TestMergedSelectionRechecksPhysicalBoardWhenRouteDisappears(t *testing.T) {
+	connector := New()
 	originalDirectory := readLiteMeshDirectory
 	t.Cleanup(func() { readLiteMeshDirectory = originalDirectory })
 	// The signed selector has disappeared since the picker built its row.
@@ -107,7 +109,7 @@ func TestMergedSelectionRechecksPhysicalBoardWhenRouteDisappears(t *testing.T) {
 			selected := models.ExternalDevice{MeshSelector: "selected-route", ConnectionInfo: map[string]string{
 				"type": "USB", "serialPort": port, "deviceId": "A", "enrolledDeviceId": "device-A", "tenantId": "tenant-A",
 			}}
-			client, err := (&MicroWendyProvider{}).connectClient(t.Context(), selected)
+			client, err := connector.Connect(t.Context(), selected)
 			if client != nil {
 				client.Close()
 			}
@@ -139,7 +141,7 @@ func serveFallbackBoard(c net.Conn, hardware, enrolled, tenant string) error {
 		return err
 	}
 	for i := 0; i < 2; i++ {
-		message, err := readConsoleTestMessage(c)
+		message, err := litetest.Read(c)
 		if err != nil {
 			return err
 		}
@@ -153,7 +155,7 @@ func serveFallbackBoard(c net.Conn, hardware, enrolled, tenant string) error {
 		default:
 			return fmt.Errorf("received a management command before identity verification: %T", cmd.GetParams())
 		}
-		if err := writeConsoleTestMessage(c, &pb.WendyComMessage{Msg: &pb.WendyComMessage_Response{Response: response}}); err != nil {
+		if err := litetest.Write(c, &pb.WendyComMessage{Msg: &pb.WendyComMessage_Response{Response: response}}); err != nil {
 			return err
 		}
 	}

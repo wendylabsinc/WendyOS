@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/protobuf/proto"
@@ -48,7 +49,9 @@ func TestMCPSimulatorAgentSetupSkipsCompatibleAndRejectsOtherTargets(t *testing.
 			case "canceled":
 				cancel()
 			}
-			result, err := updateMCPSimulatorAgent(ctx, "go2-test")
+			service := managedvm.NewService(SimulatorAdapters())
+			service.Robots = managedRobots()
+			result, err := service.Backend().UpdateAgent(ctx, "go2-test")
 			if scenario == "compatible" {
 				if err != nil || result.Updated || !result.CapabilityVerified {
 					t.Fatalf("compatible agent result: %+v, %v", result, err)
@@ -79,7 +82,7 @@ func TestMCPSimulatorAgentSetupUploadsOfficialArtifactAndVerifiesCapability(t *t
 			if supported {
 				fresh.Featureset = []string{"go2-virtual-robot"}
 			}
-			next := &grpcclient.AgentConnection{SimulatorName: "go2-test", AgentService: &fakeAgentVersionClient{resp: fresh}}
+			next := &grpcclient.AgentConnection{Addr: conn.Addr, SimulatorName: "go2-test", AgentService: &fakeAgentVersionClient{resp: fresh}}
 			previousConnect, previousResolve, previousUpload := simulatorUpdateConnect, simulatorUpdateResolve, simulatorUpdateUpload
 			t.Cleanup(func() {
 				simulatorUpdateConnect, simulatorUpdateResolve, simulatorUpdateUpload = previousConnect, previousResolve, previousUpload
@@ -107,7 +110,9 @@ func TestMCPSimulatorAgentSetupUploadsOfficialArtifactAndVerifiesCapability(t *t
 				}
 				return errAgentUpdateUnconfirmed // A restarted agent can drop its upload acknowledgement.
 			}
-			result, err := updateMCPSimulatorAgent(context.Background(), "go2-test")
+			service := managedvm.NewService(SimulatorAdapters())
+			service.Robots = managedRobots()
+			result, err := service.Backend().UpdateAgent(context.Background(), "go2-test")
 			if supported {
 				if err != nil || !result.Updated || !result.CapabilityVerified || result.Version != fresh.Version {
 					t.Fatalf("updated agent not verified: %+v, %v", result, err)
@@ -119,32 +124,5 @@ func TestMCPSimulatorAgentSetupUploadsOfficialArtifactAndVerifiesCapability(t *t
 				t.Fatalf("expected one upload, got %d", uploads)
 			}
 		})
-	}
-}
-
-func TestVerifySimulatorUpdateTargetMatchesTheRecordedArchitecture(t *testing.T) {
-	conn := &grpcclient.AgentConnection{SimulatorName: "sim"}
-	info := func(deviceType, cpu string) *agentpb.GetAgentVersionResponse {
-		return &agentpb.GetAgentVersionResponse{Os: "wendyos", DeviceType: &deviceType, CpuArchitecture: cpu}
-	}
-	for _, tc := range []struct {
-		arch      vm.Arch
-		board     string
-		cpu       string
-		wantMatch bool
-	}{
-		{vm.ArchAMD64, "vm-x86-64", "amd64", true},
-		{vm.ArchARM64, "vm-arm64", "arm64", true},
-		{vm.ArchARM64, "vm-x86-64", "amd64", false},
-		{vm.ArchAMD64, "vm-x86-64", "arm64", false},
-		{vm.ArchAMD64, "generic-x86-64", "amd64", false},
-	} {
-		err := verifySimulatorUpdateTarget(conn, info(tc.board, tc.cpu), "sim", tc.arch)
-		if (err == nil) != tc.wantMatch {
-			t.Errorf("recorded %s, agent %s/%s: %v", tc.arch, tc.board, tc.cpu, err)
-		}
-		if err != nil && err.Error() != `agent update requires the verified WendyOS VM "sim"` {
-			t.Errorf("error text = %q", err)
-		}
 	}
 }

@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -123,7 +124,7 @@ func TestForcedCloudTCPFeatureCacheIsScopedToDeviceAndSession(t *testing.T) {
 	var session TunnelSession
 	session.SetActive(true)
 	defer session.SetActive(false)
-	base := context.WithValue(t.Context(), cloudTunnelOnlyKey{}, true)
+	base := tunnelsession.RequireTunnel(t.Context())
 	device := cloudDiscoveryDevice{v2: &cloudpbv2.Asset{Id: "first"}, key: "first"}
 	other := cloudDiscoveryDevice{v2: &cloudpbv2.Asset{Id: "second"}, key: "second"}
 	first := cloudTCPFeaturesFor(session.Context(base), auth, device)

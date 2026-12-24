@@ -16,13 +16,17 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/simulator"
 	g1bundle "github.com/wendylabsinc/wendy/go/simulator/g1"
 	go2bundle "github.com/wendylabsinc/wendy/go/simulator/go2"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protojson"
 )
+
+const go2PolicyBundle = managedvm.Go2PolicyBundle
 
 func robotTestStore(t *testing.T) *vm.Store {
 	t.Helper()
@@ -45,11 +49,11 @@ func robotTestProfileForKind(t *testing.T, store *vm.Store, name, kind string) v
 	if err := os.WriteFile(store.MetaPath(name), []byte(`{"imageVersion":"test"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	runtime, err := robotRuntimeForKind(kind)
+	runtime, err := managedvm.RuntimeForKind(kind)
 	if err != nil {
 		t.Fatal(err)
 	}
-	profile, err := vm.NewRobotProfile(kind, runtime.sourceDigest(), runtime.policyBundle)
+	profile, err := vm.NewRobotProfile(kind, runtime.SourceDigest(), runtime.PolicyBundle)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -473,11 +477,11 @@ func TestRobotConfigureG1SelectsItsOwnBundleAndPreservesOtherVMs(t *testing.T) {
 func TestRobotBundleEnvironmentRetainsGo2AndSeparatesG1(t *testing.T) {
 	for _, kind := range []string{vm.RobotKindGo2, vm.RobotKindG1, vm.RobotKindRosmasterR2, vm.RobotKindSO101} {
 		t.Run(kind, func(t *testing.T) {
-			runtime, err := robotRuntimeForKind(kind)
+			runtime, err := managedvm.RuntimeForKind(kind)
 			if err != nil {
 				t.Fatal(err)
 			}
-			profile, err := vm.NewRobotProfile(kind, runtime.sourceDigest(), runtime.policyBundle)
+			profile, err := vm.NewRobotProfile(kind, runtime.SourceDigest(), runtime.PolicyBundle)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -485,7 +489,7 @@ func TestRobotBundleEnvironmentRetainsGo2AndSeparatesG1(t *testing.T) {
 			prefix := map[string]string{"go2": "GO2_", "g1": "G1_", "rosmaster-r2": "R2_", "so101": "SO101_"}[kind]
 			want := []string{prefix + "VM_NAME=robot", prefix + "SOURCE_DIGEST=" + profile.SourceDigest,
 				prefix + "WORLD=indoor", prefix + "SEED=42", prefix + "VISUAL_DETAIL=full"}
-			if got := runtime.environment("robot", profile); !reflect.DeepEqual(got, want) {
+			if got := runtime.Environment("robot", profile); !reflect.DeepEqual(got, want) {
 				t.Fatalf("runtime environment changed the profile contract: got %v want %v", got, want)
 			}
 			state := robotTestStatus("robot", profile)
@@ -515,7 +519,7 @@ func TestRobotUpdateSelectsOnlyThePersistedKindsSource(t *testing.T) {
 			conn := robotTestRunningVM(t, "robot", profile)
 			expected := errors.New("stop at verified port mapping before deployment")
 			robotSandboxPort = func(*vm.Store, context.Context, string) (int, error) { return 0, expected }
-			if err := reconcileRobot(context.Background(), conn, true); !errors.Is(err, expected) {
+			if err := managedRobots().Reconcile(context.Background(), conn, true); !errors.Is(err, expected) {
 				t.Fatalf("kind-specific update failed before resource/capability checks completed: %v", err)
 			}
 			got, _, err := store.ReadRobotProfile("robot")
@@ -531,7 +535,7 @@ func TestRobotKindsReserveBothRuntimeIDsAndSelectOnlyTheirOwnContainer(t *testin
 		t.Run(kind, func(t *testing.T) {
 			store := robotTestStore(t)
 			robotTestProfileForKind(t, store, "robot", kind)
-			runtime, err := robotRuntimeForKind(kind)
+			runtime, err := managedvm.RuntimeForKind(kind)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -543,8 +547,8 @@ func TestRobotKindsReserveBothRuntimeIDsAndSelectOnlyTheirOwnContainer(t *testin
 				}
 				client := &robotRestartClient{app: &agentpb.AppContainer{AppName: appID}}
 				conn.ContainerService = client
-				selected, err := findRobotContainer(context.Background(), conn, runtime.appID)
-				if err != nil || (selected != nil) != (appID == runtime.appID) {
+				selected, err := simulator.FindRuntimeContainer(context.Background(), conn.ContainerService, runtime.AppID)
+				if err != nil || (selected != nil) != (appID == runtime.AppID) {
 					t.Fatalf("%s selected foreign managed container %s: %+v %v", kind, appID, selected, err)
 				}
 			}
@@ -563,15 +567,15 @@ func TestRobotG1RejectsGo2CapabilityBeforeLifecycleOperations(t *testing.T) {
 		return 0, nil
 	}
 	for _, action := range []func() error{
-		func() error { return reconcileRobot(context.Background(), conn, false) },
-		func() error { return restartRobot(context.Background(), conn) },
+		func() error { return managedRobots().Reconcile(context.Background(), conn, false) },
+		func() error { return managedRobots().Restart(context.Background(), conn) },
 	} {
 		if err := action(); err == nil || !strings.Contains(err.Error(), "g1-virtual-robot") {
 			t.Fatalf("G1 accepted Go2-only agent support: %v", err)
 		}
 	}
 	info.Featureset = append(info.Featureset, "g1-virtual-robot")
-	if err := requireRobotAgentCapability(context.Background(), conn, vm.RobotKindG1); err != nil {
+	if err := managedvm.RequireCapability(context.Background(), conn, vm.RobotKindG1); err != nil {
 		t.Fatalf("G1 rejected an explicitly capable agent: %v", err)
 	}
 	if err := store.UpdateRobotProfile("robot", func(p *vm.RobotProfile) error { p.SourceDigest = go2bundle.SourceDigest(); return nil }); err != nil {
@@ -630,7 +634,7 @@ func TestRobotReconcileDoesNotSilentlyUpgradePinnedSource(t *testing.T) {
 	before, _ := os.ReadFile(store.RobotProfilePath("robot"))
 	// No live agent, QEMU or container clients: a changed source must be
 	// rejected before consulting any deployment endpoint.
-	err := reconcileRobot(context.Background(), &grpcclient.AgentConnection{SimulatorName: "robot"}, false)
+	err := managedRobots().Reconcile(context.Background(), &grpcclient.AgentConnection{SimulatorName: "robot"}, false)
 	if err == nil || !strings.Contains(err.Error(), "wendy vm robot update robot") {
 		t.Fatalf("changed source was not made explicit: %v", err)
 	}
@@ -709,14 +713,14 @@ func TestRobotRestartRecoversUnhealthyRuntimeAndSerializesProvisioning(t *testin
 		t.Run(kind, func(t *testing.T) {
 			store := robotTestStore(t)
 			profile := robotTestProfileForKind(t, store, "robot", kind)
-			runtime, err := robotRuntimeForKind(kind)
+			runtime, err := managedvm.RuntimeForKind(kind)
 			if err != nil {
 				t.Fatal(err)
 			}
 			conn := robotTestRunningVM(t, "robot", profile)
 			state := robotTestStatus("robot", profile)
 			state.Healthy, state.Ready, state.Error = false, false, "renderer failed"
-			client := &robotRestartClient{app: &agentpb.AppContainer{AppName: runtime.appID, AppVersion: robotAppVersion(profile)}}
+			client := &robotRestartClient{app: &agentpb.AppContainer{AppName: runtime.AppID, AppVersion: managedvm.AppVersion(profile)}}
 			client.onStart = func(req *agentpb.StartContainerRequest) {
 				if req.GetRestartPolicy().GetMode() != agentpb.RestartPolicyMode_UNLESS_STOPPED {
 					t.Fatal("restart lost persisted automatic restart behavior")
@@ -737,10 +741,10 @@ func TestRobotRestartRecoversUnhealthyRuntimeAndSerializesProvisioning(t *testin
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(body)))}, nil
 			})
 			before, _ := os.ReadFile(store.RobotProfilePath("robot"))
-			if err := restartRobot(context.Background(), conn); err != nil {
+			if err := managedRobots().Restart(context.Background(), conn); err != nil {
 				t.Fatal(err)
 			}
-			want := []string{"list", "stop:" + runtime.appID, "start:" + runtime.appID}
+			want := []string{"list", "stop:" + runtime.AppID, "start:" + runtime.AppID}
 			if !reflect.DeepEqual(client.calls, want) {
 				t.Fatalf("restart operations = %v, want %v", client.calls, want)
 			}
@@ -759,7 +763,7 @@ func TestRobotRestartRejectsMismatchesAndPropagatesLifecycleFailures(t *testing.
 			profile := robotTestProfile(t, store, "robot")
 			conn := robotTestRunningVM(t, "robot", profile)
 			state := robotTestStatus("robot", profile)
-			client := &robotRestartClient{app: &agentpb.AppContainer{AppName: go2RuntimeAppID, AppVersion: robotAppVersion(profile)}}
+			client := &robotRestartClient{app: &agentpb.AppContainer{AppName: go2RuntimeAppID, AppVersion: managedvm.AppVersion(profile)}}
 			conn.ContainerService = client
 			wantCalls := 3
 			switch scenario {
@@ -782,7 +786,7 @@ func TestRobotRestartRejectsMismatchesAndPropagatesLifecycleFailures(t *testing.
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
 			defer cancel()
-			if err := restartRobot(ctx, conn); err == nil {
+			if err := managedRobots().Restart(ctx, conn); err == nil {
 				t.Fatal("restart reported success")
 			}
 			if len(client.calls) != wantCalls {
@@ -802,7 +806,7 @@ func TestRobotRestartMissingAppReconcilesWithoutTakingTheLockAgain(t *testing.T)
 	robotTestHTTP(t, func(*http.Request) (*http.Response, error) { return nil, errors.New("runtime absent") })
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if err := restartRobot(ctx, conn); !errors.Is(err, expected) {
+	if err := managedRobots().Restart(ctx, conn); !errors.Is(err, expected) {
 		t.Fatalf("absent runtime did not enter normal reconciliation: %v", err)
 	}
 	if !reflect.DeepEqual(client.calls, []string{"list", "list"}) {
@@ -818,7 +822,7 @@ func TestRobotResourceMismatchFailsBeforeContactingTheRuntime(t *testing.T) {
 		vmStatusesFn = func() ([]vm.Status, error) {
 			return []vm.Status{{Name: "robot", Running: true, State: vm.State{NetMode: vm.NetUser, AgentPort: 50053, CPUs: resources.cpus, MemoryMiB: resources.memory}}}, nil
 		}
-		err := validateRobotVMResources(conn, profile)
+		err := managedRobots().ValidateResources(conn, profile)
 		if resources.cpus >= profile.CPUs && resources.memory >= profile.MemoryMiB {
 			if err != nil {
 				t.Fatal(err)
@@ -830,10 +834,10 @@ func TestRobotResourceMismatchFailsBeforeContactingTheRuntime(t *testing.T) {
 		}
 		// These connections have no container service: both paths must stop at
 		// the resource gate, before HTTP/agent lifecycle operations can occur.
-		if err := reconcileRobot(context.Background(), conn, false); err == nil {
+		if err := managedRobots().Reconcile(context.Background(), conn, false); err == nil {
 			t.Fatal("normal reconciliation ignored insufficient resources")
 		}
-		if err := restartRobot(context.Background(), conn); err == nil {
+		if err := managedRobots().Restart(context.Background(), conn); err == nil {
 			t.Fatal("explicit restart ignored insufficient resources")
 		}
 	}
@@ -845,8 +849,10 @@ func TestRobotStartAndRestartRejectChangedSourceBeforeBoot(t *testing.T) {
 	if err := store.UpdateRobotProfile("robot", func(p *vm.RobotProfile) error { p.SourceDigest = "sha256:" + strings.Repeat("a", 64); return nil }); err != nil {
 		t.Fatal(err)
 	}
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
 	for _, action := range []string{"start", "restart"} {
-		if err := runVMRobot(&cobra.Command{}, action, "robot"); err == nil || !strings.Contains(err.Error(), "wendy vm robot update robot") {
+		if err := runVMRobot(cmd, action, "robot"); err == nil || !strings.Contains(err.Error(), "wendy vm robot update robot") {
 			t.Fatalf("%s did not reject changed source before boot: %v", action, err)
 		}
 	}
@@ -877,7 +883,7 @@ func TestRobotAgentCapabilityGateUsesExplicitSupportBeforeRuntimeOperations(t *t
 				deviceType := "unitree-go2"
 				info.DeviceType = &deviceType
 			}
-			err := requireRobotAgentCapability(context.Background(), conn, vm.RobotKindGo2)
+			err := managedvm.RequireCapability(context.Background(), conn, vm.RobotKindGo2)
 			if wantSupport {
 				if err != nil {
 					t.Fatal(err)
@@ -893,10 +899,10 @@ func TestRobotAgentCapabilityGateUsesExplicitSupportBeforeRuntimeOperations(t *t
 			}
 			// No ContainerService: the capability gate must precede builds,
 			// typed inspection assumptions, and all runtime lifecycle calls.
-			if err := reconcileRobot(context.Background(), conn, false); err == nil {
+			if err := managedRobots().Reconcile(context.Background(), conn, false); err == nil {
 				t.Fatal("normal reconciliation accepted unsupported agent")
 			}
-			if err := restartRobot(context.Background(), conn); err == nil {
+			if err := managedRobots().Restart(context.Background(), conn); err == nil {
 				t.Fatal("restart accepted unsupported agent")
 			}
 		})
@@ -936,13 +942,13 @@ func TestRobotAgentCapabilityAcceptsTheReportedWendyOSVMContract(t *testing.T) {
 			}
 			conn := &grpcclient.AgentConnection{SimulatorName: "go2-sim",
 				AgentService: &fakeAgentVersionClient{resp: &info}}
-			err := requireRobotAgentCapability(context.Background(), conn, vm.RobotKindGo2)
+			err := managedvm.RequireCapability(context.Background(), conn, vm.RobotKindGo2)
 			if (err == nil) != wantSupport {
 				t.Fatalf("reported OS %q, device %q, features %v: %v", info.GetOs(), info.GetDeviceType(), info.GetFeatureset(), err)
 			}
-			var missing *robotAgentCapabilityError
+			var missing *managedvm.AgentCapabilityError
 			if !wantSupport && !errors.As(err, &missing) {
-				t.Fatalf("unsupported agent: %v, want a robotAgentCapabilityError", err)
+				t.Fatalf("unsupported agent: %v, want a managedvm.AgentCapabilityError", err)
 			}
 		})
 	}
@@ -1019,17 +1025,17 @@ func TestAgentIsWendyOSVM(t *testing.T) {
 	}
 	for _, osName := range []string{"wendyos", "linux"} {
 		for _, board := range []string{"vm-arm64", "vm-x86-64"} {
-			if !agentIsWendyOSVM(info(osName, board)) {
+			if !managedvm.IsVM(info(osName, board)) {
 				t.Errorf("%s/%s is not accepted as a WendyOS VM", osName, board)
 			}
 		}
 		for _, board := range []string{"generic-x86-64", "x86_64", "jetson-orin-nano", "vm-x86-64-untrusted", ""} {
-			if agentIsWendyOSVM(info(osName, board)) {
+			if managedvm.IsVM(info(osName, board)) {
 				t.Errorf("%s/%q is accepted as a WendyOS VM", osName, board)
 			}
 		}
 	}
-	if agentIsWendyOSVM(info("darwin", "vm-x86-64")) || agentIsWendyOSVM(nil) {
+	if managedvm.IsVM(info("darwin", "vm-x86-64")) || managedvm.IsVM(nil) {
 		t.Error("a darwin agent or a nil response is accepted as a WendyOS VM")
 	}
 }
