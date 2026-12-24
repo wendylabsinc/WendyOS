@@ -67,6 +67,7 @@ type acmeProvisioningServer struct {
 	unsupported      bool
 	unknownReadiness bool
 	usb              bool
+	onStart          func(*acmeProvisioningServer) // changes the device's state as StartACMEProvisioning runs
 }
 
 func (s *acmeProvisioningServer) IsProvisioned(ctx context.Context, _ *agentpbv2.IsProvisionedRequest) (*agentpbv2.IsProvisionedResponse, error) {
@@ -97,6 +98,9 @@ func (s *acmeProvisioningServer) GetDeviceInfo(context.Context, *agentpbv2.GetDe
 
 func (s *acmeProvisioningServer) StartACMEProvisioning(_ context.Context, req *agentpbv2.StartACMEProvisioningRequest) (*agentpbv2.StartACMEProvisioningResponse, error) {
 	s.req = req
+	if s.onStart != nil {
+		s.onStart(s)
+	}
 	if s.startErr != nil {
 		return nil, s.startErr
 	}
@@ -639,5 +643,94 @@ func TestOfflineEnrollmentRefusesOldAgentBeforeCloudReservation(t *testing.T) {
 	}
 	if cloud.req != nil || agent.req != nil {
 		t.Fatal("CLI attempted enrollment without negotiated proxy support")
+	}
+}
+
+// reservedAssetCloud is Cloud's asset service for the asset an enrollment
+// reserved: GetAsset describes it and DeleteAsset records its removal.
+type reservedAssetCloud struct {
+	cloudpbv2.UnimplementedAssetServiceServer
+	deleted   []string
+	deleteErr error
+}
+
+func (c *reservedAssetCloud) GetAsset(_ context.Context, req *cloudpbv2.GetAssetRequest) (*cloudpbv2.Asset, error) {
+	return &cloudpbv2.Asset{Id: req.GetId(), OrganizationId: testOperatorTenant}, nil
+}
+
+func (c *reservedAssetCloud) DeleteAsset(_ context.Context, in *cloudpbv2.SignedRequest) (*cloudpbv2.DeleteAssetResponse, error) {
+	req := &cloudpbv2.DeleteAssetRequest{}
+	if err := proto.Unmarshal(in.GetPayload(), req); err != nil {
+		return nil, status.Error(codes.PermissionDenied, "payload does not decode")
+	}
+	if c.deleteErr != nil {
+		return nil, c.deleteErr
+	}
+	c.deleted = append(c.deleted, req.GetId())
+	return &cloudpbv2.DeleteAssetResponse{Success: true}, nil
+}
+
+// WDY-4630 B01: Cloud reserves the asset, and with it the device name, before
+// the device asks PKI for its certificate. When the device then fails, the
+// single-use credential is gone, so the CLI must not leave the reservation
+// holding the name. It releases it only when the device itself confirms that
+// it holds no enrollment.
+func TestOIDCEnrollmentReleasesReservationTheDeviceDidNotUse(t *testing.T) {
+	const manualStep = "wendy cloud device unenroll"
+	pkiFailure := status.Error(codes.Internal, "enrolling with PKI: no route to host")
+	for _, tc := range []struct {
+		name        string
+		agentErr    error
+		onStart     func(*acmeProvisioningServer)
+		deleteErr   error
+		wantRelease bool
+		want        string
+	}{
+		{name: "device failed and holds no enrollment", agentErr: pkiFailure, wantRelease: true, want: "released"},
+		{name: "old agent", agentErr: status.Error(codes.Unimplemented, "missing"), wantRelease: true, want: "update the agent"},
+		{
+			name: "device enrolled although the call failed", agentErr: status.Error(codes.Unavailable, "connection reset"),
+			onStart: func(s *acmeProvisioningServer) { s.enrolled = true }, want: "reports that it is enrolled",
+		},
+		{
+			name: "device state unknown", agentErr: status.Error(codes.Unavailable, "connection reset"),
+			onStart: func(s *acmeProvisioningServer) {
+				s.preflightErr = status.Error(codes.Unavailable, "device disconnected")
+			},
+			want: "did not confirm",
+		},
+		{name: "Cloud refuses the release", agentErr: pkiFailure, deleteErr: status.Error(codes.PermissionDenied, "device:delete required"), want: "device:delete required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cloud := &oidcEnrollmentServer{response: &cloudpbv2.EnrollDeviceResponse{CredentialKind: "eab", EabKeyId: "eab-id", EabHmacKey: strings.Repeat("ab", 32)}}
+			agent := &acmeProvisioningServer{startErr: tc.agentErr, onStart: tc.onStart}
+			assets := &reservedAssetCloud{deleteErr: tc.deleteErr}
+			conn, host := enrollmentServers(t, cloud, agent, func(srv *grpc.Server) { cloudpbv2.RegisterAssetServiceServer(srv, assets) })
+			auth := oidcEnrollmentAuth(t)
+			auth.CloudGRPC = host
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			var err error
+			captureStdout(t, func() { err = runEnrollDevice(ctx, conn, auth, "sim", 0) })
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want it to mention %q", err, tc.want)
+			}
+			reserved := cloud.req.GetDeviceId()
+			if tc.wantRelease {
+				if len(assets.deleted) != 1 || assets.deleted[0] != reserved {
+					t.Fatalf("deleted %v, want the reserved asset %s", assets.deleted, reserved)
+				}
+				if strings.Contains(err.Error(), manualStep) || strings.Contains(err.Error(), "reserved in Cloud") {
+					t.Fatalf("error still tells the user to remove a released reservation: %v", err)
+				}
+				return
+			}
+			if len(assets.deleted) != 0 {
+				t.Fatalf("removed asset %v without confirmation that the device did not enroll", assets.deleted)
+			}
+			if !strings.Contains(err.Error(), manualStep) || !strings.Contains(err.Error(), reserved) {
+				t.Fatalf("error does not name the command that removes the reservation: %v", err)
+			}
+		})
 	}
 }

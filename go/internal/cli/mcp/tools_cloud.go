@@ -318,6 +318,10 @@ func (s *mcpServer) handleCloudEnrollDevice(ctx context.Context, req mcpgo.CallT
 		EabKeyId: cfg.EABKeyID, EabHmacKey: cfg.EABHMACKey,
 	})
 	if err != nil {
+		if cloudenroll.ReleaseFailedEnrollment(ctx, conn.Conn, tokenCtx, cloudConn, auth, assetID) == nil {
+			return errResultf(codeFromGRPC(err),
+				"device PKI enrollment failed: %s. Cloud's reservation for this device was released, so its name can be used again.", grpcErrString(err)), nil
+		}
 		return reservedEnrollmentFailure(assetID, err), nil
 	}
 	out := map[string]any{
@@ -337,9 +341,10 @@ func (s *mcpServer) handleCloudEnrollDevice(ctx context.Context, req mcpgo.CallT
 var checkDeviceInternet = cloudenroll.CheckDeviceInternet
 
 // reservedEnrollmentFailure reports a device that failed PKI enrollment after
-// Cloud reserved its asset. The EAB is single-use, so the reservation cannot
-// be resumed, and a retry under the same name is refused as taken until the
-// asset is removed. No MCP tool removes one, so the CLI command is named.
+// Cloud reserved its asset, when cloudenroll.ReleaseFailedEnrollment could not
+// release the reservation. A retry under the same name is refused as taken
+// until the asset is removed. No MCP tool removes one, so the CLI command is
+// named.
 func reservedEnrollmentFailure(assetID string, err error) *mcpgo.CallToolResult {
 	return errResultf(codeFromGRPC(err),
 		"Cloud registered asset %s and reserved the device name, but device PKI enrollment failed: %s. Before enrolling again, remove the reserved asset by running 'wendy cloud device unenroll --device %s' in a terminal.",
