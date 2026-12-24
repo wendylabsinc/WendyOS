@@ -3,13 +3,13 @@ package mcp
 import (
 	"context"
 	"errors"
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
+	"github.com/wendylabsinc/wendy/go/internal/shared/bootcheck"
+	"github.com/wendylabsinc/wendy/go/onboarding"
 	"os"
 	"strings"
 	"time"
-
-	mcpgo "github.com/mark3labs/mcp-go/mcp"
-	"github.com/mark3labs/mcp-go/server"
-	"github.com/wendylabsinc/wendy/go/internal/cli/onboarding"
 )
 
 // SetInstallationBackend must be called before Start.
@@ -109,7 +109,7 @@ func (s *mcpServer) handleInstallVerify(ctx context.Context, req mcpgo.CallToolR
 	if err != nil {
 		return errResult(errCodeInvalidArgument, err.Error()), nil
 	}
-	v, err := onboarding.Verify(ctx, onboarding.VerifyOptions{
+	v, err := bootcheck.Verify(ctx, onboarding.VerifyOptions{
 		Address: stringParam(req, "address"), OSVersion: stringParam(req, "expected_os_version"),
 		DeviceType: stringParam(req, "expected_device_type"), PublicKey: stringParam(req, "expected_public_key"),
 		RequireEnrollment: req.GetBool("require_enrollment", false), Timeout: time.Duration(timeout) * time.Second,

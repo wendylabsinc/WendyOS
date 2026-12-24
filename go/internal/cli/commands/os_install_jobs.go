@@ -9,22 +9,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/klauspost/compress/zstd"
+	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
+	"github.com/wendylabsinc/wendy/go/internal/shared/bootcheck"
+	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashengine"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashpack"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/rcm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/t234"
+	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
+	"github.com/wendylabsinc/wendy/go/onboarding"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/klauspost/compress/zstd"
-	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/cli/analytics"
-	"github.com/wendylabsinc/wendy/go/internal/cli/onboarding"
-	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashengine"
-	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashpack"
-	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/rcm"
-	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/t234"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
 )
 
 func installationJobStore(root string) (onboarding.JobStore, error) {
@@ -36,7 +36,7 @@ func installationJobStore(root string) (onboarding.JobStore, error) {
 		root = filepath.Join(dir, "install-jobs")
 	}
 	root, err := filepath.Abs(root)
-	return onboarding.JobStore{Root: root}, err
+	return onboarding.JobStore{Root: root, AttemptID: analytics.AttemptID, WithAttemptID: analytics.WithAttemptID}, err
 }
 
 func installationJobBackend() onboarding.Backend {
@@ -74,7 +74,7 @@ func installationJobHooks() onboarding.JobHooks {
 			if os.Getenv("WENDY_AGENT_SOCKET") != "" {
 				return nil, fmt.Errorf("verify from a host without WENDY_AGENT_SOCKET overriding the explicit target")
 			}
-			return onboarding.Verify(ctx, onboarding.VerifyOptions{Address: o.Address, PublicKey: o.PublicKey, DeviceType: j.Plan.DeviceType, OSVersion: j.Plan.Version, Timeout: 15 * time.Second}, connectMCPDevice)
+			return bootcheck.Verify(ctx, onboarding.VerifyOptions{Address: o.Address, PublicKey: o.PublicKey, DeviceType: j.Plan.DeviceType, OSVersion: j.Plan.Version, Timeout: 15 * time.Second}, connectMCPDevice)
 		},
 	}
 }

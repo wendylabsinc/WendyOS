@@ -15,8 +15,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/analytics"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
+	"github.com/wendylabsinc/wendy/go/osimage"
 )
 
 const masterManifestPath = "manifests/master.json"
@@ -79,9 +80,9 @@ func serveCountedManifests(t *testing.T, files map[string]string) *manifestServe
 	// As in a real run, alias lookups read the master manifest from the bucket.
 	fetchInstallMainManifest = func(ctx context.Context, pr int) (*mainManifest, error) {
 		if pr > 0 {
-			return fetchPRMainManifestContext(ctx, pr)
+			return osimage.FetchPRCatalog(ctx, pr)
 		}
-		return fetchMainManifestContext(ctx)
+		return osimage.FetchCatalog(ctx)
 	}
 	return s
 }
@@ -421,7 +422,7 @@ func TestOSUpdateDeviceTypePickerReadsOnlyTheChosenBoardsManifest(t *testing.T) 
 	server.wantRequests(t, map[string]int{masterManifestPath: 1, "manifests/nano.json": 1, "manifests/pi5.json": 1})
 }
 
-// Steps of one command that share a context from withMainManifestMemo share
+// Steps of one command that share a context from osimage.WithCatalogCache share
 // one download of each master manifest. A failed download is not remembered.
 func TestMainManifestIsDownloadedOncePerCommand(t *testing.T) {
 	server := serveCountedManifests(t, map[string]string{
@@ -429,16 +430,16 @@ func TestMainManifestIsDownloadedOncePerCommand(t *testing.T) {
 		"pr/77/manifests/master.json": `{"devices":{"raspberry-pi-5":{"latest_nightly":"pr-77","manifest_path":"pr/77/manifests/pi5.json"}}}`,
 	})
 
-	ctx := withMainManifestMemo(context.Background())
-	if withMainManifestMemo(ctx) != ctx {
+	ctx := osimage.WithCatalogCache(context.Background())
+	if osimage.WithCatalogCache(ctx) != ctx {
 		t.Fatal("a second memo replaced the command's first one")
 	}
 	for range 2 {
-		main, err := fetchMainManifestContext(ctx)
+		main, err := osimage.FetchCatalog(ctx)
 		if err != nil || main.Devices["raspberry-pi-5"].Latest != "1.0.0" {
 			t.Fatalf("release master manifest: %+v, %v", main, err)
 		}
-		pr, err := fetchPRMainManifestContext(ctx, 77)
+		pr, err := osimage.FetchPRCatalog(ctx, 77)
 		if err != nil || pr.Devices["raspberry-pi-5"].LatestNightly != "pr-77" {
 			t.Fatalf("PR master manifest: %+v, %v", pr, err)
 		}
@@ -447,19 +448,19 @@ func TestMainManifestIsDownloadedOncePerCommand(t *testing.T) {
 
 	// Outside a command's context every call downloads, as before.
 	for range 2 {
-		if _, err := fetchMainManifestContext(context.Background()); err != nil {
+		if _, err := osimage.FetchCatalog(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 	}
 	server.wantRequests(t, map[string]int{masterManifestPath: 3, "pr/77/manifests/master.json": 1})
 
-	retry := withMainManifestMemo(context.Background())
+	retry := osimage.WithCatalogCache(context.Background())
 	server.fail(masterManifestPath)
-	if _, err := fetchMainManifestContext(retry); !errors.Is(err, ErrManifestUnreachable) {
+	if _, err := osimage.FetchCatalog(retry); !errors.Is(err, ErrManifestUnreachable) {
 		t.Fatalf("got %v; want the failed download reported", err)
 	}
 	server.recover(masterManifestPath)
-	if _, err := fetchMainManifestContext(retry); err != nil {
+	if _, err := osimage.FetchCatalog(retry); err != nil {
 		t.Fatalf("the failed download was remembered: %v", err)
 	}
 	server.wantRequests(t, map[string]int{masterManifestPath: 5, "pr/77/manifests/master.json": 1})

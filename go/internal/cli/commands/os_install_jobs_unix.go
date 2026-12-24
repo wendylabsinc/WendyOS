@@ -5,15 +5,14 @@ package commands
 import (
 	"context"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/rcm"
+	"github.com/wendylabsinc/wendy/go/onboarding"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
 	"syscall"
 	"time"
-
-	"github.com/wendylabsinc/wendy/go/internal/cli/onboarding"
-	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/rcm"
 )
 
 func listInstallJobRecoveryDevices() ([]rcm.RecoveryDevice, error) { return rcm.ListRecoveryDevices() }

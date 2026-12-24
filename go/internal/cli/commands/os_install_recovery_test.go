@@ -10,6 +10,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashpack"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/rcm"
+	"github.com/wendylabsinc/wendy/go/osimage"
 )
 
 func TestRecoveryFlagCombinationsFailBeforeManifestLookup(t *testing.T) {
@@ -62,11 +63,11 @@ func TestChooseT234RootfsOnlyStorage(t *testing.T) {
 
 func TestRootfsOnlyManifestDoesNotFallBackToLegacy(t *testing.T) {
 	dm := &deviceManifest{Versions: map[string]deviceVersion{"1": {InstallMode: "recovery", Path: "legacy.img", NVMEPath: "legacy-nvme.img"}}}
-	if _, err := getRootfsOnlyImageInfo(dm, "1", "nvme"); err == nil {
+	if _, err := osimage.ResolveRootfsOnly(dm, "1", "nvme"); err == nil {
 		t.Fatal("rootfs-only resolver used a legacy image field")
 	}
 	dm.Versions["1"] = deviceVersion{InstallMode: "recovery", NVMERootfsOnlyPath: "rootfs.img", NVMERootfsOnlySizeBytes: 12, NVMERootfsOnlyChecksum: "raw-sha", NVMERootfsOnlyZstChecksum: "compressed-sha", Checksum: "wrong-legacy-sha"}
-	info, err := getRootfsOnlyImageInfo(dm, "1", "nvme")
+	info, err := osimage.ResolveRootfsOnly(dm, "1", "nvme")
 	if err == nil && (info.Checksum != "raw-sha" || info.ZstChecksum != "compressed-sha") {
 		t.Fatalf("rootfs-only checksums lost or taken from legacy artifact: %+v", info)
 	}
@@ -81,16 +82,16 @@ func TestRecoveryManifestRoutesFlashpackByStorage(t *testing.T) {
 		NVMEFlashpackPath: "nvme.flashpack", NVMEFlashpackChecksum: "n", NVMEFlashpackSizeBytes: 1,
 		EMMCFlashpackPath: "emmc.flashpack", EMMCFlashpackChecksum: "e", EMMCFlashpackSizeBytes: 2,
 	}}}
-	nvme, err := getRecoveryFlashpackInfo(dm, orinDeviceType, "1", "nvme")
+	nvme, err := osimage.ResolveFlashpack(dm, orinDeviceType, "1", "nvme")
 	if err != nil || !strings.HasSuffix(nvme.URL, "/nvme.flashpack") {
 		t.Fatalf("NVMe flashpack = %+v, %v", nvme, err)
 	}
-	emmc, err := getRecoveryFlashpackInfo(dm, orinDeviceType, "1", "emmc")
+	emmc, err := osimage.ResolveFlashpack(dm, orinDeviceType, "1", "emmc")
 	if err != nil || !strings.HasSuffix(emmc.URL, "/emmc.flashpack") {
 		t.Fatalf("eMMC flashpack = %+v, %v", emmc, err)
 	}
 	dm.Versions["1"] = deviceVersion{EMMCFlashpackPath: "incomplete.flashpack"}
-	if _, err := getRecoveryFlashpackInfo(dm, orinDeviceType, "1", "emmc"); err == nil {
+	if _, err := osimage.ResolveFlashpack(dm, orinDeviceType, "1", "emmc"); err == nil {
 		t.Fatal("incomplete eMMC flashpack metadata was accepted")
 	}
 }

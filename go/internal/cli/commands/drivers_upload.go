@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/osimage"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
@@ -73,7 +74,7 @@ func downloadDriver(ctx context.Context, spec *agentpbv2.DriverSpec, dir string)
 		return "", fmt.Errorf("downloading driver %s: %w", spec.GetName(), err)
 	}
 	// Hashed once complete: a resumed or restarted download is not one stream.
-	got, err := sha256File(f.Name())
+	got, err := osimage.SHA256File(f.Name())
 	if err != nil {
 		return "", fmt.Errorf("downloading driver %s: %w", spec.GetName(), err)
 	}
