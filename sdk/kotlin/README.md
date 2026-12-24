@@ -1,4 +1,4 @@
-# Wendy Camera for Android
+# WendyKit for Android
 
 Display live H.264 video in Compose. The SDK manages subscriptions, decodes
 video and reports playback state. It also exposes a cold Flow for custom
@@ -12,7 +12,7 @@ Gradle resolves its transitive dependencies. Replace the local preview version w
 
 ```kotlin
 dependencies {
-    implementation("dev.wendy:camera:0.1.0-local")
+    implementation("dev.wendy:wendy-kit:0.1.0-local")
 }
 ```
 
@@ -25,10 +25,10 @@ subscription while the surface is visible and the lifecycle is started.
 ```kotlin
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import dev.wendy.camera.Camera
-import dev.wendy.camera.CameraView
-import dev.wendy.camera.Device
-import dev.wendy.camera.Failure
+import dev.wendy.kit.Camera
+import dev.wendy.kit.CameraView
+import dev.wendy.kit.Device
+import dev.wendy.kit.Failure
 
 @Composable
 fun LiveFeed(
@@ -57,10 +57,10 @@ Only the debug library includes the local test server.
 
 ## Sign in and select a camera
 
-Import the camera types from `dev.wendy.camera`. Create an account from trusted deployment settings. Keep one owner per user
+Import the camera types from `dev.wendy.kit`. Create an account from trusted deployment settings. Keep one owner per user
 slot, for example in a ViewModel. A persistent account uses Android Keystore
 and stores the encrypted session outside app backups. For an existing app
-vault, implement [CredentialStore](src/main/java/dev/wendy/camera/CredentialStore.kt)
+vault, implement [CredentialStore](src/main/java/dev/wendy/kit/CredentialStore.kt)
 and use `Account(settings, store = vault)`. Unlock it in the foreground before
 calling the SDK because renewal can access storage on a worker thread.
 
@@ -179,12 +179,12 @@ on the client and run `shasum -a 256 -c SHA256SUMS` inside it. Point
 `WENDY_ANDROID_SDK` at that directory. [Connections](examples/Connections)
 shows the Maven repository, permissions and launcher configuration.
 
-Use `dev.wendy:wendy-host:0.1.0-local` for device services. Add
+Use `dev.wendy:wendy-kit:0.1.0-local` for device services. Add
 `wendy-ui` for Compose, `wendy-vpn` for VPN settings and service registration,
 and `wendy-sites` for 3D scenes. These modules share one native runtime.
-Add `camera` to use camera sessions in the same process. VPN requires API 29.
+Use `dev.wendy.kit.*` for authentication, discovery, apps, cameras and playback. VPN requires API 29.
 
-Register `dev.wendy.android.WendyApplication` or a subclass. In Compose,
+Register `dev.wendy.kit.WendyApplication` or a subclass. In Compose,
 wrap the activity content once in `WendySession`. Supply your own theme
 and navigation, forward browser requests with `model.openLink`, and route
 `WendyVpnService.OPEN` to `VpnScreen` if enabled. Review the merged manifest

@@ -1,5 +1,11 @@
 package dev.wendy.android
 
+import dev.wendy.kit.*
+import dev.wendy.ui.*
+import dev.wendy.sites.*
+import dev.wendy.vpn.*
+import dev.wendy.kit.DiscoveredDevice as Device
+
 import android.view.WindowManager
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
@@ -15,8 +21,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.wendy.camera.platform.OSUpdates
-import dev.wendy.camera.platform.PreviewTransport
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -138,7 +142,7 @@ private fun LocalResetPage(model: WendyModel, device: Device, session: Long, acc
     }
 }
 
-internal typealias OSUpdateProgress = dev.wendy.camera.platform.OSUpdateProgress
+internal typealias OSUpdateProgress = dev.wendy.kit.OSUpdateProgress
 
 /** Install an OS artifact and follow the agent's status (iOS DeviceOSUpdateView). */
 @Composable

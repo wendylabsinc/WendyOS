@@ -1,4 +1,4 @@
-package dev.wendy.camera
+package dev.wendy.kit
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow

@@ -3,7 +3,7 @@
 #include "_cgo_export.h"
 
 JNIEXPORT jbyteArray JNICALL
-Java_dev_wendy_android_NativeBridge_invoke(JNIEnv *env, jobject self, jbyteArray request) {
+Java_dev_wendy_kit_NativeBridge_invoke(JNIEnv *env, jobject self, jbyteArray request) {
     (void)self;
     if (request == NULL) return NULL;
     jsize length = (*env)->GetArrayLength(env, request);
@@ -28,7 +28,7 @@ static jobject platform;
 static jmethodID platformCall;
 
 JNIEXPORT void JNICALL
-Java_dev_wendy_android_NativeBridge_attach(JNIEnv *env, jobject self, jobject services) {
+Java_dev_wendy_kit_NativeBridge_attach(JNIEnv *env, jobject self, jobject services) {
     (void)self;
     (*env)->GetJavaVM(env, &vm);
     if (platform != NULL) return;

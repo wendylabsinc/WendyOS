@@ -11,9 +11,9 @@ for variant in release debug; do
     dir="$dest/$variant"
     mkdir "$dir"
     cp -R examples/Orchard/{src,gradle.properties,build.gradle.kts,settings.gradle.kts} "$dir/"
-    cp "build/outputs/aar/WendyCamera-$variant.aar" "$dir/WendyCamera.aar"
+    cp "build/outputs/aar/WendyKit-$variant.aar" "$dir/WendyKit.aar"
     for abi in arm64-v8a x86_64; do
-        unzip -tq "$dir/WendyCamera.aar" "jni/$abi/libwendy.so"
+        unzip -tq "$dir/WendyKit.aar" "jni/$abi/libwendy.so"
     done
     if [[ "$variant" == debug ]]; then
         cp contract/Viewer.kt "$dir/src/main/java/example/orchard/"

@@ -1,4 +1,4 @@
-package dev.wendy.camera
+package dev.wendy.kit
 
 /**
  * Splits one live Annex B stream into NAL units. [CameraPlayer] already does this

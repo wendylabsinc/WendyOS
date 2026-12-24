@@ -1,9 +1,12 @@
 package dev.wendy.android
 
+import dev.wendy.kit.*
+import dev.wendy.ui.*
+import dev.wendy.sites.*
+import dev.wendy.vpn.*
+
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import dev.wendy.camera.platform.PreviewTransport
-import dev.wendy.camera.platform.hostEvents
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 import org.json.JSONArray

@@ -1,4 +1,4 @@
-package dev.wendy.camera
+package dev.wendy.kit
 
 import java.io.ByteArrayOutputStream
 

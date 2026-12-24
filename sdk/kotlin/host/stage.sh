@@ -11,7 +11,7 @@ export WENDY_ANDROID_ABIS=arm64-v8a,x86_64
 # Ship only this version, even when the producer previously staged other builds.
 stage="$(mktemp -d build/bundle.XXXXXX)"
 trap 'rm -rf "$stage"' EXIT
-for module in camera wendy-runtime camera-platform camera-player wendy-host wendy-ui wendy-sites wendy-vpn; do
+for module in wendy-kit wendy-runtime wendy-services wendy-playback wendy-host wendy-ui wendy-sites wendy-vpn; do
     folder="repository/dev/wendy/$module/$version"
     mkdir -p "$stage/$folder"
     cp "build/wendy/$folder/$module-$version".{aar,module,pom} "$stage/$folder/"

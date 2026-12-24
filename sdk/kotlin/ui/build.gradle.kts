@@ -21,8 +21,7 @@ android {
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
 dependencies {
-    api(project(":wendy-host"))
-    api(project(":camera-player"))
+    api(project(":wendy-kit"))
     api(platform("androidx.compose:compose-bom:2026.03.01"))
     api("androidx.activity:activity-compose:1.12.1")
     api("androidx.compose.material3:material3")

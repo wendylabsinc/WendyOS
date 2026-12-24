@@ -1,5 +1,11 @@
 package dev.wendy.android
 
+import dev.wendy.kit.*
+import dev.wendy.ui.*
+import dev.wendy.sites.*
+import dev.wendy.vpn.*
+import dev.wendy.kit.DiscoveredDevice as Device
+
 import android.content.Context
 import android.text.format.DateUtils
 import androidx.compose.foundation.ExperimentalFoundationApi

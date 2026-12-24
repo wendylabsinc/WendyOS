@@ -1,5 +1,10 @@
 package example.connections
 
+import dev.wendy.kit.*
+import dev.wendy.ui.*
+import dev.wendy.vpn.*
+import dev.wendy.kit.DiscoveredDevice as Device
+
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -10,8 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import dev.wendy.android.*
-import dev.wendy.camera.rememberCameraViewState
+import dev.wendy.kit.rememberCameraViewState
 
 class MainActivity : ComponentActivity() {
     private var showVpn by mutableStateOf(false)

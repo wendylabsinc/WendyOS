@@ -1,5 +1,10 @@
 package dev.wendy.android
 
+import dev.wendy.kit.*
+import dev.wendy.ui.*
+import dev.wendy.sites.*
+import dev.wendy.vpn.*
+
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.*
@@ -9,9 +14,6 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import dev.wendy.camera.platform.RecordingPlayback
-import dev.wendy.camera.platform.RecordingSample
-import dev.wendy.camera.platform.RecordingTrack
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test

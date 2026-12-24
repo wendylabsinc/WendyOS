@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "dev.wendy.camera"
+    namespace = "dev.wendy.kit"
     compileSdk = 36
     defaultConfig {
         minSdk = 28
@@ -25,7 +25,8 @@ android {
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
 dependencies {
-    api(project(":camera-player"))
+    api(project(":wendy-playback"))
+    api(project(":wendy-host"))
     implementation(project(":wendy-runtime"))
     api(platform("androidx.compose:compose-bom:2026.03.01"))
     api("androidx.compose.ui:ui")

@@ -15,8 +15,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import dev.wendy.camera.Account
-import dev.wendy.camera.AccountSettings
+import dev.wendy.kit.Account
+import dev.wendy.kit.AccountSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
