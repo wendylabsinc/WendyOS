@@ -2,7 +2,6 @@ package commands
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -23,48 +22,19 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectcheck"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectservices"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
-
-const maxConcurrentBuilds = 4
 
 // serviceBuildFn builds the image for one service. repo is the lowercased
 // "<appID>-<service>" name that is both the image repo and the cache key.
 type serviceBuildFn func(ctx context.Context, contextDir, repo, dockerfile string, buildOut, logOut io.Writer) error
 
-// multiBuildConcurrency returns the default number of service images to
-// build+push at once for a group of numServices.
-func multiBuildConcurrency(numServices int) int {
-	n := maxConcurrentBuilds
-	if n > numServices {
-		n = numServices
-	}
-	if n < 1 {
-		n = 1
-	}
-	return n
-}
+func multiBuildConcurrency(numServices int) int { return projectservices.BuildConcurrency(numServices) }
 
-// resolveBuildConcurrency returns the effective build+push concurrency for
-// buildCount services. A positive override (--max-concurrency, WDY-1693) takes
-// precedence over the default; either way the result is clamped to
-// [1, buildCount].
 func resolveBuildConcurrency(buildCount, override int) int {
-	if buildCount < 1 {
-		return 1
-	}
-	n := multiBuildConcurrency(buildCount)
-	if override > 0 {
-		n = override
-	}
-	if n > buildCount {
-		n = buildCount
-	}
-	if n < 1 {
-		n = 1
-	}
-	return n
+	return projectservices.ResolveBuildConcurrency(buildCount, override)
 }
 
 func resolveServiceSubset(services map[string]*appconfig.ServiceConfig, only string) (map[string]*appconfig.ServiceConfig, error) {
@@ -163,17 +133,8 @@ func computeServicePlans(ctx context.Context, cwd, platform, backend, gpuArch st
 	return plans
 }
 
-// serviceImageRepo is the repository one service's image is built into and
-// deployed from: <app>-<service>, lowercased because a repository name must be.
-//
-// It is one function because the name has to be identical in three places that
-// never compare notes — the local build+push, the remote build's push target,
-// and the reference createService starts the container from. A divergence there
-// is silent: the build succeeds, the image lands under a name nothing reads,
-// and the container comes up on whatever older image still holds the expected
-// one.
 func serviceImageRepo(appID, service string) string {
-	return fmt.Sprintf("%s-%s", strings.ToLower(appID), strings.ToLower(service))
+	return projectservices.ServiceImageRepo(appID, service)
 }
 
 // serviceFingerprintKey namespaces a deploy fingerprint per service within an
@@ -349,23 +310,14 @@ func contentPresentForService(ctx context.Context, conn *grpcclient.AgentConnect
 // runMultiServiceWithAgent orchestrates the full build → push → create →
 // stream pipeline for a multi-service wendy.json on a single agent.
 func runMultiServiceWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, cwd string, appCfg *appconfig.AppConfig, opts runOptions) error {
-	services, err := resolveServiceSubset(appCfg.Services, opts.service)
+	plan, err := projectservices.PlanServices(appCfg, opts.service, opts.env)
 	if err != nil {
 		return err
 	}
-	networkOrder, err := serviceTopoOrder(services)
-	if err != nil {
-		return err
-	}
-	networkConfigs := make([]*appconfig.AppConfig, 0, len(networkOrder))
-	for _, name := range networkOrder {
-		networkConfigs = append(networkConfigs, multiServiceCreateConfig(appCfg, name, services[name]))
-	}
+	services := plan.Services
+	networkConfigs := plan.OrderedConfigs()
 	printCameraShareNotice(ctx, conn, networkConfigs...)
-	portConfigs := []*appconfig.AppConfig{appCfg}
-	for name, svc := range services {
-		portConfigs = append(portConfigs, multiServiceCreateConfig(appCfg, name, svc))
-	}
+	portConfigs := append([]*appconfig.AppConfig{appCfg}, networkConfigs...)
 	if err := prepareVMAppPorts(ctx, conn, portConfigs...); err != nil {
 		return err
 	}
@@ -401,14 +353,10 @@ func runMultiServiceWithAgent(ctx context.Context, conn *grpcclient.AgentConnect
 
 	regPort := registryPort(agentOS)
 
-	buildArgs := map[string]string{
-		"WENDY_PLATFORM": wendyPlatform(versionResp.GetDeviceType()),
-	}
+	buildArgs := plan.BuildArgs(versionResp, opts.debug, nil, cliBuilder.ApplyDeviceBuildArgHints)
 	if opts.debug {
 		cliLogln("Warning: building with WENDY_DEBUG=true — do not deploy to production.")
-		buildArgs["WENDY_DEBUG"] = "true"
 	}
-	cliBuilder.ApplyDeviceBuildArgHints(buildArgs, versionResp)
 	buildArgs, err = mergeBuildArgFlags(buildArgs, opts.buildArgs)
 	if err != nil {
 		return err
@@ -432,7 +380,7 @@ func runMultiServiceWithAgent(ctx context.Context, conn *grpcclient.AgentConnect
 	// fail closed because they do not provide a verifiable content identity.
 	deviceKey := deviceFingerprintKey(versionResp)
 	sfOpts := imagebuild.DebugStagefileOptions(opts.debug)
-	serviceEnvs := effectiveServiceEnvs(appCfg, services, opts.env)
+	serviceEnvs := plan.Environment
 	skip, hashes, dockerfiles := planServicePushSkips(ctx, conn, cwd, appCfg.AppID, deviceKey, platform, serviceEnvs, services, buildArgs, sfOpts...)
 	// A remote build cannot report the layer identities required to create or
 	// refresh these persistent skip decisions. Do not let a fingerprint from an
@@ -441,16 +389,7 @@ func runMultiServiceWithAgent(ctx context.Context, conn *grpcclient.AgentConnect
 	// session rather than an image identity from a different build path.
 	skip = serviceBuildSkips(opts.buildHost, skip)
 
-	// Build the full per-service create configs before selecting watch work: a
-	// service is unchanged only when both its image inputs and its effective
-	// runtime configuration match the last successful cycle.
-	svcCfgs := make(map[string]*appconfig.AppConfig, len(services))
-	svcLifecycleCfgs := make(map[string]*appconfig.AppConfig, len(services))
-	for name, svc := range services {
-		svcCfgs[name] = multiServiceCreateConfig(appCfg, name, svc)
-		svcLifecycleCfgs[name] = multiServiceLifecycleConfig(appCfg.AppID, name, svc)
-	}
-
+	svcCfgs, svcLifecycleCfgs := plan.Configs, plan.Lifecycle
 	preserve := map[string]bool{}
 	desiredHashes := map[string]string{}
 	if opts.watchState != nil {
@@ -581,27 +520,9 @@ func runMultiServiceWithAgent(ctx context.Context, conn *grpcclient.AgentConnect
 	// run it: every omitted service was independently confirmed unchanged and
 	// running, and the session lease suppresses it after the first success.
 	// An explicit --service run cannot make that whole-app guarantee.
-	appLevelCfg := appLevelLifecycleConfig(appCfg.AppID, appCfg)
-	if opts.service != "" {
-		appLevelCfg = nil
-	}
-
+	appLevelCfg := plan.AppLifecycle
 	serviceCreateRequest := func(name string) (*agentpb.CreateContainerRequest, error) {
-		deviceImage := fmt.Sprintf("localhost:%d/%s:latest", regPort, serviceImageRepo(appCfg.AppID, name))
-
-		serviceCfg := svcCfgs[name]
-		appConfigData, err := json.Marshal(serviceCfg)
-		if err != nil {
-			return nil, fmt.Errorf("marshaling config for service %s: %w", name, err)
-		}
-
-		return &agentpb.CreateContainerRequest{
-			ImageName:     deviceImage,
-			AppName:       serviceCfg.ContainerName(),
-			AppConfig:     appConfigData,
-			RestartPolicy: resolveRestartPolicy(opts),
-			Env:           serviceEnvs[name],
-		}, nil
+		return plan.CreateRequest(name, regPort, resolveRestartPolicy(opts))
 	}
 
 	createService := func(name string) error {
@@ -629,10 +550,8 @@ func runMultiServiceWithAgent(ctx context.Context, conn *grpcclient.AgentConnect
 		// --deploy (or started service-by-service in dependency order).
 		// postStart hooks and readiness gating are start-time concerns, so they
 		// are deliberately never fired on this path.
-		for _, name := range ordered {
-			if err := createService(name); err != nil {
-				return err
-			}
+		if err := projectservices.Activate(ctx, conn.ContainerService, ordered, svcCfgs, createService, false, nil); err != nil {
+			return err
 		}
 		cliLogln("App group %s created (not started, --deploy).", appCfg.AppID)
 		return partialErr
@@ -726,7 +645,7 @@ func droppedSummary(dropped map[string]string) string {
 }
 
 // buildServicesParallelCore builds all service images concurrently (up to
-// maxConcurrentBuilds at a time), invoking build for each one. Services in skip
+// projectservices.MaxConcurrentBuilds at a time), invoking build for each one. Services in skip
 // are already on the device with unchanged inputs, so their build+push is
 // skipped (WDY-1692). Progress is shown via a Bubbletea multi-spinner in
 // interactive terminals and via plain log lines otherwise.
@@ -1045,25 +964,12 @@ func buildServicesLocal(ctx context.Context, cwd, appID string, services map[str
 	return buildServicesParallelCore(ctx, build, cwd, appID, services, gpuArch, nil, nil, maxConcurrency, quietBuild, sfOpts...)
 }
 
-// sortedServiceErrorKeys returns the service names in failed, sorted, for stable
-// error/report output.
 func sortedServiceErrorKeys(failed map[string]error) []string {
-	names := make([]string, 0, len(failed))
-	for n := range failed {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	return names
+	return projectservices.SortedServiceErrorKeys(failed)
 }
 
-// joinServiceErrors builds a single error from a per-service failure map, in
-// stable order.
 func joinServiceErrors(failed map[string]error) error {
-	var errs []error
-	for _, n := range sortedServiceErrorKeys(failed) {
-		errs = append(errs, fmt.Errorf("service %s: %w", n, failed[n]))
-	}
-	return errors.Join(errs...)
+	return projectservices.JoinServiceErrors(failed)
 }
 
 // resolveDeployableServices returns the subset of services that can be deployed:
@@ -1142,50 +1048,12 @@ func newServiceProgressEmitter(prog *tea.Program, name string) (func(tui.BuildSt
 	return emit, func() tui.BuildTally { return t.Tally() }
 }
 
-// multiServiceCreateConfig builds the per-service AppConfig transmitted to
-// the agent for a standalone multi-service app. Each service carries the group
-// identity and runtime context used for namespace sharing, ROS 2 environment
-// injection, and container naming.
-//
-// Only the service's OWN readiness/hooks are copied. The group's top-level
-// appCfg.Readiness/.Hooks are deliberately not copied here: those are the
-// app-level fallback that fires once after every service has started (see
-// appLevelLifecycleConfig / startAndStreamServices), so copying them onto each
-// per-service config would trigger hooks.postStart.agent for every container.
 func multiServiceCreateConfig(appCfg *appconfig.AppConfig, name string, svc *appconfig.ServiceConfig) *appconfig.AppConfig {
-	cfg := &appconfig.AppConfig{
-		AppID:       appCfg.AppID,
-		ServiceName: name,
-		Version:     appCfg.Version,
-		Platform:    appCfg.Platform,
-		Isolation:   appCfg.Isolation,
-		Frameworks:  appCfg.Frameworks,
-		Readiness:   svc.Readiness,
-		Hooks:       svc.Hooks,
-		// Tells the device whether the app still has a sketch.
-		MCU: appCfg.MCU,
-	}
-	cfg.Entitlements = projectinput.DeduplicateEntitlements(appCfg.ContainerEntitlements(svc))
-	if svc.Frameworks != nil {
-		cfg.Frameworks = svc.Frameworks
-	}
-	// The per-service config carries no services map, so the agent's
-	// ResolveResourcesForService has nothing to merge — resolve the app-level
-	// default against this service's override here instead. Without this the
-	// container is created with no limits at all (WDY-1729).
-	cfg.Resources = appCfg.ResolveResourcesForService(name)
-	return cfg
+	return projectservices.ServiceCreateConfig(appCfg, name, svc)
 }
 
-// multiServiceLifecycleConfig builds the CLI-private lifecycle view for one
-// services-map entry. Unlike multiServiceCreateConfig, it intentionally sees
-// only HTTP entitlements declared by the service itself; inherited top-level
-// HTTP belongs to the app-level lifecycle config and must run only once.
 func multiServiceLifecycleConfig(appID, name string, svc *appconfig.ServiceConfig) *appconfig.AppConfig {
-	if svc == nil {
-		return nil
-	}
-	return lifecycleConfig(appID, name, svc.Readiness, svc.Hooks, svc.Entitlements)
+	return projectservices.ServiceLifecycleConfig(appID, name, svc)
 }
 
 // multiServiceContainerName returns the container name the agent derives for
@@ -1254,20 +1122,8 @@ func startAndStreamServices(ctx context.Context, conn *grpcclient.AgentConnectio
 	}()
 
 	if opts.detach {
-		for _, name := range ordered {
-			if err := createService(name); err != nil {
-				return err
-			}
-			containerName := multiServiceContainerName(appID, name)
-			stream, err := conn.ContainerService.StartContainer(contextWithPostStartAgentHook(runCtx, svcCfgs[name]), &agentpb.StartContainerRequest{
-				AppName: containerName,
-			})
-			if err != nil {
-				return deviceRefusalOr(err, "starting service "+name)
-			}
-			if err := awaitStarted(stream); err != nil {
-				return deviceRefusalOr(err, "waiting for service "+name+" to start")
-			}
+		if err := projectservices.Activate(runCtx, conn.ContainerService, ordered, svcCfgs, createService, true, nil); err != nil {
+			return deviceRefusalOr(err, "deploying services")
 		}
 		cliLogln("App group %s running in detached mode.", appID)
 		// Detached runs report endpoints without waiting for readiness

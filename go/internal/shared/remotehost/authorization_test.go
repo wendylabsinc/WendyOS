@@ -1,10 +1,11 @@
 //go:build darwin || linux
 
-package commands
+package remotehost
 
 import (
 	"context"
 	"crypto/x509"
+	"fmt"
 	"net"
 	"strings"
 	"testing"
@@ -15,11 +16,11 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/interceptor"
 	"github.com/wendylabsinc/wendy/go/internal/agent/mtls"
 	"github.com/wendylabsinc/wendy/go/internal/agent/services"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildassignment"
 	"github.com/wendylabsinc/wendy/go/internal/shared/builddelivery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/testutil/deliverypki"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"go.uber.org/zap"
@@ -212,4 +213,16 @@ func TestAuthorizeRemoteBuildNegotiatesLegacyDeliveryOverMTLS(t *testing.T) {
 			}
 		}
 	})
+}
+
+func authorizeRemoteBuild(ctx context.Context, builder *grpcclient.AgentConnection, spec *agentpbv2.BuildSpec, destinations map[string]*grpcclient.AgentConnection) error {
+	capabilities, err := builder.BuildService.GetBuildCapabilities(ctx, &agentpbv2.GetBuildCapabilitiesRequest{})
+	if err != nil {
+		return fmt.Errorf("checking build host delivery support: %w", err)
+	}
+	grants, err := negotiate(ctx, builder, capabilities, pushTargets(spec), destinations)
+	if err != nil {
+		return err
+	}
+	return grants.bind(ctx, spec)
 }

@@ -3,7 +3,6 @@ package commands
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,8 +15,10 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/containerops"
-	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectservices"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -32,20 +33,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// normalizeImageRef canonicalises a Docker short reference (e.g.
-// "python:3.11-slim", "nginx") to a fully-qualified form
-// ("docker.io/library/python:3.11-slim") that the agent's containerd
-// reference parser accepts. References that already include a registry,
-// digest, or tag pass through unchanged. When parsing fails (malformed
-// reference), the original input is returned and the agent surfaces the
-// resulting error.
-func normalizeImageRef(ref string) string {
-	named, err := reference.ParseNormalizedNamed(strings.TrimSpace(ref))
-	if err != nil {
-		return ref
-	}
-	return reference.TagNameOnly(named).String()
-}
+func normalizeImageRef(ref string) string { return projectservices.NormalizeImageRef(ref) }
 
 func imageRefContentPinned(ref string) bool {
 	parsed, err := reference.ParseAnyReference(strings.TrimSpace(ref))
@@ -478,181 +466,26 @@ func composeStagefileOverride(dir, gpuArch string, sfOpts ...stagefile.Option) (
 	return f.Name(), func() { os.Remove(f.Name()) }, nil
 }
 
-// composeCommand returns the command for a service as a slice. Sequence form
-// preserves each argv element verbatim. Scalar form is shell-split into argv
-// tokens, matching docker-compose's documented behaviour.
-func composeCommand(svc composeService) []string {
-	if svc.Command.IsZero() {
-		return nil
-	}
-	switch svc.Command.Kind {
-	case yaml.ScalarNode:
-		return shellSplit(svc.Command.Value)
-	case yaml.SequenceNode:
-		var parts []string
-		_ = svc.Command.Decode(&parts)
-		return parts
-	}
-	return nil
-}
+func composeArgv(svc composeService) (string, []string) { return projectservices.ComposeArgv(svc) }
 
-// composeArgv splits a service's command into a (cmd, extraArgs) pair suitable
-// for CreateContainerRequest.Cmd / UserArgs. cmd is guaranteed to be a single
-// shell-safe token (no whitespace) so the agent's strings.Fields(cmd) split is
-// a no-op; the remaining argv tokens flow through UserArgs unchanged so
-// arguments containing whitespace (e.g. a `-c <script>` body) are preserved.
-func composeArgv(svc composeService) (string, []string) {
-	parts := composeCommand(svc)
-	if len(parts) == 0 {
-		return "", nil
-	}
-	return parts[0], parts[1:]
-}
+func shellSplit(s string) []string { return projectservices.ShellSplit(s) }
 
-// shellSplit performs minimal POSIX-style splitting on a string command:
-// whitespace separates tokens, and pairs of single or double quotes group a
-// run of characters into one token. Backslash escapes are not interpreted —
-// callers needing those should use the YAML sequence form.
-func shellSplit(s string) []string {
-	var (
-		tokens []string
-		cur    strings.Builder
-		quote  rune
-		inTok  bool
-	)
-	flush := func() {
-		if inTok {
-			tokens = append(tokens, cur.String())
-			cur.Reset()
-			inTok = false
-		}
-	}
-	for _, r := range s {
-		switch {
-		case quote != 0:
-			if r == quote {
-				quote = 0
-				continue
-			}
-			cur.WriteRune(r)
-			inTok = true
-		case r == '\'' || r == '"':
-			quote = r
-			inTok = true
-		case r == ' ' || r == '\t' || r == '\n' || r == '\r':
-			flush()
-		default:
-			cur.WriteRune(r)
-			inTok = true
-		}
-	}
-	flush()
-	return tokens
-}
+func composeEnv(svc composeService) []string { return projectservices.ComposeEnv(svc) }
 
-// composeEnv returns environment variables for a service as KEY=VALUE strings.
-// Mapping values may be strings, numbers, bools, or null (inherit from process env).
-// Sequence entries may be "KEY=VALUE" or bare "KEY" (inherit from process env).
-func composeEnv(svc composeService) []string {
-	if svc.Environment.IsZero() {
-		return nil
-	}
-	var result []string
-	switch svc.Environment.Kind {
-	case yaml.MappingNode:
-		var m map[string]any
-		if err := svc.Environment.Decode(&m); err == nil {
-			for k, v := range m {
-				if v == nil {
-					if inherited, ok := os.LookupEnv(k); ok {
-						result = append(result, k+"="+inherited)
-					}
-					continue
-				}
-				result = append(result, k+"="+fmt.Sprint(v))
-			}
-		}
-		// Mapping nodes decode into a Go map, whose iteration order is
-		// deliberately randomized. Keep this representation canonical so
-		// build-input and watch desired-state hashes do not change between
-		// otherwise identical deploy cycles.
-		sort.Strings(result)
-	case yaml.SequenceNode:
-		var list []string
-		if err := svc.Environment.Decode(&list); err == nil {
-			for _, entry := range list {
-				if strings.Contains(entry, "=") {
-					result = append(result, entry)
-					continue
-				}
-				if inherited, ok := os.LookupEnv(entry); ok {
-					result = append(result, entry+"="+inherited)
-				}
-			}
-		}
-	}
-	return result
-}
-
-// composeRestartPolicy converts a compose restart string to a proto RestartPolicy.
 func composeRestartPolicy(restart string) *agentpb.RestartPolicy {
-	switch restart {
-	case "always", "unless-stopped":
-		return &agentpb.RestartPolicy{Mode: agentpb.RestartPolicyMode_UNLESS_STOPPED}
-	case "on-failure":
-		return &agentpb.RestartPolicy{Mode: agentpb.RestartPolicyMode_ON_FAILURE}
-	case "no", "":
-		return &agentpb.RestartPolicy{Mode: agentpb.RestartPolicyMode_NO}
-	default:
-		return &agentpb.RestartPolicy{Mode: agentpb.RestartPolicyMode_DEFAULT}
-	}
+	return projectservices.ComposeRestartPolicy(restart)
 }
 
-// composeWatchAppID returns the app identity used to filter session logs.
-// Companion configs supply that identity directly; otherwise a single service
-// uses its generated app ID and a service group uses the project name.
 func composeWatchAppID(projectName string, companion *appconfig.AppConfig, svcCfgs map[string]*appconfig.AppConfig) string {
-	if companion != nil {
-		return companion.AppID
-	}
-	if len(svcCfgs) == 1 {
-		for _, cfg := range svcCfgs {
-			return cfg.AppID
-		}
-	}
-	return projectName
+	return projectservices.ComposeAppID(projectName, companion, svcCfgs)
 }
 
-// composeAppLevelAgentHookDropped reports whether the app-level fallback config
-// carries a top-level hooks.postStart.agent that a compose run will silently
-// drop: compose apps have no app-level container, so appLevelLifecycleConfig's
-// agent command is never sent to the agent. Callers warn on it so the drop is
-// visible (Stage-A ValidateJSON only warns when a services map is present, and
-// a compose companion has none). nil-safe at every level.
 func composeAppLevelAgentHookDropped(appLevelCfg *appconfig.AppConfig) bool {
-	return appLevelCfg != nil &&
-		appLevelCfg.Hooks != nil &&
-		appLevelCfg.Hooks.PostStart != nil &&
-		appLevelCfg.Hooks.PostStart.Agent != ""
+	return projectservices.ComposeAppLevelAgentHookDropped(appLevelCfg)
 }
 
-// composeServiceLifecycleConfigs builds CLI-private lifecycle views from the
-// fully merged Compose configs. Readiness/hooks may come from x-wendy or a
-// companion service override, but HTTP entitlements come only from the
-// matching companion services.<name> scope. Top-level companion HTTP remains
-// inherited in each create config while executing once via appLevelCfg.
 func composeServiceLifecycleConfigs(svcCfgs map[string]*appconfig.AppConfig, companion *appconfig.AppConfig) map[string]*appconfig.AppConfig {
-	lifecycleCfgs := make(map[string]*appconfig.AppConfig, len(svcCfgs))
-	for name, cfg := range svcCfgs {
-		var serviceEntitlements []appconfig.Entitlement
-		if companion != nil {
-			if svc := companion.Services[name]; svc != nil {
-				serviceEntitlements = svc.Entitlements
-			}
-		}
-		lifecycleCfgs[name] = lifecycleConfig(cfg.AppID, cfg.ServiceName, cfg.Readiness, cfg.Hooks, serviceEntitlements)
-	}
-	return lifecycleCfgs
+	return projectservices.ComposeServiceLifecycleConfigs(svcCfgs, companion)
 }
 
 // serviceLogPalette is the fixed color rotation for service name prefixes.
@@ -729,26 +562,14 @@ func runComposeWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, 
 	// name the phase a failure belongs to here (see runPhaseFailure).
 	phase := "project setup"
 	defer func() { retErr = inRunPhase(phase, retErr) }()
-	cfg, composeFilename, err := projectinput.ParseComposeFile(projectDir)
+	plan, err := projectservices.PlanCompose(projectDir, opts.env)
 	if err != nil {
 		return err
 	}
-	if len(cfg.Services) == 0 {
-		return fmt.Errorf("%s defines no services", composeFilename)
+	cfg, companion, projectName := plan.Compose, plan.App, plan.ProjectName
+	for _, warning := range plan.Warnings {
+		cliLogln("warning: %s", warning)
 	}
-
-	// Load an optional companion wendy.json from the same directory.
-	companion, companionWarnings, err := appconfig.LoadComposeCompanion(projectDir)
-	if err != nil {
-		return fmt.Errorf("companion wendy.json: %w", err)
-	}
-	for _, w := range companionWarnings {
-		cliLogln("warning: %s", w)
-	}
-	for _, w := range projectinput.ComposeCompanionWarnings(companion, cfg) {
-		cliLogln("warning: %s", w)
-	}
-
 	versionResp, err := agentVersionForRun(ctx, conn)
 	if err != nil {
 		return inRunPhase("device connection", fmt.Errorf("querying device version: %w", err))
@@ -775,71 +596,27 @@ func runComposeWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, 
 		return err
 	}
 
-	// Use the project directory name as the project name.
-	projectName := strings.ToLower(filepath.Base(projectDir))
-	// Synthesize every service's full create config (compose fields + x-wendy
-	// lifecycle config + companion overrides), then derive separate CLI-private
-	// lifecycle views below. Done BEFORE the image builds so an invalid x-wendy
-	// config fails fast instead of costing a full multi-minute build.
-	svcCfgs, xWendyWarnings, err := projectinput.BuildComposeServiceConfigs(projectName, cfg, companion)
-	if err != nil {
+	svcCfgs := plan.Configs
+	networkConfigs := plan.OrderedConfigs()
+	if err := checkRunNetworkModes(versionResp, deviceFlag, networkConfigs...); err != nil {
 		return err
 	}
-	entitlementCfgs := make([]*appconfig.AppConfig, 0, len(svcCfgs))
-	for _, svcCfg := range svcCfgs {
-		entitlementCfgs = append(entitlementCfgs, svcCfg)
-	}
-	if err := checkRunNetworkModes(versionResp, deviceFlag, entitlementCfgs...); err != nil {
+	if err := checkAgentEntitlements(versionResp, networkConfigs...); err != nil {
 		return err
-	}
-	if err := checkAgentEntitlements(versionResp, entitlementCfgs...); err != nil {
-		return err
-	}
-	for _, w := range xWendyWarnings {
-		cliLogln("warning: %s", w)
 	}
 	if opts.isWatch() && !opts.detach {
 		if err := opts.watchState.ensureLogStream(conn, composeWatchAppID(projectName, companion, svcCfgs)); err != nil {
 			return err
 		}
 	}
-	networkOrder, err := projectinput.ServiceOrder(cfg)
-	if err != nil {
-		return err
-	}
-	networkConfigs := make([]*appconfig.AppConfig, 0, len(networkOrder))
-	for _, name := range networkOrder {
-		networkConfigs = append(networkConfigs, svcCfgs[name])
-	}
 	printMissingNetworkWarnings(versionResp, networkConfigs...)
-	serviceEnvs := make(map[string][]string, len(cfg.Services))
-	for name, svc := range cfg.Services {
-		var serviceConfig *appconfig.ServiceConfig
-		if companion != nil {
-			serviceConfig = companion.Services[name]
-		}
-		// Compose supplies service values; the companion can override those,
-		// and global CLI values are applied last to every service.
-		serviceEnvs[name] = mergeEnvEntries(expandServiceEnv(companion, nil), composeEnv(svc), expandServiceEnv(nil, serviceConfig), opts.env)
-	}
-	svcLifecycleCfgs := composeServiceLifecycleConfigs(svcCfgs, companion)
-	portConfigs := []*appconfig.AppConfig{companion}
-	for _, svc := range svcCfgs {
-		portConfigs = append(portConfigs, svc)
-	}
+	serviceEnvs, svcLifecycleCfgs := plan.Environment, plan.Lifecycle
+	portConfigs := append([]*appconfig.AppConfig{companion}, networkConfigs...)
 	if err := prepareVMAppPorts(ctx, conn, portConfigs...); err != nil {
 		return err
 	}
 
-	// App-level lifecycle fallback: only a companion wendy.json can declare
-	// top-level HTTP/readiness/hooks for a compose project (x-wendy is
-	// per-service by construction). It fires once after ALL services have
-	// started; the compose path has no service-subset flag (unlike --service on
-	// the multi-service path), so that guarantee always holds here.
-	var appLevelCfg *appconfig.AppConfig
-	if companion != nil {
-		appLevelCfg = appLevelLifecycleConfig(companion.AppID, companion)
-	}
+	appLevelCfg := plan.AppLifecycle
 	// A compose app has no app-level container, so a companion's top-level
 	// hooks.postStart.agent can never run — warn rather than drop it silently.
 	// Stage-A ValidateJSON only warns about this when a services map is present,
@@ -866,21 +643,12 @@ func runComposeWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, 
 	// still be attributed directly to the declaring service.
 	jobs := make(map[string]composeBuildJob)
 	for name, svc := range cfg.Services {
-		ctxDir, dockerfile, buildArgs, err := composeBuildContext(svc, projectDir)
+		input, err := plan.BuildInput(projectDir, name)
 		if err != nil {
-			return fmt.Errorf("service %s: %w", name, err)
+			return projectInputError(err)
 		}
-
-		allBuildArgs := map[string]string{
-			"WENDY_PLATFORM": wendyPlatform(versionResp.GetDeviceType()),
-			"WENDY_DEBUG":    fmt.Sprintf("%t", opts.debug),
-		}
-		// Mirror the single-container build path so compose-built Dockerfiles
-		// see the same WendyOS device hints (e.g. for GPU base-image selection).
-		cliBuilder.ApplyDeviceBuildArgHints(allBuildArgs, versionResp)
-		for k, v := range buildArgs {
-			allBuildArgs[k] = v
-		}
+		ctxDir, dockerfile := input.Context, input.Dockerfile
+		allBuildArgs := plan.BuildArgs(versionResp, opts.debug, input.Arguments, cliBuilder.ApplyDeviceBuildArgHints)
 		allBuildArgs, err = mergeBuildArgFlags(allBuildArgs, opts.buildArgs)
 		if err != nil {
 			return err
@@ -932,7 +700,7 @@ func runComposeWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, 
 		jobs[name] = composeBuildJob{
 			contextDir: ctxDir,
 			dockerfile: dockerfile,
-			repo:       fmt.Sprintf("%s-%s", projectName, name),
+			repo:       input.Repository,
 			buildArgs:  allBuildArgs,
 		}
 	}
@@ -987,10 +755,7 @@ func runComposeWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, 
 	cliRestartPolicy := resolveRestartPolicy(opts)
 
 	// Create all containers in dependency order.
-	ordered, err := projectinput.ServiceOrder(cfg)
-	if err != nil {
-		return err
-	}
+	ordered := plan.Ordered
 	if len(ordered) > 0 {
 		adjustedPreserve := adjustSharedNamespacePreserve(ordered, preserve, svcCfgs[ordered[0]].Isolation)
 		if len(adjustedPreserve) < len(preserve) {
@@ -1010,50 +775,7 @@ func runComposeWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, 
 	}
 
 	composeCreateRequest := func(name string) (*agentpb.CreateContainerRequest, error) {
-		svc := cfg.Services[name]
-		appCfg := svcCfgs[name]
-
-		// Determine image: built image or declared image. Public image refs
-		// like "python:3.11-slim" must be canonicalised to "docker.io/library/…"
-		// because the agent's containerd reference parser only accepts
-		// fully-qualified names.
-		ctxDir, _, _, _ := composeBuildContext(svc, projectDir)
-		var imageName string
-		if ctxDir != "" {
-			imageName = fmt.Sprintf("localhost:%d/%s-%s:latest", regPort, projectName, name)
-		} else if svc.Image != "" {
-			imageName = normalizeImageRef(svc.Image)
-		} else {
-			return nil, fmt.Errorf("service %s: no image or build directive", name)
-		}
-
-		appConfigData, err := json.Marshal(appCfg)
-		if err != nil {
-			return nil, fmt.Errorf("marshaling config for service %s: %w", name, err)
-		}
-
-		// Split the compose command into argv: the first token becomes Cmd
-		// (the agent runs strings.Fields on it, so it must contain no
-		// whitespace) and the rest are passed verbatim through UserArgs so
-		// arguments like a multi-line `python3 -c <script>` survive intact.
-		cmd, extraArgs := composeArgv(svc)
-
-		// CLI flags take precedence over per-service compose restart policies;
-		// when the CLI didn't specify one (DEFAULT), honour the service's restart.
-		restartPolicy := cliRestartPolicy
-		if restartPolicy.GetMode() == agentpb.RestartPolicyMode_DEFAULT && svc.Restart != "" {
-			restartPolicy = composeRestartPolicy(svc.Restart)
-		}
-
-		return &agentpb.CreateContainerRequest{
-			ImageName:     imageName,
-			AppName:       appCfg.ContainerName(),
-			AppConfig:     appConfigData,
-			Cmd:           cmd,
-			RestartPolicy: restartPolicy,
-			UserArgs:      extraArgs,
-			Env:           serviceEnvs[name],
-		}, nil
+		return plan.CreateRequest(name, regPort, cliRestartPolicy)
 	}
 
 	if err := validateServicesBeforeReplace(ctx, conn.ContainerService, ordered, composeCreateRequest); err != nil {
@@ -1138,15 +860,7 @@ func runComposeWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, 
 		return runErr
 	}
 	if opts.detach {
-		configs := []*appconfig.AppConfig{appLevelCfg}
-		for _, name := range ordered {
-			configs = append(configs, svcLifecycleCfgs[name])
-		}
-		appID := projectName
-		if companion != nil && companion.AppID != "" {
-			appID = companion.AppID
-		}
-		if err := opts.reportDetachedRun(ctx, conn, appID, configs...); err != nil {
+		if err := opts.reportDetachedRun(ctx, conn, plan.AppID, plan.LifecycleConfigs(ordered)...); err != nil {
 			return err
 		}
 	}
@@ -1169,18 +883,9 @@ func runComposeWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, 
 // Detached runs do not wait for readiness or fire host postStart hooks — see
 // runPostStartIfReady's doc comment (WDY-2041).
 func composeStartDetached(ctx context.Context, conn *grpcclient.AgentConnection, ordered []string, svcCfgs map[string]*appconfig.AppConfig, projectName string) error {
-	for _, name := range ordered {
-		appCfg := svcCfgs[name]
-		stream, err := conn.ContainerService.StartContainer(contextWithPostStartAgentHook(ctx, appCfg), &agentpb.StartContainerRequest{
-			AppName: appCfg.ContainerName(),
-		})
-		if err != nil {
-			return deviceRefusalOr(err, "starting service "+name)
-		}
-		if err := awaitStarted(stream); err != nil {
-			return deviceRefusalOr(err, "waiting for service "+name+" start")
-		}
-		cliLogln("Service %s started.", name)
+	err := projectservices.Activate(ctx, conn.ContainerService, ordered, svcCfgs, nil, true, func(name string) { cliLogln("Service %s started.", name) })
+	if err != nil {
+		return deviceRefusalOr(err, "starting Compose services")
 	}
 	cliLogln("All services running in detached mode.")
 	cliLogln("Run 'wendy device logs' to stream logs (filter a service with --app %s-<service>).", projectName)
