@@ -41,6 +41,7 @@ type reply struct {
 
 	Handle  int64                `json:"handle,omitempty"`
 	Assets  []deviceclient.Asset `json:"assets,omitempty"`
+	Apps    []viewer.Application `json:"apps,omitempty"`
 	Cameras []viewer.Camera      `json:"cameras,omitempty"`
 	Error   string               `json:"error,omitempty"`
 }
@@ -81,6 +82,13 @@ func call(ctx context.Context, r request) reply {
 		return x.call(ctx, r)
 	case *viewer.Device:
 		switch r.Op {
+		case "apps":
+			apps, e := x.Apps(ctx)
+			return reply{Apps: apps, Error: bridgeFailure(e)}
+		case "startApp":
+			return reply{Error: bridgeFailure(x.StartApp(ctx, r.ID))}
+		case "stopApp":
+			return reply{Error: bridgeFailure(x.StopApp(ctx, r.ID))}
 		case "list":
 			cams, e := x.Cameras(ctx)
 			return reply{Cameras: cams, Error: bridgeFailure(e)}
