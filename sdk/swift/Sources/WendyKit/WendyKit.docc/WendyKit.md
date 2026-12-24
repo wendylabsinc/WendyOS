@@ -5,8 +5,9 @@ Sign in to a Wendy account, select a device, and display its live cameras in Swi
 ## Overview
 
 Start with one ``WendyClient`` per account screen. An ``Asset`` is an entry in
-the account’s device list. Connecting to one gives you a ``Device`` and a list
-of cameras. You can share that device across multiple views.
+the account’s device list. Connecting gives you a ``Device`` that multiple views can share.
+Call ``Device/apps()`` to list installed apps or ``WendyClient/refreshCameras()``
+to load the camera list. Neither operation requires another sign-in.
 
 ### Show the selected device
 

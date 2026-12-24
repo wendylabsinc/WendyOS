@@ -42,7 +42,10 @@ final class Playback: XCTestCase {
         defer { device.close() }
         let apps = try await device.apps()
         XCTAssertEqual(apps.map(\.id), ["sample"])
-        XCTAssertEqual(apps.first?.isRunning, true)
+        let app = try XCTUnwrap(apps.first)
+        XCTAssertTrue(app.isRunning)
+        try await device.stopApp(app)
+        try await device.startApp(app)
         let cameras = try await device.cameras()
         XCTAssertEqual(cameras.map(\.id), ["front", "loss", "auth"])
         let stream = try await device.open("front")
