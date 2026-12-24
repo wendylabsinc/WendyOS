@@ -1501,7 +1501,7 @@ jobs:
           GOOS: js
           GOARCH: wasm
           CGO_ENABLED: '0'
-        run: go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./go/cmd/wendy-web ./go/internal/cli/browserauth ./go/internal/shared/flock -count=1 -timeout 120s
+        run: go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./go/cmd/wendy-web ./go/internal/shared/browserauth ./go/internal/shared/flock -count=1 -timeout 120s
 
   windows-telemetry:
     if: ${{ !inputs.media_only }}

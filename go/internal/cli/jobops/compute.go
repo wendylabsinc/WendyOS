@@ -5,7 +5,7 @@ import (
 	_ "embed"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 
 //go:embed compute.py

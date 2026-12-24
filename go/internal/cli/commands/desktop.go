@@ -5,24 +5,21 @@ package commands
 import (
 	"context"
 	"errors"
-	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
+
 	"io"
-	"net"
 	"os"
 	"runtime"
-	"strconv"
 	"strings"
-	"sync"
-	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
-	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
 
@@ -53,15 +50,7 @@ func DesktopUnpin(target string) error {
 	return cmd.RunE(cmd, []string{target})
 }
 
-type DesktopDevice struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Selector     string `json:"selector"`
-	Transport    string `json:"transport"`
-	Address      string `json:"address"`
-	Lite         bool   `json:"lite"`
-	RequiresMTLS bool   `json:"requiresMTLS,omitempty"`
-}
+type DesktopDevice = discovery.Target
 
 // InitializeDesktop must run once, before any other desktop operation.
 func InitializeDesktop(cliPath string) error {
@@ -110,55 +99,18 @@ func desktopNearbyStreamOptions(ctx context.Context) discovery.StreamOptions {
 }
 
 func DesktopNearby(ctx context.Context) ([]DesktopDevice, error) {
-	var devices []models.LANDevice
-	var lite []models.ExternalDevice
-	var err, liteErr error
-	var browse lanBrowseErrors
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		options := desktopNearbyStreamOptions(ctx)
-		options.OnBackendError = browse.record
-		options.Supplemental = meshDiscoveryStream
-		if runtime.GOOS == "ios" || runtime.GOOS == "android" {
-			options.Supplemental = mobileMeshDiscoveryStream
-		}
-		devices, err = discovery.CollectLAN(ctx, options, 5*time.Second)
-	}()
-	go func() { defer wg.Done(); lite, liteErr = (&providers.MicroWendyProvider{}).DiscoverDevices(ctx) }()
-	wg.Wait()
-	result := make([]DesktopDevice, 0, len(devices))
-	for _, d := range devices {
-		result = append(result, desktopNearbyDevice(d))
+	options := desktopNearbyStreamOptions(ctx)
+	options.Supplemental = meshDiscoveryStream
+	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
+		options.Supplemental = mobileMeshDiscoveryStream
 	}
-	for _, d := range lite {
-		if d.ConnectionInfo["needsInstall"] == "true" {
-			continue
+	return discovery.CollectTargets(ctx, options, (&providers.MicroWendyProvider{}).DiscoverDevices, func(probe context.Context) []DesktopDevice {
+		snapshot, err := sessionbroker.ReadOperatorDirectory(probe)
+		if err != nil {
+			return nil
 		}
-		result = append(result, desktopNearbyLiteDevice(d))
-	}
-	// The legacy LAN projection cannot represent native Lite management. Merge
-	// the current broker directory as canonical mesh selectors for both platforms.
-	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	if snapshot, readErr := sessionbroker.ReadOperatorDirectory(probe); readErr == nil {
-		seen := make(map[string]bool, len(result))
-		for _, d := range result {
-			seen[d.Selector] = true
-		}
-		for _, d := range DesktopMeshDevices(snapshot) {
-			if !seen[d.Selector] {
-				result = append(result, d)
-				seen[d.Selector] = true
-			}
-		}
-	}
-	if len(result) == 0 {
-		return mergeDesktopDevices(result), errors.Join(browse.first(), err, liteErr)
-	}
-	// USB or mesh peers remain usable when Bonjour is unavailable.
-	return mergeDesktopDevices(result), browse.first()
+		return DesktopMeshDevices(snapshot)
+	})
 }
 
 func DesktopCloud(ctx context.Context) ([]DesktopDevice, error) {
@@ -235,26 +187,18 @@ func DesktopRecordingConnect(ctx context.Context, selector string, secureLAN boo
 	if err != nil {
 		return nil, err
 	}
-	if !target.matches(auth) {
-		return nil, failure.Wrap(errors.New("this recording device is outside the current Cloud organization"), failure.AccountMismatch, failure.ChooseAccount)
-	}
-	if conn, err := desktopExistingCloudConnection(ctx, auth, target.String()); conn != nil || err != nil {
-		return conn, err
-	}
-	devices, err := listCloudDiscoveryDevices(ctx, auth, true)
-	if err != nil {
-		return nil, err
-	}
-	id := target.AssetUUID
-	if id == "" {
-		id = strconv.FormatInt(int64(target.AssetID), 10)
-	}
-	for _, device := range devices {
-		if device.key == id {
-			return device.connect(ctx, auth, os.Getenv("WENDY_BROKER_URL"))
+	return agentroute.Recording(ctx, auth, cloudsession.Selector(target), desktopExistingCloudConnection, func(ctx context.Context, account *config.AuthConfig, id string) (*grpcclient.AgentConnection, error) {
+		devices, err := listCloudDiscoveryDevices(ctx, account, true)
+		if err != nil {
+			return nil, err
 		}
-	}
-	return nil, errors.New("this recording device is offline or unavailable")
+		for _, d := range devices {
+			if d.key == id {
+				return d.connect(ctx, account, os.Getenv("WENDY_BROKER_URL"))
+			}
+		}
+		return nil, errors.New("this recording device is offline or unavailable")
+	})
 }
 
 type desktopLoginURLKey struct{}
@@ -271,114 +215,6 @@ func DesktopLogin(ctx context.Context, development bool, openURL func(string)) e
 	return cmd.ExecuteContext(ctx)
 }
 
-// DesktopAccount exposes display metadata only, never credentials.
-type DesktopAccountInfo struct {
-	State                 uint32 // 0 signed out, 1 signed in, 2 sign-in required
-	Context, Cloud, Email string
-	Active                bool
-}
-
-func DesktopAccount() (DesktopAccountInfo, error) {
-	cfg, err := config.Load()
-	if err != nil {
-		return DesktopAccountInfo{}, err
-	}
-	if len(cfg.Auth) == 0 {
-		return DesktopAccountInfo{}, nil
-	}
-	auth, err := config.ResolveAuth(cfg, "", nil)
-	if err != nil {
-		return DesktopAccountInfo{}, err
-	}
-	info := desktopAccountInfo(*auth)
-	info.Active = true
-	return info, nil
-}
-
-func DesktopAccounts() ([]DesktopAccountInfo, error) {
-	cfg, err := config.Load()
-	if err != nil {
-		return nil, err
-	}
-	current, _ := config.ResolveAuth(cfg, "", nil)
-	result := make([]DesktopAccountInfo, 0, len(cfg.Auth))
-	for _, auth := range cfg.Auth {
-		info := desktopAccountInfo(auth)
-		info.Active = current != nil && current.Name == auth.Name
-		result = append(result, info)
-	}
-	return result, nil
-}
-
-func desktopAccountInfo(auth config.AuthConfig) DesktopAccountInfo {
-	state := uint32(1)
-	if auth.APIKey == "" && auth.RefreshToken == "" && auth.ServiceAccount == "" && len(auth.Certificates) == 0 {
-		state = 0
-	}
-	if expiry, err := time.Parse(time.RFC3339, auth.OAuthExpiresAt); err == nil && time.Now().After(expiry) && auth.RefreshToken == "" && auth.ServiceAccount == "" {
-		state = 2
-	}
-	email := ""
-	// Display metadata only. This decoding never establishes identity or authorizes a connection.
-	if token, err := auth.BearerToken(); err == nil {
-		if claims, err := decodeJWTClaims(token); err == nil {
-			email, _ = claims["email"].(string)
-		}
-	}
-	return DesktopAccountInfo{State: state, Context: auth.Name, Cloud: authStatusEndpoint(auth), Email: email}
-}
-
-func desktopNearbyLiteDevice(d models.ExternalDevice) DesktopDevice {
-	address := d.ConnectionInfo["ip"]
-	if d.ConnectionType() == "USB" {
-		address = d.ConnectionInfo["serialPort"]
-	}
-	id := d.ID
-	principal := certs.DeviceSPIFFEURI(d.ConnectionInfo["tenantId"], d.ConnectionInfo["enrolledDeviceId"])
-	if _, err := certs.ParseDevicePrincipal(principal); err == nil {
-		id = principal
-	}
-	return DesktopDevice{ID: id, Name: d.DisplayName, Selector: d.ID, Transport: d.ConnectionType(), Address: address, Lite: true}
-}
-
-func desktopNearbyDevice(d models.LANDevice) DesktopDevice {
-	host := strings.TrimSuffix(d.Hostname, ".")
-	if host == "" {
-		host = d.IPAddress
-	}
-	transport := "LAN"
-	if d.USB != "" && d.IPAddress != "" {
-		// Preserve the cable endpoint and its IPv6 zone. Resolving the mDNS
-		// hostname again can select Wi-Fi even when discovery found USB.
-		host = d.IPAddress
-		if ip := net.ParseIP(host); ip != nil && ip.To4() == nil && ip.IsLinkLocalUnicast() && d.NetworkInterface != "" {
-			host += "%" + d.NetworkInterface
-		}
-		if d.NetworkInterface != "" && strings.EqualFold(d.OS, "wendyos") {
-			host = discovery.WellKnownUSBAddr + "%" + d.NetworkInterface
-		}
-		transport = "USB"
-	}
-	selector := net.JoinHostPort(host, strconv.Itoa(d.Port))
-	if d.WendyLite {
-		selector = "wendy-lite:" + d.Hostname
-	}
-	if d.Mesh {
-		selector = d.Hostname
-		transport = "Mesh"
-	}
-	name := d.DisplayName
-	if name == "" {
-		name = d.Hostname
-	}
-	id := selector
-	if d.PrincipalURI != "" {
-		id = d.PrincipalURI
-	}
-	return DesktopDevice{ID: id, Name: name, Selector: selector, Transport: transport, Address: d.IPAddress, Lite: d.WendyLite,
-		RequiresMTLS: d.IsMTLS && !d.Mesh && !d.WendyLite}
-}
-
 // DesktopConnectSecureLAN dials an advertised enrolled agent using only the
 // current app account. An mDNS advertisement can require stronger transport,
 // but never establishes trust in the peer or overrides the saved pin.
@@ -387,27 +223,9 @@ func DesktopConnectSecureLAN(ctx context.Context, selector string) (*grpcclient.
 	if err != nil {
 		return nil, err
 	}
-	if len(cfg.Auth) == 0 {
-		return nil, failure.Wrap(errors.New("sign in to Wendy Cloud to connect to this enrolled device"), failure.AuthenticationRequired, failure.SignIn)
-	}
-	auth, ok := cfg.ContextByName(cfg.CurrentContext)
-	if !ok && len(cfg.Auth) == 1 {
-		auth = &cfg.Auth[0]
-	}
-	if auth == nil {
-		return nil, failure.Wrap(errors.New("choose the account for this enrolled device before connecting"), failure.AccountMismatch, failure.ChooseAccount)
-	}
-	if len(auth.Certificates) == 0 {
-		if desktopAccountInfo(*auth).State != 1 {
-			return nil, failure.Wrap(errors.New("sign in to Wendy Cloud to connect to this enrolled device"), failure.AuthenticationRequired, failure.SignIn)
-		}
-		return nil, failure.Wrap(errors.New("this account has no device connection certificate; sign in again with an account in the device's organization"), failure.AuthenticationRequired, failure.SignIn)
-	}
-	// Renew the selected account before taking the dial's credential snapshot.
-	// This also recovers an expired certificate using the saved OAuth session,
-	// with token rotation serialized and persisted across app/CLI processes.
-	if err := prepareDefaultCloudCertificate(ctx, auth); err != nil {
-		return nil, fmt.Errorf("renewing device connection credentials: %w", err)
+	auth, err := agentroute.EnrolledAccount(ctx, cfg, func(auth *config.AuthConfig) bool { return savedaccount.Describe(*auth).State == 1 }, prepareDefaultCloudCertificate)
+	if err != nil {
+		return nil, err
 	}
 	target := newDialTarget(pinKeyForAddr(selector), selector)
 	target.RequiresMTLS = true
@@ -424,31 +242,4 @@ func DesktopConnectSecureLAN(ctx context.Context, selector string) (*grpcclient.
 		conn, _, err := dialAgentLadderWithCerts(ctx, target, auth.Certificates)
 		return conn, err
 	})
-}
-
-// Addresses and transports may change while the enrolled identity stays the same.
-func mergeDesktopDevices(devices []DesktopDevice) []DesktopDevice {
-	out := make([]DesktopDevice, 0, len(devices))
-	indices := map[string]int{}
-	priority := func(transport string) int {
-		switch transport {
-		case "Mesh":
-			return 3
-		case "USB":
-			return 2
-		default:
-			return 1
-		}
-	}
-	for _, device := range devices {
-		if i, ok := indices[device.ID]; ok {
-			if priority(device.Transport) > priority(out[i].Transport) {
-				out[i] = device
-			}
-			continue
-		}
-		indices[device.ID] = len(out)
-		out = append(out, device)
-	}
-	return out
 }

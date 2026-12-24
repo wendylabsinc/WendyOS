@@ -10,7 +10,7 @@ import (
 	"syscall/js"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/browserauth"
+	"github.com/wendylabsinc/wendy/go/internal/shared/browserauth"
 	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
 )
 

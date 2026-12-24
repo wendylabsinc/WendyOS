@@ -3,7 +3,7 @@ package backend
 import (
 	"context"
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"slices"
 	"testing"
 )

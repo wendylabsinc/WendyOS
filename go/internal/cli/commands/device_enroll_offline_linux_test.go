@@ -27,8 +27,8 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/services"
 	"github.com/wendylabsinc/wendy/go/internal/agent/usbgadget"
-	"github.com/wendylabsinc/wendy/go/internal/cli/cloudenroll"
-	"github.com/wendylabsinc/wendy/go/internal/cli/linklocal"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudenroll"
+	"github.com/wendylabsinc/wendy/go/internal/shared/linklocal"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"

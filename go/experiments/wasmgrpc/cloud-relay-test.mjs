@@ -1,5 +1,5 @@
 // Run browserauth's opt-in live relay test under Go WASM and browser WebSocket.
-// GOOS=js GOARCH=wasm go test -c -o /tmp/wendy-browserauth.test.wasm ./go/internal/cli/browserauth
+// GOOS=js GOARCH=wasm go test -c -o /tmp/wendy-browserauth.test.wasm ./go/internal/shared/browserauth
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import WebSocket from '../../../web-client/node_modules/ws/wrapper.mjs';

@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 	"io"
 	"strconv"
 	"strings"
@@ -784,10 +785,7 @@ func authStatusCertInfo(pemCert string, now time.Time) *authStatusCert {
 // authStatusEndpoint is the address `auth status` labels "Cloud:" — the
 // dashboard URL when stored, else the gRPC endpoint.
 func authStatusEndpoint(auth config.AuthConfig) string {
-	if auth.CloudDashboard != "" {
-		return auth.CloudDashboard
-	}
-	return auth.CloudGRPC
+	return savedaccount.Endpoint(auth)
 }
 
 func newAuthStatusCmd() *cobra.Command {
@@ -1026,11 +1024,13 @@ func newAuthUseCmd() *cobra.Command {
 			if len(chosen.Certificates) == 0 {
 				return fmt.Errorf("auth context %q has no certificates; re-run 'wendy auth login'", chosen.Name)
 			}
-			cfg.CurrentContext = chosen.Name
-			if err := config.Save(cfg); err != nil {
+			// A refresh or logout may have happened while the picker was open.
+			// Select only the context under the shared account lock.
+			committed, err := savedaccount.SelectPicked(*chosen)
+			if err != nil {
 				return fmt.Errorf("saving config: %w", err)
 			}
-			fmt.Println(tui.SuccessMessage(fmt.Sprintf("Switched to context %q (%s).", chosen.Name, authSessionLabel(chosen))))
+			fmt.Println(tui.SuccessMessage(fmt.Sprintf("Switched to context %q (%s).", committed.Name, authSessionLabel(committed))))
 			return nil
 		},
 	}

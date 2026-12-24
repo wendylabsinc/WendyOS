@@ -2,7 +2,7 @@ package commands
 
 import (
 	"context"
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"net"
 )
 

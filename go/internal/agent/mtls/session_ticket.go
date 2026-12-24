@@ -34,7 +34,7 @@ const ticketMetaPrefix = "wendy-mtls/1:"
 // simply overwrote its cached ticket on each connect could chain tickets
 // indefinitely and never trigger another full ML-DSA verification, no matter
 // how old the original handshake was. The actual bound is enforced
-// CLIENT-side (go/internal/cli/tlscache.Cache): the client keeps only the
+// CLIENT-side (go/internal/shared/tlscache.Cache): the client keeps only the
 // ticket from its last FULL handshake and discards tickets minted on resumed
 // connections (Cache.SetResumed/Put). Combined with Go's own
 // maxSessionTicketLifetime (7 days) check on both this server and the client,

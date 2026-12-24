@@ -88,7 +88,7 @@ A board that has just rebooted is a hostile environment for this sequence: boot
 logs keep the stream continuously readable so it never goes quiet, bytes can be
 dropped, and the device is not ready to serve WendyCom for some time after USB
 comes up. The CLI's implementation (`serialHandshake`, in
-`go/internal/cli/liteclient/link_direct.go`) is therefore more aggressive than
+`go/internal/shared/liteclient/link_direct.go`) is therefore more aggressive than
 the steps above, collapsing 2-5 into a single retry loop:
 
 - **Steps 2 and 5 go out as one write.** Each attempt sends

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest/cloudrequesttest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest/cloudrequesttest"
 )
 
 // The Cloud grant JWKS fetch sends a correlation id through whatever client

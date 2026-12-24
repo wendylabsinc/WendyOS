@@ -73,7 +73,7 @@ require (
 	github.com/ulikunitz/xz v0.5.15
 	github.com/vishvananda/netlink v1.3.1
 	github.com/vishvananda/netns v0.0.5
-	github.com/wendylabsinc/WendyOS/go/babel v0.0.0
+	github.com/wendylabsinc/WendyOS/go/babel v0.0.0-20261221182432-95b754915ec4
 	go.bug.st/serial v1.8.0
 	go.etcd.io/bbolt v1.5.0
 	go.opentelemetry.io/proto/otlp v1.11.1
