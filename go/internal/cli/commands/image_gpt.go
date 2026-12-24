@@ -128,7 +128,7 @@ func readImageGPTFrom(open func() (io.ReadCloser, error)) *imageGPT {
 // peekGPT parses the GPT at the start of the stream without consuming it:
 // the bytes it reads are put back in front of the stream, and a read error
 // is kept for the write to report.
-func (s *imageStream) peekGPT() *imageGPT {
+func peekGPT(s *imageStream) *imageGPT {
 	head, g, err := readImageHead(s.ReadCloser)
 	rest := io.Reader(s.ReadCloser)
 	if err != nil {

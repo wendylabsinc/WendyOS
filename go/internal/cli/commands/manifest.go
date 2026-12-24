@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/installjobs"
 	"github.com/wendylabsinc/wendy/go/osimage"
 	"golang.org/x/sync/errgroup"
 )
@@ -183,41 +184,21 @@ func getAvailablePRDevices(ctx context.Context, pr int) ([]deviceInfo, error) {
 	return devices, nil
 }
 
-// thorDeviceType is the manifest key / --device-type for the AGX Thor.
-const thorDeviceType = "jetson-agx-thor"
-
-// orinDeviceType is the manifest key / --device-type for the AGX Orin. Unlike
-// Thor it supports two install modes: the NVMe disk image (regular drive
-// flow) and the onboard-eMMC USB-recovery flash (--storage emmc).
-const orinDeviceType = "jetson-agx-orin"
-
-const orinNanoDeviceType = "jetson-orin-nano"
+const (
+	thorDeviceType     = installjobs.ThorDeviceType
+	orinDeviceType     = installjobs.OrinDeviceType
+	orinNanoDeviceType = installjobs.OrinNanoDeviceType
+)
 
 func isT234RecoveryDevice(deviceType string) bool {
-	return deviceType == orinDeviceType || deviceType == orinNanoDeviceType
+	return installjobs.IsT234RecoveryDevice(deviceType)
 }
 
-// fetchInstallMainManifest is the master manifest that install aliases are
-// read from; tests replace it so commands that never reach a manifest stay offline.
-var fetchInstallMainManifest = func(ctx context.Context, pr int) (*mainManifest, error) {
-	if pr > 0 {
-		return osimage.FetchPRCatalog(ctx, pr)
-	}
-	return osimage.FetchCatalog(ctx)
-}
+// Tests replace the catalog fetch to run without a network.
+var fetchInstallMainManifest = installjobs.Catalog
 
-// resolveInstallDeviceType maps a device type that the manifest marks as an
-// alias to the device and storage it stands for.
 func resolveInstallDeviceType(ctx context.Context, deviceType, storage string, pr int) (string, string, error) {
-	if deviceType == "" {
-		return deviceType, storage, nil
-	}
-	main, err := fetchInstallMainManifest(ctx, pr)
-	if err != nil {
-		// No alias is known without the manifest; the steps that need it report the failure.
-		return deviceType, storage, nil
-	}
-	return osimage.ResolveAlias(main, deviceType, storage)
+	return installjobs.ResolveDeviceType(ctx, deviceType, storage, pr, fetchInstallMainManifest)
 }
 
 // thorFlashpackInfo is the resolved flashpack download for a Thor version.

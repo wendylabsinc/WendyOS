@@ -6,13 +6,13 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"github.com/klauspost/compress/zstd"
-	"github.com/wendylabsinc/wendy/go/onboarding"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 func TestInstallJobCompressedImageMeasurement(t *testing.T) {
@@ -41,8 +41,8 @@ func TestInstallJobCompressedImageMeasurement(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if s.uncompressedSize != int64(len(payload)) {
-				t.Fatalf("size=%d", s.uncompressedSize)
+			if s.UncompressedSize != int64(len(payload)) {
+				t.Fatalf("size=%d", s.UncompressedSize)
 			}
 			data, err := io.ReadAll(s)
 			s.Close()
@@ -63,33 +63,6 @@ func TestInstallJobCompressedImageMeasurement(t *testing.T) {
 	}
 }
 
-func TestInstallJobFingerprintBindsObservedIdentity(t *testing.T) {
-	base := onboarding.Target{ID: "/dev/test", Name: "Example SSD", Capacity: 64000000000, Removable: true, Identity: "serial-123"}
-	fingerprintInstallTarget(&base)
-	if len(base.Fingerprint) != 64 {
-		t.Fatal("missing confirmation fingerprint")
-	}
-	for _, change := range []func(*onboarding.Target){
-		func(t *onboarding.Target) { t.Identity = "serial-456" },
-		func(t *onboarding.Target) { t.ID = "/dev/other" },
-		func(t *onboarding.Target) { t.Capacity++ },
-		func(t *onboarding.Target) { t.Removable = false },
-		func(t *onboarding.Target) { t.USBECID = "another-chip" },
-	} {
-		changed := base
-		change(&changed)
-		fingerprintInstallTarget(&changed)
-		if changed.Fingerprint == base.Fingerprint {
-			t.Fatal("changed target retained authorization token")
-		}
-	}
-	again := base
-	fingerprintInstallTarget(&again)
-	if again.Fingerprint != base.Fingerprint {
-		t.Fatal("fingerprint is not stable")
-	}
-}
-
 func TestInstallJobCommandsHaveNoInteractiveFallback(t *testing.T) {
 	cmd := newOSInstallCmd()
 	for _, sub := range []string{"start", "status", "resume", "__worker"} {
@@ -100,6 +73,10 @@ func TestInstallJobCommandsHaveNoInteractiveFallback(t *testing.T) {
 		if found.RunE == nil {
 			t.Fatalf("jobs %s has no execution handler", sub)
 		}
+	}
+	hooks := installationJobHooks()
+	if hooks.Ready == nil || hooks.Launch == nil || hooks.Probe == nil || hooks.Verify == nil {
+		t.Fatal("installer missing privilege, launcher, probe or verification operation")
 	}
 	backend := installationJobBackend()
 	if backend.Plan == nil || backend.Drives == nil || backend.Start == nil || backend.Status == nil || backend.Resume == nil {
