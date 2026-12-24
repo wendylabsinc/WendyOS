@@ -6,8 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -36,24 +38,24 @@ func TestCloudSelectorCertificateExpiresDuringRenewal(t *testing.T) {
 				}},
 			}
 			setTempConfig(t, &config.Config{Auth: []config.AuthConfig{auth}})
-			t.Setenv(renewEndpointEnv, "https://renew.example/v1/renew")
-			oldNow, oldExpiry, oldRenew := timeNowFn, leafNotAfterFn, renewViaPKICore
+			t.Setenv(cloudaccess.RenewEndpointEnv, "https://renew.example/v1/renew")
+			oldNow, oldExpiry, oldRenew := cloudaccess.TimeNowFn, cloudaccess.LeafNotAfterFn, cloudaccess.RenewViaPKICore
 			oldRefresh := refreshDefaultCloudCertificateFn
 			oldFetch, oldConnect := fetchDefaultCloudAssetsV2Fn, connectDefaultCloudAssetV2Fn
 			t.Cleanup(func() {
-				timeNowFn, leafNotAfterFn, renewViaPKICore = oldNow, oldExpiry, oldRenew
+				cloudaccess.TimeNowFn, cloudaccess.LeafNotAfterFn, cloudaccess.RenewViaPKICore = oldNow, oldExpiry, oldRenew
 				refreshDefaultCloudCertificateFn = oldRefresh
 				fetchDefaultCloudAssetsV2Fn, connectDefaultCloudAssetV2Fn = oldFetch, oldConnect
 			})
-			timeNowFn = func() time.Time { return now }
-			leafNotAfterFn = func(cert string) (time.Time, error) {
+			cloudaccess.TimeNowFn = func() time.Time { return now }
+			cloudaccess.LeafNotAfterFn = func(cert string) (time.Time, error) {
 				if cert == "fresh" {
 					return expiry.Add(time.Hour), nil
 				}
 				return expiry, nil
 			}
 			renewCalls, refreshCalls := 0, 0
-			renewViaPKICore = func(context.Context, string, *config.AuthConfig) (string, string, string, error) {
+			cloudaccess.RenewViaPKICore = func(context.Context, string, *config.AuthConfig) (string, string, string, error) {
 				renewCalls++
 				now = expiry.Add(time.Second)
 				return "", "", "", errors.New("renewal transport failed")
@@ -85,7 +87,7 @@ func TestCloudSelectorCertificateExpiresDuringRenewal(t *testing.T) {
 				if err != nil || cfg.Auth[0].RefreshToken != "rotated" || cfg.Auth[0].Certificates[0].PemCertificate != "fresh" {
 					t.Fatalf("refreshed credentials were not persisted: %v", err)
 				}
-			} else if !errors.Is(err, errCertExpired) || refreshCalls != 0 || discoveredWith != "" || connectedWith != "" {
+			} else if !errors.Is(err, cloudaccess.ErrCertExpired) || refreshCalls != 0 || discoveredWith != "" || connectedWith != "" {
 				t.Fatalf("expired certificate reached discovery/tunnel: err=%v, refreshes=%d, discovery=%q, tunnel=%q", err, refreshCalls, discoveredWith, connectedWith)
 			}
 		})

@@ -22,6 +22,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/chunk"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/flock"
 )
 
@@ -698,7 +699,7 @@ func lockOCILayoutDirNotify(ctx context.Context, dir string, onWait func()) (fun
 		if onWait != nil {
 			onWait()
 		}
-		if err := blockLockFile(ctx, f); err != nil {
+		if err := cloudaccess.BlockLockFile(ctx, f); err != nil {
 			_ = f.Close()
 			return nil, fmt.Errorf("acquiring OCI layout lock: %w", err)
 		}

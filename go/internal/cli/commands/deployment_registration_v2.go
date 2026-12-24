@@ -6,11 +6,13 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
-
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc"
 )
@@ -24,7 +26,7 @@ func noticeReplacedDeployment(ctx context.Context, conn *grpcclient.AgentConnect
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	_ = (accountops.Services{Refresh: EnsureCloudAccessToken}).WithCampaignCloud(ctx, conn, func(ctx context.Context, cloud grpc.ClientConnInterface, _ *config.AuthConfig, device *agentpb.ProvisionedResponse) error {
+	_ = (accountops.Services{Refresh: cloudaccess.EnsureCloudAccessToken}).WithCampaignCloud(ctx, conn, func(ctx context.Context, cloud grpc.ClientConnInterface, _ *config.AuthConfig, device *agentpb.ProvisionedResponse) error {
 		identity, err := certs.ParsePrincipal(device.GetPrincipalUri())
 		if err != nil || identity.TenantUUID == "" || device.GetAssetUuid() == "" {
 			return err

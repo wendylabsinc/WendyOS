@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/enrollflow"
+
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -27,7 +29,7 @@ func resolveNearbyAccount(ctx context.Context, account, organization string) (*c
 }
 
 func DesktopPrepareNearbyEnrollment(ctx context.Context, account, organization, name string, state *pb.SetupStatusResponse, beforeMint func()) (*DesktopNearbyCredential, error) {
-	return enrollflow.PrepareNearby(ctx, account, organization, name, state, beforeMint, resolveNearbyAccount, ensureOAuthAccessToken)
+	return enrollflow.PrepareNearby(ctx, account, organization, name, state, beforeMint, resolveNearbyAccount, cloudaccess.EnsureCloudAccessToken)
 }
 
 func DesktopCheckNearbyEnrollment(ctx context.Context, credential *DesktopNearbyCredential) (bool, error) {

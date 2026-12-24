@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -63,15 +64,15 @@ func cancelledCtx(t *testing.T) context.Context {
 }
 
 func TestRefreshCertsForAuthRenewsAgainstPKICore(t *testing.T) {
-	t.Setenv(renewEndpointEnv, "https://renew.pki.example:8451/v1/renew")
+	t.Setenv(cloudaccess.RenewEndpointEnv, "https://renew.pki.example:8451/v1/renew")
 
 	var gotEndpoint string
-	orig := renewViaPKICore
-	renewViaPKICore = func(_ context.Context, endpoint string, _ *config.AuthConfig) (string, string, string, error) {
+	orig := cloudaccess.RenewViaPKICore
+	cloudaccess.RenewViaPKICore = func(_ context.Context, endpoint string, _ *config.AuthConfig) (string, string, string, error) {
 		gotEndpoint = endpoint
 		return "renewed-leaf", "renewed-chain", "renewed-key", nil
 	}
-	t.Cleanup(func() { renewViaPKICore = orig })
+	t.Cleanup(func() { cloudaccess.RenewViaPKICore = orig })
 
 	auth := &config.AuthConfig{
 		CloudGRPC: "api.example:443",
@@ -115,30 +116,30 @@ func TestRefreshCertsForAuthRefusesWhatPKICoreCannotRenew(t *testing.T) {
 			name:     "a leaf with no tenant principal is not pki-core's to renew",
 			certPEM:  leafWithURIs(t, testLegacyURN),
 			endpoint: "https://renew.pki.example:8451/v1/renew",
-			want:     errCertNotPKIIssued,
+			want:     cloudaccess.ErrCertNotPKIIssued,
 		},
 		{
 			name:     "an unparseable certificate carries no principal either",
 			certPEM:  "not a pem at all",
 			endpoint: "https://renew.pki.example:8451/v1/renew",
-			want:     errCertNotPKIIssued,
+			want:     cloudaccess.ErrCertNotPKIIssued,
 		},
 		{
 			name:    "no renew frontend configured",
 			certPEM: leafWithURIs(t, testTenantPrincipal),
-			want:    errNoRenewEndpoint,
+			want:    cloudaccess.ErrNoRenewEndpoint,
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(renewEndpointEnv, tc.endpoint)
+			t.Setenv(cloudaccess.RenewEndpointEnv, tc.endpoint)
 
-			orig := renewViaPKICore
-			renewViaPKICore = func(context.Context, string, *config.AuthConfig) (string, string, string, error) {
+			orig := cloudaccess.RenewViaPKICore
+			cloudaccess.RenewViaPKICore = func(context.Context, string, *config.AuthConfig) (string, string, string, error) {
 				t.Fatal("renewal was attempted for a certificate pki-core cannot renew")
 				return "", "", "", nil
 			}
-			t.Cleanup(func() { renewViaPKICore = orig })
+			t.Cleanup(func() { cloudaccess.RenewViaPKICore = orig })
 
 			auth := &config.AuthConfig{
 				Certificates: []config.CertificateInfo{{PemCertificate: tc.certPEM}},
@@ -159,12 +160,12 @@ func TestRenewalRefusalsOfferRelogin(t *testing.T) {
 		err  error
 		want bool
 	}{
-		{"no tenant lineage", errCertNotPKIIssued, true},
-		{"expired certificate", errCertExpired, true},
-		{"budget exhausted", renewUnavailableError{reason: "not renewable", needsFreshCert: true}, true},
-		{"possession not proven", renewUnavailableError{reason: "not accepted", needsFreshCert: true}, true},
-		{"needs an approved grant", renewUnavailableError{reason: "needs a grant"}, false},
-		{"frontend was unreachable", renewUnavailableError{reason: "the renew frontend answered 503"}, false},
+		{"no tenant lineage", cloudaccess.ErrCertNotPKIIssued, true},
+		{"expired certificate", cloudaccess.ErrCertExpired, true},
+		{"budget exhausted", cloudaccess.RenewUnavailableError{Reason: "not renewable", NeedsFreshCert: true}, true},
+		{"possession not proven", cloudaccess.RenewUnavailableError{Reason: "not accepted", NeedsFreshCert: true}, true},
+		{"needs an approved grant", cloudaccess.RenewUnavailableError{Reason: "needs a grant"}, false},
+		{"frontend was unreachable", cloudaccess.RenewUnavailableError{Reason: "the renew frontend answered 503"}, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -176,14 +177,14 @@ func TestRenewalRefusalsOfferRelogin(t *testing.T) {
 }
 
 func TestRefreshCertsForAuthDerivesTheRenewEndpoint(t *testing.T) {
-	t.Setenv(renewEndpointEnv, "")
-	orig := renewViaPKICore
+	t.Setenv(cloudaccess.RenewEndpointEnv, "")
+	orig := cloudaccess.RenewViaPKICore
 	var endpoint string
-	renewViaPKICore = func(_ context.Context, e string, _ *config.AuthConfig) (string, string, string, error) {
+	cloudaccess.RenewViaPKICore = func(_ context.Context, e string, _ *config.AuthConfig) (string, string, string, error) {
 		endpoint = e
 		return "leaf", "chain", "key", nil
 	}
-	t.Cleanup(func() { renewViaPKICore = orig })
+	t.Cleanup(func() { cloudaccess.RenewViaPKICore = orig })
 	auth := &config.AuthConfig{
 		CloudGRPC:    "api.dev.wendy.sh:443",
 		PKIEndpoint:  "https://identity.dev.pki.wendy.sh/v1/identity/certificate",

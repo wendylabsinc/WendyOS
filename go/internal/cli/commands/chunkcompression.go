@@ -10,9 +10,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/chunkupload"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/flock"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 )
 
@@ -297,7 +298,7 @@ func rememberChunkUploadStall(key string, now time.Time) error {
 		return fmt.Errorf("acquiring stall lock: %w", err)
 	}
 	if !locked {
-		if err := blockLockFile(ctx, f); err != nil {
+		if err := cloudaccess.BlockLockFile(ctx, f); err != nil {
 			return fmt.Errorf("acquiring stall lock: %w", err)
 		}
 	}

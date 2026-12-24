@@ -22,9 +22,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 
 func resetAutomaticCertReissue(t *testing.T) {
@@ -68,7 +69,7 @@ func reissueTestSession(t *testing.T, status int, tenant string, from, until tim
 	}
 	resetAutomaticCertReissue(t)
 	t.Setenv("WENDY_SECRET_STORE", "file")
-	t.Setenv(renewEndpointEnv, "")
+	t.Setenv(cloudaccess.RenewEndpointEnv, "")
 	keyPEM, err := certs.GenerateMLDSAKeyPair()
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +78,7 @@ func reissueTestSession(t *testing.T, status int, tenant string, from, until tim
 	if err != nil {
 		t.Fatal(err)
 	}
-	thumbprint, _ := operatorJWKThumbprint(key)
+	thumbprint, _ := cloudaccess.OperatorJWKThumbprint(key)
 	authority, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	tokens, issues := new(atomic.Int32), new(atomic.Int32)
 	var issuer string
@@ -87,9 +88,9 @@ func reissueTestSession(t *testing.T, status int, tenant string, from, until tim
 		}
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
-			_ = json.NewEncoder(w).Encode(oidcProviderMetadata{Issuer: issuer, AuthorizationEndpoint: issuer + "/authorize", TokenEndpoint: issuer + "/token", JWKSURI: issuer + "/jwks"})
+			_ = json.NewEncoder(w).Encode(cloudaccess.OIDCProviderMetadata{Issuer: issuer, AuthorizationEndpoint: issuer + "/authorize", TokenEndpoint: issuer + "/token", JWKSURI: issuer + "/jwks"})
 		case "/jwks":
-			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []oidcJWK{testES256JWK(authority, "authority")}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []cloudaccess.OIDCJWK{testES256JWK(authority, "authority")}})
 		case "/token":
 			n := tokens.Add(1)
 			_ = r.ParseForm()
@@ -105,7 +106,7 @@ func reissueTestSession(t *testing.T, status int, tenant string, from, until tim
 			if r.Form.Get("resource") == "https://cloud.example/api" && opts.cloudSubject != "" {
 				claims["sub"] = opts.cloudSubject
 			}
-			_ = json.NewEncoder(w).Encode(oidcTokenResponse{AccessToken: testES256Token(t, authority, "authority", claims), RefreshToken: fmt.Sprintf("refresh-%d", n+1), ExpiresIn: 3600, TokenType: "DPoP"})
+			_ = json.NewEncoder(w).Encode(cloudaccess.OIDCTokenResponse{AccessToken: testES256Token(t, authority, "authority", claims), RefreshToken: fmt.Sprintf("refresh-%d", n+1), ExpiresIn: 3600, TokenType: "DPoP"})
 		case "/v1/identity/certificate":
 			issues.Add(1)
 			if status != 200 {
@@ -152,12 +153,12 @@ func TestAutomaticCertificateReissueSpendAndCustody(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			auth, tokens, issues := reissueTestSession(t, tc.status, tc.tenant, tc.from, tc.until)
-			oldNow := timeNowFn
-			timeNowFn = func() time.Time { return now }
-			t.Cleanup(func() { timeNowFn = oldNow })
+			oldNow := cloudaccess.TimeNowFn
+			cloudaccess.TimeNowFn = func() time.Time { return now }
+			t.Cleanup(func() { cloudaccess.TimeNowFn = oldNow })
 			held := auth.Certificates[0].PemCertificate
 			first := prepareDefaultCloudCertificate(context.Background(), auth)
-			if (first != nil) != tc.wantErr || isOIDCSignInRefused(first) != tc.authRefused {
+			if (first != nil) != tc.wantErr || cloudaccess.IsOIDCSignInRefused(first) != tc.authRefused {
 				t.Fatalf("outcome=%v", first)
 			}
 			if tc.name == "tenant mismatch" && !strings.Contains(first.Error(), "while renewing tenant") {
@@ -195,8 +196,8 @@ func TestOIDCTokenFailuresOnlySuggestLoginWhenAuthRefuses(t *testing.T) {
 		{400, "invalid_grant", true}, {400, "access_denied", true}, {401, "", true}, {403, "", true},
 		{400, "invalid_resource", false}, {400, "invalid_scope", false}, {429, "", false}, {503, "", false},
 	} {
-		err := oidcTokenFailure(tc.status, []byte(fmt.Sprintf(`{"error":%q}`, tc.code)))
-		if isOIDCSignInRefused(err) != tc.refused || strings.Contains(err.Error(), "wendy auth login") != tc.refused {
+		err := cloudaccess.OIDCTokenFailure(tc.status, []byte(fmt.Sprintf(`{"error":%q}`, tc.code)))
+		if cloudaccess.IsOIDCSignInRefused(err) != tc.refused || strings.Contains(err.Error(), "wendy auth login") != tc.refused {
 			t.Fatalf("unexpected sign-in guidance: %v", err)
 		}
 	}
@@ -313,7 +314,7 @@ func TestAutomaticCertificateReissuePersistenceFailureIsFatal(t *testing.T) {
 	auth.OAuthIssuer = "https://auth.example"
 	auth.Certificates[0].PemCertificate = certPEM(t, time.Now().Add(5*time.Minute))
 	setTempConfig(t, &config.Config{Auth: []config.AuthConfig{*auth}})
-	t.Setenv(renewEndpointEnv, "")
+	t.Setenv(cloudaccess.RenewEndpointEnv, "")
 	previous := refreshDefaultCloudCertificateFn
 	t.Cleanup(func() { refreshDefaultCloudCertificateFn = previous })
 	calls := 0
@@ -340,7 +341,7 @@ func TestOIDCTokenFailureDoesNotEchoProviderSecretsOrControls(t *testing.T) {
 		`{"error":"invalid_grant","error_description":"access-token-secret\n\u001b[31mforged log"}`,
 		`{"error":"access-token-secret\n\u001b[31mforged log"}`,
 	} {
-		err := oidcTokenFailure(400, []byte(body))
+		err := cloudaccess.OIDCTokenFailure(400, []byte(body))
 		if strings.ContainsAny(err.Error(), "\r\n\x1b") || strings.Contains(err.Error(), "access-token-secret") {
 			t.Fatalf("unsafe diagnostic: %q", err.Error())
 		}
@@ -354,11 +355,11 @@ func TestAutomaticCertificateReissueRechecksExpiryAfterFailure(t *testing.T) {
 	until := time.Now().Add(time.Second)
 	auth.Certificates[0].PemCertificate = certPEM(t, until)
 	setTempConfig(t, &config.Config{Auth: []config.AuthConfig{*auth}})
-	t.Setenv(renewEndpointEnv, "")
-	oldNow, oldRefresh := timeNowFn, refreshDefaultCloudCertificateFn
-	t.Cleanup(func() { timeNowFn, refreshDefaultCloudCertificateFn = oldNow, oldRefresh })
+	t.Setenv(cloudaccess.RenewEndpointEnv, "")
+	oldNow, oldRefresh := cloudaccess.TimeNowFn, refreshDefaultCloudCertificateFn
+	t.Cleanup(func() { cloudaccess.TimeNowFn, refreshDefaultCloudCertificateFn = oldNow, oldRefresh })
 	now := until.Add(-time.Second)
-	timeNowFn = func() time.Time { return now }
+	cloudaccess.TimeNowFn = func() time.Time { return now }
 	refused := errors.New("PKI unavailable")
 	refreshDefaultCloudCertificateFn = func(context.Context, *config.AuthConfig) error { now = until; return refused }
 	if err := prepareDefaultCloudCertificate(context.Background(), auth); !errors.Is(err, refused) {
@@ -369,9 +370,9 @@ func TestAutomaticCertificateReissueRechecksExpiryAfterFailure(t *testing.T) {
 func TestExplicitCertificateRefreshAcceptsShortPolicyLifetime(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	_, tokens, issues := reissueTestSession(t, 200, testOperatorTenant, now, now.Add(10*time.Minute))
-	oldNow := timeNowFn
-	timeNowFn = func() time.Time { return now }
-	t.Cleanup(func() { timeNowFn = oldNow })
+	oldNow := cloudaccess.TimeNowFn
+	cloudaccess.TimeNowFn = func() time.Time { return now }
+	t.Cleanup(func() { cloudaccess.TimeNowFn = oldNow })
 	for range 2 {
 		if err := refreshCerts(context.Background(), false); err != nil {
 			t.Fatalf("explicit refresh rejected short tenant policy: %v", err)
@@ -403,7 +404,7 @@ func TestOIDCCertificateRefreshCheckpointsEveryRotation(t *testing.T) {
 			}}
 			auth, tokens, issues := reissueTestSession(t, 200, testOperatorTenant, time.Now(), time.Now().Add(10*time.Minute), opts)
 			held := auth.Certificates[0].PemCertificate
-			unlock, err := acquireAuthRefreshLock(context.Background())
+			unlock, err := cloudaccess.AcquireAuthRefreshLock(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -448,7 +449,7 @@ func TestOIDCCertificateRefreshStopsAtFailedRotationCheckpoint(t *testing.T) {
 			}}
 			auth, tokens, issues := reissueTestSession(t, 200, testOperatorTenant, time.Now(), time.Now().Add(10*time.Minute), opts)
 			held := auth.Certificates[0].PemCertificate
-			unlock, err := acquireAuthRefreshLock(context.Background())
+			unlock, err := cloudaccess.AcquireAuthRefreshLock(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -486,10 +487,10 @@ func TestNonCurrentCertificateReissueIsQuietUntilExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	var notices bytes.Buffer
-	oldNotice, oldNow := noticeOut, timeNowFn
+	oldNotice, oldNow := noticeOut, cloudaccess.TimeNowFn
 	noticeOut = &notices
-	timeNowFn = func() time.Time { return now }
-	t.Cleanup(func() { noticeOut, timeNowFn = oldNotice, oldNow })
+	cloudaccess.TimeNowFn = func() time.Time { return now }
+	t.Cleanup(func() { noticeOut, cloudaccess.TimeNowFn = oldNotice, oldNow })
 	for range 3 {
 		stdout, stderr := captureBoth(t, func() {
 			if err := prepareDefaultCloudCertificate(context.Background(), auth); err != nil {
