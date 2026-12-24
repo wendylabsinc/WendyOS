@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"context"
 	"errors"
 	"io"
 	"os"
@@ -10,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
-
-	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func writeWendyJSON(t *testing.T, body string) string {
@@ -74,12 +73,9 @@ func TestResolveCameraCredentialsPrefersConfig(t *testing.T) {
 		"appId": "demo", "version": "0.1.0",
 		"entitlements": [{ "type": "camera", "user": "operator", "password": "fromconfig" }]
 	}`)
-	var got *agentpb.SetCameraCredentialsRequest
-	err := resolveCameraCredentials(context.Background(), newDiscardOutputCmd(),
-		func(_ context.Context, r *agentpb.SetCameraCredentialsRequest) error {
-			got = r
-			return nil
-		}, 200, dir, true)
+	client := &cameraPairTestClient{}
+	err := resolveCameraCredentials(t.Context(), newDiscardOutputCmd(), client, 200, dir, true)
+	got := client.saved
 	if err != nil {
 		t.Fatalf("resolveCameraCredentials: %v", err)
 	}
@@ -87,7 +83,7 @@ func TestResolveCameraCredentialsPrefersConfig(t *testing.T) {
 		t.Fatal("credentials were never stored")
 	}
 	if got.GetUsername() != "operator" || got.GetPassword() != "fromconfig" {
-		t.Fatalf("stored %q/%q, want the wendy.json values", got.GetUsername(), got.GetPassword())
+		t.Fatal("stored credentials did not match wendy.json")
 	}
 	if got.GetDeviceId() != 200 {
 		t.Fatalf("device id = %d, want 200", got.GetDeviceId())
@@ -98,17 +94,14 @@ func TestResolveCameraCredentialsPrefersConfig(t *testing.T) {
 // still work.
 func TestResolveCameraCredentialsFromEnvironment(t *testing.T) {
 	t.Setenv("WENDY_CAMERA_PASSWORD", "fromenv")
-	var got *agentpb.SetCameraCredentialsRequest
-	err := resolveCameraCredentials(context.Background(), newDiscardOutputCmd(),
-		func(_ context.Context, r *agentpb.SetCameraCredentialsRequest) error {
-			got = r
-			return nil
-		}, 201, t.TempDir(), true)
+	client := &cameraPairTestClient{}
+	err := resolveCameraCredentials(t.Context(), newDiscardOutputCmd(), client, 201, t.TempDir(), true)
+	got := client.saved
 	if err != nil {
 		t.Fatalf("resolveCameraCredentials: %v", err)
 	}
 	if got.GetPassword() != "fromenv" {
-		t.Fatalf("password = %q, want the environment value", got.GetPassword())
+		t.Fatal("stored password did not match the environment")
 	}
 	if got.GetUsername() != defaultCameraUser {
 		t.Fatalf("username = %q, want %q", got.GetUsername(), defaultCameraUser)
@@ -118,11 +111,11 @@ func TestResolveCameraCredentialsFromEnvironment(t *testing.T) {
 // Nothing to read and nowhere to prompt must produce an actionable error rather
 // than hang waiting on a terminal that is not there.
 func TestResolveCameraCredentialsNonInteractive(t *testing.T) {
-	err := resolveCameraCredentials(context.Background(), newDiscardOutputCmd(),
-		func(_ context.Context, _ *agentpb.SetCameraCredentialsRequest) error {
-			t.Fatal("credentials were stored despite having none")
-			return nil
-		}, 202, t.TempDir(), false)
+	client := &cameraPairTestClient{}
+	err := resolveCameraCredentials(t.Context(), newDiscardOutputCmd(), client, 202, t.TempDir(), false)
+	if client.saved != nil {
+		t.Fatal("credentials were stored despite having none")
+	}
 	if !errors.Is(err, errNoCameraCredentials) {
 		t.Fatalf("err = %v, want errNoCameraCredentials", err)
 	}
@@ -133,19 +126,21 @@ func TestResolveCameraCredentialsNonInteractive(t *testing.T) {
 	}
 }
 
-// A store failure is surfaced, not swallowed, or the retry would fail again with
-// a confusing message.
+// Even a partially echoed or transformed value must stay out of the error
+// chain. Camera playback may obtain these credentials without a terminal.
 func TestResolveCameraCredentialsStoreFailure(t *testing.T) {
-	dir := writeWendyJSON(t, `{
+	t.Setenv("WENDY_CAMERA_PASSWORD", "test-password")
+	config := writeWendyJSON(t, `{
 		"appId": "demo", "version": "0.1.0",
-		"entitlements": [{ "type": "camera", "user": "admin", "password": "x" }]
+		"entitlements": [{ "type": "camera", "user": "admin", "password": "test-password" }]
 	}`)
-	sentinel := errors.New("device unreachable")
-	err := resolveCameraCredentials(context.Background(), newDiscardOutputCmd(),
-		func(_ context.Context, _ *agentpb.SetCameraCredentialsRequest) error { return sentinel },
-		200, dir, true)
-	if !errors.Is(err, sentinel) {
-		t.Fatalf("err = %v, want the store error", err)
+	for _, dir := range []string{config, t.TempDir()} {
+		remote := status.Error(codes.Internal, "admin:test%2Dpassword")
+		client := &cameraPairTestClient{err: remote}
+		err := resolveCameraCredentials(t.Context(), newDiscardOutputCmd(), client, 200, dir, true)
+		if client.saved == nil || err == nil || err.Error() != "saving camera login failed" || errors.Is(err, remote) || errors.Unwrap(err) != nil {
+			t.Fatal("camera playback must surface only the safe pairing failure")
+		}
 	}
 }
 

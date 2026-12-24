@@ -11,8 +11,8 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 )
 
 // errorEnvelope is the single line JSON mode writes to stderr for a failed
@@ -32,6 +32,7 @@ type errorBody struct {
 	// CorrelationID is the correlation id of the failed service call, for
 	// support.
 	CorrelationID string `json:"correlation_id,omitempty"`
+	CameraReason  string `json:"camera_reason,omitempty"`
 }
 
 // reportFailure reports err the way the invocation asked for (a JSON envelope
@@ -95,6 +96,7 @@ func newErrorEnvelope(err error, class string, outcome errorOutcome, executed *c
 		Retryable:     outcome.retryable,
 		NextSteps:     steps,
 		CorrelationID: cloudrequest.ErrorCorrelationID(err),
+		CameraReason:  commands.CameraErrorReason(err),
 	}}
 }
 

@@ -91,3 +91,9 @@ func cameraNeedsCredentials(err error) (uint32, bool) {
 func IsProducerRestart(err error) bool {
 	return streamreason.Has(err, streamreason.CameraProducerRestarted)
 }
+
+// NeedsCredentials distinguishes a camera login challenge from a Wendy account error.
+func NeedsCredentials(err error) bool {
+	_, ok := cameraNeedsCredentials(err)
+	return ok
+}

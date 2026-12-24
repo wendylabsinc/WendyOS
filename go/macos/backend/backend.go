@@ -4,6 +4,7 @@ package backend
 import (
 	"context"
 	"errors"
+	"github.com/wendylabsinc/wendy/go/internal/shared/pairing"
 	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 	"io"
 	"sync"
@@ -14,9 +15,9 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
-	"github.com/wendylabsinc/wendy/go/vpn"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"github.com/wendylabsinc/wendy/go/thermal"
+	"github.com/wendylabsinc/wendy/go/vpn"
 )
 
 type EventKind uint32
@@ -44,6 +45,7 @@ type Event struct {
 	Thermal         *ThermalFrame
 }
 type Backend struct {
+	pairingPolicy           pairing.Policy
 	deviceRPCSession        atomic.Pointer[deviceRPCSession]
 	previews                cameraPreviews
 	deviceWiFi              deviceWiFiSessions
@@ -98,8 +100,10 @@ type Backend struct {
 
 type secureLANConnectionKey struct{}
 
-func New() *Backend {
-	b := &Backend{events: make(chan Event, 64), cameraFirstFrameTimeout: 15 * time.Second, unpinDevice: commands.DesktopUnpin}
+func New() *Backend { return NewWithPairingPolicy(pairing.Configured()) }
+
+func NewWithPairingPolicy(policy pairing.Policy) *Backend {
+	b := &Backend{pairingPolicy: policy, events: make(chan Event, 64), cameraFirstFrameTimeout: 15 * time.Second, unpinDevice: commands.DesktopUnpin}
 	b.tunnelSession.SetActive(true)
 	b.appTunnelContext = b.tunnelSession.Context
 	b.connectTarget = func(ctx context.Context, selector string) (*grpcclient.AgentConnection, liteConnection, error) {
@@ -560,15 +564,15 @@ func (b *Backend) Cameras() ([]*pb.VideoDevice, error) {
 	if err != nil {
 		return nil, err
 	}
-	v, err := conn.VideoService.ListVideoDevices(ctx, &pb.ListVideoDevicesRequest{})
+	devices, err := cameraclient.List(ctx, conn.VideoService, cameraclient.ListOptions{})
 	if err != nil {
 		return nil, err
 	}
-	b.cameraDevices = make(map[uint32]*pb.VideoDevice, len(v.Devices))
-	for _, d := range v.Devices {
+	b.cameraDevices = make(map[uint32]*pb.VideoDevice, len(devices))
+	for _, d := range devices {
 		b.cameraDevices[d.GetId()] = d
 	}
-	return v.Devices, nil
+	return devices, nil
 }
 func (b *Backend) StopLogs(streamID, sessionID uint64) error {
 	_, done := b.begin()

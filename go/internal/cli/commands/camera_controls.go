@@ -2,6 +2,7 @@ package commands
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/wendylabsinc/wendy/go/camera"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -49,11 +51,11 @@ Run without an id to see which cameras this device has.`,
 				return err
 			}
 
-			resp, err := conn.VideoService.GetCameraControls(ctx, &agentpb.GetCameraControlsRequest{DeviceId: id})
+			controls, err := camera.ListControls(ctx, conn.VideoService, id)
 			if err != nil {
 				return fmt.Errorf("getting camera controls: %w", err)
 			}
-			return renderCameraControls(resp.GetControls())
+			return renderCameraControls(controls)
 		},
 	}
 }
@@ -117,7 +119,7 @@ Run "wendy device camera controls <id>" first to see the available controls and
 their ranges.
 
 To undo: --reset puts named controls back to the driver's default and stops
-persisting them, and --reset-all does that for every mutable control:
+persisting them, and --reset-all also clears saved values for inactive controls:
 
   wendy device camera set-control 0 --reset auto_exposure,exposure_time_absolute
   wendy device camera set-control 0 --reset-all`,
@@ -138,12 +140,9 @@ persisting them, and --reset-all does that for every mutable control:
 				return listControlsForChoice(cmd, id)
 			}
 
-			var controls []*agentpb.CameraControlSetting
-			if len(args) > 1 {
-				controls, err = parseControlAssignments(args[1:])
-				if err != nil {
-					return err
-				}
+			controls, err := camera.ParseControlSettings(args[1:])
+			if err != nil {
+				return err
 			}
 			ctx := cmd.Context()
 			conn, err := connectToAgent(ctx)
@@ -155,55 +154,18 @@ persisting them, and --reset-all does that for every mutable control:
 				return err
 			}
 
-			// --reset-all asks the camera which controls it has rather than
-			// keeping a list here, so it covers whatever that hardware exposes.
-			if resetAll {
-				got, err := conn.VideoService.GetCameraControls(ctx,
-					&agentpb.GetCameraControlsRequest{DeviceId: id})
-				if err != nil {
-					return fmt.Errorf("getting camera controls: %w", err)
-				}
-				// Every control, not just the currently mutable ones: a
-				// control gated inactive by a mode (exposure_time_absolute
-				// while auto_exposure is on) is exactly the one that would
-				// otherwise stay pinned in the store with no way to clear it.
-				for _, c := range got.GetControls() {
-					reset = append(reset, c.GetName())
-				}
+			names := make([]string, 0, len(reset))
+			for _, name := range reset {
+				names = append(names, strings.TrimSpace(name))
 			}
-			if len(controls) == 0 && len(reset) == 0 {
+			results, err := camera.ApplyControls(ctx, conn.VideoService, id, camera.ControlChanges{
+				Set: controls, Persist: !noPersist, Reset: names, ResetAll: resetAll,
+			})
+			if errors.Is(err, camera.ErrNoControlChanges) {
 				return fmt.Errorf("nothing to do: give name=value pairs, --reset <name>, or --reset-all")
 			}
-
-			// Set and reset are separate RPCs because they are separate
-			// operations -- reset changes what is PERSISTED, not just the
-			// value. Both can appear in one command line, so both are sent,
-			// and the results are reported together as one list.
-			var results []*agentpb.CameraControlResult
-			if len(controls) > 0 {
-				resp, err := conn.VideoService.SetCameraControls(ctx, &agentpb.SetCameraControlsRequest{
-					DeviceId: id,
-					Controls: controls,
-					Persist:  !noPersist,
-				})
-				if err != nil {
-					return fmt.Errorf("setting camera controls: %w", err)
-				}
-				results = append(results, resp.GetResults()...)
-			}
-			if len(reset) > 0 {
-				names := make([]string, 0, len(reset))
-				for _, n := range reset {
-					names = append(names, strings.TrimSpace(n))
-				}
-				resp, err := conn.VideoService.ResetCameraControls(ctx, &agentpb.ResetCameraControlsRequest{
-					DeviceId: id,
-					Names:    names,
-				})
-				if err != nil {
-					return fmt.Errorf("resetting camera controls: %w", err)
-				}
-				results = append(results, resp.GetResults()...)
+			if err != nil {
+				return err
 			}
 			return reportControlResults(cmd.OutOrStdout(), id, results)
 		},
@@ -213,28 +175,8 @@ persisting them, and --reset-all does that for every mutable control:
 	cmd.Flags().StringSliceVar(&reset, "reset", nil,
 		"Put these controls back to the driver's default and stop persisting them")
 	cmd.Flags().BoolVar(&resetAll, "reset-all", false,
-		"Put every mutable control back to the driver's default and forget them all")
+		"Reset all controls, including saved values for inactive controls")
 	return cmd
-}
-
-// parseControlAssignments turns name=value arguments into proto controls. Values
-// are integers: V4L2 controls are integer-valued (a menu like auto_exposure is
-// its numeric index, e.g. 1=Manual).
-func parseControlAssignments(args []string) ([]*agentpb.CameraControlSetting, error) {
-	out := make([]*agentpb.CameraControlSetting, 0, len(args))
-	for _, a := range args {
-		name, val, ok := strings.Cut(a, "=")
-		name = strings.TrimSpace(name)
-		if !ok || name == "" {
-			return nil, fmt.Errorf("expected name=value, got %q", a)
-		}
-		n, err := strconv.ParseInt(strings.TrimSpace(val), 10, 32)
-		if err != nil {
-			return nil, fmt.Errorf("control %q: value %q is not an integer", name, val)
-		}
-		out = append(out, &agentpb.CameraControlSetting{Name: name, Value: int32(n)})
-	}
-	return out, nil
 }
 
 // reportControlResults prints per-control outcomes and returns a non-nil error
@@ -275,11 +217,10 @@ func listCamerasForChoice(cmd *cobra.Command, sub string) error {
 		return err
 	}
 
-	resp, err := conn.VideoService.ListVideoDevices(ctx, &agentpb.ListVideoDevicesRequest{})
+	devices, err := camera.List(ctx, conn.VideoService, camera.ListOptions{})
 	if err != nil {
 		return fmt.Errorf("listing cameras: %w", err)
 	}
-	devices := resp.GetDevices()
 	if len(devices) == 0 {
 		return fmt.Errorf("no cameras found on this device")
 	}
@@ -315,11 +256,10 @@ func listControlsForChoice(cmd *cobra.Command, id uint32) error {
 		return err
 	}
 
-	resp, err := conn.VideoService.GetCameraControls(ctx, &agentpb.GetCameraControlsRequest{DeviceId: id})
+	controls, err := camera.ListControls(ctx, conn.VideoService, id)
 	if err != nil {
 		return fmt.Errorf("getting camera controls: %w", err)
 	}
-	controls := resp.GetControls()
 
 	var mutable []*agentpb.CameraControl
 	for _, c := range controls {

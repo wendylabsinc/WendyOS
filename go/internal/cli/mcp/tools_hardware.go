@@ -5,7 +5,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
-	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/hardware"
 )
 
 func (s *mcpServer) registerHardwareTools(srv *server.MCPServer) {
@@ -26,16 +26,12 @@ func (s *mcpServer) handleHardwareCapabilities(ctx context.Context, req mcpgo.Ca
 	if conn == nil {
 		return errNotConnected(), nil
 	}
-	hwReq := &agentpb.ListHardwareCapabilitiesRequest{}
-	if v := stringParam(req, "category"); v != "" {
-		hwReq.CategoryFilter = &v
-	}
-	resp, err := conn.AgentService.ListHardwareCapabilities(ctx, hwReq)
+	devices, err := hardware.Capabilities(ctx, conn.AgentService, stringParam(req, "category"))
 	if err != nil {
 		return errResult(codeFromGRPC(err), grpcErrString(err)), nil
 	}
 	var caps []map[string]any
-	for _, c := range resp.GetCapabilities() {
+	for _, c := range devices {
 		entry := map[string]any{
 			"category":    c.GetCategory(),
 			"device_path": c.GetDevicePath(),
