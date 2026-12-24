@@ -737,8 +737,7 @@ func main() {
 	}
 	sensorSup.SetGenericSink(mcusource.GenericSinks(genericSensorSinks...))
 	videoSvc.SetSensorCameraIdentities(sensorSup.CameraIdentities)
-	resolveSensorSource := mcusource.NewSourceResolver(meshCatalog.SensorSources)
-	sensorSup.SetSourceResolver(resolveSensorSource)
+	sensorSup.SetMeshSources(meshCatalog.SensorSources)
 	sensorRunner := mcusource.NewRunner(logger, sensorSup)
 	sensorAgentScope := func() certs.Scope {
 		certPEM, _, _ := mcuIdentity()

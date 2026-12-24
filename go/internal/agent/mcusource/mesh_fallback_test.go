@@ -1,9 +1,13 @@
 package mcusource
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/jpeg"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,12 +18,24 @@ import (
 	"go.uber.org/zap"
 )
 
+var nativeVideoPicture = sync.OnceValue(func() []byte {
+	var data bytes.Buffer
+	if err := jpeg.Encode(&data, image.NewGray(image.Rect(0, 0, 64, 48)), nil); err != nil {
+		panic(err)
+	}
+	return data.Bytes()
+})
+
 func nativeVideoClient() *fakeWendycomClient {
 	c := newFakeWendycomClient()
 	c.peerCert = certWithURI(meshSourcePrincipal)
 	c.manifest = &sensorpb.SensorManifest{Sensors: []*sensorpb.SensorDescriptor{{ChannelId: 1, Name: "camera",
-		Format: &sensorpb.SensorDescriptor_Video{Video: &sensorpb.VideoFormat{Codec: sensorpb.VideoFormat_MJPEG}}}}}
-	c.onSubscribe = func() { c.send(wholeFrame(1, 1)) }
+		Format: &sensorpb.SensorDescriptor_Video{Video: &sensorpb.VideoFormat{Codec: sensorpb.VideoFormat_MJPEG, Width: 64, Height: 48}}}}}
+	c.onSubscribe = func() {
+		frame := wholeFrame(1, 1)
+		frame.Payload = nativeVideoPicture()
+		c.send(frame)
+	}
 	return c
 }
 
