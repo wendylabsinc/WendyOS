@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"errors"
-	invite "github.com/wendylabsinc/wendy/go/proto/gen/cloudinvitepb"
-	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"testing"
 	"unsafe"
+
+	invite "github.com/wendylabsinc/wendy/go/proto/gen/cloudinvitepb"
+	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
+	"github.com/wendylabsinc/wendy/go/telemetry"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
@@ -115,7 +117,7 @@ func TestTypedEntryPointsRejectInvalidState(t *testing.T) {
 func TestResourceResultOwnsNestedValues(t *testing.T) {
 	temp := 0.0
 	seconds := int64(120)
-	snapshot := &commands.DesktopResourceSnapshot{Host: &pb.HostStats{CpuCount: 4, MemTotalBytes: 4096, MemAvailableBytes: 1024, Gpus: []*pb.GpuStats{{Name: "GPU", TempC: &temp}}, ThermalZones: []*pb.ThermalZone{{Name: "CPU", TempC: 45}}, Battery: &pb.BatteryStats{Percent: 50, State: pb.BatteryState_BATTERY_STATE_CHARGING, SecondsRemaining: &seconds}}, Storage: &pb.DiskPartition{Mountpoint: "/data", UsedBytes: 1024, TotalBytes: 8192}, CPUPercent: 25, HasCPU: true, Rows: []commands.DesktopResourceRow{{ID: "app/api", App: "app", Name: "api", IsService: true, HasCPU: true, CPUPercent: 12, State: pb.AppRunningState_RUNNING}}}
+	snapshot := &telemetry.Snapshot{Host: &pb.HostStats{CpuCount: 4, MemTotalBytes: 4096, MemAvailableBytes: 1024, Gpus: []*pb.GpuStats{{Name: "GPU", TempC: &temp}}, ThermalZones: []*pb.ThermalZone{{Name: "CPU", TempC: 45}}, Battery: &pb.BatteryStats{Percent: 50, State: pb.BatteryState_BATTERY_STATE_CHARGING, SecondsRemaining: &seconds}}, Storage: &pb.DiskPartition{Mountpoint: "/data", UsedBytes: 1024, TotalBytes: 8192}, CPUPercent: 25, HasCPU: true, Rows: []telemetry.ResourceRow{{ID: "app/api", App: "app", Name: "api", IsService: true, HasCPU: true, CPUPercent: 12, State: pb.AppRunningState_RUNNING}}}
 	for i := 0; i < 100; i++ {
 		result := resourceResult(snapshot, nil)
 		if result.cpu.available != 1 || result.cpu.value != 25 || result.memory_used != 3072 || result.battery.has_estimate != 1 || result.battery.seconds_remaining != 120 {

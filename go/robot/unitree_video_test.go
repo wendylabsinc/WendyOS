@@ -1,9 +1,10 @@
-package backend
+package robot
 
 import (
-	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
 )
 
 type fakeUnitreeCamera struct {

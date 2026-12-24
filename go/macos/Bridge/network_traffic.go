@@ -6,8 +6,9 @@ package main
 import "C"
 
 import (
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"unsafe"
+
+	"github.com/wendylabsinc/wendy/go/telemetry"
 )
 
 //export WDNetworkTraffic
@@ -15,14 +16,14 @@ func WDNetworkTraffic(session C.uint64_t) *C.WDNetworkTrafficResult {
 	return networkTrafficResult(desktop.NetworkTraffic(uint64(session)))
 }
 
-func networkTrafficResult(value *commands.NetworkTraffic, err error) *C.WDNetworkTrafficResult {
+func networkTrafficResult(value *telemetry.NetworkTraffic, err error) *C.WDNetworkTrafficResult {
 	p := alloc[C.WDNetworkTrafficResult](1)
 	p.status = status(err)
 	if err != nil || value == nil {
 		return p
 	}
 	p.interfaces_error, p.agent_error = C.CString(value.InterfacesUnavailableReason), C.CString(value.AgentUnavailableReason)
-	rows := append([]commands.NetworkTrafficRow{}, value.Interfaces...)
+	rows := append([]telemetry.NetworkTrafficRow{}, value.Interfaces...)
 	if value.Agent != nil {
 		rows = append(rows, *value.Agent)
 	}

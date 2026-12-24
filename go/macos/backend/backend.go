@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/telemetry"
+
 	cameraclient "github.com/wendylabsinc/wendy/go/camera"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
@@ -71,7 +73,7 @@ type Backend struct {
 	connectMu               sync.Mutex
 	connectSequence         uint64
 	connectCancel           context.CancelFunc
-	top                     commands.DesktopTopSampler
+	top                     telemetry.Sampler
 	networkPrevious         *pb.NetworkStats
 	networkSession          uint64
 	networkSampleAt         time.Time
@@ -184,7 +186,7 @@ func (b *Backend) disconnect() {
 		forward.Close()
 	}
 	b.appForwards = nil
-	b.top = commands.DesktopTopSampler{}
+	b.top = telemetry.Sampler{}
 	if b.logsStop != nil {
 		b.logsStop()
 		b.logsStop = nil
@@ -651,21 +653,13 @@ func (b *Backend) StartLogs(app string, streamID, sessionID uint64) error {
 	session := b.session
 	go func() {
 		defer stop()
-		for {
-			v, err := stream.Recv()
-			if err != nil {
-				if streamCtx.Err() == nil {
-					b.emitError(streamCtx, EventLogsError, session, streamID, err)
-				}
-				return
-			}
-			for _, resource := range v.GetLogs().GetResourceLogs() {
-				for _, scope := range resource.GetScopeLogs() {
-					for _, record := range scope.GetLogRecords() {
-						b.emit(streamCtx, Event{Kind: EventLog, Session: session, Stream: streamID, Log: desktopLog(record, resource.GetResource().GetAttributes())})
-					}
-				}
-			}
+		err := telemetry.Follow(streamCtx, stream, func(frame *pb.StreamLogsResponse) {
+			telemetry.VisitLogs(frame, func(log *telemetry.LogRecord) {
+				b.emit(streamCtx, Event{Kind: EventLog, Session: session, Stream: streamID, Log: log})
+			})
+		})
+		if err != nil && streamCtx.Err() == nil {
+			b.emitError(streamCtx, EventLogsError, session, streamID, err)
 		}
 	}()
 	return nil
