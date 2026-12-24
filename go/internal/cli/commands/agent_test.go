@@ -5,7 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/wendylabsinc/wendy/go/internal/cli/a2a"
+	"github.com/wendylabsinc/wendy/go/a2a"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/agentservice"
+	"github.com/wendylabsinc/wendy/go/agentservice"
 )
 
 func TestChatListsProfilesWithoutModelOrTerminal(t *testing.T) {

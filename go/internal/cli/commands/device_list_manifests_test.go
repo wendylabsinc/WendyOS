@@ -15,8 +15,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/osimage"
 )
 

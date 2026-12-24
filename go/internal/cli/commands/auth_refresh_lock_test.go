@@ -21,6 +21,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/dialfailure"
 )
 
 func rotatingOAuthSession(t *testing.T) (*config.AuthConfig, *atomic.Int32) {
@@ -405,7 +406,7 @@ func TestRefusedRefreshTokenIsNeverPresentedAgain(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatalf("refused refresh token presented %d times, want 1", calls.Load())
 	}
-	if DesktopFailure(errors.New("x")).Remedy == DesktopFailure(fmt.Errorf("w: %w", oidcSignInRefusedError{errInvalidGrant})).Remedy {
+	if dialfailure.Describe(errors.New("x")).Remedy == dialfailure.Describe(fmt.Errorf("w: %w", oidcSignInRefusedError{errInvalidGrant})).Remedy {
 		t.Fatal("the app is not told to sign in again")
 	}
 }

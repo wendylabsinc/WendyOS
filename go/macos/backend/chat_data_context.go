@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
-	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
+	"github.com/wendylabsinc/wendy/go/chat"
 )
 
 var samplesTool = dataChatTool{Tool: chat.Tool{Name: "device_data_samples", Description: "Read recorded telemetry, application events/log streams, or supported ROS messages around an episode-relative time. Verify downloaded file hashes; never infer past readings from current metrics. No video or audio downloads. Bounded to 16 MiB total and 20,000 decoded samples; omissions explicit. Missing/unsupported data is unknown, not zero. Numeric summaries cover decoded matching samples only. Read-only.", Parameters: json.RawMessage(`{"type":"object","properties":{"episode":{"type":"string","minLength":1},"kind":{"type":"string","enum":["telemetry","events","streams","ros2"]},"track":{"type":"string","description":"Exact track ID from a previous response; omitted lists all"},"start_seconds":{"type":"number","description":"Inclusive episode-relative seconds; negative pre-roll allowed"},"end_seconds":{"type":"number","description":"Exclusive episode-relative seconds"},"limit":{"type":"integer","minimum":1,"maximum":100}},"required":["episode","kind"],"additionalProperties":false}`)}, run: readChatSamples}
