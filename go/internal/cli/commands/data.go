@@ -3,10 +3,7 @@ package commands
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -18,6 +15,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/datadoc"
+
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -463,14 +461,6 @@ func printInspection(cmd *cobra.Command, b []byte) error {
 	return nil
 }
 
-type downloadManifest struct {
-	Files []struct {
-		Path   string `json:"path"`
-		Size   int64  `json:"size"`
-		SHA256 string `json:"sha256"`
-	} `json:"files"`
-}
-
 // downloadDestination resolves the destination directory and the staging
 // directory that is renamed onto it once every file verifies.
 //
@@ -498,29 +488,6 @@ func downloadDestination(id, output string) (destination, stage string, err erro
 	return destination, destination + ".partial", nil
 }
 
-// absDisplayPath is how a data command names a local path it wrote. The
-// default download destination is the episode ID itself, so a relative path
-// printed "Downloaded <id> to <id>" and never said where that was. The path is
-// returned unchanged when the working directory cannot be read.
-func absDisplayPath(path string) string {
-	if abs, err := filepath.Abs(path); err == nil {
-		return abs
-	}
-	return path
-}
-
-// dataDownloadResult is the --json payload of "wendy data download". Unlike
-// every other data subcommand this one reports what it wrote to the local
-// filesystem, which no wire message describes, so it is a command-shaped struct
-// rather than a protocol buffer message. Paths are relative to destination and
-// include the manifest the command writes itself; bytes is the total written.
-type dataDownloadResult struct {
-	Episode     string   `json:"episode"`
-	Destination string   `json:"destination"`
-	Files       []string `json:"files"`
-	Bytes       int64    `json:"bytes"`
-}
-
 func newDataDownloadCmd() *cobra.Command {
 	var output string
 	var nonInteractive bool
@@ -533,8 +500,8 @@ func newDataDownloadCmd() *cobra.Command {
 			if err != nil {
 				return "", "", err
 			}
-			if _, e := os.Stat(destination); e == nil {
-				return "", "", fmt.Errorf("destination already exists: %s", absDisplayPath(destination))
+			if e := checkDownloadDestination(destination); e != nil {
+				return "", "", e
 			}
 			return destination, stage, nil
 		}
@@ -557,27 +524,8 @@ func newDataDownloadCmd() *cobra.Command {
 			if e != nil {
 				return e
 			}
-			var mf downloadManifest
-			if e = json.Unmarshal(inspect.GetManifestJson(), &mf); e != nil {
-				return e
-			}
-			if e = os.MkdirAll(stage, 0o750); e != nil {
-				return e
-			}
-			result := dataDownloadResult{Episode: id, Destination: destination}
-			for _, meta := range mf.Files {
-				if e = downloadOne(cmd.Context(), client, id, stage, meta.Path, meta.Size, meta.SHA256); e != nil {
-					return e
-				}
-				result.Files = append(result.Files, meta.Path)
-				result.Bytes += meta.Size
-			}
-			if e = os.WriteFile(filepath.Join(stage, "manifest.json"), inspect.GetManifestJson(), 0o640); e != nil {
-				return e
-			}
-			result.Files = append(result.Files, "manifest.json")
-			result.Bytes += int64(len(inspect.GetManifestJson()))
-			if e = os.Rename(stage, destination); e != nil {
+			result, e := downloadEpisode(cmd.Context(), client, id, destination, stage, inspect.GetManifestJson())
+			if e != nil {
 				return e
 			}
 			if jsonOutput {
@@ -590,120 +538,6 @@ func newDataDownloadCmd() *cobra.Command {
 	c.Flags().StringVarP(&output, "output", "o", "", "Destination directory (default episode ID)")
 	c.Flags().BoolVar(&nonInteractive, "non-interactive", false, "Disable terminal prompts; pass the episode ID instead of picking one")
 	return c
-}
-
-// stagedFilePath resolves a manifest-relative path inside the staging
-// directory and rejects anything that would land outside it. Both sides are
-// made absolute first: filepath.Join cleans its result, so a relative root such
-// as "./ep2.partial" would otherwise never match a "./ep2.partial/" prefix and
-// every file in the manifest would be refused.
-func stagedFilePath(root, rel string) (string, error) {
-	if rel == "" || filepath.IsAbs(rel) || filepath.Clean(rel) != rel || strings.HasPrefix(rel, "..") {
-		return "", errors.New("server returned unsafe file path")
-	}
-	base, e := filepath.Abs(root)
-	if e != nil {
-		return "", e
-	}
-	p := filepath.Join(base, rel)
-	if !strings.HasPrefix(p, base+string(os.PathSeparator)) {
-		return "", errors.New("server file path escapes destination")
-	}
-	return p, nil
-}
-
-func downloadOne(ctx context.Context, c agentpbv2.DataServiceClient, id, root, rel string, size int64, wantHash string) (err error) {
-	p, e := stagedFilePath(root, rel)
-	if e != nil {
-		return e
-	}
-	if e := os.MkdirAll(filepath.Dir(p), 0o750); e != nil {
-		return e
-	}
-	f, e := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o640)
-	if e != nil {
-		return e
-	}
-	defer func() { err = errors.Join(err, f.Close()) }()
-	st, e := f.Stat()
-	if e != nil {
-		return e
-	}
-	offset := st.Size()
-	if offset > size {
-		return discardStagedFile(f, p, fmt.Errorf("staged file for %s holds %d bytes but the manifest declares %d", rel, offset, size))
-	}
-	if _, e = f.Seek(offset, io.SeekStart); e != nil {
-		return e
-	}
-	stream, e := c.Download(ctx, &agentpbv2.DataDownloadRequest{Episode: id, Path: rel, Offset: offset})
-	if e != nil {
-		return e
-	}
-	for {
-		chunk, e := stream.Recv()
-		if e == io.EOF {
-			break
-		}
-		if e != nil {
-			return e
-		}
-		if chunk.GetOffset() != offset {
-			return fmt.Errorf("non-contiguous chunk for %s", rel)
-		}
-		if len(chunk.GetData()) > 0 {
-			n, e := f.Write(chunk.GetData())
-			if e != nil {
-				return e
-			}
-			offset += int64(n)
-		}
-		if chunk.GetEof() {
-			break
-		}
-	}
-	if e = f.Sync(); e != nil {
-		return e
-	}
-	if offset > size {
-		// The device sent past the declared end. Nothing about the file can be
-		// trusted, and the surplus would wedge the next run's resume, so drop it.
-		return discardStagedFile(f, p, fmt.Errorf("device sent %d bytes for %s but the manifest declares %d", offset, rel, size))
-	}
-	if offset != size {
-		// Short of the declared size but consistent with it: the stream ended
-		// early. Those bytes are good, and the next run resumes from them, so
-		// they are kept deliberately.
-		return fmt.Errorf("download of %s ended at %d of %d bytes; re-run to resume from the staged file %s", rel, offset, size, p)
-	}
-	if _, e = f.Seek(0, io.SeekStart); e != nil {
-		return e
-	}
-	h := sha256.New()
-	if _, e = io.Copy(h, f); e != nil {
-		return e
-	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != wantHash {
-		return discardStagedFile(f, p, fmt.Errorf("checksum mismatch for %s: got %s, manifest declares %s", rel, got, wantHash))
-	}
-	return nil
-}
-
-// discardStagedFile truncates a staged file that cannot be resumed and returns
-// an error naming both the cause and the staged path.
-//
-// Resume starts from the staged file's own size (see downloadOne), so a staged
-// file that is already the full size with the wrong contents, or longer than
-// the manifest declares, is not a transient failure: every later run reads the
-// same size, asks for no bytes, and fails the same way. Truncating to zero is
-// what makes the next run refetch the file. The path is named because the file
-// lives under a ".partial" sibling of the destination that the user never asked
-// for by name and would otherwise have to guess at.
-func discardStagedFile(f *os.File, path string, cause error) error {
-	if err := f.Truncate(0); err != nil {
-		return fmt.Errorf("%w; the staged file %s could not be discarded (%v), so remove it by hand before retrying", cause, path, err)
-	}
-	return fmt.Errorf("%w; discarded the staged file %s, so a re-run refetches it", cause, path)
 }
 
 func printEpisode(cmd *cobra.Command, e *agentpbv2.DataEpisode) error {

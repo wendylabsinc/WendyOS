@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/recordings"
+
 	"github.com/foxglove/mcap/go/mcap"
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -238,7 +240,7 @@ func TestVisualAudioUsesVerifiedSegmentTimeAndRejectsDurationMismatch(t *testing
 func TestVisualExportPointsAtThePlayableClipOnlyWhenACameraHasOne(t *testing.T) {
 	openRecording := func(c *visualFixtureClient) string {
 		t.Helper()
-		filename, err := exportVisualEpisode(context.Background(), c, "episode")
+		filename, err := recordings.Export(context.Background(), c, "episode")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -286,7 +288,7 @@ func TestVisualExportPreservesFilesAndRefusesUnsafeOrUnverifiedArchives(t *testi
 	c := &visualFixtureClient{manifest: data.Manifest{ID: "episode", State: "complete"}, files: map[string][]byte{}}
 	addVisualFile(c, "ros2/domain/metadata.yaml", "ros2:default:domain-0", []byte("original metadata"))
 	addVisualFile(c, "audio/mic/a.wav", "audio:mic", audioFixture())
-	filename, err := exportVisualEpisode(context.Background(), c, "episode")
+	filename, err := recordings.Export(context.Background(), c, "episode")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,20 +321,20 @@ func TestVisualExportPreservesFilesAndRefusesUnsafeOrUnverifiedArchives(t *testi
 	original := c.manifest.Files[0]
 	for _, bad := range []string{"../escape", "/absolute", "a/../../bad", "a\\bad", "manifest.json", "."} {
 		c.manifest.Files[0].Path = bad
-		if filename, err := exportVisualEpisode(context.Background(), c, "episode"); err == nil {
+		if filename, err := recordings.Export(context.Background(), c, "episode"); err == nil {
 			os.Remove(filename)
 			t.Fatalf("accepted unsafe path %q", bad)
 		}
 	}
 	c.manifest.Files[0] = original
 	c.mutate = func(chunk *pb.DataDownloadChunk) { chunk.Data = bytes.Repeat([]byte{'x'}, len(chunk.Data)) }
-	if filename, err := exportVisualEpisode(context.Background(), c, "episode"); err == nil {
+	if filename, err := recordings.Export(context.Background(), c, "episode"); err == nil {
 		os.Remove(filename)
 		t.Fatal("export accepted checksum mismatch")
 	}
 	c.mutate = nil
 	c.manifest.State = "recording"
-	if _, err := exportVisualEpisode(context.Background(), c, "episode"); err == nil {
+	if _, err := recordings.Export(context.Background(), c, "episode"); err == nil {
 		t.Fatal("exported unsealed recording")
 	}
 }

@@ -6,9 +6,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
@@ -29,16 +30,7 @@ type cloudDiscoverV2Info struct {
 }
 
 func fetchCloudAssetsV2(ctx context.Context, auth *config.AuthConfig, onlineOnly bool) ([]*cloudpbv2.Asset, error) {
-	identity, err := certs.ParsePrincipal(auth.Certificates[0].PrincipalURI)
-	if err != nil {
-		return nil, fmt.Errorf("reading cloud organization: %w", err)
-	}
-	conn, err := dialCloudGRPC(auth)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	return cloudsession.Assets(ctx, conn, identity.TenantUUID, onlineOnly, func(ctx context.Context) (context.Context, error) { return cloudContext(ctx, auth) })
+	return (accountops.Services{Refresh: EnsureCloudAccessToken}).Assets(ctx, auth, onlineOnly)
 }
 
 // cloudDiscoveryDevice preserves each API's identity while sharing the display,

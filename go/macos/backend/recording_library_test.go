@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/recordings"
+
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
@@ -52,7 +54,7 @@ func TestRecordingIndexFallsBackForAgentWithoutCompression(t *testing.T) {
 	for _, includeMedia := range []bool{false, true} {
 		t.Run(fmt.Sprintf("includeMedia=%v", includeMedia), func(t *testing.T) {
 			client := &legacyRecordingIndexClient{includeMedia: includeMedia}
-			index, err := recordingEpisodeIndex(context.Background(), client, includeMedia)
+			index, err := recordings.Index(context.Background(), client, includeMedia)
 			if err != nil || len(index.GetEpisodes()) != 1 || client.calls != 2 {
 				t.Fatalf("legacy index: %v, %v, calls=%d", index, err, client.calls)
 			}

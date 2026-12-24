@@ -65,7 +65,7 @@ func TestDesktopFleetSequentialAndPartialFailure(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			result, err := DesktopFleetOverview(ctx, "fleet", testOperatorTenant)
+			result, err := AccountFleet().FleetOverview(ctx, "fleet", testOperatorTenant)
 			server.mu.Lock()
 			defer server.mu.Unlock()
 			if mode == "inventory failure" {
@@ -94,11 +94,11 @@ func TestDesktopFleetReaderRejectsWrongScope(t *testing.T) {
 	if err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewDesktopFleetReader("selected", org); err != nil {
+	if _, err := AccountFleet().NewFleetReader("selected", org); err != nil {
 		t.Fatal(err)
 	}
 	for _, scope := range [][2]string{{"selected", ""}, {"missing", org}, {"selected", "22222222-2222-4222-8222-222222222222"}} {
-		if _, err := NewDesktopFleetReader(scope[0], scope[1]); err == nil {
+		if _, err := AccountFleet().NewFleetReader(scope[0], scope[1]); err == nil {
 			t.Fatalf("accepted wrong scope %v", scope)
 		}
 	}

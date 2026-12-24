@@ -4,21 +4,23 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
-	"github.com/wendylabsinc/wendy/go/proto/gen/wcomrelaypb"
-	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/credentials/insecure"
 	"net"
 	"net/url"
 	"os"
 	"strings"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudunenroll"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
+	"github.com/wendylabsinc/wendy/go/proto/gen/wcomrelaypb"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
+
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudunenroll"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc"
@@ -26,7 +28,7 @@ import (
 
 // liteCloudOSType identifies an asset enrolled as a Lite board. Such a board has no WendyOS agent to tunnel to: it is
 // reached through Cloud's WendyCom relay instead.
-const liteCloudOSType = "wendy-lite"
+const liteCloudOSType = accountops.LiteOS
 
 func init() {
 	providers.CloudRelayDialer = dialLiteCloudRelay
@@ -121,7 +123,7 @@ func localLiteLeaf(ctx context.Context, auth *config.AuthConfig) (config.Certifi
 
 // isLiteCloudAsset reports whether Cloud lists asset as a Wendy Lite board.
 func isLiteCloudAsset(asset *cloudpbv2.Asset) bool {
-	return strings.EqualFold(asset.GetOsType(), liteCloudOSType)
+	return accountops.IsLite(asset)
 }
 
 // cloudLiteSelectedDevice targets a Wendy Lite asset through the Cloud relay.

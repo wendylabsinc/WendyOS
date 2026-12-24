@@ -173,7 +173,11 @@ func (f *fakeEpisodeAgent) Inspect(_ context.Context, req *agentpbv2.DataInspect
 
 func (f *fakeEpisodeAgent) Download(req *agentpbv2.DataDownloadRequest, stream grpc.ServerStreamingServer[agentpbv2.DataDownloadChunk]) error {
 	f.calls.Add(1)
-	return stream.Send(&agentpbv2.DataDownloadChunk{Offset: req.GetOffset(), Data: f.payload[req.GetOffset():], Eof: true})
+	sum := sha256.Sum256(f.payload)
+	return stream.Send(&agentpbv2.DataDownloadChunk{
+		Path: req.GetPath(), Size: int64(len(f.payload)), Sha256: hex.EncodeToString(sum[:]),
+		Offset: req.GetOffset(), Data: f.payload[req.GetOffset():], Eof: true,
+	})
 }
 
 func (f *fakeEpisodeAgent) ExportRecording(*agentpbv2.DataRecordingExportRequest, grpc.ServerStreamingServer[recordingpb.StoredRecord]) error {
