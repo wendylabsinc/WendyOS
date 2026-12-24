@@ -1854,6 +1854,12 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 		spec.Mounts = append(spec.Mounts, localoci.SharedSHMMount(shmPath))
 	}
 
+	// After the entitlements: camera grants a whole major only while no rule
+	// names that major yet.
+	if err := applyAddonCDI(spec, appCfg); err != nil {
+		return err
+	}
+
 	// Remove duplicate device nodes before handing the spec to runc: independent
 	// provisioners (CDI/L4T-CSV GPU setup and the gpu entitlement) can add the
 	// same node, and runc mknod()s each entry, so a duplicate path would fail
@@ -2710,6 +2716,10 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	// list before anything below reads it, so that later steps which write the
 	// spec back carry the refreshed mounts instead of overwriting them.
 	c.refreshNvidiaCDIForStart(ctx, container, appName, containerLabels)
+	if addonErr := c.refreshAddonCDIForStart(ctx, container, appName, containerLabels); addonErr != nil {
+		c.recordStartFailure(ctx, appName, addonErr)
+		return nil, addonErr
+	}
 
 	// Reboot resilience for wendy-managed DNS files: host-network and meshed
 	// containers bind-mount /etc/resolv.conf from tmpfs paths written once at
