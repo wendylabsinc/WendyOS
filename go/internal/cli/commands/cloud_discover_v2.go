@@ -181,7 +181,7 @@ func (d cloudDiscoveryDevice) connect(ctx context.Context, auth *config.AuthConf
 		return connectCloudAsset(ctx, auth, d.legacy, brokerURL)
 	}
 	if d.isLite() {
-		return nil, fmt.Errorf("%s is a Wendy Lite device; it has no WendyOS agent to reach through a cloud tunnel", d.GetName())
+		return nil, grpcclient.NoAgentError("%s is a Wendy Lite device; it has no WendyOS agent to reach through a cloud tunnel", d.GetName())
 	}
 	return connectCloudAssetV2(ctx, auth, d.v2, brokerURL)
 }

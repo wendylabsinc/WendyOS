@@ -108,7 +108,7 @@ func (s *mcpServer) wifiConn(ctx context.Context, req mcpgo.CallToolRequest) (co
 	}
 	conn, unverified, err := connect(ctx, device)
 	if err != nil {
-		return nil, false, nil, errResultf(errCodeDeviceUnreachable, "connecting to %s: %s", device, err.Error())
+		return nil, false, nil, errResultf(connectErrCode(err), "connecting to %s: %s", device, err.Error())
 	}
 	return conn, unverified || conn.UnverifiedPlaintext(), func() { conn.Close() }, nil
 }

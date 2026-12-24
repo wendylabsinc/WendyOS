@@ -1,9 +1,11 @@
 package mcp
 
 import (
+	"errors"
 	"fmt"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
+	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/pluginmode"
 	"github.com/wendylabsinc/wendy/go/internal/shared/rpcauth"
 	"google.golang.org/grpc/codes"
@@ -60,6 +62,15 @@ func readOnlyErrResult(code errorCode, msg string) *mcpgo.CallToolResult {
 		fields["max_retries"] = 2
 	}
 	return r
+}
+
+// connectErrCode is the code for a failed device connection. A target with no
+// WendyOS agent was reached and refused; every other failure is unreachable.
+func connectErrCode(err error) errorCode {
+	if errors.Is(err, grpcclient.ErrNoAgent) {
+		return errCodeUnsupported
+	}
+	return errCodeDeviceUnreachable
 }
 
 func errorRecoverySteps(code errorCode) []string {
