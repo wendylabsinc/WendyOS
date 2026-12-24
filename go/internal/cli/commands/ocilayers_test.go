@@ -252,7 +252,7 @@ func TestReadOCILayoutDirLayers(t *testing.T) {
 		t.Fatalf("diffID = %q, want %q", l.DiffID, want)
 	}
 
-	got, err := l.decompress()
+	got, err := l.Decompress()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -659,7 +659,7 @@ func TestReadOCILayoutLayersStreamsBlobByOffset(t *testing.T) {
 		t.Fatal("file-backed layer missing TarPath")
 	}
 
-	cr, err := l.compressedReader()
+	cr, err := l.CompressedReader()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -675,7 +675,7 @@ func TestReadOCILayoutLayersStreamsBlobByOffset(t *testing.T) {
 		t.Fatalf("compressed bytes mismatch: got %d want %d", len(gotCompressed), len(compressed))
 	}
 
-	got, err := l.decompress()
+	got, err := l.Decompress()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -697,7 +697,7 @@ func TestReadOCILayoutLayersUncompressed(t *testing.T) {
 	if len(layers) != 1 {
 		t.Fatalf("expected 1 layer, got %d", len(layers))
 	}
-	got, err := layers[0].decompress()
+	got, err := layers[0].Decompress()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -743,7 +743,7 @@ func TestReadOCILayoutLayersGzip(t *testing.T) {
 	if len(layers) != 1 {
 		t.Fatalf("expected 1 layer, got %d", len(layers))
 	}
-	got, err := layers[0].decompress()
+	got, err := layers[0].Decompress()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -866,7 +866,7 @@ func TestReadOCILayoutLayersNestedIndex(t *testing.T) {
 	if len(layers) != 1 {
 		t.Fatalf("expected 1 layer, got %d", len(layers))
 	}
-	got, err := layers[0].decompress()
+	got, err := layers[0].Decompress()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -917,7 +917,7 @@ func TestReadOCILayoutLayersPlatformSelection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readOCILayoutLayers: %v", err)
 	}
-	got, err := layers[0].decompress()
+	got, err := layers[0].Decompress()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,6 +5,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectpush"
 )
 
 // TestChunkPushProgressAggregatesConcurrentSends drives newChunkPushProgress
@@ -78,9 +80,8 @@ func TestChunkPushProgressAggregatesConcurrentSends(t *testing.T) {
 // interrupted after staging them), so sentChunks stays 0 despite
 // totalChunks > 0.
 func TestChunkPushSnapshotLineAndSummary(t *testing.T) {
-	clockAt := func(start time.Time, elapsed time.Duration) func() time.Time {
-		return func() time.Time { return start.Add(elapsed) }
-	}
+	clock := &steppedClock{}
+	newChunkPushProgress := func() *chunkPushProgress { return newSteppedProgress(clock) }
 	start := time.Date(2026, 8, 13, 12, 0, 0, 0, time.UTC)
 
 	tests := []struct {
@@ -178,9 +179,9 @@ func TestChunkPushSnapshotLineAndSummary(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			clock.t = start
 			p := tc.build()
-			p.now = clockAt(start, tc.elapsed)
-			p.start = start
+			clock.advance(tc.elapsed)
 			snap := p.Snapshot()
 			if snap.Elapsed != tc.elapsed {
 				t.Fatalf("Elapsed = %v, want %v", snap.Elapsed, tc.elapsed)
@@ -201,13 +202,13 @@ func TestChunkPushSnapshotLineAndSummary(t *testing.T) {
 // tolerate it without panicking, and Snapshot must hand back the zero
 // snapshot rather than dereferencing anything.
 func TestChunkPushProgressNilSafe(t *testing.T) {
-	var p *chunkPushProgress
+	var p *projectpush.Progress
 
 	p.SetLayerCounts(5, 2)
 	p.LayerPlanned(100, 10, 12345)
 	p.ChunkSent(4096)
 
-	snap := p.Snapshot()
+	snap := chunkPushSnapshot(p.Snapshot())
 	want := chunkPushSnapshot{}
 	if snap != want {
 		t.Fatalf("Snapshot() on nil = %+v, want zero value %+v", snap, want)
@@ -230,7 +231,7 @@ func (c *steppedClock) now() time.Time { return c.t }
 func (c *steppedClock) advance(d time.Duration) { c.t = c.t.Add(d) }
 
 func newSteppedProgress(c *steppedClock) *chunkPushProgress {
-	return &chunkPushProgress{now: c.now, start: c.t}
+	return &chunkPushProgress{projectpush.NewProgressWithClock(c.now)}
 }
 
 // TestChunkPushSummarySeparatesWireAndDeviceTime is the WDY-3215 example: a

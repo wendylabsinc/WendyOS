@@ -26,9 +26,14 @@ type Connector struct {
 	Local      func(context.Context, string, config.CertificateInfo, certs.WendyIdentity) (*grpcclient.AgentConnection, error)
 }
 
+// Default resolves mesh identities through the local operator broker.
 func Default() Connector {
-	return Connector{Describe: sessionbroker.DescribeOperatorTarget, Connect: sessionbroker.ConnectOperator,
-		Candidates: CachedLocalCandidates, Local: agentroute.DialLocal}
+	return Connector{
+		Describe:   sessionbroker.DescribeOperatorTarget,
+		Connect:    sessionbroker.ConnectOperator,
+		Candidates: CachedLocalCandidates,
+		Local:      agentroute.DialLocal,
+	}
 }
 
 // Target resolves a canonical mesh selector through its signed directory.
@@ -37,6 +42,7 @@ func Target(ctx context.Context, selector string) (*agentroute.Selection, error)
 	return Default().Target(ctx, selector)
 }
 
+// Target uses the platform and identity from the signed directory.
 func (c Connector) Target(ctx context.Context, selector string) (*agentroute.Selection, error) {
 	if _, matched, err := sessionbroker.ParseMeshSelector(selector); err != nil || !matched {
 		if err != nil {
@@ -69,7 +75,7 @@ func Agent(ctx context.Context, selector string) (*grpcclient.AgentConnection, e
 	return Default().Agent(ctx, selector)
 }
 
-// Keep the canonical mesh selection and its authenticated app/registry routes.
+// Agent keeps the canonical mesh selection and its authenticated app and registry routes.
 // Only native agent RPCs may take a verified LAN shortcut. CLI selections and
 // VPN flows retain the original mesh connection unchanged.
 func (c Connector) Agent(ctx context.Context, selector string) (*grpcclient.AgentConnection, error) {
@@ -194,7 +200,7 @@ func (c Connector) dial(ctx context.Context, selector string, device meshid.Devi
 	return result, nil
 }
 
-// Cached addresses are routing hints only. Do not use display names, arbitrary
+// CachedLocalCandidates treats cached addresses as routing hints. Exclude display names, arbitrary
 // hostnames, or a first-hop mesh address as the selected device's LAN address.
 func CachedLocalCandidates(device meshid.Device) []string {
 	cache, err := discoverycache.Load()
