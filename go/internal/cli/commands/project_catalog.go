@@ -37,6 +37,7 @@ func projectCatalog() []projectFeature {
 		"build":       "Container builds", "video": "Video access (deprecated; use camera)",
 		"arduino-bridge": "Arduino UNO Q microcontroller bridge",
 		"lte-modem":      "LTE modem management",
+		"device":         "Driver add-on device (CDI)",
 	}
 	for _, name := range appconfig.ValidEntitlementTypes {
 		features = append(features, projectFeature{name: name, label: labels[name], description: entitlementDescriptions[name], fields: projectFields(name)})
@@ -85,6 +86,8 @@ func projectFields(name string) []projectField {
 			{"preset", "preset", "Encoder preset of an h264 camera node", strings.Join(appconfig.EncodePresets, ", ") + ", fastest first; only with format h264; empty to state none", "string", "", false},
 			{"size", "size", "Camera node size", "WxH in pixels, for example 1920x1080; even, at least 16x16; a size above 1920x1080 is not served and the node gets the default size; empty for the default size", "string", "", false},
 		}
+	case "device":
+		return []projectField{{"cdi", "cdi", "CDI devices", "Comma-separated CDI device names, for example hailo.ai/npu=hailo0", "list", "", true}}
 	case "episode-write":
 		return []projectField{{"streams", "streams", "Recording streams", "JSON object of recording streams; use edit --raw for larger configurations", "object", "", false}}
 	case "ros2":

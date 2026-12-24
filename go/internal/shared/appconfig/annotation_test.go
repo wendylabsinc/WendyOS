@@ -384,3 +384,11 @@ func TestEntitlementAnnotation_AnAllowlistOfEmptyEntriesIsNotReadAsNoAllowlist(t
 		t.Errorf("an entry without an allowlist came back as %+v", got)
 	}
 }
+
+func TestDeviceEntitlementAnnotationRoundTrip(t *testing.T) {
+	want := Entitlement{Type: EntitlementDevice, CDI: []string{"hailo.ai/npu=hailo0", "wendy.sh/test=all"}}
+	got := ParseEntitlementAnnotation(EntitlementDevice, EntitlementAnnotationValue(want))
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("round trip = %#v, want %#v", got, want)
+	}
+}

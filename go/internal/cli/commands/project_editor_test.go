@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -201,6 +202,28 @@ func TestProjectCatalogDescribesEveryEntitlement(t *testing.T) {
 		if !ok || f.label == "" || f.description == "" {
 			t.Errorf("%s: label %q, description %q", name, f.label, f.description)
 		}
+	}
+}
+
+func TestProjectAddDeviceEntitlement(t *testing.T) {
+	_, path := projectTestSetup(t, `{"appId":"robot"}`)
+	if _, err := projectTestCommand(t, "entitlements", "add", "device", "--cdi", "hailo.ai/npu=hailo0, wendy.sh/test=all", "--file", path); err != nil {
+		t.Fatal(err)
+	}
+	var cfg appconfig.AppConfig
+	if err := json.Unmarshal([]byte(readProjectTestFile(t, path)), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("written config is invalid: %v", err)
+	}
+	want := []appconfig.Entitlement{{Type: appconfig.EntitlementDevice, CDI: []string{"hailo.ai/npu=hailo0", "wendy.sh/test=all"}}}
+	if !reflect.DeepEqual(cfg.Entitlements, want) {
+		t.Fatalf("entitlements = %+v", cfg.Entitlements)
+	}
+	output, err := projectTestCommand(t, "show", "--file", path)
+	if err != nil || !strings.Contains(output, "CDI devices [hailo.ai/npu=hailo0 wendy.sh/test=all]") {
+		t.Fatalf("show: %s, %v", output, err)
 	}
 }
 

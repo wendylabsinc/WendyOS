@@ -2593,3 +2593,31 @@ func TestRequiredEnvNamesSettingsOfEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateDeviceEntitlement(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cdi     []string
+		wantErr string
+	}{
+		{"missing list", nil, "requires a cdi list"},
+		{"bad name", []string{"bad"}, "invalid CDI device name"},
+		{"valid", []string{"hailo.ai/npu=hailo0", "wendy.sh/test=all"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &AppConfig{AppID: "com.example.device", Entitlements: []Entitlement{{Type: EntitlementDevice, CDI: tc.cdi}}}
+			err := cfg.Validate()
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Validate() = %v, want nil", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Validate() = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+	manifest := []byte(`{"appId":"com.example.device","entitlements":[{"type":"device","cdi":["hailo.ai/npu=hailo0"]}]}`)
+	if warnings := ValidateJSON(manifest); len(warnings) != 0 {
+		t.Errorf("ValidateJSON() = %v, want no warnings", warnings)
+	}
+}

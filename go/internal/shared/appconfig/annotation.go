@@ -22,13 +22,14 @@ const MaxStoredEntitlementBytes = 4096
 //
 //	key=value,key=value,...
 //
-// List-valued fields (pins, allowlist, ports) are folded into their segment
+// List-valued fields (pins, allowlist, ports, cdi) are folded into their segment
 // using a comma-separated list; the parser distinguishes list continuations
 // from new keys by checking whether the segment after each comma starts with
 // an identifier followed by '='. Entitlements with no parameters produce an
 // empty string.
 //
-// The format therefore assumes no list element contains ',' or '='. Pins and
+// The format therefore assumes no list element contains ',' or '=' (cdi names
+// carry '=', but only after a '/', so they cannot look like a key). Pins and
 // ports are numeric and cannot. Allowlist entries are author-supplied strings,
 // so the assumption is enforced upstream at validation time by
 // validateAllowlistEntries in appconfig.go, which is the only place able to
@@ -73,6 +74,9 @@ func EntitlementAnnotationValue(e Entitlement) string {
 	}
 	if e.Device != "" {
 		parts = append(parts, "device="+e.Device)
+	}
+	if len(e.CDI) > 0 {
+		parts = append(parts, "cdi="+strings.Join(e.CDI, ","))
 	}
 	if e.Port != 0 {
 		parts = append(parts, "port="+strconv.Itoa(e.Port))
@@ -158,6 +162,8 @@ func ParseEntitlementAnnotation(entType, value string) Entitlement {
 			ent.Path = val
 		case "device":
 			ent.Device = val
+		case "cdi":
+			ent.CDI = strings.Split(val, ",")
 		case "port":
 			if n, err := strconv.Atoi(val); err == nil {
 				ent.Port = n

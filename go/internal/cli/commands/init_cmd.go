@@ -1717,6 +1717,8 @@ func buildInitEntitlementsFromFlags(target string, opts initOptions) ([]appconfi
 
 		ent := appconfig.Entitlement{Type: entType}
 		switch entType {
+		case appconfig.EntitlementDevice:
+			return nil, fmt.Errorf("wendy init cannot add the device entitlement; after init, run `wendy project entitlements add device --cdi <vendor/class=device>`")
 		case appconfig.EntitlementPersist:
 			if strings.TrimSpace(opts.persistName) == "" || strings.TrimSpace(opts.persistPath) == "" {
 				return nil, fmt.Errorf("persist entitlement requires both --persist-name and --persist-path")
