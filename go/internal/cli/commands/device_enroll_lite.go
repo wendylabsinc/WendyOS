@@ -87,7 +87,7 @@ var (
 
 func runEnrollLiteDevice(cmd *cobra.Command, target models.ExternalDevice, auth *config.AuthConfig, name string, opts liteEnrollmentOptions) error {
 	if target.ConnectionType() != "USB" {
-		return fmt.Errorf("Wendy Lite enrollment requires a USB connection; connect the board over USB and select its USB device with --device")
+		return fmt.Errorf("Wendy Lite enrollment requires a USB connection. Plug in the board and use its USB ID from 'wendy discover --type usb --json' with --device")
 	}
 	ctx := cmd.Context()
 	device, err := connectLiteEnrollmentFn(ctx, target)

@@ -592,7 +592,7 @@ func TestSimulatorRobotRefreshIsReadOnlyAndSeparatesPowerFromReadiness(t *testin
 	before, _ := os.ReadFile(store.RobotProfilePath("robot"))
 	statuses := []vm.Status{{Name: "generic", Exists: true}, {Name: "robot", Exists: true}}
 	info := readSimulatorRobots(context.Background(), statuses)
-	rows := simulatorRowsWithRobots(statuses, info)
+	rows := simulatorRowsWithRobots(statuses, info, unspecifiedDevicePicker)
 	if rows[0].Size != "Generic" || rows[0].Parameters != "" || rows[1].Size != "Unitree Go2" || rows[1].Parameters != "stopped" {
 		t.Fatalf("independent profile/readiness not reflected: %+v", rows)
 	}
