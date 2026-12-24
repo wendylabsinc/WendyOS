@@ -31,6 +31,8 @@ type TCPConfig struct {
 	NANSchedule *NANSchedule `json:"nanSchedule,omitempty" cbor:"-"`
 	// TLSListen enables native TLS packet attachments without per-device configuration.
 	TLSListen string `json:"tls_listen,omitempty" cbor:"e,omitempty"`
+	// WiFiProvisioningReview opts in to a capability hint without enabling any carrier.
+	WiFiProvisioningReview bool `json:"wifiProvisioningReview,omitempty" cbor:"-"`
 
 	// devices holds the parsed peer identities, in the same order as Peers.
 	devices            []meshid.Device

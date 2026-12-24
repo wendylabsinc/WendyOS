@@ -21,6 +21,11 @@ agent's effective user (root for the system service). The directory must have
 the same owner. Group and other write permissions are forbidden, and reads are
 bounded to 64 KiB.
 
+Setting `"wifiProvisioningReview": true` in `local-mesh-v2.json` adds only the
+`wifi-provisioning-review` hint to a participating device's signed manifest.
+This setting defaults to off and never authorizes a peer, shares a Wi-Fi
+profile or changes how a device joins Wi-Fi.
+
 For a chosen test topology, configure both ends of each edge:
 
 ```json
