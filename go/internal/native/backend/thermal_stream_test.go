@@ -59,7 +59,7 @@ func TestThermalStreamRecoversAndCancels(t *testing.T) {
 			defer conn.Close()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			b := New()
+			b := newTestBackend()
 			done := make(chan struct{})
 			go func() {
 				defer close(done)

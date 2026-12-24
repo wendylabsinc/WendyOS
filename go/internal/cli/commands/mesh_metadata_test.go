@@ -7,15 +7,16 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
-	"github.com/wendylabsinc/wendy/go/internal/shared/netmesh"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/nearby"
+	"github.com/wendylabsinc/wendy/go/internal/shared/netmesh"
 )
 
 func TestMeshDisplayName(t *testing.T) {
 	for raw, want := range map[string]string{"ci-mesh-1": "Ci Mesh 1", "wendyos-agx-orin-joannis": "Agx Orin Joannis", "ci-orin-nano.local": "Ci Orin Nano", "": "", "école-pi": "École Pi"} {
-		if got := meshDeviceRow(netmesh.Device{Name: raw}).DisplayName; got != want {
+		if got := nearby.MeshDeviceRow(netmesh.Device{Name: raw}).DisplayName; got != want {
 			t.Fatalf("%q: got %q, want %q", raw, got, want)
 		}
 	}
@@ -38,7 +39,7 @@ func TestMeshMetadataProbeAndRendering(t *testing.T) {
 	defer cancel()
 	input := make(chan discovery.LANEvent, 1)
 	release := make(chan struct{})
-	events := probeMeshDiscovery(ctx, input, func(ctx context.Context, dev models.LANDevice) (models.LANDevice, error) {
+	events := nearby.ProbeMeshDiscovery(ctx, input, func(ctx context.Context, dev models.LANDevice) (models.LANDevice, error) {
 		select {
 		case <-release:
 		case <-ctx.Done():
@@ -75,7 +76,7 @@ func TestMeshMetadataDiscardsWithdrawnProbe(t *testing.T) {
 	defer cancel()
 	input := make(chan discovery.LANEvent, 2)
 	started, stopped := make(chan struct{}), make(chan struct{})
-	events := probeMeshDiscovery(ctx, input, func(ctx context.Context, dev models.LANDevice) (models.LANDevice, error) {
+	events := nearby.ProbeMeshDiscovery(ctx, input, func(ctx context.Context, dev models.LANDevice) (models.LANDevice, error) {
 		close(started)
 		<-ctx.Done()
 		close(stopped)
@@ -115,7 +116,7 @@ func TestMeshMetadataBoundsProbesWithoutBlockingPresence(t *testing.T) {
 	defer cancel()
 	input := make(chan discovery.LANEvent, 8)
 	starts := make(chan struct{}, 8)
-	events := probeMeshDiscovery(ctx, input, func(ctx context.Context, dev models.LANDevice) (models.LANDevice, error) {
+	events := nearby.ProbeMeshDiscovery(ctx, input, func(ctx context.Context, dev models.LANDevice) (models.LANDevice, error) {
 		starts <- struct{}{}
 		<-ctx.Done()
 		return dev, ctx.Err()
@@ -147,7 +148,7 @@ func TestMeshMetadataSlowSharedCarrier(t *testing.T) {
 		defer cancel()
 		input := make(chan discovery.LANEvent, 3)
 		starts := make(chan string, 3)
-		events := probeMeshDiscovery(ctx, input, func(ctx context.Context, dev models.LANDevice) (models.LANDevice, error) {
+		events := nearby.ProbeMeshDiscovery(ctx, input, func(ctx context.Context, dev models.LANDevice) (models.LANDevice, error) {
 			starts <- dev.ID
 			select {
 			case <-time.After(25 * time.Second):
@@ -188,12 +189,12 @@ func TestMeshAdvertisedMetadataNeedsNoRPC(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		input := make(chan discovery.LANEvent, 1)
-		events := probeMeshDiscovery(ctx, input, func(context.Context, models.LANDevice) (models.LANDevice, error) {
+		events := nearby.ProbeMeshDiscovery(ctx, input, func(context.Context, models.LANDevice) (models.LANDevice, error) {
 			t.Error("signed metadata triggered an unnecessary RPC")
 			return models.LANDevice{}, context.Canceled
 		}, 30*time.Second)
 		device := netmesh.Device{Name: "ci-mesh-1", Agent: &localmesh.AgentMetadata{Version: "signed-version", OS: "wendyos", OSVersion: "WendyOS-0.19.5"}}
-		input <- discovery.LANEvent{Kind: discovery.LANFound, Device: meshDeviceRow(device), Probed: true}
+		input <- discovery.LANEvent{Kind: discovery.LANFound, Device: nearby.MeshDeviceRow(device), Probed: true}
 		event := meshMetadataEvent(t, ctx, events)
 		if event.Device.AgentVersion != "signed-version" || event.Device.OSVersion != "WendyOS-0.19.5" {
 			t.Fatal(event)
@@ -216,7 +217,7 @@ func TestMeshMetadataProbeKeepsMeshIdentity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	input := make(chan discovery.LANEvent, 1)
-	events := probeMeshDiscovery(ctx, input, func(_ context.Context, dev models.LANDevice) (models.LANDevice, error) {
+	events := nearby.ProbeMeshDiscovery(ctx, input, func(_ context.Context, dev models.LANDevice) (models.LANDevice, error) {
 		dev.AgentVersion = "agent-version"
 		dev.PrincipalURI, dev.TenantUUID = "", ""
 		return dev, nil

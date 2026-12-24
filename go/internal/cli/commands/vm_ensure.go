@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"github.com/wendylabsinc/wendy/go/internal/shared/pintarget"
 	"os"
-	"runtime"
 	"strings"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
+	"github.com/wendylabsinc/wendy/go/internal/shared/nearby"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc/codes"
@@ -50,24 +50,8 @@ func markSimulatorUnavailable(err error) error {
 // enough to step past a busy development machine without hunting forever.
 const simulatorPortSearchTries = 8
 
-// simulatorBootTimeout scales the wait with the VM's acceleration: an
-// accelerated guest boots in seconds, while an emulated one runs every
-// instruction in software and a cold WendyOS boot takes minutes. A running VM
-// reports the acceleration it was started with; a stopped one gets what its
-// recorded architecture would get on this host.
 func simulatorBootTimeout(name string) time.Duration {
-	accel := vm.AccelFor(vm.ArchARM64, runtime.GOOS, runtime.GOARCH)
-	if st, err := vmStatusFn(name); err == nil {
-		if st.Running && st.State.Accel != "" {
-			accel = st.State.Accel
-		} else {
-			accel = vm.AccelFor(st.Meta.GuestArch(), runtime.GOOS, runtime.GOARCH)
-		}
-	}
-	if accel == vm.AccelTCG {
-		return 5 * time.Minute
-	}
-	return 90 * time.Second
+	return nearby.BootTimeout(vmStatusFn(name))
 }
 
 // ensureSimulatorRunning brings name to a running state and returns the address

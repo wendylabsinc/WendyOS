@@ -38,6 +38,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
+	"github.com/wendylabsinc/wendy/go/internal/shared/registrykey"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -388,13 +389,13 @@ func newRegistryOp(ctx context.Context, conn grpc.ClientConnInterface, auth *con
 	if err != nil {
 		return nil, err
 	}
-	key, err := sessionRegistryKey(auth)
+	key, err := registrykey.SessionKey(auth)
 	if err != nil {
 		return nil, err
 	}
 	keyID := registrycrypto.KeyID(key.PublicKey().Bytes())
 	if auth.RegistryKeyID != keyID {
-		if err := bindRegistryKey(ctx, conn, auth, key); err != nil {
+		if err := registrykey.Bind(ctx, conn, auth, key); err != nil {
 			return nil, err
 		}
 		if err := persistRegistryKey(auth); err != nil {

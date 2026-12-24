@@ -7,7 +7,7 @@ import (
 )
 
 func TestLocalResetRejectsStaleSession(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	b.conn = &grpcclient.AgentConnection{}
 	b.session = 7
 	b.life, b.stop = context.WithCancel(context.Background())

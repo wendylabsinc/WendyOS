@@ -3,14 +3,13 @@ package backend
 import (
 	"context"
 	"errors"
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/vpn"
 )
 
-func newAutomaticVPN() (*vpn.Automatic, vpn.Config, error) {
+func (b *Backend) newAutomaticVPN() (*vpn.Automatic, vpn.Config, error) {
 	return vpn.NewAutomatic(discoverVPNDevices, openVPNInternet, func(routes []vpn.Route) vpn.Transport {
-		return newVPNProbes(routes, commands.DesktopConnectTunnel)
+		return newVPNProbes(routes, b.services.ConnectTunnel)
 	})
 }
 func discoverVPNDevices(ctx context.Context) ([]vpn.Candidate, error) {

@@ -9,12 +9,13 @@ void *WendyPlatform(void *input, int length, int *outputLength);
 import "C"
 import (
 	"errors"
+	"github.com/wendylabsinc/wendy/go/internal/native/host"
 	"github.com/wendylabsinc/wendy/go/internal/native/mobile"
 	"github.com/wendylabsinc/wendy/go/internal/shared/androidhost"
 	"unsafe"
 )
 
-var client = mobile.New()
+var client = mobile.New(host.Services{})
 
 //export WendyInvoke
 func WendyInvoke(input *C.char, length C.int, outputLength *C.int) unsafe.Pointer {

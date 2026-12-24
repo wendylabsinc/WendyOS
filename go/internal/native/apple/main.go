@@ -8,6 +8,7 @@ import "C"
 
 import (
 	"errors"
+	"github.com/wendylabsinc/wendy/go/internal/native/host"
 	"unsafe"
 
 	"github.com/wendylabsinc/wendy/go/internal/native/backend"
@@ -18,7 +19,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/vpn"
 )
 
-var desktop = backend.New()
+var desktop = backend.New(host.Services{})
 
 // Only C allocations cross the ABI. No Go pointer or borrowed Go slice escapes.
 func alloc[T any](n int) *T {
@@ -245,7 +246,7 @@ func events(items []backend.Event) *C.WDEvents {
 				out.bytes = (*C.uint8_t)(C.CBytes(e.Bytes))
 				out.byte_count = C.size_t(len(e.Bytes))
 			}
-		} else if e.Kind != backend.EventLoginDone && e.Kind != backend.EventAccountChanged {
+		} else if e.Kind != backend.EventAccountChanged {
 			out.text = C.CString(e.Text)
 			if e.Err != nil {
 				free(out.text)

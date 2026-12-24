@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/browserlogin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -55,13 +56,12 @@ func (l *oidcLoginSession) finish(err error) {
 // closes. Cancelling ctx ends the wait with ctx.Err(). saving, when set, may
 // adjust the config the new session is saved into.
 func beginOIDCLogin(ctx context.Context, opts oidcLoginOptions, saving func(cfg *config.Config, added config.AuthConfig)) (*oidcLoginSession, error) {
-	opts.PrintClaims = false // printClaims writes to stdout
 	session := &oidcLoginSession{done: make(chan struct{})}
 	urls := make(chan string, 1)
 	go func() {
-		session.finish(runOIDCLogin(ctx, opts, oidcLoginHooks{
-			authorize: func(authURL string) { urls <- authURL },
-			saving:    saving,
+		session.finish(runOIDCLogin(ctx, opts, browserlogin.Hooks{
+			Authorize: func(authURL string) { urls <- authURL },
+			Saving:    saving,
 		}))
 	}()
 	select {

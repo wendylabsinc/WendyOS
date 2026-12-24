@@ -148,6 +148,15 @@ jobs:
         # of the former 300s under -race on main 08a9cb01 (2026-11-11).
         run: go test -gcflags=all=-c=1 ./... -race -vet=off -count=1 -timeout 600s
 
+      - name: Keep SDKs and reusable native backends independent of the CLI
+        run: |
+          go list -deps ./go/camera ./go/viewer ./go/deviceclient ./sdk/bridge \
+            ./go/internal/native/backend ./go/internal/native/mobile > "$RUNNER_TEMP/native-deps"
+          if grep -E '^github.com/(wendylabsinc/wendy/go/internal/cli|spf13/cobra)(/|$)' "$RUNNER_TEMP/native-deps"; then
+            echo "Keep product command adapters in the host entry points."
+            exit 1
+          fi
+
       - name: Check the native SDK bridge under the race detector
         run: go test -race -tags viewerfixture ./sdk/bridge
 

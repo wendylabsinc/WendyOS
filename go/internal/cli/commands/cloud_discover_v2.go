@@ -11,6 +11,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudroster"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
@@ -73,27 +74,26 @@ func listCloudDiscoveryDevices(ctx context.Context, auth *config.AuthConfig, onl
 }
 
 func readCloudDiscoveryDevices(ctx context.Context, auth *config.AuthConfig, onlineOnly, seedPins bool) ([]cloudDiscoveryDevice, error) {
-	if len(auth.Certificates) == 0 || auth.Certificates[0].PrincipalURI == "" {
-		assets, err := fetchCloudAssetsFiltered(ctx, auth, onlineOnly)
-		if err != nil {
-			return nil, err
-		}
-		if seedPins {
-			seedPinsFromAssetsBestEffort(auth, assets)
-		}
-		return legacyDiscoveryDevices(assets), nil
+	if auth == nil || len(auth.Certificates) == 0 {
+		return nil, fmt.Errorf("auth entry has no certificates; re-run 'wendy auth login'")
 	}
-	assets, err := fetchCloudAssetsV2(ctx, auth, onlineOnly)
+	roster, err := cloudroster.List(ctx, auth, onlineOnly)
 	if err != nil {
 		return nil, err
 	}
+	if roster.V2 == nil {
+		if seedPins {
+			seedPinsFromAssetsBestEffort(auth, roster.Legacy)
+		}
+		return legacyDiscoveryDevices(roster.Legacy), nil
+	}
 	if seedPins {
-		if err := seedPinsFromCloudAssetsV2(auth, assets); err != nil {
+		if err := roster.SeedPins(auth); err != nil {
 			debugPinSeed("seeding UUID cloud pins failed: %v", err)
 		}
 	}
-	devices := make([]cloudDiscoveryDevice, 0, len(assets))
-	for _, a := range assets {
+	devices := make([]cloudDiscoveryDevice, 0, len(roster.V2))
+	for _, a := range roster.V2 {
 		devices = append(devices, cloudDiscoveryDevice{cloudAssetMetadata: a, v2: a, key: a.GetId()})
 	}
 	return devices, nil

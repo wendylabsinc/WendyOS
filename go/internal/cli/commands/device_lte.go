@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/registrykey"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -59,7 +60,7 @@ func showLTE(ctx context.Context, conn grpc.ClientConnInterface, cmd *cobra.Comm
 		if stored == "" {
 			return usageErrorf("Recovery requires an approved registry session on this computer")
 		}
-		s.Key, err = sessionRegistryKey(auth)
+		s.Key, err = registrykey.SessionKey(auth)
 		if err != nil {
 			return err
 		}

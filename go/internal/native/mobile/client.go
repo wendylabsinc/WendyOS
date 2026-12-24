@@ -53,8 +53,8 @@ type Client struct {
 	methods    map[string]any
 }
 
-func New() *Client {
-	b := backend.New()
+func New(services backend.Services) *Client {
+	b := backend.New(services)
 	c := &Client{backend: b}
 	// This allowlist is deliberately explicit. Adding a public Backend method does
 	// not automatically expose it to Android. The UI owns destructive confirmations.

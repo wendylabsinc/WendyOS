@@ -15,16 +15,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/espidftoolchain"
-	"github.com/wendylabsinc/wendy/go/litebuild"
-	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/swifttoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/espidftoolchain"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
+	"github.com/wendylabsinc/wendy/go/litebuild"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -33,7 +33,7 @@ import (
 
 const (
 	// microWendyServiceType is the mDNS service type advertised by ESP32 Wendy devices.
-	microWendyServiceType = "_wendy-lite._tcp"
+	microWendyServiceType = discovery.WendyLiteServiceType
 
 	// Currently supported SDK for WASI on Wendy Lite.
 	// This also works for older projects that expected to build for wasm32-unknown-none-wasm
@@ -74,7 +74,7 @@ func FindSelectedLiteUSB(ctx context.Context, selector string) (*models.External
 			return nil, false
 		}
 	}
-	scan, cancel := context.WithTimeout(ctx, serialIdleTimeout)
+	scan, cancel := context.WithTimeout(ctx, discovery.LiteSerialIdleTimeout)
 	defer cancel()
 	device, found := discovery.FindSerialDevice(scan, port)
 	if !found {
@@ -88,7 +88,7 @@ func FindSelectedLiteUSB(ctx context.Context, selector string) (*models.External
 // candidate when its USB session is reserved by another invocation.
 func DiscoverLiteUSB(ctx context.Context, sd *discovery.SerialDiscovery) []models.ExternalDevice {
 	sd.StartScan(0)
-	scan, stop := context.WithTimeout(ctx, serialIdleTimeout)
+	scan, stop := context.WithTimeout(ctx, discovery.LiteSerialIdleTimeout)
 	defer stop()
 	var rows []models.ExternalDevice
 	p := MicroWendyProvider{}
@@ -108,193 +108,15 @@ func DiscoverLiteUSB(ctx context.Context, sd *discovery.SerialDiscovery) []model
 // to come up (see startBLELiteSource), so folding it in would stretch this
 // one-shot call far past the wait a caller expects here.
 func (p *MicroWendyProvider) DiscoverDevices(ctx context.Context) ([]models.ExternalDevice, error) {
-	sd := discovery.NewSerialDiscovery()
-	sd.StartScan(0)
-
-	services, err := discovery.BrowseMDNSServices(ctx, microWendyServiceType, 3*time.Second)
-	if err != nil {
-		return nil, err
-	}
-
-	// WaitForIdle, not Devices: StartScan returns immediately and probes in
-	// the background, so reading Devices() right after the mDNS browse above
-	// races that pass's own per-port handshake budget against this unrelated
-	// fixed window — on a cold first-plug-in the probe can still be running
-	// when this reads, silently dropping a genuinely connected, responsive
-	// board (WDY-2319). Bounded independently of ctx so a caller with no
-	// deadline can't block here forever on a wedged serial port.
-	serialCtx, cancel := context.WithTimeout(ctx, serialIdleTimeout)
-	defer cancel()
-
-	var devices []models.ExternalDevice
-	for _, svc := range services {
-		if !connectableLiteMDNSService(svc) {
-			continue
-		}
-		devices = append(devices, p.mdnsExternalDevice(svc))
-	}
-	usable := len(devices)
-	for _, dev := range sd.WaitForIdle(serialCtx) {
-		if !dev.Busy {
-			usable++
-		}
-		devices = append(devices, p.serialExternalDevice(dev))
-	}
-
-	// With nothing usable, a board that is connected but whose port is held
-	// open by something else (see ContendedPorts) is the whole story — the
-	// exact shape of WDY-2319. Say so, rather than hand a one-shot caller a
-	// lone busy row to auto-select. Next to usable devices the busy board
-	// stays in the list as its own row.
-	if usable == 0 {
-		if ports := sd.ContendedPorts(); len(ports) > 0 {
-			return nil, contendedPortsError(ports)
-		}
-	}
-
-	return devices, nil
+	return discovery.DiscoverLite(ctx)
 }
 
-// contendedPortsError explains that ESP32 serial ports were found but every
-// one of them is currently held open by something else, so no Wendy Lite
-// identity handshake could even be attempted.
-func contendedPortsError(ports []string) error {
-	verb := "it"
-	countPrefix := "an ESP32 serial port"
-	if len(ports) > 1 {
-		verb = "them"
-		countPrefix = fmt.Sprintf("%d ESP32 serial ports", len(ports))
-	}
-	return fmt.Errorf(
-		"found %s but couldn't open %s: %s %s in use by another process (e.g. a running `wendy device camera view` or `wendy run`) — stop it and try again",
-		countPrefix, verb, strings.Join(ports, ", "), pluralIs(len(ports)),
-	)
-}
-
-// pluralIs returns the correct copula for the port count in contendedPortsError.
-func pluralIs(n int) string {
-	if n == 1 {
-		return "is"
-	}
-	return "are"
-}
-
-// serialIdleTimeout bounds DiscoverDevices' wait for the serial probe pass it
-// just kicked off. Generous relative to the identity handshake's own 3s
-// per-port budget (see probeIdentityFn) to leave real margin for port
-// enumeration and USB/serial connect overhead — the absence of that margin
-// was the root cause of WDY-2319.
-const serialIdleTimeout = 8 * time.Second
-
-// mdnsExternalDevice maps a resolved _wendy-lite._tcp mDNS service to an
-// ExternalDevice.
 func (p *MicroWendyProvider) mdnsExternalDevice(svc discovery.MDNSService) models.ExternalDevice {
-	deviceId := svc.TXTRecords["id"]
-	if deviceId == "" {
-		deviceId = svc.TXTRecords["name"]
-	}
-	if deviceId == "" {
-		deviceId = svc.Hostname
-	}
-	displayName := svc.TXTRecords["displayname"]
-	if displayName == "" {
-		displayName = svc.InstanceName
-	}
-	if displayName == "" {
-		displayName = svc.Hostname
-	}
-	// The PKI pin target is the device id in the principal an enrolled board
-	// advertises, never id=, which older firmware sets to its hardware id.
-	var enrolledDeviceID string
-	if identity, err := certs.ParseDevicePrincipal(discovery.LANDeviceFromWendyLiteService(svc).PrincipalURI); err == nil {
-		enrolledDeviceID = identity.EntityID
-	}
-	return models.ExternalDevice{
-		ID:          fmt.Sprintf("wendy-lite:%s", svc.Hostname),
-		DisplayName: discovery.SanitiseDisplayName(displayName),
-		ProviderKey: p.Key(),
-		ConnectionInfo: map[string]string{
-			"type":     "LAN",
-			"deviceId": deviceId,
-			"name":     svc.TXTRecords["name"],
-			"hostname": svc.Hostname,
-			"ip":       svc.IPAddress,
-			"port":     fmt.Sprintf("%d", svc.Port),
-			"mtls":     fmt.Sprintf("%t", svc.TXTRecords["mtls"] == "true"),
-			"tenantId": svc.TXTRecords["tenant"],
-			"orgId":    svc.TXTRecords["orgid"],
-			"assetId":  svc.TXTRecords["assetid"],
-			// Set only from a principal inside the advertised tenant.
-			"enrolledDeviceId": enrolledDeviceID,
-		},
-		IsWendyDevice: true,
-	}
+	return discovery.LiteMDNSDevice(svc)
 }
 
-// connectableLiteMDNSService rejects incomplete/stale DNS-SD records. The
-// Wendy Lite LAN connector requires both an IP and a port; presenting a row
-// without them creates a blank-address "LAN" device that can never be
-// selected successfully (commonly an offline device lingering in the macOS
-// mDNSResponder cache).
-func connectableLiteMDNSService(svc discovery.MDNSService) bool {
-	return svc.IPAddress != "" && svc.Port > 0
-}
-
-// serialExternalDevice maps a serial-port ESP32 device to an ExternalDevice.
-// An unresponsive device — one that matched the ESP32 USB VID/PID but never
-// completed the Wendy Lite identity handshake, because no compatible firmware
-// is installed yet — is still surfaced rather than dropped, marked with
-// ConnectionInfo["needsInstall"] so `wendy run` can offer to flash Wendy Lite
-// onto it instead of silently ignoring the board.
-//
-// A busy device — its port is held by another process — is surfaced too, but
-// with ConnectionInfo["busy"] instead: nothing is known about its firmware, so
-// it must not be offered an install. Connecting to it retries the port and
-// reports who might be holding it (see connectSerialWithRetry).
 func (p *MicroWendyProvider) serialExternalDevice(dev discovery.SerialDevice) models.ExternalDevice {
-	if dev.Busy {
-		return models.ExternalDevice{
-			ID:          fmt.Sprintf("wendy-lite:%s", dev.Port),
-			DisplayName: fmt.Sprintf("ESP32 (in use by another process) — %s", dev.Port),
-			ProviderKey: p.Key(),
-			ConnectionInfo: map[string]string{
-				"type":       "USB",
-				"serialPort": dev.Port,
-				"busy":       "true",
-			},
-			IsWendyDevice: true,
-		}
-	}
-	if !dev.Responsive {
-		return models.ExternalDevice{
-			ID:          fmt.Sprintf("wendy-lite:%s", dev.Port),
-			DisplayName: fmt.Sprintf("ESP32 (unflashed) — %s", dev.Port),
-			ProviderKey: p.Key(),
-			ConnectionInfo: map[string]string{
-				"type":         "USB",
-				"serialPort":   dev.Port,
-				"needsInstall": "true",
-			},
-			IsWendyDevice: true,
-		}
-	}
-	return models.ExternalDevice{
-		ID:          fmt.Sprintf("wendy-lite:%s", dev.Port),
-		DisplayName: dev.DisplayName,
-		ProviderKey: p.Key(),
-		ConnectionInfo: map[string]string{
-			"type":       "USB",
-			"deviceId":   dev.ID,
-			"name":       dev.Name,
-			"serialPort": dev.Port,
-			// deviceId stays the hardware id over USB even once enrolled; the
-			// enrolled UUID is what lets this row meet the board's LAN and BLE
-			// rows (see ExternalDevice.LiteDedupID).
-			"enrolledDeviceId": dev.EnrolledDeviceID,
-			"tenantId":         dev.TenantID,
-		},
-		IsWendyDevice: true,
-	}
+	return discovery.LiteSerialDevice(dev)
 }
 
 // bleExternalDevice maps a Wendy Lite board found over BLE to an
@@ -506,7 +328,7 @@ func (p *MicroWendyProvider) streamDevices(
 				svcCh = nil
 				continue
 			}
-			if !connectableLiteMDNSService(svc) {
+			if !discovery.ConnectableLiteService(svc) {
 				continue
 			}
 			upsertMDNS(p.mdnsExternalDevice(svc))

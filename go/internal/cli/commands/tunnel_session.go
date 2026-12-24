@@ -16,13 +16,6 @@ import (
 type TunnelSession = tunnelsession.Session
 type tunnelAuthorization = tunnelsession.Authorization
 
-func carryTunnelSession(ctx, source context.Context) context.Context {
-	if pin, ok := source.Value(cloudaccess.AppTunnelIdentityKey{}).(cloudaccess.AppTunnelIdentity); ok {
-		ctx = context.WithValue(ctx, cloudaccess.AppTunnelIdentityKey{}, pin)
-	}
-	return tunnelsession.Carry(ctx, source)
-}
-
 func newTunnelAuthorization(auth *config.AuthConfig, issuer string) (*tunnelAuthorization, error) {
 	snapshot := *auth
 	snapshot.Certificates = append([]config.CertificateInfo(nil), auth.Certificates...)

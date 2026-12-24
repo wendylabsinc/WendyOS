@@ -5,75 +5,23 @@ package commands
 import (
 	"context"
 	"errors"
-	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
-
 	"os"
-	"runtime"
 	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
+	"github.com/wendylabsinc/wendy/go/internal/shared/browserlogin"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudroster"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/models"
-	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 )
 
 type DesktopDevice = discovery.Target
 
-// desktopNearbyStreamOptions is the LAN scan behind Nearby. Nearby ids key on
-// the advertised identity, so a proof one refresh makes and the next misses
-// must not change them: the probe's proven identity is left out.
-func desktopNearbyStreamOptions(ctx context.Context) discovery.StreamOptions {
-	options := cliLANStreamOptions(ctx)
-	probe := options.Prober
-	options.Prober = func(ctx context.Context, dev models.LANDevice) (models.LANDevice, error) {
-		got, err := probe(ctx, dev)
-		got.PrincipalURI, got.TenantUUID = "", ""
-		return got, err
-	}
-	return options
-}
-
-func DesktopNearby(ctx context.Context) ([]DesktopDevice, error) {
-	options := desktopNearbyStreamOptions(ctx)
-	options.Supplemental = meshDiscoveryStream
-	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
-		options.Supplemental = mobileMeshDiscoveryStream
-	}
-	return discovery.CollectTargets(ctx, options, (&providers.MicroWendyProvider{}).DiscoverDevices, func(probe context.Context) []DesktopDevice {
-		snapshot, err := sessionbroker.ReadOperatorDirectory(probe)
-		if err != nil {
-			return nil
-		}
-		return DesktopMeshDevices(snapshot)
-	})
-}
-
 func DesktopCloud(ctx context.Context) ([]DesktopDevice, error) {
-	cfg, err := config.Load()
-	if err != nil {
-		return nil, err
-	}
-	auth, err := config.ResolveAuth(cfg, "", nil)
-	if err != nil {
-		return nil, err
-	}
-	devices, err := fetchCloudDiscoveryDevices(ctx, auth, true)
-	if err != nil {
-		return nil, err
-	}
-	result := make([]DesktopDevice, 0, len(devices))
-	for _, d := range devices {
-		selector, err := cloudDiscoverySelector(auth, d)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, DesktopDevice{ID: selector, Name: d.GetName(), Selector: selector, Transport: "Cloud", Address: d.GetIpAddress(), Lite: d.isLite()})
-	}
-	return result, nil
+	return cloudroster.Online(ctx)
 }
 
 func DesktopConnect(ctx context.Context, selector string) (*grpcclient.AgentConnection, error) {
@@ -140,29 +88,9 @@ func DesktopRecordingConnect(ctx context.Context, selector string, secureLAN boo
 	})
 }
 
-// DesktopLogin always starts an interactive sign-in. A service-account key
-// intended for scripts must never change the identity selected by the UI.
+// DesktopLogin starts an interactive native sign-in.
 func DesktopLogin(ctx context.Context, development bool, openURL func(string)) error {
-	if openURL == nil {
-		return errors.New("browser sign-in needs a URL handler")
-	}
-	return runOIDCLogin(ctx, desktopLoginOptions(development), oidcLoginHooks{authorize: openURL})
-}
-
-func desktopLoginOptions(development bool) oidcLoginOptions {
-	target := productionCloudLoginTarget
-	if development {
-		target = developmentCloudLoginTarget
-	}
-	return oidcLoginOptions{
-		AuthorizationBase: target.authBase,
-		ClientID:          defaultLoginClientID,
-		CloudResource:     target.cloudResource,
-		IdentityResource:  defaultPKIIdentityResource,
-		IdentityEndpoint:  target.identityEndpoint,
-		CloudURL:          target.cloudDashboard,
-		CloudGRPC:         target.cloudGRPC,
-	}
+	return browserlogin.Interactive(ctx, development, openURL)
 }
 
 // DesktopConnectSecureLAN dials an advertised enrolled agent using only the

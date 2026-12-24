@@ -14,6 +14,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
+	"github.com/wendylabsinc/wendy/go/internal/shared/registrykey"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 )
 
@@ -21,7 +22,7 @@ func TestDeviceListRefreshesBeforeDiscovery(t *testing.T) {
 	now := time.Now()
 	auth, tokens, issues := reissueTestSession(t, http.StatusOK, testOperatorTenant, now, now.Add(time.Hour))
 	// A bound registry key keeps the entire refresh on the loopback fixtures.
-	key, err := sessionRegistryKey(auth)
+	key, err := registrykey.SessionKey(auth)
 	if err != nil {
 		t.Fatal(err)
 	}

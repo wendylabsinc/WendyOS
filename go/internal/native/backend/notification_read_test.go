@@ -156,7 +156,7 @@ func TestBackendNotificationUsesSelectedAccount(t *testing.T) {
 	if err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
-	b := New()
+	b := newTestBackend()
 	row, err := b.Notification("selected", org, id)
 	if err != nil || row.GetNotificationId() != id {
 		t.Fatalf("notification=%v err=%v", row, err)

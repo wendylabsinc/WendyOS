@@ -19,6 +19,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
+	"github.com/wendylabsinc/wendy/go/internal/shared/registrykey"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -28,7 +29,7 @@ func TestRegistryKeyStoreRoundTrip(t *testing.T) {
 	t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
 	session := tenantOperatorSession(t, "cloud.example:443")
 	session.RegistryKeyID = "stale"
-	priv, err := sessionRegistryKey(&session)
+	priv, err := registrykey.SessionKey(&session)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +47,7 @@ func TestRegistryKeyStoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := sessionRegistryKey(&cfg.Auth[0])
+	loaded, err := registrykey.SessionKey(&cfg.Auth[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +194,7 @@ func TestPreflightRenewalRetriesRegistryKey(t *testing.T) {
 func TestRegistryKeyRegistrationShape(t *testing.T) {
 	session := tenantOperatorSession(t, "unreachable.invalid:443")
 	auth := &session
-	priv, err := sessionRegistryKey(auth)
+	priv, err := registrykey.SessionKey(auth)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,11 +214,11 @@ func TestRegistryKeyRegistrationShape(t *testing.T) {
 	defer func() { _ = conn.Close() }()
 
 	ctx := context.Background()
-	if err := bindRegistryKey(ctx, conn, auth, priv); err == nil || auth.RegistryKeyID != "" {
+	if err := registrykey.Bind(ctx, conn, auth, priv); err == nil || auth.RegistryKeyID != "" {
 		t.Fatalf("a key Cloud did not acknowledge was bound: %v", err)
 	}
 	dir.ack = ""
-	if err := bindRegistryKey(ctx, conn, auth, priv); err != nil {
+	if err := registrykey.Bind(ctx, conn, auth, priv); err != nil {
 		t.Fatal(err)
 	}
 	keyID := registrycrypto.KeyID(priv.PublicKey().Bytes())
@@ -256,7 +257,7 @@ func TestRegistryKeyRegistrationShape(t *testing.T) {
 	}
 
 	// Bound: nothing is dialed (the session's endpoint does not resolve).
-	if err := registerRegistryKey(ctx, auth); err != nil || dir.calls != 2 {
+	if err := registrykey.Register(ctx, auth); err != nil || dir.calls != 2 {
 		t.Fatalf("bound key registered again: %v, %d calls", err, dir.calls)
 	}
 }
@@ -265,7 +266,7 @@ func TestRegistryKeyRegistrationShape(t *testing.T) {
 // and its bound marker; a different operator on that session gets a new key.
 func TestRegistryKeyKeptOnlyForSamePrincipal(t *testing.T) {
 	prior := tenantOperatorSession(t, "cloud.example:443")
-	priv, err := sessionRegistryKey(&prior)
+	priv, err := registrykey.SessionKey(&prior)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,18 +274,18 @@ func TestRegistryKeyKeptOnlyForSamePrincipal(t *testing.T) {
 	cfg := &config.Config{Auth: []config.AuthConfig{prior}}
 
 	same := tenantOperatorSession(t, "cloud.example:443")
-	keepRegistryKey(cfg, &same)
+	registrykey.Keep(cfg, &same)
 	if same.RegistryPrivateKey != prior.RegistryPrivateKey || same.RegistryKeyID != prior.RegistryKeyID {
 		t.Fatal("same operator lost its registry key or bound marker")
 	}
 
 	other := tenantOperatorSession(t, "cloud.example:443")
 	other.Certificates[0].PrincipalURI = "spiffe://wendy.sh/tenant/" + testOperatorTenant + "/operator/someone-else"
-	keepRegistryKey(cfg, &other)
+	registrykey.Keep(cfg, &other)
 	if other.RegistryKeyID != "" {
 		t.Fatalf("other operator inherited bound marker %q", other.RegistryKeyID)
 	}
-	fresh, err := sessionRegistryKey(&other)
+	fresh, err := registrykey.SessionKey(&other)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -28,7 +28,7 @@ func TestCloudChatIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := New()
+	b := newTestBackend()
 	b.conn = conn
 	b.session = 1
 	b.deviceSelector = selector
