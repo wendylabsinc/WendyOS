@@ -8,8 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/hostdiag"
-	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
+	"github.com/wendylabsinc/wendy/go/project/validation"
 )
 
 const doctorProbeTimeout = hostdiag.ProbeTimeout
@@ -28,20 +28,20 @@ type doctorDeps struct {
 	lookPath func(string) (string, error)
 	run      func(context.Context, string, ...string) error
 	firmware func(vm.Arch, string, string) error
-	validate func(context.Context, wendymcp.ProjectValidationOptions) (*wendymcp.ProjectValidation, error)
+	validate func(context.Context, validation.Options) (*validation.Result, error)
 	probe    func(context.Context, string) doctorTargetEvidence
 }
 
 func defaultDoctorDeps() doctorDeps {
 	d := hostdiag.DefaultProbes(nil)
-	return doctorDeps{homeDir: d.HomeDir, getwd: d.Getwd, getenv: d.Getenv, readJSON: d.ReadJSON, lookPath: d.LookPath, run: d.Run, firmware: d.Firmware, validate: validateMCPProject, probe: d.Probe}
+	return doctorDeps{homeDir: d.HomeDir, getwd: d.Getwd, getenv: d.Getenv, readJSON: d.ReadJSON, lookPath: d.LookPath, run: d.Run, firmware: d.Firmware, validate: validation.Check, probe: d.Probe}
 }
 
 func collectDoctorReport(ctx context.Context, d doctorDeps, project, selected string) doctorReport {
 	return hostdiag.Collect(ctx, hostdiag.Probes{
 		HomeDir: d.homeDir, Getwd: d.getwd, Getenv: d.getenv, ReadJSON: d.readJSON, LookPath: d.lookPath, Run: d.run, Firmware: d.firmware, Probe: d.probe,
 		Validate: func(ctx context.Context, path string) (*hostdiag.Project, error) {
-			v, err := d.validate(ctx, wendymcp.ProjectValidationOptions{ProjectPath: path})
+			v, err := d.validate(ctx, validation.Options{ProjectPath: path})
 			if err != nil || v == nil {
 				return nil, err
 			}

@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -115,7 +116,7 @@ func promoteCheck(ctx context.Context, op *registryOp, cfg *appconfig.AppConfig,
 		return "", err
 	}
 	i := slices.IndexFunc(assets, func(d *cloudpb.Asset) bool { return d.GetId() == id })
-	platform := resolveAgentPlatform(cfg.Platform, "", deviceArch(assets[i].GetArchitecture()))
+	platform := projectinput.ResolvePlatform(cfg.Platform, "", deviceArch(assets[i].GetArchitecture()))
 	if interactive {
 		return platform, nil
 	}

@@ -14,8 +14,9 @@ import (
 
 	"google.golang.org/grpc"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -475,17 +476,17 @@ func TestBuildXcodeProject_BuildFails(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// findXcodeProj
+// projectinput.FindXcodeProject
 // ---------------------------------------------------------------------------
 
 func TestFindXcodeProj_None(t *testing.T) {
 	dir := t.TempDir()
-	got, err := findXcodeProj(dir)
+	got, err := projectinput.FindXcodeProject(dir)
 	if err != nil {
-		t.Fatalf("findXcodeProj unexpected error: %v", err)
+		t.Fatalf("projectinput.FindXcodeProject unexpected error: %v", err)
 	}
 	if got != "" {
-		t.Errorf("findXcodeProj = %q; want empty string", got)
+		t.Errorf("projectinput.FindXcodeProject = %q; want empty string", got)
 	}
 }
 
@@ -494,12 +495,12 @@ func TestFindXcodeProj_One(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "MyApp.xcodeproj"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	got, err := findXcodeProj(dir)
+	got, err := projectinput.FindXcodeProject(dir)
 	if err != nil {
-		t.Fatalf("findXcodeProj unexpected error: %v", err)
+		t.Fatalf("projectinput.FindXcodeProject unexpected error: %v", err)
 	}
 	if got != "MyApp.xcodeproj" {
-		t.Errorf("findXcodeProj = %q; want %q", got, "MyApp.xcodeproj")
+		t.Errorf("projectinput.FindXcodeProject = %q; want %q", got, "MyApp.xcodeproj")
 	}
 }
 
@@ -510,9 +511,9 @@ func TestFindXcodeProj_Multiple_Error(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, err := findXcodeProj(dir)
+	_, err := projectinput.FindXcodeProject(dir)
 	if err == nil {
-		t.Fatal("findXcodeProj expected error for multiple .xcodeproj dirs, got nil")
+		t.Fatal("projectinput.FindXcodeProject expected error for multiple .xcodeproj dirs, got nil")
 	}
 	if !strings.Contains(err.Error(), "multiple .xcodeproj") {
 		t.Errorf("expected 'multiple .xcodeproj' in error, got: %v", err)
@@ -525,12 +526,12 @@ func TestFindXcodeProj_IgnoresFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "fake.xcodeproj"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got, err := findXcodeProj(dir)
+	got, err := projectinput.FindXcodeProject(dir)
 	if err != nil {
-		t.Fatalf("findXcodeProj unexpected error: %v", err)
+		t.Fatalf("projectinput.FindXcodeProject unexpected error: %v", err)
 	}
 	if got != "" {
-		t.Errorf("findXcodeProj = %q; want empty (file should be ignored)", got)
+		t.Errorf("projectinput.FindXcodeProject = %q; want empty (file should be ignored)", got)
 	}
 }
 
@@ -831,7 +832,7 @@ func TestAssembleXcodeSyncEntries_Binary(t *testing.T) {
 	// Expect binary + bundle entries.
 	remotes := make(map[string]bool)
 	for _, e := range entries {
-		remotes[e.remotePath] = true
+		remotes[e.RemotePath] = true
 	}
 	if !remotes["MyCLI"] {
 		t.Error("expected binary entry with remotePath MyCLI")
@@ -861,11 +862,11 @@ func TestAssembleXcodeSyncEntries_AppBundle(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("expected 1 entry for .app bundle, got %d", len(entries))
 	}
-	if entries[0].remotePath != "MyApp.app" {
-		t.Errorf("remotePath = %q; want %q", entries[0].remotePath, "MyApp.app")
+	if entries[0].RemotePath != "MyApp.app" {
+		t.Errorf("remotePath = %q; want %q", entries[0].RemotePath, "MyApp.app")
 	}
-	if entries[0].localPath != appPath {
-		t.Errorf("localPath = %q; want %q", entries[0].localPath, appPath)
+	if entries[0].LocalPath != appPath {
+		t.Errorf("localPath = %q; want %q", entries[0].LocalPath, appPath)
 	}
 }
 
@@ -910,7 +911,7 @@ func TestAssembleXcodeSyncEntries_SandboxAndFiles(t *testing.T) {
 
 	remotes := make(map[string]bool)
 	for _, e := range entries {
-		remotes[e.remotePath] = true
+		remotes[e.RemotePath] = true
 	}
 	if !remotes["sandbox.sb"] {
 		t.Error("expected sandbox.sb entry")

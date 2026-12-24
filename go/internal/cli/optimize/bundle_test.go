@@ -6,19 +6,21 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+
+	analysis "github.com/wendylabsinc/wendy/go/internal/shared/optimize"
 )
 
 func TestBuildBundle(t *testing.T) {
-	df := ParseDockerfile("Dockerfile", []byte("FROM rust:1\nRUN cargo build\n"))
-	targets := []Target{{
+	df := analysis.ParseDockerfile("Dockerfile", []byte("FROM rust:1\nRUN cargo build\n"))
+	targets := []analysis.Target{{
 		Name:       "app",
-		Kind:       KindDockerfile,
+		Kind:       analysis.KindDockerfile,
 		Dir:        ".",
 		Dockerfile: df,
 		Arch:       "arm64",
 		Config:     &appconfig.AppConfig{AppID: "demo", Platform: "wendyos"},
 	}}
-	findings := []Finding{{Analyzer: "build-cache", Severity: SeverityWarning, Title: "no cache"}}
+	findings := []analysis.Finding{{Analyzer: "build-cache", Severity: analysis.SeverityWarning, Title: "no cache"}}
 
 	b := BuildBundle(".", "{\"appId\":\"demo\"}", targets, findings)
 

@@ -10,23 +10,17 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/dustin/go-humanize"
 	"golang.org/x/term"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
-// fileSyncEntry pairs an absolute local path with its effective remote destination.
-//   - If localPath is a regular file, remotePath is the full agent-relative path.
-//   - If localPath is a directory, remotePath is the agent-relative prefix (may be empty).
-type fileSyncEntry struct {
-	localPath  string // absolute path on the developer's machine (file or dir)
-	remotePath string // agent-relative path (full path for file; prefix for dir)
-}
+type fileSyncEntry = projectinput.SyncEntry
 
 const fileSyncChunkSize = 4 * 1024 * 1024
 
@@ -408,22 +402,22 @@ func buildCombinedManifest(entries []fileSyncEntry) (*agentpb.FileSyncManifest, 
 	localFiles := make(map[string]string)
 
 	for _, e := range entries {
-		info, err := os.Stat(e.localPath)
+		info, err := os.Stat(e.LocalPath)
 		if err != nil {
-			return nil, nil, fmt.Errorf("stat %s: %w", e.localPath, err)
+			return nil, nil, fmt.Errorf("stat %s: %w", e.LocalPath, err)
 		}
 
 		if !info.IsDir() {
 			// Single file: compute the entry directly.
-			agentPath := e.remotePath
+			agentPath := e.RemotePath
 			h := sha256.New()
-			f, err := os.Open(e.localPath)
+			f, err := os.Open(e.LocalPath)
 			if err != nil {
-				return nil, nil, fmt.Errorf("open %s: %w", e.localPath, err)
+				return nil, nil, fmt.Errorf("open %s: %w", e.LocalPath, err)
 			}
 			if _, err := io.Copy(h, f); err != nil {
 				f.Close()
-				return nil, nil, fmt.Errorf("hashing %s: %w", e.localPath, err)
+				return nil, nil, fmt.Errorf("hashing %s: %w", e.LocalPath, err)
 			}
 			f.Close()
 
@@ -433,24 +427,24 @@ func buildCombinedManifest(entries []fileSyncEntry) (*agentpb.FileSyncManifest, 
 				Sha256: append([]byte(nil), h.Sum(nil)...),
 				Mode:   uint32(info.Mode().Perm()),
 			})
-			localFiles[agentPath] = e.localPath
+			localFiles[agentPath] = e.LocalPath
 		} else {
 			// Directory: walk and prefix paths.
-			subEntries, err := buildLocalManifest(e.localPath)
+			subEntries, err := buildLocalManifest(e.LocalPath)
 			if err != nil {
-				return nil, nil, fmt.Errorf("building manifest for %s: %w", e.localPath, err)
+				return nil, nil, fmt.Errorf("building manifest for %s: %w", e.LocalPath, err)
 			}
 			for _, se := range subEntries {
 				relPath := se.Path
 				var agentPath string
-				if e.remotePath != "" {
-					agentPath = e.remotePath + "/" + relPath
+				if e.RemotePath != "" {
+					agentPath = e.RemotePath + "/" + relPath
 				} else {
 					agentPath = relPath
 				}
 				se.Path = agentPath
 				files = append(files, se)
-				localFiles[agentPath] = filepath.Join(e.localPath, relPath)
+				localFiles[agentPath] = filepath.Join(e.LocalPath, relPath)
 			}
 		}
 	}
@@ -498,11 +492,4 @@ func formatTransferRate(bytesSent int64, elapsed time.Duration) string {
 		return "<1 B/s"
 	}
 	return humanize.Bytes(uint64(rate)) + "/s"
-}
-
-func effectiveRemotePath(path, to string) string {
-	if to != "" {
-		return to
-	}
-	return strings.TrimPrefix(path, "./")
 }
