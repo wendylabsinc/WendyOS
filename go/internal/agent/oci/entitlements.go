@@ -322,6 +322,7 @@ func applyGPUGrant(spec *Spec, grant gpuGrant) {
 	switch grant {
 	case gpuGrantAMD:
 		applyAMDGPU(spec)
+		applyLiveNVIDIAGPU(spec)
 		return
 	case gpuGrantRenderNode:
 		applyRenderNodeGPU(spec)
@@ -416,6 +417,23 @@ func applyGPUGrant(spec *Spec, grant gpuGrant) {
 	if boardInfo.IsRaspberryPi() {
 		applyVCIO(spec)
 	}
+}
+
+// applyLiveNVIDIAGPU grants an NVIDIA card that sits beside another vendor's
+// GPU, such as a discrete card in a PC with AMD graphics. It adds the live
+// nodes only, never the static major-195 fallback: with no node present this
+// host may have no NVIDIA driver at all.
+func applyLiveNVIDIAGPU(spec *Spec) {
+	nodes := discoverNvidiaDeviceNodes()
+	if len(nodes) == 0 {
+		return
+	}
+	spec.Process.User.AdditionalGids = appendUnique(spec.Process.User.AdditionalGids, nvidiaGroupGID)
+	addExactDeviceNodes(spec, nodes)
+	spec.Process.Env = append(spec.Process.Env,
+		"NVIDIA_VISIBLE_DEVICES=all",
+		"NVIDIA_DRIVER_CAPABILITIES=all",
+	)
 }
 
 // kfdDevicePath is the AMD ROCm compute device (kernel fusion driver). Its
