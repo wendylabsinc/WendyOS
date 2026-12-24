@@ -12,6 +12,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc"
@@ -42,7 +43,7 @@ func (s *tokenCheckingAssetServer) ListAssets(req *cloudpbv2.ListAssetsRequest, 
 	return s.fakeAssetV2Server.ListAssets(req, stream)
 }
 
-func startTokenCheckingAssetServer(t *testing.T, svc *tokenCheckingAssetServer) string {
+func startTokenCheckingAssetServer(t *testing.T, svc cloudpbv2.AssetServiceServer) string {
 	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -181,5 +182,52 @@ func TestDeviceListWarnsWhenCloudRejectsSession(t *testing.T) {
 	}
 	if msg, _ := warnings[0]["message"].(string); !strings.Contains(msg, "auth_login") {
 		t.Fatalf("warning does not say how to sign in again: %q", msg)
+	}
+}
+
+type pagedAssetServer struct {
+	cloudpbv2.UnimplementedAssetServiceServer
+}
+
+func (pagedAssetServer) ListAssets(req *cloudpbv2.ListAssetsRequest, stream cloudpbv2.AssetService_ListAssetsServer) error {
+	offset := req.GetOffset()
+	if offset < 0 || offset > 1 || req.GetLimit() != 200 || req.GetOrganizationId() != testV2Tenant || !req.GetIsComputeDevice() || req.GetFilter() != "camera" || !req.GetOnlineOnly() {
+		return status.Error(codes.InvalidArgument, "lost page offset, tenant or filters")
+	}
+	md, _ := metadata.FromIncomingContext(stream.Context())
+	expected := []string{"DPoP first", "DPoP second"}[offset]
+	if strings.Join(md.Get("authorization"), ",") != expected || len(md.Get("dpop")) != 1 {
+		return status.Error(codes.Unauthenticated, "missing fresh page authorization")
+	}
+	id := []string{"11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"}[offset]
+	return stream.Send(&cloudpbv2.ListAssetsResponse{Asset: &cloudpbv2.Asset{Id: id}, Total: 2})
+}
+
+func TestMCPListCloudAssetsV2PreservesSessionAcrossPages(t *testing.T) {
+	auth, key := expiredOAuthSession(t, startTokenCheckingAssetServer(t, pagedAssetServer{}))
+	s := New(&config.Config{Auth: []config.AuthConfig{*auth}}, nil)
+	s.profile.token = func(got *config.AuthConfig) cloudrequest.DPoPTokenProvider {
+		if got.CloudGRPC != auth.CloudGRPC || got.Certificates[0].TenantUUID() != testV2Tenant {
+			t.Fatal("used a different session for inventory authorization")
+		}
+		calls := 0
+		return func(context.Context) (string, crypto.Signer, error) {
+			calls++
+			if calls == 1 {
+				return "first", key, nil
+			}
+			return "second", key, nil
+		}
+	}
+	assets, err := s.listCloudAssetsV2(t.Context(), auth, "camera", true)
+	if err != nil || len(assets) != 2 || assets[0].GetId() == assets[1].GetId() {
+		t.Fatalf("paginated inventory: %v, %v", assets, err)
+	}
+}
+
+func TestMCPAssetLimitPreservesArgumentError(t *testing.T) {
+	code, msg := cloudErrDetail(cloudsession.ErrAssetLimit)
+	if code != errCodeInvalidArgument || msg != "cloud returned more than 10000 devices" {
+		t.Fatalf("limit error %v %q", code, msg)
 	}
 }

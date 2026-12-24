@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudtransport"
 	"github.com/wendylabsinc/wendy/go/internal/shared/datagram"
 )
 
@@ -71,7 +72,7 @@ func cloudPingCommand(ctx context.Context, cloudGRPC, deviceName, brokerURL stri
 			return err
 		}
 		defer brokerConn.Close()
-		datagrams, err := openDatagramSession(ctx, brokerConn, auth, asset.legacy.GetId())
+		datagrams, err := cloudtransport.OpenLegacyDatagram(ctx, brokerConn, auth, asset.legacy.GetId())
 		if err != nil {
 			return datagram.OpenError(err, asset.GetName())
 		}

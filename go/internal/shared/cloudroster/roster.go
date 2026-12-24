@@ -5,8 +5,6 @@ package cloudroster
 import (
 	"context"
 	"errors"
-	"fmt"
-	"io"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
@@ -115,54 +113,11 @@ func LegacyAssets(ctx context.Context, auth *config.AuthConfig, onlineOnly bool)
 	}
 	defer cloudConn.Close()
 
-	assetClient := cloudpb.NewAssetServiceClient(cloudConn)
-
-	const pageSize = 200
-	var assets []*cloudpb.Asset
-	for offset := int32(0); ; {
-		req := &cloudpb.ListAssetsRequest{
-			OrganizationId:  int32(cert.OrganizationID),
-			IsComputeDevice: new(true),
-			Offset:          new(offset),
-			Limit:           new(int32(pageSize)),
-		}
-		if onlineOnly {
-			req.OnlineOnly = new(true)
-		}
-
-		cloudCtx, err := cloudsession.Context(ctx, auth, cloudaccess.EnsureCloudAccessToken)
-		if err != nil {
-			return nil, err
-		}
-		stream, err := assetClient.ListAssets(cloudCtx, req)
-		if err != nil {
-			return nil, fmt.Errorf("listing devices: %w", err)
-		}
-
-		page := 0
-		var total int32
-		for {
-			resp, err := stream.Recv()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return nil, fmt.Errorf("listing devices: %w", err)
-			}
-			if len(assets) >= cloudsession.MaxAssets {
-				return nil, fmt.Errorf("cloud returned more than %d devices", cloudsession.MaxAssets)
-			}
-			assets = append(assets, resp.GetAsset())
-			page++
-			total = resp.GetTotal()
-		}
-
-		offset += int32(page)
-		// Done when the server reports we've seen every asset, or a page makes
-		// no progress (guards against a missing/inconsistent total).
-		if page == 0 || offset >= total {
-			break
-		}
+	query := cloudsession.AssetQuery{
+		OnlineOnly: onlineOnly,
+		Authorize: func(ctx context.Context) (context.Context, error) {
+			return cloudsession.Context(ctx, auth, cloudaccess.EnsureCloudAccessToken)
+		},
 	}
-	return assets, nil
+	return query.ListLegacy(ctx, cloudConn, int32(cert.OrganizationID))
 }

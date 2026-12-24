@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -151,7 +152,7 @@ func reportRunningOSBuild(ctx context.Context, prior *grpcclient.AgentConnection
 	if want == (osBuild{}) {
 		return nil
 	}
-	running, err := readRunningOSBuild(ctx, prior)
+	running, err := osUpdateMonitor(prior).RunningVersion(ctx)
 	if err != nil {
 		if errors.Is(err, agentdial.ErrDeviceIdentityRefused) || ctx.Err() != nil {
 			return err
@@ -160,42 +161,11 @@ func reportRunningOSBuild(ctx context.Context, prior *grpcclient.AgentConnection
 			"Run `wendy device info` once it is back to see its build.\n", want.label, err)
 		return errors.New("could not reach the device to confirm the requested OS build")
 	}
-	note, err := checkRequestedOSBuild(want, running)
+	note, err := checkRequestedOSBuild(want, updateBuildOf(running))
 	if note != "" {
 		fmt.Println(note)
 	}
 	return err
-}
-
-// readRunningOSBuild returns the OS build the device's agent reports. It tries
-// again for a short while when the device cannot be reached, as the agent may
-// still be restarting, but not when the device's identity is refused.
-func readRunningOSBuild(ctx context.Context, prior *grpcclient.AgentConnection) (osBuild, error) {
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		conn, err := dialOSUpdateAgent(callCtx, prior)
-		var ver *agentpb.GetAgentVersionResponse
-		if err == nil {
-			ver, err = conn.AgentService.GetAgentVersion(callCtx, &agentpb.GetAgentVersionRequest{})
-			conn.Close()
-		}
-		cancel()
-		if err == nil {
-			return updateBuildOf(ver), nil
-		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return osBuild{}, ctxErr
-		}
-		if errors.Is(err, agentdial.ErrDeviceIdentityRefused) || time.Now().After(deadline) {
-			return osBuild{}, err
-		}
-		select {
-		case <-ctx.Done():
-			return osBuild{}, ctx.Err()
-		case <-time.After(2 * time.Second):
-		}
-	}
 }
 
 // osUpdateShouldSkipAlreadyCurrent reports whether `os update`'s auto-detect
@@ -445,11 +415,9 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 				}
 			}
 
-			baseline := readOSUpdateBaseline(ctx, conn)
-			baseline.preVersion = preUpdateOSVersion
-			baseline.wantBuild = osBuild{label: installedOSBuild(prNumber, targetVersion), commit: targetCommit}
-			recordCleared, err := applyOSUpdate(ctx, conn, artifactURL)
-			baseline.recordCleared = recordCleared
+			baseline, _ := osupdate.ReadBaseline(ctx, conn.AgentService, preUpdateOSVersion)
+			wantBuild := osBuild{label: installedOSBuild(prNumber, targetVersion), commit: targetCommit}
+			baseline.RecordCleared, err = applyOSUpdate(ctx, conn, artifactURL)
 			if err != nil {
 				return err
 			}
@@ -459,7 +427,7 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 				return err
 			}
 			fmt.Println("Device is back online.")
-			if err := reportOSUpdateOutcome(ctx, conn, preUpdateOSVersion, baseline); err != nil {
+			if err := reportOSUpdateOutcome(ctx, conn, baseline, wantBuild); err != nil {
 				return err
 			}
 			if plainStable && osupdate.ReplacedByRelease(preUpdateOSVersion, preUpdateOSBuild.label, targetVersion) {
@@ -484,16 +452,14 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 // progress: a spinner when interactive, a silent drain otherwise. It does not
 // wait for the post-update reboot.
 func streamOSUpdate(ctx context.Context, conn *grpcclient.AgentConnection, artifactURL, updaterBackend string) error {
-	// Cancelling the stream once Completed arrives tells the agent it can reboot.
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stream, err := conn.AgentService.UpdateOS(ctx, &agentpb.UpdateOSRequest{
+	stream, release, err := osupdate.Start(ctx, conn.AgentService, &agentpb.UpdateOSRequest{
 		ArtifactUrl:    artifactURL,
 		UpdaterBackend: updaterBackend,
 	})
 	if err != nil {
 		return fmt.Errorf("starting OS update: %w", err)
 	}
+	defer release()
 
 	if !isInteractiveTerminal() {
 		err = drainOSUpdateStream(stream)
@@ -669,43 +635,31 @@ func dialOSUpdateAgent(ctx context.Context, prior *grpcclient.AgentConnection) (
 	return conn, err
 }
 
-// pollDeviceOnline blocks until the same device responds to GetAgentVersion or
-// the context deadline is reached.
-func pollDeviceOnline(ctx context.Context, prior *grpcclient.AgentConnection) error {
-	// Give the device a few seconds to begin rebooting before polling.
-	select {
-	case <-ctx.Done():
-		return fmt.Errorf("waiting for device to come back online: %w", ctx.Err())
-	case <-time.After(5 * time.Second):
-	}
-	for {
-		attemptTimeout := 3 * time.Second
-		if isCloudConnection(prior) {
-			// The pinned Cloud reconnect waits for the relay and agent. Bound
-			// each attempt and retry within the OS reboot's ten-minute budget.
-			attemptTimeout = 15 * time.Second
-		}
-		probeCtx, probeCancel := context.WithTimeout(ctx, attemptTimeout)
-		conn, err := dialOSUpdateAgent(probeCtx, prior)
-		probeCancel()
-		if errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
-			return err
-		}
-		if err == nil {
-			probeCtx2, probeCancel2 := context.WithTimeout(ctx, 3*time.Second)
-			_, probeErr := conn.AgentService.GetAgentVersion(probeCtx2, &agentpb.GetAgentVersionRequest{})
-			probeCancel2()
-			conn.Close()
-			if probeErr == nil {
-				return nil
+// Keep route selection and device pinning in the host. Each probe gets its
+// own connection to the same target, including across Cloud tunnel restarts.
+func osUpdateMonitor(prior *grpcclient.AgentConnection) osupdate.Monitor {
+	monitor := osupdate.Monitor{
+		IdentityRefused: agentdial.ErrDeviceIdentityRefused,
+		Dial: func(ctx context.Context) (agentpb.WendyAgentServiceClient, io.Closer, error) {
+			conn, err := dialOSUpdateAgent(ctx, prior)
+			if err != nil {
+				return nil, nil, err
 			}
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("waiting for device to come back online: %w", ctx.Err())
-		case <-time.After(3 * time.Second):
-		}
+			return conn.AgentService, conn, nil
+		},
 	}
+	if isCloudConnection(prior) {
+		monitor.OnlineDialTimeout = 15 * time.Second
+	}
+	return monitor
+}
+
+func pollDeviceOnline(ctx context.Context, prior *grpcclient.AgentConnection) error {
+	err := osUpdateMonitor(prior).WaitOnline(ctx)
+	if err != nil && ctx.Err() != nil {
+		return fmt.Errorf("waiting for device to come back online: %w", ctx.Err())
+	}
+	return err
 }
 
 // waitForDeviceOnline polls the device until it responds to GetAgentVersion,
@@ -741,113 +695,28 @@ func waitForDeviceOnline(ctx context.Context, prior *grpcclient.AgentConnection)
 // whether that agent drops its old status record once the update installs,
 // which every agent with the status RPC does; it is asked before the reboot.
 func applyOSUpdate(ctx context.Context, conn *grpcclient.AgentConnection, artifactURL string) (recordCleared bool, err error) {
-	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	_, probeErr := conn.AgentService.GetOSUpdateStatus(probeCtx, &agentpb.GetOSUpdateStatusRequest{})
-	cancel()
-	// A transport failure cannot establish support for clearing old receipts.
-	// Without a successful probe, require independent freshness/slot evidence.
-	recordCleared = probeErr == nil
+	recordCleared = osupdate.ClearsRecord(ctx, conn.AgentService)
 	return recordCleared, streamOSUpdate(ctx, conn, artifactURL, "")
-}
-
-// A prior committed update can have the same version and still be within the
-// freshness window. Snapshot its result timestamp and booted slot before the
-// new transfer so that record cannot be mistaken for this update's verdict.
-type osUpdateBaseline struct {
-	recordCleared bool
-	preVersion    string
-	resultAtUnix  int64
-	bootedSlot    string
-	// The expected image label and optional Builder commit. Empty
-	// when none is known or `device update` checks it after a --binary re-apply.
-	wantBuild osBuild
-}
-
-// The agent's engine probe can take ten seconds. Leave room for the RPC
-// overhead, and keep this budget separate from connection and version probes.
-const osUpdateStatusTimeout = 15 * time.Second
-
-func readOSUpdateStatus(ctx context.Context, conn *grpcclient.AgentConnection) (*agentpb.GetOSUpdateStatusResponse, error) {
-	callCtx, cancel := context.WithTimeout(ctx, osUpdateStatusTimeout)
-	defer cancel()
-	return conn.AgentService.GetOSUpdateStatus(callCtx, &agentpb.GetOSUpdateStatusRequest{IncludeEngineStatus: true})
-}
-
-func readOSUpdateBaseline(ctx context.Context, conn *grpcclient.AgentConnection) osUpdateBaseline {
-	resp, err := readOSUpdateStatus(ctx, conn)
-	if err != nil {
-		return osUpdateBaseline{}
-	}
-	baseline := osUpdateBaseline{bootedSlot: resp.GetEngineStatus().GetCurrentSlot()}
-	if resp.GetHasResult() {
-		baseline.resultAtUnix = resp.GetCreatedAtUnix()
-	}
-	return baseline
 }
 
 // reportOSUpdateOutcome queries the freshly booted device for the outcome of
 // the update (healthcheck verdict, rollback details) and prints it. It
 // returns a non-nil error when the update failed or a same-version result
 // cannot be verified. Reconnection retains the original authenticated target.
-func reportOSUpdateOutcome(ctx context.Context, prior *grpcclient.AgentConnection, preUpdateOSVersion string, baseline osUpdateBaseline) error {
-	var resp *agentpb.GetOSUpdateStatusResponse
-	var rpcErr error
-	var postUpdateOSVersion string
-	var postUpdateOSBuild osBuild
-	var buildRead bool
-
-	// The agent can answer GetAgentVersion before its boot health gate has
-	// committed and written the update result. Wait for that result, not just
-	// for a successful status RPC: same-version images cannot be distinguished
-	// from a rollback by comparing their version strings.
-	// The delegated wendyos-update commit can take up to 60 seconds.
-	deadline := time.Now().Add(75 * time.Second)
-	for {
-		callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		conn, err := dialOSUpdateAgent(callCtx, prior)
-		cancel()
-		postUpdateOSVersion, postUpdateOSBuild, buildRead = "", osBuild{}, false
-		if err == nil {
-			resp, rpcErr = readOSUpdateStatus(ctx, conn)
-			versionCtx, versionCancel := context.WithTimeout(ctx, 5*time.Second)
-			if ver, verErr := conn.AgentService.GetAgentVersion(versionCtx, &agentpb.GetAgentVersionRequest{}); verErr == nil {
-				postUpdateOSVersion, postUpdateOSBuild, buildRead = ver.GetOsVersion(), updateBuildOf(ver), true
-			}
-			versionCancel()
-			conn.Close()
-		} else {
-			rpcErr = err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if errors.Is(rpcErr, agentdial.ErrDeviceIdentityRefused) {
-			return rpcErr
-		}
-
-		// Unimplemented is definitive (older agent). A missing or stale result
-		// can become a committed/rolled-back record as the boot gate finishes.
-		if !retryOSUpdateOutcome(resp, rpcErr, time.Now(), baseline) ||
-			verifiedSameVersionSlotSwitch(resp, rpcErr, preUpdateOSVersion, postUpdateOSVersion, baseline) ||
-			time.Now().After(deadline) {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(2 * time.Second):
-		}
+func reportOSUpdateOutcome(ctx context.Context, prior *grpcclient.AgentConnection, baseline osupdate.Baseline, wantBuild osBuild) error {
+	result, err := osUpdateMonitor(prior).AwaitOutcome(ctx, baseline)
+	if err != nil {
+		return err
 	}
-
-	msg, outcomeErr := evaluateOSUpdateOutcomeSince(resp, rpcErr, preUpdateOSVersion, postUpdateOSVersion, postUpdateOSBuild, baseline, time.Now())
+	msg, outcomeErr := formatOSUpdateOutcome(result)
 	fmt.Println(msg)
 	// A failed update has already said what the device fell back to.
-	if outcomeErr == nil && !buildRead {
+	if outcomeErr == nil && result.Version == nil {
 		// The version read failed; ask again rather than report no build.
-		outcomeErr = reportRunningOSBuild(ctx, prior, baseline.wantBuild)
+		outcomeErr = reportRunningOSBuild(ctx, prior, wantBuild)
 	} else if outcomeErr == nil {
 		var note string
-		if note, outcomeErr = checkRequestedOSBuild(baseline.wantBuild, postUpdateOSBuild); note != "" {
+		if note, outcomeErr = checkRequestedOSBuild(wantBuild, updateBuildOf(result.Version)); note != "" {
 			fmt.Println(note)
 		}
 	}
@@ -855,125 +724,58 @@ func reportOSUpdateOutcome(ctx context.Context, prior *grpcclient.AgentConnectio
 	return outcomeErr
 }
 
-func retryOSUpdateOutcome(resp *agentpb.GetOSUpdateStatusResponse, rpcErr error, now time.Time, baseline osUpdateBaseline) bool {
-	if status.Code(rpcErr) == codes.Unimplemented {
-		return false
-	}
-	return rpcErr != nil || !usableOSUpdateOutcomeSince(resp, now, baseline)
-}
-
-func (b osUpdateBaseline) evidence() osupdate.Baseline {
-	return osupdate.Baseline{RecordCleared: b.recordCleared, PreVersion: b.preVersion, ResultAtUnix: b.resultAtUnix, BootedSlot: b.bootedSlot}
-}
-
-func usableOSUpdateOutcomeSince(resp *agentpb.GetOSUpdateStatusResponse, now time.Time, baseline osUpdateBaseline) bool {
-	return baseline.evidence().Fresh(resp, now)
-}
-
-func verifiedSameVersionSlotSwitch(resp *agentpb.GetOSUpdateStatusResponse, rpcErr error, preVersion, postVersion string, baseline osUpdateBaseline) bool {
-	return baseline.evidence().VerifiedSlotSwitch(resp, rpcErr, preVersion, postVersion)
-}
-
-func evaluateOSUpdateOutcomeSince(resp *agentpb.GetOSUpdateStatusResponse, rpcErr error,
-	preVersion, postVersion string, postBuild osBuild, baseline osUpdateBaseline, now time.Time) (string, error) {
-	// A fresh terminal result, including rollback and commit failure, always
-	// takes precedence over a slot snapshot.
-	if rpcErr == nil && usableOSUpdateOutcomeSince(resp, now, baseline) {
-		return evaluateOSUpdateOutcome(resp, nil, preVersion, postVersion, postBuild, baseline.recordCleared, now)
-	}
-	if verifiedSameVersionSlotSwitch(resp, rpcErr, preVersion, postVersion, baseline) {
+// formatOSUpdateOutcome translates the shared verdict into terminal output
+// and the command's exit status. A version change alone remains a warning.
+func formatOSUpdateOutcome(result osupdate.Result) (string, error) {
+	resp := result.Status
+	postUpdateOSVersion := result.Version.GetOsVersion()
+	postUpdateOSBuild := updateBuildOf(result.Version)
+	switch result.Outcome {
+	case osupdate.SlotSwitched:
 		return fmt.Sprintf("Update verified by A/B slot switch: slot %s is booted with no pending update; device is running %s.",
-			resp.GetEngineStatus().GetCurrentSlot(), osVersionWithBuild(postVersion, postBuild)), nil
-	}
-	// The previous attempt's record cannot prove this update. Preserve the
-	// existing version-only fallback, which fails closed for same-version OSes.
-	return evaluateOSUpdateOutcome(nil, rpcErr, preVersion, postVersion, postBuild, false, now)
-}
-
-// evaluateOSUpdateOutcome turns the device's update-status report (or the
-// failure to obtain one) into a user-facing message and an error when the
-// update failed or a same-version result cannot be verified. postUpdateOSBuild
-// is only named beside the running version; the verdict rests on the versions
-// and the record. Pure function, unit-tested.
-func evaluateOSUpdateOutcome(
-	resp *agentpb.GetOSUpdateStatusResponse,
-	rpcErr error,
-	preUpdateOSVersion, postUpdateOSVersion string,
-	postUpdateOSBuild osBuild,
-	recordCleared bool,
-	now time.Time,
-) (string, error) {
-	baseline := osupdate.Baseline{RecordCleared: recordCleared, PreVersion: preUpdateOSVersion}
-	usable := rpcErr == nil && baseline.Fresh(resp, now)
-
-	if !usable {
-		// The device cannot report healthcheck results for this update — the
-		// new OS image may bundle an agent without healthcheck support, which
-		// commits without verification. Fall back to comparing OS versions.
-		switch {
-		case postUpdateOSVersion == "":
-			return "The update outcome could not be verified; check the device with `wendy status`.",
-				errors.New("OS update outcome unverified; no usable result or running OS version is available")
-		case postUpdateOSVersion == preUpdateOSVersion:
-			return fmt.Sprintf("The device is running %s, but the update outcome could not be verified. "+
-				"Images can share an OS version; check `wendy os update-status` for the committed slot or rollback details.",
-				osVersionWithBuild(postUpdateOSVersion, postUpdateOSBuild)), errors.New("OS update outcome unverified; unchanged version cannot distinguish commit from rollback")
-		default:
-			healthDetail := "A fresh post-update health result was not available; check `wendy os update-status` for the committed slot and health details."
-			if status.Code(rpcErr) == codes.Unimplemented {
-				healthDetail = "Post-update health verification is not supported by this device's agent."
-			}
-			return fmt.Sprintf("Update applied; device is now running %s. "+
-				"(%s)", osVersionWithBuild(postUpdateOSVersion, postUpdateOSBuild), healthDetail), nil
+			resp.GetEngineStatus().GetCurrentSlot(), osVersionWithBuild(postUpdateOSVersion, postUpdateOSBuild)), nil
+	case osupdate.Unverified:
+		return "The update outcome could not be verified; check the device with `wendy status`.",
+			errors.New("OS update outcome unverified; no usable result or running OS version is available")
+	case osupdate.Unchanged:
+		return fmt.Sprintf("The device is running %s, but the update outcome could not be verified. "+
+			"Images can share an OS version; check `wendy os update-status` for the committed slot or rollback details.",
+			osVersionWithBuild(postUpdateOSVersion, postUpdateOSBuild)), errors.New("OS update outcome unverified; unchanged version cannot distinguish commit from rollback")
+	case osupdate.VersionChanged:
+		healthDetail := "A fresh post-update health result was not available; check `wendy os update-status` for the committed slot and health details."
+		if status.Code(result.StatusErr) == codes.Unimplemented {
+			healthDetail = "Post-update health verification is not supported by this device's agent."
 		}
-	}
-
-	switch resp.GetOutcome() {
-	case agentpb.GetOSUpdateStatusResponse_OUTCOME_COMMITTED:
-		// When the agent also reports a live updater snapshot, require its
-		// current slot to be booted and free of pending work before claiming
-		// success. Older agents without this snapshot still use the committed
-		// health record as the authoritative result.
-		if engine := resp.GetEngineStatus(); engine != nil {
-			if engine.GetPending() != nil {
-				return "Warning: the health gate recorded a commit but the updater still reports a pending update.",
-					errors.New("OS update status still has a pending update")
-			}
-			if engine.GetConnector() == "ubootenv" && !osupdate.VerifiedUBootCommit(engine) {
-				return "The health gate recorded a commit, but U-Boot confirmation of the running slot could not be verified; check `wendy os update-status`.",
-					errors.New("OS update outcome unverified; U-Boot slot confirmation is missing or contradictory")
-			}
-			for _, slot := range engine.GetSlots() {
-				if slot.GetSlot() == engine.GetCurrentSlot() && engine.GetCurrentSlot() != "" &&
-					(!slot.GetBooted() || (slot.GetRootfsHealth() != "" && slot.GetRootfsHealth() != "normal")) {
-					return "Warning: the committed update's current slot is not healthy and booted.",
-						errors.New("OS update committed but current slot is not healthy")
-				}
-			}
-		}
-		// Both versions come from wendyOSVersion() on the device, so they are
-		// directly comparable. A mismatch means the record describes a commit
-		// to an OS the device is not running — most likely a record from an
-		// earlier attempt, or an update that did not survive the reboot.
-		if postUpdateOSVersion != "" && resp.GetNewOsVersion() != "" && postUpdateOSVersion != resp.GetNewOsVersion() {
-			return fmt.Sprintf("Warning: the device reports a committed update to %s but is running %s — "+
-					"the status may belong to an earlier update. Check the device with `wendy status`.",
-					resp.GetNewOsVersion(), osVersionWithBuild(postUpdateOSVersion, postUpdateOSBuild)),
-				errors.New("OS update status does not match the running OS version")
-		}
+		return fmt.Sprintf("Update applied; device is now running %s. "+
+			"(%s)", osVersionWithBuild(postUpdateOSVersion, postUpdateOSBuild), healthDetail), nil
+	case osupdate.Pending:
+		return "Warning: the health gate recorded a commit but the updater still reports a pending update.",
+			errors.New("OS update status still has a pending update")
+	case osupdate.BootUnconfirmed:
+		return "The health gate recorded a commit, but U-Boot confirmation of the running slot could not be verified; check `wendy os update-status`.",
+			errors.New("OS update outcome unverified; U-Boot slot confirmation is missing or contradictory")
+	case osupdate.SlotUnhealthy:
+		return "Warning: the committed update's current slot is not healthy and booted.",
+			errors.New("OS update committed but current slot is not healthy")
+	case osupdate.VersionMismatch:
+		return fmt.Sprintf("Warning: the device reports a committed update to %s but is running %s — "+
+				"the status may belong to an earlier update. Check the device with `wendy status`.",
+				resp.GetNewOsVersion(), osVersionWithBuild(postUpdateOSVersion, postUpdateOSBuild)),
+			errors.New("OS update status does not match the running OS version")
+	case osupdate.Committed:
 		runningVersion := postUpdateOSVersion
 		if runningVersion == "" {
 			runningVersion = resp.GetNewOsVersion()
 		}
 		return fmt.Sprintf("Update verified: critical services healthy. Device is running %s.", osVersionWithBuild(runningVersion, postUpdateOSBuild)), nil
 
-	case agentpb.GetOSUpdateStatusResponse_OUTCOME_ROLLED_BACK:
+	case osupdate.RolledBack:
 		var b strings.Builder
 		rolledBackTo := resp.GetOldOsVersion()
 		if rolledBackTo == "" {
 			rolledBackTo = postUpdateOSVersion
 		}
-		reason := classifyOSRollback(resp.GetServices(), resp.GetNote())
+		reason := result.RollbackReason
 		switch reason {
 		case rollbackReasonNotBooted:
 			fmt.Fprintf(&b, "The new OS did not boot; the device fell back to %s and the update was rolled back.\n", rolledBackTo)
@@ -993,9 +795,9 @@ func evaluateOSUpdateOutcome(
 		}
 		return strings.TrimRight(b.String(), "\n"), rolledBackError(reason)
 
-	case agentpb.GetOSUpdateStatusResponse_OUTCOME_ROLLBACK_FAILED:
+	case osupdate.RollbackFailed:
 		var b strings.Builder
-		reason := classifyOSRollback(resp.GetServices(), resp.GetNote())
+		reason := result.RollbackReason
 		switch reason {
 		case rollbackReasonNotBooted:
 			b.WriteString("The new OS did not boot, and the automatic rollback could not be performed. " +

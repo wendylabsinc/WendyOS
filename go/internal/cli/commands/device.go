@@ -37,6 +37,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+	"github.com/wendylabsinc/wendy/go/telemetry"
 
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 
@@ -693,14 +694,8 @@ func newDeviceSetupCmd() *cobra.Command {
 				} else {
 					password := strings.TrimSpace(string(passwordBytes))
 					fmt.Printf("Connecting to %s...\n", ssid)
-					wifiConnResp, connectErr := conn.AgentService.ConnectToWiFi(ctx, &agentpb.ConnectToWiFiRequest{
-						Ssid:     ssid,
-						Password: password,
-					})
-					if connectErr != nil {
-						fmt.Printf("Failed to connect to WiFi: %v\n", connectErr)
-					} else if !wifiConnResp.GetSuccess() {
-						fmt.Printf("Failed to connect: %s\n", wifiConnResp.GetErrorMessage())
+					if connectErr := connectAgentWiFi(ctx, target, ssid, password); connectErr != nil {
+						fmt.Println(connectErr)
 					} else {
 						fmt.Printf("Connected to %s.\n", ssid)
 					}
@@ -828,27 +823,21 @@ func configureEnrollmentWifi(ctx context.Context, conn *grpcclient.AgentConnecti
 	if err != nil {
 		return enrollmentWifiError(err)
 	}
-	if selected, _ := ctx.Value(wifiCredentialTargetKey{}).(*SelectedDevice); selected != nil && password != "" {
-		if err := confirmUnverifiedWiFiCredentials(selected); errors.Is(err, errUnverifiedWiFiDeclined) {
-			// Declining Wi-Fi is not declining enrollment, as above.
-			fmt.Println("WiFi credentials were not sent.")
-			return nil
-		} else if err != nil {
-			return enrollmentWifiError(err)
-		}
+	if selected, _ := ctx.Value(wifiCredentialTargetKey{}).(*SelectedDevice); selected != nil && selected.Agent == conn {
+		target = selected
 	}
-
 	fmt.Printf("Connecting to %s...\n", ssid)
-	wifiResp, err := conn.AgentService.ConnectToWiFi(ctx, &agentpb.ConnectToWiFiRequest{
-		Ssid: ssid, Password: password,
-	})
+	err = connectAgentWiFi(ctx, target, ssid, password)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	if errors.Is(err, errUnverifiedWiFiDeclined) {
+		// Declining Wi-Fi is not declining enrollment.
+		fmt.Println("WiFi credentials were not sent.")
+		return nil
+	}
 	if err != nil {
 		return enrollmentWifiError(err)
-	} else if !wifiResp.GetSuccess() {
-		fmt.Printf("WiFi connection failed: %s\n", wifiResp.GetErrorMessage())
 	} else {
 		fmt.Printf("Connected to %s.\n", ssid)
 	}
@@ -1455,11 +1444,8 @@ func newDeviceLogsCmd() *cobra.Command {
 			liveSeparatorPrinted := tail == 0 || noFollow
 			seenHistory := false
 
-			res, err := consumeLogStreamWithRetry(ctx, func(streamCtx context.Context) (logStreamReceiver, error) {
-				return conn.TelemetryService.StreamLogs(streamCtx, req)
-			}, !noFollow, func(resp *agentpb.StreamLogsResponse) {
-				logs := resp.GetLogs()
-				if logs == nil {
+			res, err := consumeLogStreamWithRetry(ctx, telemetry.AgentLogs(conn.TelemetryService, req), !noFollow, func(resp *agentpb.StreamLogsResponse) {
+				if resp.GetLogs() == nil {
 					return
 				}
 
@@ -1476,18 +1462,14 @@ func newDeviceLogsCmd() *cobra.Command {
 					}
 				}
 
-				for _, rl := range logs.GetResourceLogs() {
-					svcName := resourceServiceName(rl.GetResource())
-					for _, sl := range rl.GetScopeLogs() {
-						for _, lr := range sl.GetLogRecords() {
-							if jsonOutput {
-								printLogRecordJSON(svcName, lr)
-							} else {
-								printLogRecord(svcName, lr)
-							}
-						}
+				telemetry.VisitRawLogs(resp, func(resource *resourcepb.Resource, record *logspb.LogRecord) {
+					svcName := resourceServiceName(resource)
+					if jsonOutput {
+						printLogRecordJSON(svcName, record)
+					} else {
+						printLogRecord(svcName, record)
 					}
-				}
+				})
 			}, func(message string) { cliLogln("%s", message) }, []time.Duration{time.Second, 2 * time.Second})
 			if err != nil {
 				return err
@@ -2324,13 +2306,9 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 		fmt.Println("OS update applied; the device is rebooting. Reconnect once it is back online.")
 		return osUpdateOutcome{applied: true}, nil
 	}
-	baseline := readOSUpdateBaseline(ctx, conn)
-	baseline.preVersion = preUpdateOSVersion
-	if !reapplyBinary {
-		baseline.wantBuild, wantBuild = wantBuild, osBuild{}
-	}
+	baseline, _ := osupdate.ReadBaseline(ctx, conn.AgentService, preUpdateOSVersion)
 	recordCleared, err := applyOSUpdate(ctx, conn, otaURL)
-	baseline.recordCleared = recordCleared
+	baseline.RecordCleared = recordCleared
 	if err != nil {
 		return osUpdateOutcome{}, err
 	}
@@ -2343,7 +2321,11 @@ func maybeCheckOSUpdate(ctx context.Context, preUpdateVersion *agentpb.GetAgentV
 	// also reboots and reconnects. Query the recorded outcome and surface a
 	// rollback as an error so `wendy device update` exits non-zero instead of
 	// silently reporting success (mirrors `wendy os update`).
-	if err := reportOSUpdateOutcome(ctx, conn, preUpdateOSVersion, baseline); err != nil {
+	var checkNow osBuild
+	if !reapplyBinary {
+		checkNow, wantBuild = wantBuild, osBuild{}
+	}
+	if err := reportOSUpdateOutcome(ctx, conn, baseline, checkNow); err != nil {
 		return osUpdateOutcome{applied: true, online: true}, err
 	}
 	if backToRelease {
@@ -2400,13 +2382,9 @@ func ensureDeviceWiFiForOSUpdate(ctx context.Context, conn *grpcclient.AgentConn
 	}
 
 	fmt.Println(tui.InfoMessage(fmt.Sprintf("Connecting the device to %s...", ssid)))
-	resp, err := conn.AgentService.ConnectToWiFi(ctx, &agentpb.ConnectToWiFiRequest{Ssid: ssid, Password: password})
-	switch {
-	case err != nil:
-		fmt.Println(tui.WarningMessage(fmt.Sprintf("Could not connect to %s: %v", ssid, err)))
-	case !resp.GetSuccess():
-		fmt.Println(tui.WarningMessage(fmt.Sprintf("Could not connect to %s: %s", ssid, resp.GetErrorMessage())))
-	default:
+	if err := connectAgentWiFi(ctx, &SelectedDevice{Agent: conn}, ssid, password); err != nil {
+		fmt.Println(tui.WarningMessage(err.Error()))
+	} else {
 		cliSuccess("Device connected to %s.", ssid)
 	}
 }

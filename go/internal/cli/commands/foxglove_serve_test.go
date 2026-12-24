@@ -14,8 +14,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -137,8 +137,18 @@ func TestRemoveLegacyFoxgloveAppDeletesOnlyNamedServiceDeployment(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := &foxgloveSelectedClient{container: tc.container}
-			if err := removeLegacyFoxgloveApp(context.Background(), client); err != nil {
-				t.Fatal(err)
+			oldResolve, oldDeploy := resolveFoxgloveTarget, deployFoxgloveApp
+			t.Cleanup(func() { resolveFoxgloveTarget, deployFoxgloveApp = oldResolve, oldDeploy })
+			resolveFoxgloveTarget = func(context.Context, string) (*SelectedDevice, error) {
+				return &SelectedDevice{Agent: &grpcclient.AgentConnection{ContainerService: client}}, nil
+			}
+			stop := errors.New("stop at deployment")
+			deployFoxgloveApp = func(context.Context, *grpcclient.AgentConnection, string, *appconfig.AppConfig, string) error {
+				return stop
+			}
+			err := foxgloveServe(context.Background(), foxgloveServeOpts{localPort: foxgloveTestPort(t), distro: "humble", rmw: "rmw_cyclonedds_cpp"})
+			if !errors.Is(err, stop) {
+				t.Fatalf("expected to reach deployment, got %v", err)
 			}
 			if tc.wantDelete {
 				if client.deleted == nil || client.deleted.AppName != multiServiceContainerName(foxgloveAppID, "foxglove") || !client.deleted.DeleteImage {

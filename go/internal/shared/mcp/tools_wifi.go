@@ -8,6 +8,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
+	"github.com/wendylabsinc/wendy/go/hardware"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -158,17 +159,23 @@ func (s *mcpServer) handleWiFiConnect(ctx context.Context, req mcpgo.CallToolReq
 			"For %q, Wendy will send the Wi-Fi password over an unencrypted connection and cannot verify which device will receive it. Ask the user: unless the device is connected to their computer by USB they should claim it first with 'wendy device enroll' or 'wendy device access close', and retry with allow_unverified_device=true only if they agree to send the password anyway",
 			device), nil
 	}
-	resp, err := conn.AgentService.ConnectToWiFi(ctx, &agentpb.ConnectToWiFiRequest{
-		Ssid:     ssid,
-		Password: password,
-	})
-	if err != nil {
-		return errResult(codeFromGRPC(err), grpcErrString(err)), nil
+	outcome, err := hardware.JoinWiFiV1(ctx, conn.AgentService, &agentpb.ConnectToWiFiRequest{Ssid: ssid, Password: password})
+	switch outcome {
+	case hardware.WiFiJoinAccepted:
+		return okText(fmt.Sprintf("connected to %s", ssid)), nil
+	case hardware.WiFiJoinRejected:
+		return errResultf(errCodeInternal, "connect failed: %s", err), nil
+	case hardware.WiFiJoinNotSent:
+		if errors.Is(err, context.DeadlineExceeded) {
+			return errResult(errCodeTimeout, err.Error()), nil
+		}
+		if errors.Is(err, context.Canceled) {
+			return errResult(errCodeCancelled, err.Error()), nil
+		}
+		return errResult(errCodeInvalidArgument, err.Error()), nil
+	default:
+		return errResultf(codeFromGRPC(err), "Wi-Fi connection unconfirmed. Check wifi_status before trying again: %s", grpcErrString(err)), nil
 	}
-	if !resp.GetSuccess() {
-		return errResultf(errCodeInternal, "connect failed: %s", resp.GetErrorMessage()), nil
-	}
-	return okText(fmt.Sprintf("connected to %s", ssid)), nil
 }
 
 func (s *mcpServer) handleWiFiStatus(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {

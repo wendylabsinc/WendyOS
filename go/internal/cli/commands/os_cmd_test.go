@@ -174,10 +174,10 @@ func TestOSUpdateOutcomeNamesTheBuild(t *testing.T) {
 					return &grpcclient.AgentConnection{AgentService: agent, DriverService: &osReconnectDriverClient{}}, nil
 				},
 			}
-			baseline := osUpdateBaseline{preVersion: osVersion, recordCleared: true, bootedSlot: "A", wantBuild: osBuild{label: tc.wantBuild}}
+			baseline := osupdate.Baseline{PreVersion: osVersion, RecordCleared: true, BootedSlot: "A"}
 			var err error
 			out := captureStdout(t, func() {
-				err = reportOSUpdateOutcome(context.Background(), prior, osVersion, baseline)
+				err = reportOSUpdateOutcome(context.Background(), prior, baseline, osBuild{label: tc.wantBuild})
 			})
 			if tc.wantErr == "" && err != nil {
 				t.Fatalf("error = %v, want none; output:\n%s", err, out)
@@ -1168,7 +1168,8 @@ func TestEvaluateOSUpdateOutcome(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			msg, err := evaluateOSUpdateOutcome(tc.resp, tc.rpcErr, tc.preVer, tc.postVer, osBuild{}, tc.recordCleared, now)
+			baseline := osupdate.Baseline{RecordCleared: tc.recordCleared, PreVersion: tc.preVer}
+			msg, err := formatOSUpdateOutcome(baseline.Assess(tc.resp, tc.rpcErr, &agentpb.GetAgentVersionResponse{OsVersion: &tc.postVer}, now))
 			if tc.wantErr && err == nil {
 				t.Fatalf("error = nil, want non-nil; msg = %q", msg)
 			}
@@ -1196,47 +1197,10 @@ func TestEvaluateOSUpdateOutcome(t *testing.T) {
 	}
 }
 
-func TestRetryOSUpdateOutcomeWaitsForBootGate(t *testing.T) {
-	now := time.Date(2026, 6, 9, 12, 0, 0, 0, time.UTC)
-	baseline := osUpdateBaseline{resultAtUnix: now.Add(-10 * time.Minute).Unix(), bootedSlot: "B"}
-	if !retryOSUpdateOutcome(&agentpb.GetOSUpdateStatusResponse{HasResult: false}, nil, now, baseline) {
-		t.Fatal("agent-online response without a committed result ended the postboot wait")
-	}
-	if !retryOSUpdateOutcome(&agentpb.GetOSUpdateStatusResponse{
-		HasResult: true, Outcome: agentpb.GetOSUpdateStatusResponse_OUTCOME_COMMITTED,
-		CreatedAtUnix: now.Add(-time.Hour).Unix(),
-	}, nil, now, baseline) {
-		t.Fatal("stale result ended the postboot wait")
-	}
-	if !retryOSUpdateOutcome(&agentpb.GetOSUpdateStatusResponse{
-		HasResult: true, Outcome: agentpb.GetOSUpdateStatusResponse_OUTCOME_COMMITTED,
-		CreatedAtUnix: baseline.resultAtUnix,
-	}, nil, now, baseline) {
-		t.Fatal("previous attempt's fresh committed result ended the postboot wait")
-	}
-	if !retryOSUpdateOutcome(&agentpb.GetOSUpdateStatusResponse{
-		HasResult: true, Outcome: agentpb.GetOSUpdateStatusResponse_OUTCOME_COMMITTED,
-		CreatedAtUnix: now.Unix(),
-		EngineStatus:  &agentpb.OSUpdateEngineStatus{CurrentSlot: "B"},
-	}, nil, now, baseline) {
-		t.Fatal("unchanged booted slot ended the postboot wait")
-	}
-	if retryOSUpdateOutcome(&agentpb.GetOSUpdateStatusResponse{
-		HasResult: true, Outcome: agentpb.GetOSUpdateStatusResponse_OUTCOME_COMMITTED,
-		CreatedAtUnix: now.Unix(),
-		EngineStatus:  &agentpb.OSUpdateEngineStatus{CurrentSlot: "A"},
-	}, nil, now, baseline) {
-		t.Fatal("fresh committed result did not end the postboot wait")
-	}
-	if retryOSUpdateOutcome(nil, status.Error(codes.Unimplemented, "old agent"), now, baseline) {
-		t.Fatal("unsupported status RPC must use the version fallback immediately")
-	}
-}
-
 func TestEvaluateOSUpdateOutcomeSinceSameVersionSlotSwitch(t *testing.T) {
 	now := time.Date(2026, 9, 24, 5, 0, 0, 0, time.UTC)
 	oldRecordAt := time.Date(2026, 8, 6, 0, 0, 0, 0, time.UTC).Unix()
-	baseline := osUpdateBaseline{resultAtUnix: oldRecordAt, bootedSlot: "A"}
+	baseline := osupdate.Baseline{ResultAtUnix: oldRecordAt, BootedSlot: "A"}
 	const version = "WendyOS-0.19.3"
 	engine := func(current string, bootA, bootB bool, healthB string, pending bool) *agentpb.OSUpdateEngineStatus {
 		st := &agentpb.OSUpdateEngineStatus{CurrentSlot: current, Slots: []*agentpb.OSUpdateEngineStatus_Slot{
@@ -1259,16 +1223,16 @@ func TestEvaluateOSUpdateOutcomeSinceSameVersionSlotSwitch(t *testing.T) {
 		name       string
 		resp       *agentpb.GetOSUpdateStatusResponse
 		rpcErr     error
-		baseline   osUpdateBaseline
+		baseline   osupdate.Baseline
 		wantOK     bool
 		wantString string
 	}{
 		{"stale committed receipt but healthy A-to-B switch", response(engine("B", false, true, "normal", false)), nil, baseline, true, "slot B"},
 		{"stale rollback receipt but healthy A-to-B switch", &agentpb.GetOSUpdateStatusResponse{HasResult: true, Outcome: agentpb.GetOSUpdateStatusResponse_OUTCOME_ROLLED_BACK, CreatedAtUnix: oldRecordAt, EngineStatus: engine("B", false, true, "normal", false)}, nil, baseline, true, "slot B"},
 		{"missing receipt but healthy A-to-B switch", &agentpb.GetOSUpdateStatusResponse{EngineStatus: engine("B", false, true, "normal", false)}, nil, baseline, true, "slot B"},
-		{"healthy B-to-A switch", &agentpb.GetOSUpdateStatusResponse{EngineStatus: &agentpb.OSUpdateEngineStatus{CurrentSlot: "A", Slots: []*agentpb.OSUpdateEngineStatus_Slot{{Slot: "A", Booted: true, RootfsHealth: "normal"}, {Slot: "B"}}}}, nil, osUpdateBaseline{bootedSlot: "B"}, true, "slot A"},
-		{"Pi U-Boot B-to-A switch without reported health", &agentpb.GetOSUpdateStatusResponse{EngineStatus: &agentpb.OSUpdateEngineStatus{Connector: "ubootenv", CurrentSlot: "A", Slots: []*agentpb.OSUpdateEngineStatus_Slot{{Slot: "A", Booted: true}, {Slot: "B"}}, Diagnostics: map[string]string{"wendyos_boot_slot": "0", "wendyos_upgrade_available": "0"}}}, nil, osUpdateBaseline{resultAtUnix: oldRecordAt, bootedSlot: "B"}, true, "slot A"},
-		{"unknown connector B-to-A switch without health", &agentpb.GetOSUpdateStatusResponse{EngineStatus: &agentpb.OSUpdateEngineStatus{Connector: "unknown", CurrentSlot: "A", Slots: []*agentpb.OSUpdateEngineStatus_Slot{{Slot: "A", Booted: true}, {Slot: "B"}}}}, nil, osUpdateBaseline{bootedSlot: "B"}, false, "unchanged version"},
+		{"healthy B-to-A switch", &agentpb.GetOSUpdateStatusResponse{EngineStatus: &agentpb.OSUpdateEngineStatus{CurrentSlot: "A", Slots: []*agentpb.OSUpdateEngineStatus_Slot{{Slot: "A", Booted: true, RootfsHealth: "normal"}, {Slot: "B"}}}}, nil, osupdate.Baseline{BootedSlot: "B"}, true, "slot A"},
+		{"Pi U-Boot B-to-A switch without reported health", &agentpb.GetOSUpdateStatusResponse{EngineStatus: &agentpb.OSUpdateEngineStatus{Connector: "ubootenv", CurrentSlot: "A", Slots: []*agentpb.OSUpdateEngineStatus_Slot{{Slot: "A", Booted: true}, {Slot: "B"}}, Diagnostics: map[string]string{"wendyos_boot_slot": "0", "wendyos_upgrade_available": "0"}}}, nil, osupdate.Baseline{ResultAtUnix: oldRecordAt, BootedSlot: "B"}, true, "slot A"},
+		{"unknown connector B-to-A switch without health", &agentpb.GetOSUpdateStatusResponse{EngineStatus: &agentpb.OSUpdateEngineStatus{Connector: "unknown", CurrentSlot: "A", Slots: []*agentpb.OSUpdateEngineStatus_Slot{{Slot: "A", Booted: true}, {Slot: "B"}}}}, nil, osupdate.Baseline{BootedSlot: "B"}, false, "unchanged version"},
 		{"unchanged boot slot", response(engine("A", true, false, "normal", false)), nil, baseline, false, "unchanged version"},
 		{"still pending", response(engine("B", false, true, "normal", true)), nil, baseline, false, "unchanged version"},
 		{"unhealthy new slot", response(engine("B", false, true, "bad", false)), nil, baseline, false, "unchanged version"},
@@ -1291,7 +1255,9 @@ func TestEvaluateOSUpdateOutcomeSinceSameVersionSlotSwitch(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			msg, err := evaluateOSUpdateOutcomeSince(tc.resp, tc.rpcErr, version, version, osBuild{}, tc.baseline, now)
+			tc.baseline.PreVersion = version
+			current := version
+			msg, err := formatOSUpdateOutcome(tc.baseline.Assess(tc.resp, tc.rpcErr, &agentpb.GetAgentVersionResponse{OsVersion: &current}, now))
 			if (err == nil) != tc.wantOK || !strings.Contains(strings.ToLower(msg+" "+errorText(err)), strings.ToLower(tc.wantString)) {
 				t.Fatalf("message=%q error=%v; want success=%v and text %q", msg, err, tc.wantOK, tc.wantString)
 			}

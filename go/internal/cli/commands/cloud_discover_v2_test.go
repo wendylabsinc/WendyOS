@@ -12,6 +12,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudtransport"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
@@ -251,7 +252,7 @@ func testCloudDiscoveryV2Port(t *testing.T, udp bool, port uint32) {
 	// reaches the dial — the point guarded here: whatever it dials, never the
 	// retired relay.
 	if udp {
-		_, err = d.openDatagram(ctx, nil, auth, port)
+		_, err = cloudtransport.OpenDatagram(ctx, d.transportAsset(), nil, auth, port)
 	} else {
 		_, err = d.openTunnel(ctx, nil, auth, port, cloudTCPFlow{})
 	}

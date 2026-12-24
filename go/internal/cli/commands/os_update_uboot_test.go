@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/osupdate"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -49,9 +50,9 @@ func TestOSUpdateOutcomeRequiresUBootConfirmation(t *testing.T) {
 						engine.Slots[1].Note = "trial armed (bootcount 1)"
 					}
 					resp := &agentpb.GetOSUpdateStatusResponse{EngineStatus: engine}
-					baseline := osUpdateBaseline{bootedSlot: "A"}
+					baseline := osupdate.Baseline{BootedSlot: "A"}
 					if tc.currentSlot == "A" {
-						baseline.bootedSlot = "B"
+						baseline.BootedSlot = "B"
 					}
 					if receipt != "missing" {
 						resp.HasResult = true
@@ -59,10 +60,12 @@ func TestOSUpdateOutcomeRequiresUBootConfirmation(t *testing.T) {
 						resp.OldOsVersion, resp.NewOsVersion = version, version
 						resp.CreatedAtUnix = now.Unix()
 						if receipt == "stale" {
-							baseline.resultAtUnix = resp.CreatedAtUnix
+							baseline.ResultAtUnix = resp.CreatedAtUnix
 						}
 					}
-					msg, err := evaluateOSUpdateOutcomeSince(resp, nil, version, version, osBuild{}, baseline, now)
+					baseline.PreVersion = version
+					current := version
+					msg, err := formatOSUpdateOutcome(baseline.Assess(resp, nil, &agentpb.GetAgentVersionResponse{OsVersion: &current}, now))
 					if (err == nil) != tc.wantOK {
 						t.Fatalf("message=%q error=%v; want success=%v", msg, err, tc.wantOK)
 					}

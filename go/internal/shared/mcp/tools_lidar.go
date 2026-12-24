@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -13,9 +14,7 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/wendylabsinc/wendy/go/internal/shared/ros2inspection"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
@@ -127,37 +126,32 @@ func (s *mcpServer) handleLidarSummary(parent context.Context, req mcpgo.CallToo
 	if conn == nil {
 		return errNotConnected(), nil
 	}
-	ctx, cancel := context.WithTimeout(opts.rpcContext(parent), opts.duration)
+	ctx, cancel := context.WithTimeout(parent, opts.duration)
 	defer cancel()
-	encoded, _ := json.Marshal(probe)
-	ctx = metadata.AppendToOutgoingContext(ctx, ros2inspection.LidarMetadata, ros2inspection.LidarVersion, ros2inspection.LidarOptionsMetadata, string(encoded))
-	stream, err := agentpbv2.NewROS2ServiceClient(conn.Conn).EchoTopic(ctx, &agentpbv2.EchoROS2TopicRequest{Topic: opts.topic, DomainId: opts.domain, Count: int32(opts.count)}, grpc.MaxCallRecvMsgSize(ros2inspection.LidarMaxSummaryBytes+1024))
+	stream, err := ros2inspection.OpenLidar(ctx, agentpbv2.NewROS2ServiceClient(conn.Conn), opts.scope, opts.domain, probe)
 	if err != nil {
 		return ros2Error(err), nil
 	}
-	headers, err := stream.Header()
+	reader, err := ros2inspection.NewLidarReader(stream, opts.scope, probe)
 	if err != nil {
-		return ros2Error(err), nil
-	}
-	versions := headers.Get(ros2inspection.LidarMetadata)
-	if len(versions) != 1 || versions[0] != ros2inspection.LidarVersion {
-		// Inspect terminal status first: an unavailable device should not be
-		// misreported as old. Never accept an unacknowledged payload.
-		if _, recvErr := stream.Recv(); recvErr != nil && recvErr != io.EOF && status.Code(recvErr) != codes.ResourceExhausted {
-			return ros2Error(recvErr), nil
+		var ack *ros2inspection.LidarAcknowledgementError
+		switch {
+		case errors.As(err, &ack):
+			err = status.Error(codes.FailedPrecondition, "The device did not acknowledge LiDAR summaries; update its agent with `wendy device update`. Raw topic data was not accepted.")
+		case errors.Is(err, ros2inspection.ErrHostNotAcknowledged):
+			err = ros2ScopeError()
 		}
-		return ros2Error(status.Error(codes.FailedPrecondition, "The device did not acknowledge LiDAR summaries; update its agent with `wendy device update`. Raw topic data was not accepted.")), nil
-	}
-	if err := opts.verifyScope(headers); err != nil {
 		return ros2Error(err), nil
 	}
 	env := map[string]any{"topic": opts.topic, "status": "unknown", "source_freshness": "unknown", "measurement": "device_lidar_summary", "samples": []map[string]any{}, "sample_count": 0, "received_count": 0, "stop_reason": "count_limit", "truncated": false}
 	opts.addScope(env)
 	samples := make([]map[string]any, 0)
 	for i := 0; i < opts.count; i++ {
-		msg, recvErr := stream.Recv()
+		summary, recvErr := reader.Next()
 		if recvErr != nil {
 			switch {
+			case errors.Is(recvErr, ros2inspection.ErrInvalidLidarSummary):
+				env["stop_reason"], err = "invalid_summary", status.Error(codes.Internal, "The agent returned an invalid LiDAR summary")
 			case parent.Err() != nil:
 				env["stop_reason"], err = "cancelled", parent.Err()
 			case status.Code(recvErr) == codes.DeadlineExceeded || ctx.Err() == context.DeadlineExceeded:
@@ -169,11 +163,7 @@ func (s *mcpServer) handleLidarSummary(parent context.Context, req mcpgo.CallToo
 			}
 			break
 		}
-		var sample map[string]any
-		if json.Unmarshal([]byte(msg.GetYaml()), &sample) != nil || sample["schema_version"] != float64(1) || sample["topic"] != opts.topic || sample["message_type"] != probe.MessageType || (sample["status"] != "observed" && sample["status"] != "unknown") {
-			env["stop_reason"], err = "invalid_summary", status.Error(codes.Internal, "The agent returned an invalid LiDAR summary")
-			break
-		}
+		sample := summary.Fields
 		env["received_count"] = i + 1
 		candidate := append(samples, sample)
 		env["samples"] = candidate
