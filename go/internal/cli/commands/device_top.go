@@ -7,97 +7,22 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/telemetry"
 
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
-
-// topSample is a normalized snapshot used to compute CPU% from deltas.
-type topSample struct {
-	storage      *agentpb.DiskPartition
-	host         *agentpb.HostStats
-	containers   map[string]uint64 // container ID -> cumulative cpu nanos
-	mem          map[string]int64  // container ID -> memory bytes
-	takenAtNanos int64
-}
-
-func newTopSample(resp *agentpb.GetResourceStatsResponse, atNanos int64) topSample {
-	s := topSample{
-		host:         resp.GetHost(),
-		containers:   make(map[string]uint64),
-		mem:          make(map[string]int64),
-		takenAtNanos: atNanos,
-	}
-	for _, c := range resp.GetContainers() {
-		s.containers[c.GetAppName()] = c.GetCpuUsageNanos()
-		s.mem[c.GetAppName()] = c.GetMemoryBytes()
-	}
-	return s
-}
-
-// hostCPUPercent returns busy CPU percentage (0-100) across the whole machine,
-// computed from the idle/total jiffy deltas between two samples.
-func hostCPUPercent(prev, cur topSample) float64 {
-	if prev.host == nil || cur.host == nil {
-		return 0
-	}
-	totalΔ := int64(cur.host.GetCpuTotalJiffies()) - int64(prev.host.GetCpuTotalJiffies())
-	idleΔ := int64(cur.host.GetCpuIdleJiffies()) - int64(prev.host.GetCpuIdleJiffies())
-	if totalΔ <= 0 {
-		return 0
-	}
-	busy := (1 - float64(idleΔ)/float64(totalΔ)) * 100
-	if busy < 0 {
-		return 0
-	}
-	return busy
-}
-
-// containerCPUPercent returns a container's CPU usage as a percentage of the
-// whole machine (0-100 across all cores), from the CPU-nanos delta over elapsed
-// wall time. cpuCount normalizes to "share of total machine".
-func containerCPUPercent(prev, cur topSample, id string, cpuCount uint32) float64 {
-	wallΔ := cur.takenAtNanos - prev.takenAtNanos
-	if wallΔ <= 0 || cpuCount == 0 {
-		return 0
-	}
-	prevNanos, ok := prev.containers[id]
-	if !ok {
-		return 0
-	}
-	curNanos := cur.containers[id]
-	if curNanos < prevNanos {
-		return 0 // counter reset / container restarted
-	}
-	pct := float64(curNanos-prevNanos) / (float64(wallΔ) * float64(cpuCount)) * 100
-	if pct < 0 {
-		return 0
-	}
-	return pct
-}
-
-// topRow is one display row (app, group header, or service subrow).
-type topRow struct {
-	name          string // app ID; "" for subrows
-	displayName   string
-	cpuPercent    float64
-	memBytes      int64
-	state         agentpb.AppRunningState
-	hasCPU        bool
-	isGroupHeader bool
-	isSubrow      bool
-}
 
 // topStateLabel renders an app/service running state as a short lowercase label.
 func topStateLabel(s agentpb.AppRunningState) string {
@@ -124,118 +49,25 @@ func topStateIcon(s agentpb.AppRunningState) string {
 	}
 }
 
-func topDisplayName(r topRow) string {
-	return topStateIcon(r.state) + " " + r.displayName
+func topRowLabel(r telemetry.Row) string {
+	if r.IsGroupHeader {
+		return r.Name + " [group]"
+	}
+	if r.IsSubrow {
+		return "  ↳ " + r.Service
+	}
+	return r.Name
 }
 
-// buildTopRows groups containers by app (mirroring buildDashboardRows) with CPU%
-// and memory columns. Top-level apps are sorted by the active key descending;
-// service subrows stay under their group header.
-func buildTopRows(containers []*agentpb.AppContainer, cpuByID map[string]float64, memByID map[string]int64, sortByCPU bool) []topRow {
-	type appAgg struct {
-		container *agentpb.AppContainer
-		cpu       float64
-		mem       int64
-	}
-	aggs := make([]appAgg, 0, len(containers))
-	for _, c := range containers {
-		appName := c.GetAppName()
-		var cpu float64
-		var mem int64
-		if len(c.GetServices()) > 1 {
-			for _, svc := range c.GetServices() {
-				key := appName + "_" + svc.GetName()
-				cpu += cpuByID[key]
-				mem += memByID[key]
-			}
-		} else {
-			cpu = cpuByID[appName]
-			mem = memByID[appName]
-		}
-		aggs = append(aggs, appAgg{container: c, cpu: cpu, mem: mem})
-	}
-
-	sort.SliceStable(aggs, func(i, j int) bool {
-		if sortByCPU {
-			return aggs[i].cpu > aggs[j].cpu
-		}
-		return aggs[i].mem > aggs[j].mem
-	})
-
-	var rows []topRow
-	for _, a := range aggs {
-		c := a.container
-		appName := c.GetAppName()
-		appState := c.GetRunningState()
-		if len(c.GetServices()) > 1 {
-			rows = append(rows, topRow{
-				name:          appName,
-				displayName:   appName + " [group]",
-				cpuPercent:    a.cpu,
-				memBytes:      a.mem,
-				state:         appState,
-				hasCPU:        appState == agentpb.AppRunningState_RUNNING,
-				isGroupHeader: true,
-			})
-			for _, svc := range c.GetServices() {
-				key := appName + "_" + svc.GetName()
-				svcState := svc.GetRunningState()
-				rows = append(rows, topRow{
-					displayName: "  ↳ " + svc.GetName(),
-					cpuPercent:  cpuByID[key],
-					memBytes:    memByID[key],
-					state:       svcState,
-					hasCPU:      svcState == agentpb.AppRunningState_RUNNING,
-					isSubrow:    true,
-				})
-			}
-		} else {
-			rows = append(rows, topRow{
-				name:        appName,
-				displayName: appName,
-				cpuPercent:  a.cpu,
-				memBytes:    a.mem,
-				state:       appState,
-				hasCPU:      appState == agentpb.AppRunningState_RUNNING,
-			})
-		}
-	}
-	return rows
+func topDisplayName(r telemetry.Row) string {
+	return topStateIcon(r.State) + " " + topRowLabel(r)
 }
 
 // errResourceStatsUnimplemented marks an agent too old to support device top.
-var errResourceStatsUnimplemented = fmt.Errorf("the device's agent does not support resource stats; update it with 'wendy device update'")
+var errResourceStatsUnimplemented = telemetry.ErrResourceStatsUnimplemented
 
 func sampleResourceStats(ctx context.Context, conn *grpcclient.AgentConnection) (*agentpb.GetResourceStatsResponse, error) {
-	resp, err := conn.ContainerService.GetResourceStats(ctx, &agentpb.GetResourceStatsRequest{})
-	if err != nil {
-		if status.Code(err) == codes.Unimplemented {
-			return nil, errResourceStatsUnimplemented
-		}
-		return nil, err
-	}
-	return resp, nil
-}
-
-func listAppContainers(ctx context.Context, conn *grpcclient.AgentConnection) ([]*agentpb.AppContainer, error) {
-	stream, err := conn.ContainerService.ListContainers(ctx, &agentpb.ListContainersRequest{})
-	if err != nil {
-		return nil, err
-	}
-	var out []*agentpb.AppContainer
-	for {
-		resp, err := stream.Recv()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		if c := resp.GetContainer(); c != nil {
-			out = append(out, c)
-		}
-	}
-	return out, nil
+	return telemetry.Resources(ctx, conn.ContainerService)
 }
 
 type topJSONStorage struct {
@@ -245,15 +77,15 @@ type topJSONStorage struct {
 }
 
 type topJSONHost struct {
-	Network            *NetworkTraffic  `json:"network,omitempty"`
-	ContainerStorage   *topJSONStorage  `json:"containerStorage,omitempty"`
-	CPUPercent         float64          `json:"cpuPercent"`
-	CPUCount           uint32           `json:"cpuCount"`
-	MemUsedBytes       int64            `json:"memUsedBytes"`
-	MemTotalBytes      int64            `json:"memTotalBytes"`
-	GPUs               []topJSONGPU     `json:"gpus,omitempty"`
-	ThermalZones       []topJSONThermal `json:"thermalZones,omitempty"`
-	MaximumTemperature *topJSONThermal  `json:"maximumTemperature,omitempty"`
+	Network            *telemetry.NetworkTraffic `json:"network,omitempty"`
+	ContainerStorage   *topJSONStorage           `json:"containerStorage,omitempty"`
+	CPUPercent         float64                   `json:"cpuPercent"`
+	CPUCount           uint32                    `json:"cpuCount"`
+	MemUsedBytes       int64                     `json:"memUsedBytes"`
+	MemTotalBytes      int64                     `json:"memTotalBytes"`
+	GPUs               []topJSONGPU              `json:"gpus,omitempty"`
+	ThermalZones       []topJSONThermal          `json:"thermalZones,omitempty"`
+	MaximumTemperature *topJSONThermal           `json:"maximumTemperature,omitempty"`
 	// Absent on mains-powered devices. Consumers must read "no battery key" as
 	// "no battery", never as a flat one.
 	Battery *topJSONBattery `json:"battery,omitempty"`
@@ -296,18 +128,18 @@ type topJSONOutput struct {
 	Containers []topJSONContainer `json:"containers"`
 }
 
-func buildTopJSON(prev, cur topSample, containers []*agentpb.AppContainer) topJSONOutput {
+func buildTopJSON(prev, cur telemetry.Sample, containers []*agentpb.AppContainer) topJSONOutput {
 	out := topJSONOutput{}
-	if cur.storage != nil {
-		out.Host.ContainerStorage = &topJSONStorage{Mountpoint: cur.storage.GetMountpoint(), UsedBytes: cur.storage.GetUsedBytes(), TotalBytes: cur.storage.GetTotalBytes()}
+	if cur.Storage != nil {
+		out.Host.ContainerStorage = &topJSONStorage{Mountpoint: cur.Storage.GetMountpoint(), UsedBytes: cur.Storage.GetUsedBytes(), TotalBytes: cur.Storage.GetTotalBytes()}
 	}
-	if cur.host != nil {
-		out.Host.CPUPercent = hostCPUPercent(prev, cur)
-		out.Host.Network = NetworkTrafficBetween(prev.host.GetNetwork(), cur.host.GetNetwork())
-		out.Host.CPUCount = cur.host.GetCpuCount()
-		out.Host.MemTotalBytes = cur.host.GetMemTotalBytes()
-		out.Host.MemUsedBytes = cur.host.GetMemTotalBytes() - cur.host.GetMemAvailableBytes()
-		for _, g := range cur.host.GetGpus() {
+	if cur.Host != nil {
+		out.Host.CPUPercent = telemetry.HostCPUPercent(prev, cur)
+		out.Host.Network = telemetry.NetworkTrafficBetween(prev.Host.GetNetwork(), cur.Host.GetNetwork())
+		out.Host.CPUCount = cur.Host.GetCpuCount()
+		out.Host.MemTotalBytes = cur.Host.GetMemTotalBytes()
+		out.Host.MemUsedBytes = cur.Host.GetMemTotalBytes() - cur.Host.GetMemAvailableBytes()
+		for _, g := range cur.Host.GetGpus() {
 			out.Host.GPUs = append(out.Host.GPUs, topJSONGPU{
 				Index:         g.GetIndex(),
 				Name:          g.GetName(),
@@ -318,16 +150,16 @@ func buildTopJSON(prev, cur topSample, containers []*agentpb.AppContainer) topJS
 				PowerW:        g.PowerW,
 			})
 		}
-		for _, z := range cur.host.GetThermalZones() {
+		for _, z := range cur.Host.GetThermalZones() {
 			out.Host.ThermalZones = append(out.Host.ThermalZones, topJSONThermal{
 				Name:  z.GetName(),
 				TempC: z.GetTempC(),
 			})
 		}
-		if summary, ok := summarizeTemperature(cur.host); ok {
+		if summary, ok := summarizeTemperature(cur.Host); ok {
 			out.Host.MaximumTemperature = &topJSONThermal{Name: summary.Max.Name, TempC: summary.Max.TempC}
 		}
-		if b := cur.host.GetBattery(); b != nil {
+		if b := cur.Host.GetBattery(); b != nil {
 			out.Host.Battery = &topJSONBattery{
 				Percent:          b.GetPercent(),
 				State:            batteryStateLabel(b.GetState()),
@@ -336,23 +168,23 @@ func buildTopJSON(prev, cur topSample, containers []*agentpb.AppContainer) topJS
 		}
 	}
 	cpuCount := uint32(1)
-	if cur.host != nil && cur.host.GetCpuCount() > 0 {
-		cpuCount = cur.host.GetCpuCount()
+	if cur.Host != nil && cur.Host.GetCpuCount() > 0 {
+		cpuCount = cur.Host.GetCpuCount()
 	}
 	cpuByID := map[string]float64{}
-	for id := range cur.containers {
-		cpuByID[id] = containerCPUPercent(prev, cur, id, cpuCount)
+	for id := range cur.CPUTime {
+		cpuByID[id] = telemetry.ContainerCPUPercent(prev, cur, id, cpuCount)
 	}
-	rows := buildTopRows(containers, cpuByID, cur.mem, false)
+	rows := telemetry.Rows(containers, cpuByID, cur.Memory, false)
 	for _, r := range rows {
-		if r.isSubrow {
+		if r.IsSubrow {
 			continue
 		}
 		out.Containers = append(out.Containers, topJSONContainer{
-			Name:       r.displayName,
-			State:      topStateLabel(r.state),
-			CPUPercent: r.cpuPercent,
-			MemBytes:   r.memBytes,
+			Name:       topRowLabel(r),
+			State:      topStateLabel(r.State),
+			CPUPercent: r.CPUPercent,
+			MemBytes:   r.MemoryBytes,
 		})
 	}
 	return out
@@ -369,7 +201,7 @@ func formatGPUMem(g *agentpb.GpuStats) string {
 }
 
 func runTopSnapshot(ctx context.Context, conn *grpcclient.AgentConnection, asJSON bool) error {
-	containers, err := listAppContainers(ctx, conn)
+	containers, err := telemetry.Containers(ctx, conn.ContainerService)
 	if err != nil {
 		return fmt.Errorf("listing containers: %w", err)
 	}
@@ -377,14 +209,14 @@ func runTopSnapshot(ctx context.Context, conn *grpcclient.AgentConnection, asJSO
 	if err != nil {
 		return err
 	}
-	prev := newTopSample(first, time.Now().UnixNano())
+	prev := telemetry.NewSample(first, time.Now().UnixNano())
 	time.Sleep(250 * time.Millisecond)
 	second, err := sampleResourceStats(ctx, conn)
 	if err != nil {
 		return err
 	}
-	cur := newTopSample(second, time.Now().UnixNano())
-	cur.storage, _ = fetchTopStorage(ctx, conn)
+	cur := telemetry.NewSample(second, time.Now().UnixNano())
+	cur.Storage, _ = fetchTopStorage(ctx, conn)
 
 	if asJSON {
 		data, err := json.MarshalIndent(buildTopJSON(prev, cur, containers), "", "  ")
@@ -397,47 +229,47 @@ func runTopSnapshot(ctx context.Context, conn *grpcclient.AgentConnection, asJSO
 	return writeTopPlainSnapshot(os.Stdout, prev, cur, containers)
 }
 
-func writeTopPlainSnapshot(w io.Writer, prev, cur topSample, containers []*agentpb.AppContainer) error {
+func writeTopPlainSnapshot(w io.Writer, prev, cur telemetry.Sample, containers []*agentpb.AppContainer) error {
 	fmt.Fprintln(w, networkSummary(prev, cur))
-	if cur.storage != nil {
-		fmt.Fprintf(w, "DISK %s: %s / %s\n", tui.StripControl(cur.storage.GetMountpoint()), formatBytes(cur.storage.GetUsedBytes()), formatBytes(cur.storage.GetTotalBytes()))
+	if cur.Storage != nil {
+		fmt.Fprintf(w, "DISK %s: %s / %s\n", tui.StripControl(cur.Storage.GetMountpoint()), formatBytes(cur.Storage.GetUsedBytes()), formatBytes(cur.Storage.GetTotalBytes()))
 	}
 	cpuCount := uint32(1)
-	if cur.host != nil && cur.host.GetCpuCount() > 0 {
-		cpuCount = cur.host.GetCpuCount()
+	if cur.Host != nil && cur.Host.GetCpuCount() > 0 {
+		cpuCount = cur.Host.GetCpuCount()
 	}
-	if cur.host != nil {
+	if cur.Host != nil {
 		fmt.Fprintf(w, "CPU: %.1f%%  MEM: %s / %s\n",
-			hostCPUPercent(prev, cur),
-			formatBytes(cur.host.GetMemTotalBytes()-cur.host.GetMemAvailableBytes()),
-			formatBytes(cur.host.GetMemTotalBytes()))
-		for _, g := range cur.host.GetGpus() {
+			telemetry.HostCPUPercent(prev, cur),
+			formatBytes(cur.Host.GetMemTotalBytes()-cur.Host.GetMemAvailableBytes()),
+			formatBytes(cur.Host.GetMemTotalBytes()))
+		for _, g := range cur.Host.GetGpus() {
 			fmt.Fprintf(w, "GPU%d %s: %.0f%%  %s\n", g.GetIndex(), g.GetName(),
 				g.GetUtilPercent(), formatGPUMem(g))
 		}
-		if summary, ok := summarizeTemperature(cur.host); ok {
+		if summary, ok := summarizeTemperature(cur.Host); ok {
 			fmt.Fprintf(w, "TEMP MAX: %s\n", formatTemperatureSummary(summary))
 		}
-		if zones := cur.host.GetThermalZones(); len(zones) > 0 {
+		if zones := cur.Host.GetThermalZones(); len(zones) > 0 {
 			fmt.Fprintf(w, "TEMP: %s\n", formatThermalZones(zones))
 		}
-		if b := cur.host.GetBattery(); b != nil {
+		if b := cur.Host.GetBattery(); b != nil {
 			fmt.Fprintf(w, "BAT: %s\n", formatBatterySummary(b))
 		}
 	}
 	cpuByID := map[string]float64{}
-	for id := range cur.containers {
-		cpuByID[id] = containerCPUPercent(prev, cur, id, cpuCount)
+	for id := range cur.CPUTime {
+		cpuByID[id] = telemetry.ContainerCPUPercent(prev, cur, id, cpuCount)
 	}
 	tw := tabwriter.NewWriter(w, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(tw, "APP\tSTATE\tCPU%\tMEM")
-	for _, r := range buildTopRows(containers, cpuByID, cur.mem, false) {
+	for _, r := range telemetry.Rows(containers, cpuByID, cur.Memory, false) {
 		cpu, mem := "—", "—"
-		if r.state == agentpb.AppRunningState_RUNNING {
-			cpu = fmt.Sprintf("%.1f", r.cpuPercent)
-			mem = formatBytes(r.memBytes)
+		if r.State == agentpb.AppRunningState_RUNNING {
+			cpu = fmt.Sprintf("%.1f", r.CPUPercent)
+			mem = formatBytes(r.MemoryBytes)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.displayName, topStateLabel(r.state), cpu, mem)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", topRowLabel(r), topStateLabel(r.State), cpu, mem)
 	}
 	return tw.Flush()
 }
@@ -489,7 +321,7 @@ type topModel struct {
 	statsCh      chan topStatsMsg
 	containersCh chan topContainersMsg
 
-	prev, cur        topSample
+	prev, cur        telemetry.Sample
 	havePrev         bool
 	cachedContainers []*agentpb.AppContainer
 	// Keep near-equal temperatures from trading places on every sample. The
@@ -497,7 +329,7 @@ type topModel struct {
 	// stateless representation of the agent response.
 	displayThermalZones []*agentpb.ThermalZone
 
-	rows      []topRow
+	rows      []telemetry.Row
 	cursor    int
 	sortByCPU bool
 	width     int
@@ -587,8 +419,8 @@ func waitForTopContainers(ch chan topContainersMsg) tea.Cmd {
 // subrow to its group header.
 func (m topModel) selectedAppName() string {
 	for i := m.cursor; i >= 0 && i < len(m.rows); i-- {
-		if m.rows[i].name != "" {
-			return m.rows[i].name
+		if m.rows[i].Name != "" {
+			return m.rows[i].Name
 		}
 	}
 	return ""
@@ -596,8 +428,8 @@ func (m topModel) selectedAppName() string {
 
 func (m topModel) selectedAppState() (agentpb.AppRunningState, bool) {
 	for i := m.cursor; i >= 0 && i < len(m.rows); i-- {
-		if m.rows[i].name != "" {
-			return m.rows[i].state, true
+		if m.rows[i].Name != "" {
+			return m.rows[i].State, true
 		}
 	}
 	return agentpb.AppRunningState_STOPPED, false
@@ -695,7 +527,7 @@ func (m topModel) runContainersPoll() {
 	fetch := func() {
 		startedAt := time.Now()
 		ctx, cancel := context.WithTimeout(m.ctx, topPollTimeout(m.interval))
-		containers, err := listAppContainers(ctx, m.conn)
+		containers, err := telemetry.Containers(ctx, m.conn.ContainerService)
 		cancel()
 		finishedAt := time.Now()
 		select {
@@ -719,19 +551,19 @@ func (m topModel) runContainersPoll() {
 func (m *topModel) rebuildRows() {
 	selectedApp := m.selectedAppName()
 	cpuCount := uint32(1)
-	if m.cur.host != nil && m.cur.host.GetCpuCount() > 0 {
-		cpuCount = m.cur.host.GetCpuCount()
+	if m.cur.Host != nil && m.cur.Host.GetCpuCount() > 0 {
+		cpuCount = m.cur.Host.GetCpuCount()
 	}
 	cpuByID := map[string]float64{}
 	if m.havePrev {
-		for id := range m.cur.containers {
-			cpuByID[id] = containerCPUPercent(m.prev, m.cur, id, cpuCount)
+		for id := range m.cur.CPUTime {
+			cpuByID[id] = telemetry.ContainerCPUPercent(m.prev, m.cur, id, cpuCount)
 		}
 	}
-	m.rows = buildTopRows(m.cachedContainers, cpuByID, m.cur.mem, m.sortByCPU)
+	m.rows = telemetry.Rows(m.cachedContainers, cpuByID, m.cur.Memory, m.sortByCPU)
 	if selectedApp != "" {
 		for i, r := range m.rows {
-			if r.name == selectedApp {
+			if r.Name == selectedApp {
 				m.cursor = i
 				break
 			}
@@ -795,13 +627,13 @@ func (m topModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.flash = ""
 		m.noteOnline(finishedAt)
-		if m.cur.host != nil || len(m.cur.containers) > 0 {
+		if m.cur.Host != nil || len(m.cur.CPUTime) > 0 {
 			m.prev = m.cur
 			m.havePrev = true
 		}
-		m.cur = newTopSample(msg.resp, finishedAt.UnixNano())
-		if m.cur.host != nil {
-			m.displayThermalZones = stabilizeThermalZoneOrder(m.displayThermalZones, m.cur.host.GetThermalZones())
+		m.cur = telemetry.NewSample(msg.resp, finishedAt.UnixNano())
+		if m.cur.Host != nil {
+			m.displayThermalZones = stabilizeThermalZoneOrder(m.displayThermalZones, m.cur.Host.GetThermalZones())
 		} else {
 			m.displayThermalZones = nil
 		}
@@ -1053,22 +885,22 @@ func (m topModel) View() string {
 	// reading as live telemetry.
 	if m.isOffline() {
 		var lastBattery *agentpb.BatteryStats
-		if m.cur.host != nil {
-			lastBattery = m.cur.host.GetBattery()
+		if m.cur.Host != nil {
+			lastBattery = m.cur.Host.GetBattery()
 		}
 		headline := topOfflineHeadline(m.silentFor(time.Now()), lastBattery)
 		top = append(top, topOfflineBar.Render(padOrCrop(" "+headline, width)))
-		if m.cur.host != nil {
+		if m.cur.Host != nil {
 			top = append(top, topValDim.Render(" Readings below are the last values received, not live."))
 		}
 	}
 
-	if m.cur.host != nil {
-		h := m.cur.host
+	if m.cur.Host != nil {
+		h := m.cur.Host
 		meterW := width - 2
 		cpuRatio, cpuVal := 0.0, "—"
 		if m.havePrev {
-			pct := hostCPUPercent(m.prev, m.cur)
+			pct := telemetry.HostCPUPercent(m.prev, m.cur)
 			cpuRatio, cpuVal = pct/100, fmt.Sprintf("%.1f%%", pct)
 		}
 		cpuLabel := "CPU"
@@ -1125,11 +957,11 @@ func (m topModel) View() string {
 		top = append(top, topValDim.Render(" Disk: unavailable"))
 	}
 
-	if summary, ok := summarizeTemperature(m.cur.host); ok {
+	if summary, ok := summarizeTemperature(m.cur.Host); ok {
 		zones := m.displayThermalZones
 		// Use the sample's order before Update has established the display order.
 		if zones == nil {
-			zones = m.cur.host.GetThermalZones()
+			zones = m.cur.Host.GetThermalZones()
 		}
 		top = append(top, renderTemperatureHeader(summary, zones...))
 	}
@@ -1211,25 +1043,25 @@ func (m topModel) listLines(width int) []string {
 		return lines
 	}
 	memTotal := int64(0)
-	if m.cur.host != nil {
-		memTotal = m.cur.host.GetMemTotalBytes()
+	if m.cur.Host != nil {
+		memTotal = m.cur.Host.GetMemTotalBytes()
 	}
 	for i, r := range m.rows {
 		cpu := "-"
-		if r.hasCPU && m.havePrev {
-			cpu = fmt.Sprintf("%.1f", r.cpuPercent)
+		if r.HasCPU && m.havePrev {
+			cpu = fmt.Sprintf("%.1f", r.CPUPercent)
 		}
 		mem := "—"
-		if r.state == agentpb.AppRunningState_RUNNING && memTotal > 0 {
-			mem = formatBytes(r.memBytes)
+		if r.State == agentpb.AppRunningState_RUNNING && memTotal > 0 {
+			mem = formatBytes(r.MemoryBytes)
 		}
-		row := padOrCrop(topFormatRow(topDisplayName(r), cpu, mem, topStateLabel(r.state), nameW), width)
+		row := padOrCrop(topFormatRow(topDisplayName(r), cpu, mem, topStateLabel(r.State), nameW), width)
 		switch {
 		case i == m.cursor:
 			lines = append(lines, topSelRow.Render(row))
-		case r.state == agentpb.AppRunningState_CRASH_LOOPING:
+		case r.State == agentpb.AppRunningState_CRASH_LOOPING:
 			lines = append(lines, topCrashRow.Render(row))
-		case r.state == agentpb.AppRunningState_STOPPED:
+		case r.State == agentpb.AppRunningState_STOPPED:
 			lines = append(lines, topValDim.Render(row))
 		default:
 			lines = append(lines, topRunningRow.Render(row))

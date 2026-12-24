@@ -5,13 +5,14 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/telemetry"
+
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-func (b *Backend) NetworkTraffic(session uint64) (*commands.NetworkTraffic, error) {
+func (b *Backend) NetworkTraffic(session uint64) (*telemetry.NetworkTraffic, error) {
 	ctx, done := b.begin()
 	defer done()
 	conn, err := b.connection(session)
@@ -31,7 +32,7 @@ func (b *Backend) NetworkTraffic(session uint64) (*commands.NetworkTraffic, erro
 	if b.networkSession != session || time.Since(b.networkSampleAt) > 10*time.Second {
 		b.networkPrevious = nil
 	}
-	result := commands.NetworkTrafficBetween(b.networkPrevious, stats)
+	result := telemetry.NetworkTrafficBetween(b.networkPrevious, stats)
 	b.networkPrevious, b.networkSession = stats, session
 	b.networkSampleAt = time.Now()
 	return result, nil

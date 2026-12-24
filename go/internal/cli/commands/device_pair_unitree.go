@@ -8,14 +8,16 @@ import (
 	"strings"
 	"time"
 
+	robotops "github.com/wendylabsinc/wendy/go/robot"
+
 	bubbleTable "github.com/charmbracelet/bubbles/table"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/unitreecloud"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/unitree"
+	"github.com/wendylabsinc/wendy/go/internal/shared/unitreecloud"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -114,10 +116,7 @@ func (h *unitreePairHandler) signIn(email, password string) tea.Cmd {
 func (h *unitreePairHandler) pair(robot *agentpbv2.UnitreeRobot, key string, fromAccount bool) tea.Cmd {
 	// Capture a request rather than the mutable table row. Never send a cloud
 	// bearer token to the agent; unkeyed firmware needs only a workflow marker.
-	req := &agentpbv2.PairUnitreeRequest{Serial: robot.Serial, Name: robot.Name, Address: robot.Address, EncryptionKey: key}
-	if fromAccount && key == "" {
-		req.Token = unitreeAccountFlowMarker
-	}
+	req := robotops.PairRequest(robot.Serial, robot.Name, robot.Address, key, fromAccount)
 	return func() tea.Msg {
 		if h.transportError != nil {
 			return unitreePairOpMsg{serial: req.Serial, err: h.transportError}

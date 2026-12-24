@@ -3,13 +3,15 @@ package backend
 import (
 	"context"
 	"errors"
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
-	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"strings"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/telemetry"
 )
 
-func (b *Backend) Resources(session uint64) (*commands.DesktopResourceSnapshot, error) {
+func (b *Backend) Resources(session uint64) (*telemetry.Snapshot, error) {
 	ctx, done := b.begin()
 	defer done()
 	conn, err := b.connection(session)
@@ -18,7 +20,7 @@ func (b *Backend) Resources(session uint64) (*commands.DesktopResourceSnapshot, 
 	}
 	sampleCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return b.top.Sample(sampleCtx, conn)
+	return b.top.Sample(sampleCtx, conn.ContainerService, conn.AgentService)
 }
 func (b *Backend) Ports(app string, session uint64) ([]*pb.PortEntry, error) {
 	ctx, done := b.begin()
