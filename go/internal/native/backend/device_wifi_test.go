@@ -75,7 +75,7 @@ func deviceWiFiFixture(t *testing.T, a *deviceWiFiAgent, trusted bool) (*Backend
 	server := grpc.NewServer()
 	pb.RegisterWendyWiFiServiceServer(server, a)
 	go server.Serve(listener)
-	b := New()
+	b := newTestBackend()
 	dials := &atomic.Int32{}
 	b.connectTarget = func(ctx context.Context, selector string) (*grpcclient.AgentConnection, liteConnection, error) {
 		if selector != "mesh://selected-device" {

@@ -93,7 +93,7 @@ func newMobileOSBackend(t *testing.T, agent *mobileOSAgent) *Backend {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := New()
+	b := newTestBackend()
 	b.conn = grpcclient.NewFromConn(conn)
 	b.session = 7
 	b.life, b.stop = context.WithCancel(context.Background())

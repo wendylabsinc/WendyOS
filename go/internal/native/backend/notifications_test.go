@@ -6,7 +6,7 @@ import (
 )
 
 func TestNotificationSettingsRejectStaleDeviceSelection(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	b.session = 7
 	b.conn = &grpcclient.AgentConnection{}
 	for _, session := range []uint64{0, 6} {

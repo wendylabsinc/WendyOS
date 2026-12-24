@@ -9,6 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/browserlogin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -22,7 +23,7 @@ func authSessionLabel(a *config.AuthConfig) string {
 		return fmt.Sprintf("org %s — %s", a.OrganizationKey(), a.CloudGRPC)
 	}
 	if a.OAuthIssuer != "" {
-		return fmt.Sprintf("%s — %s", issuerRealm(a.OAuthIssuer), a.CloudGRPC)
+		return fmt.Sprintf("%s — %s", browserlogin.IssuerRealm(a.OAuthIssuer), a.CloudGRPC)
 	}
 	return a.CloudGRPC
 }
@@ -114,7 +115,7 @@ func authPickerItems(cfg *config.Config, orgNames map[string]string) []tui.Picke
 				name = fmt.Sprintf("org %d", orgID)
 			}
 		} else if a.OAuthIssuer != "" {
-			name = issuerRealm(a.OAuthIssuer)
+			name = browserlogin.IssuerRealm(a.OAuthIssuer)
 		}
 		if resolved := orgNames[key]; resolved != "" {
 			name = resolved

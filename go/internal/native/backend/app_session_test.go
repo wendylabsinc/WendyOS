@@ -31,7 +31,7 @@ func TestEnrollmentReplacementKeepsAppRPCsOnTheLiveConnection(t *testing.T) {
 		return conn
 	}
 	previous, next := dial(), dial()
-	b := New()
+	b := newTestBackend()
 	b.conn = grpcclient.NewFromConn(previous)
 	b.life, b.stop = context.WithCancel(context.Background())
 	b.session = 5
@@ -70,7 +70,7 @@ func TestAppControlsAndRefreshBypassBusyDeviceOperation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := New()
+	b := newTestBackend()
 	b.conn = grpcclient.NewFromConn(conn)
 	b.life, b.stop = context.WithCancel(context.Background())
 	b.session = 5

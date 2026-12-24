@@ -14,7 +14,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/recordings"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc/codes"
@@ -81,7 +80,7 @@ func (b *Backend) recordingConnection(id uint64, selector string, secure bool, l
 	// and playback reads. Keep secure LAN policy in the cache identity.
 	key := fmt.Sprintf("recording:%t:%s", secure, selector)
 	conn, release, err := b.galleryAcquireWith(ctx, key, func(dialCtx context.Context) (*grpcclient.AgentConnection, error) {
-		return commands.DesktopRecordingConnect(b.tunnelSession.Context(dialCtx), selector, secure)
+		return b.services.RecordingConnect(b.tunnelSession.Context(dialCtx), selector, secure)
 	})
 	if err != nil {
 		cancel()

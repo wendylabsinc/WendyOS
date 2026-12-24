@@ -18,7 +18,7 @@ func (scopeVersionClient) GetAgentVersion(context.Context, *pb.GetAgentVersionRe
 }
 
 func TestChildSecureLANUsesInheritedConnectionScope(t *testing.T) {
-	parent, child := New(), New()
+	parent, child := newTestBackend(), newTestBackend()
 	defer parent.tunnelSession.SetActive(false)
 	defer child.tunnelSession.SetActive(false)
 	defer child.Disconnect()
@@ -55,7 +55,7 @@ func TestChildSecureLANUsesInheritedConnectionScope(t *testing.T) {
 }
 
 func TestChildSecureLANCancellationReachesInheritedConnector(t *testing.T) {
-	parent, child := New(), New()
+	parent, child := newTestBackend(), newTestBackend()
 	defer parent.tunnelSession.SetActive(false)
 	defer child.tunnelSession.SetActive(false)
 	entered := make(chan context.Context, 1)

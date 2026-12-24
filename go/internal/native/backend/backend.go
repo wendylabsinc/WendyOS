@@ -3,6 +3,7 @@ package backend
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -13,7 +14,7 @@ import (
 	"time"
 
 	cameraclient "github.com/wendylabsinc/wendy/go/camera"
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/shared/browserlogin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/dialfailure"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
@@ -56,6 +57,7 @@ type Event struct {
 	Thermal         *ThermalFrame
 }
 type Backend struct {
+	services                Services
 	pairingPolicy           pairing.Policy
 	deviceRPCSession        atomic.Pointer[deviceRPCSession]
 	previews                cameraPreviews
@@ -113,19 +115,22 @@ type Backend struct {
 
 type secureLANConnectionKey struct{}
 
-func New() *Backend { return NewWithPairingPolicy(pairing.Configured()) }
+func New(services Services) *Backend { return newBackend(services, pairing.Configured()) }
 
-func NewWithPairingPolicy(policy pairing.Policy) *Backend {
-	b := &Backend{pairingPolicy: policy, events: make(chan Event, 64), cameraFirstFrameTimeout: 15 * time.Second, unpinDevice: unpin.Device}
+func newBackend(services Services, policy pairing.Policy) *Backend {
+	if services == nil {
+		panic("backend requires host services")
+	}
+	b := &Backend{services: services, pairingPolicy: policy, events: make(chan Event, 64), cameraFirstFrameTimeout: 15 * time.Second, unpinDevice: unpin.Device}
 	b.tunnelSession.SetActive(true)
 	b.appTunnelContext = b.tunnelSession.Context
 	b.connectTarget = func(ctx context.Context, selector string) (*grpcclient.AgentConnection, liteConnection, error) {
 		ctx = b.tunnelSession.Context(ctx)
 		if secure, _ := ctx.Value(secureLANConnectionKey{}).(bool); secure {
-			conn, err := commands.DesktopConnectSecureLAN(ctx, selector)
+			conn, err := b.services.ConnectSecureLAN(ctx, selector)
 			return conn, nil, err
 		}
-		return connectDesktopTarget(ctx, selector)
+		return b.connectDesktopTarget(ctx, selector)
 	}
 	return b
 }
@@ -287,13 +292,13 @@ func (b *Backend) Initialize(cli string) error {
 func (b *Backend) Cloud() ([]discovery.Target, error) {
 	ctx, done := b.begin()
 	defer done()
-	return commands.DesktopCloud(ctx)
+	return b.services.Cloud(ctx)
 }
 func (b *Backend) Login(development bool) error {
-	return b.login(development, commands.DesktopLogin)
+	return b.loginWithSelection(development, b.services.Login)
 }
 
-func (b *Backend) login(development bool, start func(context.Context, bool, func(string)) error) error {
+func (b *Backend) loginWithSelection(development bool, start func(context.Context, bool, func(string)) (browserlogin.Selection, error)) error {
 	_, done := b.begin()
 	defer done()
 	attempt := b.retireLogin()
@@ -301,14 +306,15 @@ func (b *Backend) login(development bool, start func(context.Context, bool, func
 	b.loginStop = stop
 	go func() {
 		defer stop()
-		err := start(loginCtx, development, func(url string) {
+		saved, err := start(loginCtx, development, func(url string) {
 			b.emit(loginCtx, Event{Kind: EventLoginURL, Text: url, loginAttempt: attempt})
 		})
 		if err == nil {
 			// A saved account must survive cancellation and a full event queue.
 			// Only shutting down the host can abandon its notification.
+			payload, _ := json.Marshal(saved)
 			select {
-			case b.events <- Event{Kind: EventLoginDone, loginAttempt: attempt}:
+			case b.events <- Event{Kind: EventLoginDone, loginAttempt: attempt, Text: string(payload)}:
 				b.reader.notify()
 			case <-b.reader.shutdownSignal():
 			}
@@ -503,11 +509,11 @@ func (b *Backend) StartVPN(routes []vpn.Route, gateway ...string) (vpn.Config, e
 	defer cancel()
 	b.stopVPN()
 	if len(gateway) > 0 && gateway[0] == "auto" {
-		automatic, cfg, err := newAutomaticVPN()
+		automatic, cfg, err := b.newAutomaticVPN()
 		b.automaticVPN = automatic
 		return cfg, err
 	}
-	probes := newVPNProbes(routes, commands.DesktopConnectTunnel)
+	probes := newVPNProbes(routes, b.services.ConnectTunnel)
 	dial := reportVPNDialFailures(probes.Dial, func(err error) {
 		// A full UI event queue must not stall a failed network flow.
 		select {

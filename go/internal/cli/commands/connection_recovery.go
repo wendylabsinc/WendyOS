@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	clitimesync "github.com/wendylabsinc/wendy/go/internal/cli/timesync"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/timeproof"
 )
 
 // Capture local credential evidence when the dial fails, rather than reading
@@ -237,17 +237,17 @@ var clockSkewRetryDelays = []time.Duration{1500 * time.Millisecond, 3 * time.Sec
 var errNoTimeProof = errors.New("no time proof")
 
 var broadcastTimeFn = func(ctx context.Context) error {
-	if _, _, err := clitimesync.FetchProofPacket(ctx); err != nil {
+	if _, _, err := timeproof.FetchProofPacket(ctx); err != nil {
 		return fmt.Errorf("%w: %w", errNoTimeProof, err)
 	}
 	// Reuses the proof fetched above.
-	_, err := clitimesync.BroadcastTime(ctx)
+	_, err := timeproof.BroadcastTime(ctx)
 	return err
 }
 
 // proofFromCacheFn reports whether the proof sent came from the on-disk cache
 // (no time server answered) and its age. Indirected for tests.
-var proofFromCacheFn = clitimesync.ProofFromCache
+var proofFromCacheFn = timeproof.ProofFromCache
 
 // Waiting for multicast delivery must not delay cancellation or start a new
 // connection attempt after the caller's deadline has expired.

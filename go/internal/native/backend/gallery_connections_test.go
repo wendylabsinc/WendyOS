@@ -15,7 +15,7 @@ import (
 )
 
 func TestGalleryConcurrentReadsShareDial(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	defer b.galleryReset(true)
 	var dials atomic.Int32
 	started, proceed := make(chan struct{}), make(chan struct{})
@@ -58,7 +58,7 @@ func TestGalleryConcurrentReadsShareDial(t *testing.T) {
 	}
 }
 func TestGalleryScopeResetCancelsDialAndBlocksReuse(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	started := make(chan struct{})
 	b.connectTarget = func(ctx context.Context, _ string) (*grpcclient.AgentConnection, liteConnection, error) {
 		close(started)
@@ -82,7 +82,7 @@ func TestGalleryScopeResetCancelsDialAndBlocksReuse(t *testing.T) {
 	}
 }
 func TestGalleryFailureRedialsAndKeepsDevicesSeparate(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	defer b.galleryReset(true)
 	dials := 0
 	b.connectTarget = func(context.Context, string) (*grpcclient.AgentConnection, liteConnection, error) {
@@ -122,7 +122,7 @@ func TestGalleryFailureRedialsAndKeepsDevicesSeparate(t *testing.T) {
 }
 
 func TestGalleryCapacityWaitsAndHonorsCancellation(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	defer b.galleryReset(true)
 	b.connectTarget = func(context.Context, string) (*grpcclient.AgentConnection, liteConnection, error) {
 		return &grpcclient.AgentConnection{}, nil, nil
@@ -157,7 +157,7 @@ func (c *galleryReuseFixture) Episodes(context.Context, *pb.DataEpisodesRequest,
 	return &pb.DataEpisodesResponse{}, nil
 }
 func TestGalleryIndexPreviewPlaybackShareConnection(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	defer b.galleryReset(true)
 	dials := 0
 	client := &galleryReuseFixture{&visualFixtureClient{manifest: data.Manifest{ID: "episode", State: "complete", CanonicalClock: "CLOCK_BOOTTIME", BootID: "boot"}}}

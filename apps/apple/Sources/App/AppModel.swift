@@ -828,8 +828,30 @@ final class AppModel: ObservableObject {
             }
         case .accountChanged:
             refreshes.yield(())
-        case .loginDone:
+        case .loginDone(let payload):
             signingIn = false; loginURL = nil
+            #if os(iOS)
+            struct LoginSelection: Decodable {
+                let Context: String
+                let Organization: String
+            }
+            guard let saved = try? JSONDecoder().decode(LoginSelection.self, from: Data(payload.utf8)),
+                  !saved.Context.isEmpty, !saved.Organization.isEmpty else {
+                alertFailure = WendyError(message: "Could not read the saved sign-in.")
+                return
+            }
+            // The root scene owns the serialized runtime transition. Change its
+            // selection key before allowing any outstanding inventory to publish.
+            mobileCloudSelectionGeneration += 1
+            mobileCloudSelectionLoading = false
+            if saved.Context != mobileCloudAccount || saved.Organization != mobileCloudOrganization {
+                nearbyRequest = nil
+                cloudRequest = nil
+                mobileCloudOrganizations = []
+                mobileCloudAccount = saved.Context
+                mobileCloudOrganization = saved.Organization
+            }
+            #endif
             refreshes.yield(())
         case .loginError(let text):
             if signingIn { alertFailure = text }

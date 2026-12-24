@@ -110,7 +110,7 @@ func isolatedRecordingAgent(t *testing.T, f *recordingLibraryAgent) {
 }
 func TestRecordingLibraryUsesIndependentConnectionForListPlayAndExport(t *testing.T) {
 	isolatedRecordingAgent(t, &recordingLibraryAgent{})
-	b := New()
+	b := newTestBackend()
 	primary := &grpcclient.AgentConnection{Host: "primary"}
 	b.conn, b.deviceSelector, b.session = primary, "primary", 17
 	b.life, b.stop = context.WithCancel(context.Background())
@@ -174,7 +174,7 @@ func TestRecordingLibraryUsesIndependentConnectionForListPlayAndExport(t *testin
 func TestRecordingLibraryCancelsInFlightReadsAndRejectsStaleRequests(t *testing.T) {
 	f := &recordingLibraryAgent{block: make(chan struct{}), arrived: make(chan struct{})}
 	isolatedRecordingAgent(t, f)
-	b := New()
+	b := newTestBackend()
 	b.recordings.setActive(true)
 	id := b.BeginRecordingRead()
 	done := make(chan error, 1)
@@ -309,7 +309,7 @@ func TestRecordingLibraryMixedKinds(t *testing.T) {
 
 func TestRecordingReadsReuseTransportWithoutSharingCancellation(t *testing.T) {
 	isolatedRecordingAgent(t, &recordingLibraryAgent{})
-	b := New()
+	b := newTestBackend()
 	b.recordings.setActive(true)
 	defer b.galleryReset(true)
 	first := b.BeginRecordingRead()
@@ -347,7 +347,7 @@ func TestRecordingReadsReuseTransportWithoutSharingCancellation(t *testing.T) {
 
 func TestMobileRecordingIndexAcceptsLargeDeviceLibraries(t *testing.T) {
 	isolatedRecordingAgent(t, &recordingLibraryAgent{largeIndex: true})
-	b := New()
+	b := newTestBackend()
 	b.recordings.setActive(true)
 	defer b.galleryReset(true)
 	id := b.BeginRecordingRead()
@@ -373,7 +373,7 @@ func TestMobileRecordingIndexAcceptsLargeDeviceLibraries(t *testing.T) {
 
 func TestRecordingTransportFailureAllowsFreshConnection(t *testing.T) {
 	isolatedRecordingAgent(t, &recordingLibraryAgent{})
-	b := New()
+	b := newTestBackend()
 	b.recordings.setActive(true)
 	defer b.galleryReset(true)
 	id := b.BeginRecordingRead()
@@ -396,7 +396,7 @@ func TestRecordingTransportFailureAllowsFreshConnection(t *testing.T) {
 func TestRecordingMediaRequestedOnlyForGallery(t *testing.T) {
 	requests := make(chan bool, 4)
 	isolatedRecordingAgent(t, &recordingLibraryAgent{mediaRequests: requests})
-	b := New()
+	b := newTestBackend()
 	b.recordings.setActive(true)
 	defer b.galleryReset(true)
 	id := b.BeginRecordingRead()

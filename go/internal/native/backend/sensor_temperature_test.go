@@ -78,7 +78,7 @@ func TestSensorTemperatureFailureAndCancellationRetireSubscription(t *testing.T)
 	}
 }
 func TestSensorTemperatureRequiresExactLiveDeviceSession(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	b.lite = temperatureFixture()
 	b.session = 7
 	for _, session := range []uint64{0, 6} {

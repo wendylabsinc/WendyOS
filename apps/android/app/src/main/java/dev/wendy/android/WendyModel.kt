@@ -22,6 +22,14 @@ class WendyModel(app: Application) : AndroidViewModel(app) {
     private suspend fun setMobileState(active: Boolean, account: String, organization: String) {
         if (!mobileRuntime.update(runtimeOwner, active, account, organization)) throw CancellationException("Activity runtime was replaced")
     }
+    private suspend fun applyAccount(): Boolean {
+        val generation = inventoryGeneration
+        val active = inForeground
+        setMobileState(active, account, organization)
+        if (generation != inventoryGeneration || active != inForeground) return false
+        mobileReady = active
+        return active
+    }
     var initialized by mutableStateOf(false); private set
     /** True only after the backend has activated the current account scope. */
     var mobileReady by mutableStateOf(false); private set
@@ -48,10 +56,13 @@ class WendyModel(app: Application) : AndroidViewModel(app) {
     var canForgetIdentity by mutableStateOf(false); private set
     var error by mutableStateOf<String?>(null)
     var busy by mutableIntStateOf(0); private set
-    var account by mutableStateOf(""); private set
-    var organization by mutableStateOf(""); private set
-    var accounts by mutableStateOf(emptyList<JSONObject>()); private set
-    var organizations by mutableStateOf(emptyList<JSONObject>()); private set
+    private val accountSelection = MobileAccountSelection()
+    private var inventoryGeneration = 0L
+    private var inventory by mutableStateOf(MobileAccounts())
+    val account get() = inventory.account
+    val organization get() = inventory.organization
+    val accounts get() = inventory.accounts
+    val organizations get() = inventory.organizations
     /** Set when the VPN notification or system VPN settings reopen the Activity. */
     var requestVpnPage by mutableStateOf(false)
     var browserURL by mutableStateOf<String?>(null)
@@ -126,10 +137,11 @@ class WendyModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 backend.initialize(); initialized = true
-                account = preferences.getString("account", "") ?: ""
-                organization = preferences.getString("organization", "") ?: ""
-                refreshAccounts()
-                if (inForeground) activate()
+                inventory = MobileAccounts(
+                    account = preferences.getString("account", "").orEmpty(),
+                    organization = preferences.getString("organization", "").orEmpty(),
+                )
+                if (inForeground) activate() else refreshAccounts()
             } catch (e: Exception) { error = e.message }
         }
     }
@@ -150,48 +162,77 @@ class WendyModel(app: Application) : AndroidViewModel(app) {
     /** Records a user action on the selected device in the Activity tab. */
     fun record(message: String) { selected?.let { recordExperience(message, "action", it) } }
 
-    suspend fun refreshAccounts() {
-        accounts = backend.call("Accounts").items()
-        if (accounts.none { it.text("Context") == account }) account = accounts.firstOrNull { it.flag("Active") }?.text("Context") ?: accounts.firstOrNull()?.text("Context") ?: ""
-        organizations = if (account.isBlank()) emptyList() else backend.call("Organizations", account).items()
-        if (organizations.none { it.text("id") == organization }) organization = organizations.firstOrNull()?.text("id") ?: ""
-        // Android's Always-on VPN starts without the app and uses this saved selection.
+    suspend fun refreshAccounts(localOnly: Boolean = false): Boolean = accountSelection.refresh(
+        current = { inventory },
+        loadAccounts = { backend.call("Accounts").items() },
+        loadOrganizations = { if (localOnly) emptyList() else backend.call("Organizations", it).items() },
+        publish = ::publishAccounts,
+    )
+
+    private fun publishAccounts(next: MobileAccounts) {
+        if (next.account != account || next.organization != organization) {
+            check(!WendyVpnService.engaged) { "Disconnect the Wendy VPN before changing accounts or organizations." }
+            inventoryGeneration++
+            nearbyLoading = false
+            cloudLoading = false
+            mobileReady = false
+            invalidateConnection()
+            selected = null
+            detailError = null
+            experienceEvents = emptyList()
+            nearbyDevices = emptyList(); nearbyLoaded = false; nearbyError = null
+            cloudDevices = emptyList(); cloudLoaded = false; cloudError = null; presence = null
+        }
+        inventory = next
         preferences.edit().putString("account", account).putString("organization", organization).apply()
     }
+
+    private suspend fun completeSignIn(payload: String) {
+        val saved = JSONObject(payload)
+        check(!WendyVpnService.engaged) { "Disconnect the Wendy VPN before changing accounts or organizations." }
+        accountSelection.signedIn(saved.getString("Context"), saved.getString("Organization"))
+        if (refreshAccounts(localOnly = true) && applyAccount()) refresh()
+    }
+
     fun chooseAccount(id: String, org: String = "") = task {
         check(!WendyVpnService.engaged) { "Disconnect the Wendy VPN before changing accounts or organizations." }
-        mobileReady = false
-        experienceEvents = emptyList()
-        invalidateConnection()
-        cloudDevices = emptyList(); cloudLoaded = false; cloudError = null; presence = null
-        account = id; organization = org
-        preferences.edit().putString("account", id).putString("organization", org).apply()
-        refreshAccounts()
-        setMobileState(inForeground, account, organization)
-        mobileReady = inForeground
-        refresh()
+        accountSelection.chosen()
+        publishAccounts(MobileAccounts(id, org, accounts, if (account == id) organizations else emptyList()))
+        if (refreshAccounts() && applyAccount()) refresh()
     }
     suspend fun refresh() { refreshNearby(); if (organization.isNotEmpty()) refreshCloud() }
     suspend fun refreshNearby() {
+        if (!mobileReady) return
+        val generation = inventoryGeneration
         nearbyLoading = true
-        try { nearbyDevices = backend.call("Nearby").items().map(Device::parse); nearbyError = null; nearbyLoaded = true }
-        catch (e: CancellationException) { throw e } catch (e: Exception) { nearbyError = e.message } finally { nearbyLoading = false }
+        try {
+            val devices = backend.call("Nearby").items().map(Device::parse)
+            if (generation != inventoryGeneration) return
+            nearbyDevices = devices; nearbyError = null; nearbyLoaded = true
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { if (generation == inventoryGeneration) nearbyError = e.message }
+        finally { if (generation == inventoryGeneration) nearbyLoading = false }
     }
     suspend fun refreshCloud() {
+        if (!mobileReady) return
+        val generation = inventoryGeneration
         val account = account; val org = organization
         if (org.isEmpty()) { cloudDevices = emptyList(); cloudLoaded = false; presence = null; return }
         cloudLoading = true
         try {
             val values = backend.call("Cloud").items().map(Device::parse)
-            if (account == this.account && org == organization) { cloudDevices = values; cloudError = null; cloudLoaded = true }
-        } catch (e: CancellationException) { throw e } catch (e: Exception) { if (org == organization) cloudError = e.message } finally { cloudLoading = false }
+            if (generation == inventoryGeneration) { cloudDevices = values; cloudError = null; cloudLoaded = true }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { if (generation == inventoryGeneration) cloudError = e.message }
+        finally { if (generation == inventoryGeneration) cloudLoading = false }
+        if (generation != inventoryGeneration) return
         try {
             val fleet = backend.call("Fleet", account, org).obj()
-            if (account == this.account && org == organization) {
+            if (generation == inventoryGeneration) {
                 presence = fleet.list("Devices").map { FleetDevice(it.text("ID"), it.text("Name"), it.text("Selector"), it.text("SiteID"), it.text("Site"), it.text("Hardware"), it.text("Address"), it.flag("Online"), it.flag("Lite")) }
                 presenceError = fleet.text("PresenceError"); presenceAt = System.currentTimeMillis()
             }
-        } catch (e: CancellationException) { throw e } catch (_: Exception) { presence = null }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { if (generation == inventoryGeneration) presence = null }
     }
     /** Whether Cloud presence is fresh enough to call a device offline (iOS: under a minute old, no presence error). */
     fun isOffline(device: Device): Boolean {
@@ -414,6 +455,9 @@ class WendyModel(app: Application) : AndroidViewModel(app) {
     private fun applyForeground(active: Boolean) {
         if (active && inForeground && mobileReady) return
         inForeground = active
+        inventoryGeneration++
+        nearbyLoading = false
+        cloudLoading = false
         mobileReady = false
         if (!initialized) return
         updatePolling()
@@ -430,9 +474,7 @@ class WendyModel(app: Application) : AndroidViewModel(app) {
         lifecycleJob = viewModelScope.launch {
             previous?.join()
             try {
-                refreshAccounts()
-                setMobileState(true, account, organization)
-                mobileReady = inForeground
+                if (!refreshAccounts() || !applyAccount()) return@launch
 
                 launch { refresh() }
                 selected?.let { connect(it) }
@@ -485,7 +527,7 @@ class WendyModel(app: Application) : AndroidViewModel(app) {
                 1 -> if (loginPending) browserURL = event.text("Text")
                 2, 11 -> { // Login completed, or a retired login saved an account.
                     try {
-                        if (inForeground) { mobileReady = false; refreshAccounts(); setMobileState(true, account, organization); mobileReady = inForeground; refresh() }
+                        if (kind == 2) completeSignIn(event.text("Text")) else if (inForeground) { mobileReady = false; refreshAccounts(); setMobileState(true, account, organization); mobileReady = inForeground; refresh() }
                     } finally {
                         if (kind == 2) { loginPending = false; AuthSessionService.complete() }
                     }

@@ -15,35 +15,34 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
-	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
-
 	qrcode "github.com/skip2/go-qrcode"
 	"github.com/spf13/cobra"
-
-	clitimesync "github.com/wendylabsinc/wendy/go/internal/cli/timesync"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/browserlogin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/browseropen"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/enrolltoken"
+	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/internal/shared/timeproof"
 )
 
-const defaultLoginClientID = "wendy-cli"
+const defaultLoginClientID = browserlogin.DefaultLoginClientID
 const defaultCloudDashboard = "https://cloud.wendy.sh"
 const defaultCloudGRPC = "wendy-cloud-services-114319063177.us-central1.run.app:443"
-const defaultProdAuthBase = "https://auth.wendy.dev"
-const defaultProdCloudDashboard = "https://cloud.wendy.dev"
-const defaultProdCloudGRPC = "api.wendy.dev:443"
-const defaultProdCloudResource = "https://cloud.wendy.dev/api"
-const defaultProdPKIIdentityEndpoint = "https://identity.pki.wendy.dev/v1/identity/certificate"
-const defaultDevAuthBase = "https://auth.dev.wendy.sh"
-const defaultDevCloudDashboard = "https://cloud.dev.wendy.sh"
-const defaultDevCloudGRPC = "api.dev.wendy.sh:443"
-const defaultDevCloudResource = "https://cloud.dev.wendy.sh/api"
-const defaultPKIIdentityResource = cloudaccess.DefaultPKIIdentityResource
-const defaultDevPKIIdentityEndpoint = cloudaccess.DefaultDevPKIIdentityEndpoint
+const defaultProdAuthBase = browserlogin.DefaultProdAuthBase
+const defaultProdCloudDashboard = browserlogin.DefaultProdCloudDashboard
+const defaultProdCloudGRPC = browserlogin.DefaultProdCloudGRPC
+const defaultProdCloudResource = browserlogin.DefaultProdCloudResource
+const defaultProdPKIIdentityEndpoint = browserlogin.DefaultProdPKIIdentityEndpoint
+const defaultDevAuthBase = browserlogin.DefaultDevAuthBase
+const defaultDevCloudDashboard = browserlogin.DefaultDevCloudDashboard
+const defaultDevCloudGRPC = browserlogin.DefaultDevCloudGRPC
+const defaultDevCloudResource = browserlogin.DefaultDevCloudResource
+const defaultPKIIdentityResource = browserlogin.DefaultPKIIdentityResource
+const defaultDevPKIIdentityEndpoint = browserlogin.DefaultDevPKIIdentityEndpoint
 
 type cloudLoginTarget struct {
 	name             string
@@ -216,7 +215,7 @@ func newAuthLoginCmd() *cobra.Command {
 				IdentityEndpoint:  identityEndpoint,
 				CloudURL:          cloudDashboard,
 				CloudGRPC:         cloudGRPC,
-				PrintClaims:       printClaims,
+				IncludeClaims:     printClaims,
 			})
 		},
 	}
@@ -253,7 +252,7 @@ type loginCallbackResult struct {
 // browserLoginTimeout bounds how long a login waits for the browser to call
 // back, for both the legacy dashboard flow and the OIDC flow. A var only so
 // tests can shrink it.
-var browserLoginTimeout = 5 * time.Minute
+var browserLoginTimeout = browserlogin.Timeout
 
 // browserLoginTimeoutError is what both login flows return when no browser
 // finished the sign-in within browserLoginTimeout. It doesn't name `wendy auth
@@ -649,7 +648,7 @@ func refreshCertsForAuth(ctx context.Context, auth *config.AuthConfig) error {
 
 	// This cert has a later NotBefore than the one it replaces, so the proof kept
 	// for offline use has to move with it.
-	clitimesync.CacheProof(ctx)
+	timeproof.CacheProof(ctx)
 
 	return nil
 }

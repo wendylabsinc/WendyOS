@@ -140,6 +140,32 @@ final class MobileTests: XCTestCase {
     }
 
     @MainActor
+    func testLoginSelectsNewAccountEvenWhenPreviousAccountIsStillSaved() async {
+        let model = AppModel()
+        let old = SavedAccount(account: CloudAccount(state: WD_ACCOUNT_SIGNED_IN,
+            context: "previous", cloud: "https://cloud.example", email: "test@example.com"),
+            active: true, organizationID: "previous-tenant")
+        let current = SavedAccount(account: CloudAccount(state: WD_ACCOUNT_SIGNED_IN,
+            context: "current", cloud: "https://cloud.example", email: "test@example.com"),
+            active: false, organizationID: "current-tenant")
+        model.mobileCloudAccount = old.id
+        model.mobileCloudOrganization = old.organizationID
+        // During an explicit account switch the backend can still report the old active flag.
+        await model.refreshMobileCloudSelection(loadAccounts: { [old, current] }, loadOrganizations: { _ in [] })
+        XCTAssertEqual(model.mobileCloudAccount, old.id)
+        let refreshes = AsyncStream<Void>.makeStream()
+        model.receive(BridgeEvent(session: 0, stream: 0, payload: .loginDone(#"{"Context":"current","Organization":"current-tenant"}"#)), refreshes: refreshes.continuation)
+        await model.refreshMobileCloudSelection(loadAccounts: { [old, current] }, loadOrganizations: { id in
+            XCTAssertEqual(id, current.id)
+            XCTAssertEqual(model.mobileCloudOrganization, current.organizationID)
+            throw WendyError(message: "Offline")
+        })
+        XCTAssertEqual(model.mobileCloudAccount, current.id)
+        XCTAssertEqual(model.mobileCloudOrganizations.map(\.id), [current.organizationID])
+        XCTAssertFalse(model.mobileCloudSelectionLoading)
+    }
+
+    @MainActor
     func testLocalScopeSwitchNeverReusesPreviousTenant() async {
         let model = AppModel()
         model.mobileCloudAccount = "old"

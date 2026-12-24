@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/apptunnel"
 
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -79,7 +78,8 @@ func (b *Backend) OpenApp(app string, session uint64) (string, error) {
 		if b.appTunnelContext != nil {
 			forwardCtx = b.appTunnelContext(forwardCtx)
 		}
-		dial = apptunnel.RenewingDialer(forwardCtx, b.deviceSelector, conn, commands.DesktopAppTunnelConnector(conn), time.Now)
+		reconnect := apptunnel.PinnedConnector(conn, b.services.ConnectTunnel)
+		dial = apptunnel.RenewingDialer(forwardCtx, b.deviceSelector, conn, reconnect, time.Now)
 	}
 	if dial != nil {
 		// Binding a local listener does not prove the remote app is reachable.

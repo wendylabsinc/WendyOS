@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 	"time"
@@ -18,6 +17,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudroster"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
@@ -581,61 +581,5 @@ func fetchCloudAssetsFiltered(ctx context.Context, auth *config.AuthConfig, onli
 			"this command is not yet available for cloud (OIDC) sessions: it looks devices up through the legacy organization API, which a cloud session has no organization ID for. " +
 				"'wendy cloud discover', 'wendy cloud tunnel', 'wendy cloud forward' and 'wendy cloud ping' already work on this session; the 'wendy fleet' commands are being ported in WDY-3063")
 	}
-	cert := auth.Certificates[0]
-	cloudConn, err := dialCloudGRPC(auth)
-	if err != nil {
-		return nil, err
-	}
-	defer cloudConn.Close()
-
-	assetClient := cloudpb.NewAssetServiceClient(cloudConn)
-
-	const pageSize = 200
-	var assets []*cloudpb.Asset
-	for offset := int32(0); ; {
-		req := &cloudpb.ListAssetsRequest{
-			OrganizationId:  int32(cert.OrganizationID),
-			IsComputeDevice: boolPtr(true),
-			Offset:          int32Ptr(offset),
-			Limit:           int32Ptr(pageSize),
-		}
-		if onlineOnly {
-			req.OnlineOnly = boolPtr(true)
-		}
-
-		cloudCtx, err := cloudContext(ctx, auth)
-		if err != nil {
-			return nil, err
-		}
-		stream, err := assetClient.ListAssets(cloudCtx, req)
-		if err != nil {
-			return nil, fmt.Errorf("listing devices: %w", err)
-		}
-
-		page := 0
-		var total int32
-		for {
-			resp, err := stream.Recv()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return nil, fmt.Errorf("listing devices: %w", err)
-			}
-			if len(assets) >= maxCloudAssets {
-				return nil, fmt.Errorf("cloud returned more than %d devices", maxCloudAssets)
-			}
-			assets = append(assets, resp.GetAsset())
-			page++
-			total = resp.GetTotal()
-		}
-
-		offset += int32(page)
-		// Done when the server reports we've seen every asset, or a page makes
-		// no progress (guards against a missing/inconsistent total).
-		if page == 0 || offset >= total {
-			break
-		}
-	}
-	return assets, nil
+	return cloudroster.LegacyAssets(ctx, auth, onlineOnly)
 }

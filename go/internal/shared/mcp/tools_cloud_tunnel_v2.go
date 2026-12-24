@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -137,8 +138,7 @@ func (p *cloudProfile) currentAuth(held *config.AuthConfig) (*config.AuthConfig,
 		auth = nil
 		for i := range cfg.Auth {
 			a := &cfg.Auth[i]
-			if a.CloudDashboard == held.CloudDashboard && a.CloudGRPC == held.CloudGRPC && a.OAuthIssuer == held.OAuthIssuer &&
-				a.ServiceAccount == held.ServiceAccount && a.OrganizationKey() == held.OrganizationKey() {
+			if cloudaccess.SameOAuthSession(a, held) {
 				auth = a
 				break
 			}
