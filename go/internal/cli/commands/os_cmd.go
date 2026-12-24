@@ -1881,7 +1881,7 @@ func takeAgentBackToRelease(ctx context.Context, prior *grpcclient.AgentConnecti
 		conn.Close()
 		next.Close()
 		var rejected *agentRejectedError
-		if errors.As(err, &rejected) {
+		if errors.As(err, &rejected) || errors.Is(err, errAgentUploadRefused) {
 			fmt.Printf("The OS is back on the release, but the device kept agent %s: %v\n", ver.GetVersion(), err)
 			return
 		}

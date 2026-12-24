@@ -415,3 +415,35 @@ func TestTakeBackChecksLateRejectionAgainstUploadedSHA(t *testing.T) {
 		})
 	}
 }
+
+func TestTakeBackUploadRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		code        codes.Code
+		message     string
+		wantUploads int
+	}{
+		{codes.ResourceExhausted, "update stream exceeds maximum agent binary size (128 MiB)", 1},
+		{codes.PermissionDenied, "permission denied", 1},
+		{codes.Unimplemented, "unknown method UpdateAgent", 1},
+		{codes.ResourceExhausted, "server busy", takeBackAttempts},
+		{codes.DataLoss, "agent update binary signature verification failed; refusing install", takeBackAttempts},
+		{codes.DataLoss, "SHA256 mismatch", takeBackAttempts},
+	} {
+		t.Run(tc.message, func(t *testing.T) {
+			serveChannelManifest(t)
+			fastTakeBack(t)
+			device := &prImageDevice{agentVersion: "2026.12.19-212814", running: channelNightly, image: channelRelease, osVersion: "WendyOS-" + channelRelease}
+			old := performAgentUpdateFn
+			t.Cleanup(func() { performAgentUpdateFn = old })
+			uploads := 0
+			performAgentUpdateFn = func(context.Context, *grpcclient.AgentConnection, string, string, bool) (string, error) {
+				uploads++
+				return "release-sha", agentUpdateTerminalError(status.Error(tc.code, tc.message))
+			}
+			out, err := runPRUpdate(t, device, newOSUpdateCmd)
+			if err != nil || uploads != tc.wantUploads || !strings.Contains(out, tc.message) {
+				t.Fatalf("error = %v, uploads = %d, want %d and the refusal reason\n%s", err, uploads, tc.wantUploads, out)
+			}
+		})
+	}
+}
