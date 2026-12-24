@@ -4,6 +4,7 @@ package backend
 import (
 	"context"
 	"errors"
+	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -11,7 +12,7 @@ import (
 
 	cameraclient "github.com/wendylabsinc/wendy/go/camera"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/macos/vpn"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -750,10 +751,10 @@ func (b *Backend) StartCamera(camera uint32, streamID, sessionID uint64, expecte
 	return nil
 }
 
-func (b *Backend) Account() (commands.DesktopAccountInfo, error) {
+func (b *Backend) Account() (savedaccount.Info, error) {
 	_, done := b.begin()
 	defer done()
-	return commands.DesktopAccount()
+	return savedaccount.Current()
 }
 
 func (b *Backend) Accounts() ([]SavedAccountInfo, error) {

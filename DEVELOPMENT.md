@@ -188,7 +188,7 @@ make vet         # go vet ./...
 Run a focused package or test while iterating:
 
 ```sh
-go test ./internal/cli/grpcclient/... -run TestParseTarget -count=1
+go test ./internal/shared/grpcclient/... -run TestGrpcTarget -count=1
 ```
 
 **Integration test.** [`go/integration_test.go`](go/integration_test.go) is an

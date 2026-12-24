@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 
 // TestRetryOnHandshakeTimeout covers the classify-and-retry logic added to

@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 
 // The pinned Ollama image includes bash and coreutils, but not curl or socat.

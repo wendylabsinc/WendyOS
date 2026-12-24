@@ -5,10 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 	"strconv"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
@@ -78,7 +79,7 @@ func DesktopEnrollmentOrganizations(ctx context.Context) ([]DesktopEnrollmentOrg
 		if name == "" {
 			name = id
 		}
-		result = append(result, DesktopEnrollmentOrganization{Account: auth.Name, ID: id, Name: name, Email: desktopAccountInfo(auth).Email})
+		result = append(result, DesktopEnrollmentOrganization{Account: auth.Name, ID: id, Name: name, Email: savedaccount.Describe(auth).Email})
 	}
 	return result, nil
 }

@@ -5,12 +5,13 @@ import (
 	"errors"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
 
@@ -38,7 +39,7 @@ func connectDesktopMeshAgent(ctx context.Context, selector string) (*grpcclient.
 	// This namespace keeps mesh auxiliary capabilities separate from ordinary
 	// LAN/Cloud pool entries for the same device identity.
 	target := "mesh-agent:" + selector
-	key, err := desktopConnectionKey(auth, target)
+	key, err := agentroute.ConnectionKey(auth, target)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +79,7 @@ func desktopMeshScopeCurrent(ctx context.Context, target, key string) error {
 	if err != nil {
 		return err
 	}
-	current, err := desktopConnectionKey(auth, target)
+	current, err := agentroute.ConnectionKey(auth, target)
 	if err != nil {
 		return err
 	}
@@ -155,7 +156,7 @@ func cachedMeshLocalCandidates(device meshid.Device) []string {
 		if !entry.MTLS || (entry.ID != device.UUID().String() && entry.ID != device.Principal()) {
 			continue
 		}
-		for _, address := range desktopLocalAddressCandidates(entry.IP, entry.Port, entry.InterfaceName, discovery.OnLink, desktopLocalInterface) {
+		for _, address := range agentroute.Addresses(entry.IP, entry.Port, entry.InterfaceName, discovery.OnLink, agentroute.Interface) {
 			if !seen[address] {
 				seen[address] = true
 				addresses = append(addresses, address)

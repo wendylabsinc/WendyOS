@@ -9,6 +9,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
@@ -126,7 +127,7 @@ func TestDesktopNearbyIDIgnoresProvenIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := desktopNearbyDevice(row).ID; got != "rpi5-bk.local:50052" {
+	if got := discovery.LANTarget(row).ID; got != "rpi5-bk.local:50052" {
 		t.Fatalf("Nearby id = %q, want the stable selector rpi5-bk.local:50052", got)
 	}
 }

@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
@@ -24,7 +25,7 @@ func cloudTCPFeaturesFor(ctx context.Context, auth *config.AuthConfig, asset clo
 	}
 	// The VPN owns its flow channels separately. Share only their observation
 	// with the management probe for the same credential, asset and device.
-	key, err := desktopConnectionKey(auth, asset.key+"\x00"+cloudDiscoveryIdentity(auth, asset).IdentityKey())
+	key, err := agentroute.ConnectionKey(auth, asset.key+"\x00"+cloudDiscoveryIdentity(auth, asset).IdentityKey())
 	if err != nil {
 		return new(cloudTCPFeatures)
 	}

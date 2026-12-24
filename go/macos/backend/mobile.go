@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
@@ -37,7 +38,7 @@ func (b *Backend) SetMobileState(active bool, account, organization string) erro
 		}
 	}
 	if active && account != "" {
-		if err := commands.MobileUseAccount(account, organization); err != nil {
+		if err := savedaccount.SelectMobile(account, organization); err != nil {
 			return err
 		}
 	}
