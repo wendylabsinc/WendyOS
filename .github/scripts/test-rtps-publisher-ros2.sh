@@ -3,14 +3,12 @@
 # on both CycloneDDS and Fast DDS, to receive and decode the samples. Two tests
 # run the whole SensorLink path: a simulated board with only a temperature
 # channel, the agent's supervisor and bridge, and a ROS 2 node subscribed to it.
-# One test goes the other way: real nodes publish, and the agent's client has
-# to discover publishers that existed before it joined.
+# Reader tests also check late discovery and recovery from a missed reply
+# against real publishers.
 #
 # Needs Docker and Go. The ROS 2 image is the pinned base the other ROS runtime
-# checks use, plus the CycloneDDS middleware. The tests run in three
-# containers: one with no network beyond loopback, one with a network whose
-# ROS 2 nodes discover beyond loopback, and one that may create and enter
-# network namespaces, for an app that has a network of its own.
+# checks use, plus the CycloneDDS middleware. A separate Jazzy pass exercises
+# localhost and subnet discovery on a host with multiple network interfaces.
 #
 #   test-rtps-publisher-ros2.sh                    run everything
 #   test-rtps-publisher-ros2.sh PATTERN [PASS]     run matching tests in one pass
@@ -63,7 +61,7 @@ run_pass() {
     -e WENDY_ROS2_INTEROP_PUBLISHER=/work/ros2_interop_publisher.py \
     -e WENDY_ROS2_INTEROP_VERBOSE -e PATTERN="$pattern" "$@" \
     -v "$work:/work:ro" "$image" /bin/bash -c \
-    'source /opt/ros/humble/setup.bash
+    'source "/opt/ros/$ROS_DISTRO/setup.bash"
      for binary in /work/rtps.test /work/ros2sensor.test; do
        "$binary" -test.run "$PATTERN" -test.v -test.count=1 -test.timeout 900s || exit 1
      done' \
@@ -106,13 +104,25 @@ isolated_app() {
     -e WENDY_ROS2_INTEROP_NETNS=1
 }
 
+# The test selects localhost and subnet discovery in turn. Jazzy Fast DDS
+# advertises its interface addresses in both modes.
+multi_interface() (
+  local image='ros:jazzy-ros-base@sha256:72ddfbf080e5aa3f12270626523dbfd8f38a2becb494ef19d40850196bf33adb'
+  local first second
+  first=$(docker network create --internal "rtps-${work##*/}-first")
+  trap 'docker network rm "$first" ${second:+"$second"} >/dev/null' EXIT
+  second=$(docker network create --internal "rtps-${work##*/}-second")
+  run_pass multi-interface "$1" "$2" --network "$first" --network "$second"
+)
+
 if [[ $# -gt 0 ]]; then
   case "${2:-loopback-only}" in
     loopback-only) loopback_only "$1" '' ;;
     wider-discovery) wider_discovery "$1" '' ;;
     isolated-app) isolated_app "$1" '' ;;
+    multi-interface) multi_interface "$1" '' ;;
     *)
-      echo "unknown pass $2: use loopback-only, wider-discovery or isolated-app" >&2
+      echo "unknown pass $2: use loopback-only, wider-discovery, isolated-app or multi-interface" >&2
       exit 2
       ;;
   esac
@@ -123,3 +133,4 @@ shared='TestROS2NodesReceiveTemperatureSamples TestROS2NodesReceiveRawByteSample
 loopback_only '^TestROS2Node' "$shared"
 wider_discovery '^TestROS2Node' "$shared"
 isolated_app '^TestIsolatedROS2App' 'TestIsolatedROS2AppReceivesAPairedTemperatureSensor'
+multi_interface '^TestMultiInterfaceDiscoveryRetry$' 'TestMultiInterfaceDiscoveryRetry'
