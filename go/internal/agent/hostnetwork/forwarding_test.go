@@ -262,3 +262,69 @@ func TestInternetGrantsDeferOnlyOwnedForwardingRestoration(t *testing.T) {
 		t.Fatal("malformed deferred ownership accepted")
 	}
 }
+
+// Redirects must go off after ip_forward, because the kernel turns them on again
+// at that moment. A failure keeps the consumer, so the next release retries.
+func TestForwardingRestoreRetriesRedirectPolicy(t *testing.T) {
+	forwardingFixture(t, "0")
+	conf := filepath.Join(filepath.Dir(forwardingSysctl), "conf")
+	all := filepath.Join(conf, "all/accept_redirects")
+	for _, dir := range []string{all, filepath.Join(conf, "default")} { // a directory: the write fails
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(conf, "default/accept_redirects"), []byte("0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := AcquireForwarding("mesh"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReleaseForwarding("mesh"); err == nil {
+		t.Fatal("failure lost")
+	}
+	forwardingValue(t, "0")
+	if err := os.Remove(all); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReleaseForwarding("mesh"); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(all); err != nil || strings.TrimSpace(string(b)) != "0" {
+		t.Fatalf("all/accept_redirects=%q/%v, want 0", b, err)
+	}
+	if len(forwarding.users) != 0 {
+		t.Fatal("consumer kept after a successful retry")
+	}
+}
+
+// The kernel sets all/accept_redirects to 1 when ip_forward goes from 1 to 0.
+func TestForwardingRestoreKeepsHostRedirectPolicy(t *testing.T) {
+	for _, hostDefault := range []string{"0", "1"} {
+		t.Run(hostDefault, func(t *testing.T) {
+			forwardingFixture(t, "0")
+			all := filepath.Join(filepath.Dir(forwardingSysctl), "conf/all/accept_redirects")
+			for path, value := range map[string]string{
+				all: "1",
+				filepath.Join(filepath.Dir(forwardingSysctl), "conf/default/accept_redirects"): hostDefault,
+			} {
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(value+"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := AcquireForwarding("mesh"); err != nil {
+				t.Fatal(err)
+			}
+			if err := ReleaseForwarding("mesh"); err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(all)
+			if err != nil || strings.TrimSpace(string(b)) != hostDefault {
+				t.Fatalf("all/accept_redirects=%q/%v, want %s", b, err, hostDefault)
+			}
+		})
+	}
+}

@@ -1,6 +1,8 @@
 # IPv6 Router Advertisements (radvd)
 
-WendyOS runs `radvd` (Router Advertisement Daemon) on `usb0` to signal IPv6 availability on the USB NCM interface. No DHCPv6 server is used.
+> **Note:** The WendyOS images do not install `radvd`. This page describes the recipe for builds that add it.
+
+A build with `radvd` (Router Advertisement Daemon) runs it on `usb0` to signal IPv6 availability on the USB NCM interface. No DHCPv6 server is used.
 
 ## What radvd Does Here
 
@@ -66,21 +68,13 @@ ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 ```
 
-The `ExecStartPre` guard waits up to 2 additional seconds if `usb0` does not yet exist; radvd may still fail if the interface is absent after that window. The service is auto-enabled in the WendyOS image.
+The `ExecStartPre` guard waits up to 2 additional seconds if `usb0` does not yet exist; radvd may still fail if the interface is absent after that window. The recipe enables the service.
 
 The Yocto recipe adds `kernel-module-ipv6` as a runtime dependency to ensure the IPv6 kernel module is available.
 
 ## Kernel IPv6 Forwarding
 
-The USB network performance tuning package (`usb-network-tuning`) sets IPv6 forwarding via sysctl:
-
-```
-net.ipv6.conf.all.forwarding = 1
-net.ipv6.conf.default.forwarding = 1
-net.ipv6.conf.usb0.forwarding = 1
-```
-
-This is required for radvd to send RAs (radvd will not send RAs on an interface unless IPv6 forwarding is enabled on it).
+WendyOS starts with IPv6 forwarding off. The agent turns it on when mesh networking or Internet sharing needs it, together with a firewall rule that drops all other forwarded IPv6 traffic. Older Jetson images turn it on at boot, without this rule.
 
 ## Verifying IPv6
 

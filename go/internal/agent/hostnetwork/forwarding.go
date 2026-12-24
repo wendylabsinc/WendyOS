@@ -157,6 +157,9 @@ func restoreForwarding() error {
 	if err := os.WriteFile(forwardingSysctl, []byte("0\n"), 0600); err != nil {
 		return err
 	}
+	if err := keepRedirectsOff(); err != nil {
+		return err
+	}
 	for _, rule := range forwardingRules() {
 		if err := lanRemoveRule("filter", "FORWARD", rule); err != nil {
 			return err
@@ -169,6 +172,23 @@ func restoreForwarding() error {
 		return err
 	}
 	return nil
+}
+
+// Turning ip_forward off makes the kernel accept ICMP redirects again on every
+// interface. Keep them off where the host's default is off.
+func keepRedirectsOff() error {
+	conf := filepath.Join(filepath.Dir(forwardingSysctl), "conf")
+	b, err := os.ReadFile(filepath.Join(conf, "default/accept_redirects"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(b)) != "0" {
+		return nil
+	}
+	return os.WriteFile(filepath.Join(conf, "all/accept_redirects"), []byte("0\n"), 0600)
 }
 
 func ReleaseForwarding(key string) error {
