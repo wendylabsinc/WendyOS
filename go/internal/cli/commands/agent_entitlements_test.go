@@ -44,6 +44,16 @@ func TestAgentEntitlementsRefusesATypeTheAgentDoesNotKnow(t *testing.T) {
 	}
 }
 
+func TestCheckAgentEntitlementsDeviceNeedsNewImage(t *testing.T) {
+	err := checkAgentEntitlements(agentKnowing("network"), appUsing(appconfig.EntitlementDevice))
+	if err == nil || !strings.Contains(err.Error(), "needs a WendyOS image with driver device support") {
+		t.Fatalf("err = %v, want the driver device support refusal", err)
+	}
+	if steps := strings.Join(NextSteps(err), "\n"); !strings.Contains(steps, "wendy os update") || strings.Contains(steps, "wendy device update") {
+		t.Fatalf("next steps = %q, want the OS update and no agent update", steps)
+	}
+}
+
 func TestAgentEntitlementsArduinoBridgeNamesTheBoardNotTheAgent(t *testing.T) {
 	for _, tc := range []struct{ deviceType, reason, fix string }{
 		{"raspberrypi5", "needs an Arduino UNO Q", "Run it on an Arduino UNO Q"},

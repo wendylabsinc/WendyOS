@@ -49,6 +49,10 @@ func checkAgentEntitlements(resp *agentpb.GetAgentVersionResponse, cfgs ...*appc
 			reason, fix = `"arduino-bridge" needs a WendyOS with Arduino's router`, "Update WendyOS: wendy os update"
 		}
 	}
+	// Only a newer OS image can expose driver devices; an agent update is not enough.
+	if len(unknown) == 1 && unknown[0] == appconfig.EntitlementDevice {
+		reason, fix = `"device" needs a WendyOS image with driver device support`, "Update WendyOS: wendy os update"
+	}
 	return withNextSteps(commandErrorf(errProjectTargetMismatch,
 		"the device's agent does not support the %s %s in wendy.json (agent version %s); %s",
 		strings.Join(quoted, ", "), noun, resp.GetVersion(), reason),

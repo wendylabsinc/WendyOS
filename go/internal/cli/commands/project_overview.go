@@ -118,6 +118,8 @@ func projectEntrySummary(entry projectObject) string {
 		if list, ok := entry["allowlist"]; ok {
 			return fmt.Sprintf("allowed cameras %v", list)
 		}
+	case "device":
+		return fmt.Sprintf("CDI devices %v", entry["cdi"])
 	}
 	return "enabled"
 }

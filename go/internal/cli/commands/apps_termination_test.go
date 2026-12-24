@@ -14,6 +14,7 @@ func TestTerminationSummary(t *testing.T) {
 		{"oom", "oom_killed", 137, "OOM killed"},
 		{"start failed", "start_failed", -1, "start failed"},
 		{"entitlement", "entitlement_denied", -1, "entitlement denied"},
+		{"device unavailable", "device_unavailable", -1, "device unavailable on the host (see 'wendy device hardware list' or 'wendy device drivers list')"},
 		{"clean exit", "exited", 0, "exited"},
 		{"unknown reason passes through", "weird_future_reason", 0, "weird_future_reason"},
 	}

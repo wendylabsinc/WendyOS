@@ -102,6 +102,8 @@ const (
 	// EntitlementArduinoBridge reaches the microcontroller's sketch through
 	// Arduino's router: the agent mounts its socket directory and sets APP_SOCKET.
 	EntitlementArduinoBridge = "arduino-bridge"
+	// EntitlementDevice grants CDI devices provided by driver add-ons.
+	EntitlementDevice = "device"
 )
 
 // ValidEntitlementTypes is the set of all recognized entitlement type strings.
@@ -132,6 +134,7 @@ var ValidEntitlementTypes = []string{
 	EntitlementBuild,
 	EntitlementHTTP,
 	EntitlementArduinoBridge,
+	EntitlementDevice,
 }
 
 // FrameworkROS2 is the "ros2" key under wendy.json's "frameworks" object.
@@ -175,6 +178,7 @@ var allowedKeys = map[string][]string{
 	EntitlementBuild:         {"type"},
 	EntitlementHTTP:          {"type", "port"},
 	EntitlementArduinoBridge: {"type"},
+	EntitlementDevice:        {"type", "cdi"},
 }
 
 // Platform constants identify the target hardware family.
@@ -914,6 +918,7 @@ type Entitlement struct {
 	Name      string                     `json:"name,omitempty"`      // Persist
 	Path      string                     `json:"path,omitempty"`      // Persist
 	Device    string                     `json:"device,omitempty"`    // I2C, Serial
+	CDI       []string                   `json:"cdi,omitempty"`       // Device
 	Pins      []int                      `json:"pins,omitempty"`      // GPIO
 	Ports     []PortMapping              `json:"ports,omitempty"`     // Network
 	Port      int                        `json:"port,omitempty"`      // MCP, HTTP
@@ -1315,6 +1320,15 @@ func validateEntitlements(entitlements []Entitlement, prefix string) error {
 			}
 			if !isValidSerialDevice(e.Device) {
 				return fmt.Errorf("%s[%d]: serial device must be a bare USB tty node name like ttyACM0 or ttyUSB0, got %q", prefix, i, e.Device)
+			}
+		case EntitlementDevice:
+			if len(e.CDI) == 0 {
+				return fmt.Errorf("%s[%d]: device entitlement requires a cdi list", prefix, i)
+			}
+			for _, name := range e.CDI {
+				if _, _, err := ParseCDIName(name); err != nil {
+					return fmt.Errorf("%s[%d]: %w", prefix, i, err)
+				}
 			}
 		case EntitlementCamera, EntitlementVideo:
 			if err := validateCameraNodeSettingValue(e, "format", e.Format, CameraFormats, prefix, i); err != nil {
