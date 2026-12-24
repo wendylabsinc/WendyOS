@@ -3,9 +3,9 @@ import WendyHost
 import XCTest
 import os
 #if os(iOS)
-@testable import WendyMobile
+@_spi(Sites) @testable import WendyMobile
 #else
-@testable import WendyDesktop
+@_spi(Sites) @testable import WendyDesktop
 #endif
 
 @MainActor

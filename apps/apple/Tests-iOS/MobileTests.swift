@@ -6,7 +6,7 @@ import RoomPlan
 import AVFoundation
 import SwiftUI
 
-@testable import WendyMobile
+@_spi(Sites) @testable import WendyMobile
 
 final class MobileTests: XCTestCase {
     @MainActor

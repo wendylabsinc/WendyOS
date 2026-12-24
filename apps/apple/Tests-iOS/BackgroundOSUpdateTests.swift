@@ -1,5 +1,5 @@
 import XCTest
-@testable import WendyMobile
+@_spi(Sites) @testable import WendyMobile
 
 @MainActor
 private final class FakeOSBackgroundTask: OSUpdateBackgroundTask {

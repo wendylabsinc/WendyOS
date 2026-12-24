@@ -1,6 +1,6 @@
 import SwiftUI
 import XCTest
-@testable import WendyDesktop
+@_spi(Sites) @testable import WendyDesktop
 
 @MainActor
 final class LayoutRegressionTests: XCTestCase {

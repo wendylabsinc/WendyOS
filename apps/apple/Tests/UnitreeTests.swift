@@ -1,6 +1,6 @@
 import XCTest
 import AppKit
-@testable import WendyDesktop
+@_spi(Sites) @testable import WendyDesktop
 
 final class UnitreeTests: XCTestCase {
     func testKeyboardAliasesAndOpposingKeys() {
