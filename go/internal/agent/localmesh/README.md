@@ -21,10 +21,12 @@ agent's effective user (root for the system service). The directory must have
 the same owner. Group and other write permissions are forbidden, and reads are
 bounded to 64 KiB.
 
-Setting `"wifiProvisioningReview": true` in `local-mesh-v2.json` adds only the
-`wifi-provisioning-review` hint to a participating device's signed manifest.
-This setting defaults to off and never authorizes a peer, shares a Wi-Fi
-profile or changes how a device joins Wi-Fi.
+The default-off `"wifiProvisioningReview": true` option in `local-mesh-v2.json`
+adds only the `wifi-provisioning-review` hint to a participating device's
+signed manifest. Consent and enrollment are synthetic tests only. For live
+setup, use [WendyOS Wi-Fi setup](../../cli/assets/docs/device/connecting-to-wifi.mdx)
+or [Wendy Lite enrollment](../../cli/assets/docs/cli/lite-enrollment.md).
+This option cannot authorize a peer, share a profile or join a network.
 
 For a chosen test topology, configure both ends of each edge:
 
