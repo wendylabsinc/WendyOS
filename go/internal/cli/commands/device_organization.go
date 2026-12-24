@@ -7,7 +7,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/enrollment"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
@@ -73,22 +73,5 @@ func deviceProvisioning(ctx context.Context, conn *grpcclient.AgentConnection) (
 }
 
 func deviceOrganizationName(ctx context.Context, endpoint, organization string) string {
-	cached := cachedOrganizationName(endpoint, organization)
-	cfg, err := config.Load()
-	if err != nil {
-		return cached
-	}
-	for _, auth := range cfg.Auth {
-		if auth.CloudGRPC != endpoint {
-			continue
-		}
-		for _, cert := range auth.Certificates {
-			lookup := auth
-			lookup.Certificates = []config.CertificateInfo{cert}
-			if lookup.OrganizationKey() == organization {
-				return cloudOrganizationName(ctx, &lookup)
-			}
-		}
-	}
-	return cached
+	return organizationDirectory().DeviceOrganizationName(ctx, endpoint, organization)
 }

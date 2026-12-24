@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/chat"
-	"github.com/wendylabsinc/wendy/go/internal/cli/assets"
+	"github.com/wendylabsinc/wendy/go/internal/shared/assets"
 )
 
 func TestWendyDataSkillAvailableThroughProfileTools(t *testing.T) {

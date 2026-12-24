@@ -23,6 +23,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshname"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -129,7 +130,7 @@ func connectCloudDiscoveryDevice(ctx context.Context, auth *config.AuthConfig, a
 		cliLogln("Connecting to %s via cloud tunnel...", asset.GetName())
 		return cloudTunnelDial()(ctx, auth, asset, brokerURL)
 	}
-	if _, native := ctx.Value(tunnelContextKey{}).(*tunnelGeneration); native {
+	if _, native := tunnelsession.FromContext(ctx); native {
 		expected := cloudDiscoveryIdentity(auth, asset)
 		desktopRememberCloudTarget(ctx, auth, asset, expected.IdentityKey())
 		return desktopSessionConnection(ctx, auth, expected.IdentityKey(), func(ctx context.Context) (*grpcclient.AgentConnection, error) {

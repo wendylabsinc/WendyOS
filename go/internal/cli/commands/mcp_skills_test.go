@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/assets"
+	"github.com/wendylabsinc/wendy/go/internal/shared/assets"
 )
 
 func TestEndUserSkillsInstallDiscoverableDirectoriesAndReferences(t *testing.T) {

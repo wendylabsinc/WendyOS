@@ -25,7 +25,7 @@ func TestNewDocsCmd_Wiring(t *testing.T) {
 // friction this PR fixes: `wendy device ros2 --help` now points at `wendy
 // docs ros2`, so that topic must actually resolve to the embedded
 // integrations/ros2.mdx page (previously not embedded in the CLI binary at
-// all — see go/internal/cli/assets/assets.go).
+// all — see go/internal/offline_docs.go).
 func TestDocsTopics_IncludesROS2(t *testing.T) {
 	topics, err := docsTopics()
 	if err != nil {

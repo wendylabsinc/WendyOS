@@ -10,6 +10,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	"google.golang.org/grpc"
@@ -22,6 +23,18 @@ type ProvisioningClient interface {
 }
 
 type Registration func(context.Context, *config.AuthConfig, *agentpb.ProvisionedResponse, []string) error
+
+// RegisterDeployment checks the target's enrollment and registers the apps
+// using the matching saved account. Local agent sockets lack verified identity.
+func (svc Services) RegisterDeployment(ctx context.Context, conn *grpcclient.AgentConnection, appIDs []string) error {
+	if conn != nil && strings.HasPrefix(conn.Host, "unix:") {
+		svc.report("Cloud app registration skipped (the deploy goes through the local agent socket).")
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	return RegisterDeviceApps(ctx, ProvisioningService{Conn: conn}, appIDs, config.Load, svc.RegisterApps)
+}
 
 func RegisterDeviceApps(ctx context.Context, provisioning ProvisioningClient, appIDs []string,
 	loadConfig func() (*config.Config, error), register Registration,

@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/containerops"
-	"github.com/wendylabsinc/wendy/go/modelruntime"
 	"io"
 	"net"
 	"net/http"
@@ -16,8 +14,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/containerops"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/modelruntime"
 
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -204,5 +203,5 @@ func ensureTwin(ctx context.Context, conn *grpcclient.AgentConnection, directory
 }
 
 func dialTwin(ctx context.Context, conn *grpcclient.AgentConnection) (net.Conn, error) {
-	return commands.DesktopTwinConnection(ctx, conn)
+	return containerops.OpenExec(ctx, conn.ContainerService, TwinAppID, []string{"/usr/local/bin/wendy-twin", "--proxy"}, "Digital Twin connection")
 }

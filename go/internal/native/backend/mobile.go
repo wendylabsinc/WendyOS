@@ -5,7 +5,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshstatus"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 )
 
@@ -68,5 +68,5 @@ func (b *Backend) SetMobileState(active bool, account, organization string) erro
 func (b *Backend) MobileMeshSummary() (string, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	return commands.MobileMeshSummary(ctx)
+	return meshstatus.Summary(ctx)
 }

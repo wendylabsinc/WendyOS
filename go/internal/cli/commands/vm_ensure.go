@@ -4,14 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/pintarget"
 	"os"
 	"runtime"
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc/codes"
@@ -457,10 +458,6 @@ func awaitSimulatorReady(ctx context.Context, name, addr string, booting bool) e
 
 const defaultSimulatorDiskGiB = 16
 
-// simulatorAliases name the implicit simulator without the user having to know
-// the VM's name or its forwarded port.
-var simulatorAliases = map[string]bool{"sim": true, "simulator": true}
-
 // resolveVMAlias turns "sim", "simulator" or "vm:<name>" into the loopback
 // address that VM's agent is forwarded to, starting it if it is not running.
 // matched is false for anything that does not name a VM, which is left alone.
@@ -480,19 +477,9 @@ func resolveVMAlias(ctx context.Context, device string) (addr string, matched bo
 }
 
 func simulatorName(device string) (string, bool, error) {
-	name := ""
-	switch {
-	case simulatorAliases[device]:
-		name = defaultSimulatorVMName
-	case strings.HasPrefix(device, vmDeviceIDPrefix):
-		name = strings.TrimPrefix(device, vmDeviceIDPrefix)
-	default:
-		return "", false, nil
-	}
-	if err := vm.ValidName(name); err != nil {
-		// Wrapped, so resolveWithCloudFallback does not answer a malformed VM
-		// name by deploying to a cloud device instead.
+	name, matched, err := pintarget.SimulatorName(device)
+	if err != nil {
 		return "", false, fmt.Errorf("%w: %w", errSimulatorUnavailable, err)
 	}
-	return name, true, nil
+	return name, matched, nil
 }

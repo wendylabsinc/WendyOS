@@ -17,6 +17,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -105,7 +106,7 @@ func TestTunnelSessionScopeAndLifetime(t *testing.T) {
 		t.Fatal("changed credentials reused old authorization")
 	}
 	session.SetActive(false)
-	if first.conn.GetState().String() != "SHUTDOWN" {
+	if first.Conn.GetState().String() != "SHUTDOWN" {
 		t.Fatal("transport not closed")
 	}
 	session.SetActive(true)
@@ -252,18 +253,15 @@ func TestTunnelSessionRecoversAsSoonAsCloudReturns(t *testing.T) {
 			t.Fatalf("dial during the outage: %v", got)
 		}
 	}
-	g := ctx.Value(tunnelContextKey{}).(*tunnelGeneration)
-	g.mu.Lock()
-	var retained *tunnelAuthorization
-	for _, entry := range g.entries {
-		retained = entry
+	g, _ := tunnelsession.FromContext(ctx)
+
+	before := g.Retained()
+	if len(before) != 1 {
+		t.Fatalf("outage retained %d authorization transports, want 1", len(before))
 	}
-	g.mu.Unlock()
-	if retained == nil {
-		t.Fatal("outage did not retain an authorization transport")
-	}
-	for state := retained.conn.GetState(); state != connectivity.TransientFailure; state = retained.conn.GetState() {
-		if state == connectivity.Shutdown || !retained.conn.WaitForStateChange(ctx, state) {
+	retained := before[0]
+	for state := retained.State(); state != connectivity.TransientFailure; state = retained.State() {
+		if state == connectivity.Shutdown || !retained.WaitForStateChange(ctx, state) {
 			t.Fatalf("retained transport did not enter backoff: state=%s error=%v", state, ctx.Err())
 		}
 	}
@@ -277,16 +275,12 @@ func TestTunnelSessionRecoversAsSoonAsCloudReturns(t *testing.T) {
 	if got := authorizations.Load() - beforeRecovery; got != 1 {
 		t.Fatalf("recovery sent %d authorization requests, want exactly one", got)
 	}
-	g.mu.Lock()
-	var replacement *tunnelAuthorization
-	for _, entry := range g.entries {
-		replacement = entry
-	}
-	g.mu.Unlock()
-	if replacement == nil || replacement == retained || replacement.conn == retained.conn {
+
+	after := g.Retained()
+	if len(after) != 1 || after[0] == retained {
 		t.Fatal("recovery reused the failed authorization transport")
 	}
-	if got := retained.conn.GetState(); got != connectivity.Shutdown {
+	if got := retained.State(); got != connectivity.Shutdown {
 		t.Fatalf("replaced authorization transport was not closed: %s", got)
 	}
 }

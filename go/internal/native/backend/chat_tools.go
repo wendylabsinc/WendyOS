@@ -10,8 +10,8 @@ import (
 	"sync"
 
 	"github.com/wendylabsinc/wendy/go/chat"
-	"github.com/wendylabsinc/wendy/go/internal/cli/assets"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/shared/assets"
 )
 
 const deviceChatSystem = `You are Wendy, the assistant in the Wendy desktop app. Your model runs locally on the selected device, not at the model publisher's cloud. You have the full Wendy MCP tool set and bundled Wendy skills.

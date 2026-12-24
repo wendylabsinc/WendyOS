@@ -2,16 +2,11 @@ package commands
 
 import (
 	"context"
-	"fmt"
-
-	"strings"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshstatus"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
-	"github.com/wendylabsinc/wendy/go/mesh"
 )
 
 func mobileMeshDiscoveryStream(ctx context.Context) <-chan discovery.LANEvent {
@@ -36,60 +31,6 @@ func mobileMeshDiscoveryStream(ctx context.Context) <-chan discovery.LANEvent {
 	return out
 }
 
-// DesktopMeshDevices uses the same fresh, authenticated directory as CLI
-// discovery. In particular, Lite management targets must not be filtered out.
 func DesktopMeshDevices(snapshot sessionbroker.OperatorDirectory) []DesktopDevice {
-	rows, _ := meshCollection(snapshot)
-	result := make([]DesktopDevice, 0, len(rows))
-	for _, row := range rows {
-		lite := row.Platform == "Lite"
-		if lite {
-			// Match the provider's signed native WendyCom admission requirements.
-			var info *sessionbroker.OperatorTargetInfo
-			for i := range snapshot.Devices {
-				if snapshot.Devices[i].Selector == row.Selector {
-					info = &snapshot.Devices[i]
-					break
-				}
-			}
-			if info == nil {
-				continue
-			}
-			if _, err := providers.MeshLiteDevice(*info); err != nil {
-				continue
-			}
-		}
-		result = append(result, DesktopDevice{ID: row.Principal, Name: row.Name, Selector: row.Selector, Transport: "Mesh", Lite: lite})
-	}
-	return result
-}
-
-// MobileMeshSummary observes the existing broker without starting radios or
-// logging in. Failure stays visible rather than looking like an empty mesh.
-func MobileMeshSummary(ctx context.Context) (string, string) {
-	cfg, err := config.Load()
-	if err != nil {
-		return "unavailable", err.Error()
-	}
-	if _, ok := selectedMeshCertificate(cfg, ""); !ok {
-		return "signed-out", "Sign in to join your organization's Wendy Net."
-	}
-	if active, failure := sessionbroker.EmbeddedStatus(); !active {
-		return "paused", "Wendy Net paused in the background."
-	} else if failure != nil {
-		return "unavailable", failure.Error()
-	}
-	view, err := sessionbroker.ReadOperatorDirectory(ctx)
-	if err != nil {
-		return "searching", "Searching for an authenticated Wendy Net peer over LAN or Bluetooth."
-	}
-	devices := DesktopMeshDevices(view)
-	if view.State != "ready" {
-		return view.State, "Waiting for authenticated mesh routes."
-	}
-	topology, err := sessionbroker.ReadOperatorTopology(ctx)
-	if err != nil || len(topology.GetPeers()) == 0 {
-		return "searching", "Searching for an authenticated Wendy Net peer over LAN or Bluetooth."
-	}
-	return "ready", fmt.Sprintf("Wendy Net connected via %s · %d reachable devices", strings.Join(mesh.Carriers(topology.GetPeers()), " + "), len(devices))
+	return meshstatus.Devices(snapshot)
 }
