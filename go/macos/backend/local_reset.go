@@ -1,13 +1,16 @@
 package backend
 
-import "github.com/wendylabsinc/wendy/go/internal/cli/commands"
+import (
+	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/shared/enrollflow"
+)
 
-func (b *Backend) PrepareLocalReset(session uint64, account, organization, device string) (commands.DesktopLocalResetPlan, error) {
+func (b *Backend) PrepareLocalReset(session uint64, account, organization, device string) (enrollflow.ResetPlan, error) {
 	ctx, done := b.begin()
 	defer done()
 	conn, err := b.connection(session)
 	if err != nil {
-		return commands.DesktopLocalResetPlan{}, err
+		return enrollflow.ResetPlan{}, err
 	}
 	return commands.DesktopPrepareLocalReset(ctx, conn, account, organization, device)
 }
@@ -18,5 +21,5 @@ func (b *Backend) ResetLocalEnrollment(session uint64, account, organization, de
 	if err != nil {
 		return false, err
 	}
-	return commands.DesktopResetLocalEnrollment(ctx, conn, account, organization, device, commands.DesktopLocalResetPlan{Principal: principal, Fingerprint: fingerprint})
+	return commands.DesktopResetLocalEnrollment(ctx, conn, account, organization, device, enrollflow.ResetPlan{Principal: principal, Fingerprint: fingerprint})
 }

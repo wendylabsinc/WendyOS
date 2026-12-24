@@ -7,14 +7,13 @@ import (
 	"unsafe"
 
 	"github.com/wendylabsinc/wendy/go/fleet"
-	invite "github.com/wendylabsinc/wendy/go/proto/gen/cloudinvitepb"
-	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
-	"github.com/wendylabsinc/wendy/go/telemetry"
-
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 	"github.com/wendylabsinc/wendy/go/macos/backend"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	invite "github.com/wendylabsinc/wendy/go/proto/gen/cloudinvitepb"
+	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
+	"github.com/wendylabsinc/wendy/go/telemetry"
 )
 
 func cstring(p unsafe.Pointer) string {
@@ -33,7 +32,7 @@ func cstring(p unsafe.Pointer) string {
 
 func TestTypedResultsAndDestructors(t *testing.T) {
 	for i := 0; i < 100; i++ {
-		d := devices([]commands.DesktopDevice{{ID: "device-1", Name: "Cámara", Transport: "Cloud", Selector: "cloud://fixture"}}, nil)
+		d := devices([]discovery.Target{{ID: "device-1", Name: "Cámara", Transport: "Cloud", Selector: "cloud://fixture"}}, nil)
 		if d.count != 1 || cstring(unsafe.Pointer(d.items.name)) != "Cámara" || d.items.transport != 2 {
 			t.Fatal("device fields changed")
 		}
@@ -169,7 +168,7 @@ func cloudFixture() *fleet.Organization {
 }
 
 func TestLiteDeviceAndJPEGBridgeOwnership(t *testing.T) {
-	devicesResult := devices([]commands.DesktopDevice{{ID: "lite", Lite: true, Transport: "USB"}}, nil)
+	devicesResult := devices([]discovery.Target{{ID: "lite", Lite: true, Transport: "USB"}}, nil)
 	defer WDDevicesFree(devicesResult)
 	if devicesResult.items.lite != 1 || devicesResult.items.transport != 3 {
 		t.Fatal("lost Lite transport metadata")

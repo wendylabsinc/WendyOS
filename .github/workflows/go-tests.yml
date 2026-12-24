@@ -148,6 +148,9 @@ jobs:
         # of the former 300s under -race on main 08a9cb01 (2026-11-11).
         run: go test -gcflags=all=-c=1 ./... -race -vet=off -count=1 -timeout 600s
 
+      - name: Check the native SDK bridge under the race detector
+        run: go test -race -tags viewerfixture ./sdk/bridge
+
       - name: Require bounded job supervision and transport recovery
         run: bash .github/scripts/test-job-supervisor-lifetime.sh "$RUNNER_TEMP/job-supervisor-lifetime"
 
@@ -1616,8 +1619,8 @@ jobs:
         shell: bash
         run: |
           git -c core.autocrlf=true -c core.eol=crlf checkout-index --force --all
-          python -c "from pathlib import Path; p=Path('go/internal/cli/mcp/skills_test.go'); assert b'\r\n' in p.read_bytes(), 'checkout did not exercise CRLF'"
-          go test ./go/internal/cli/mcp -run '^Test(SkillFrontmatter.*|BundledSkill.*|SkillsImportOverStdio)$' -v -count=1 -timeout 120s | tee "$RUNNER_TEMP/skill-lines.log"
+          python -c "from pathlib import Path; p=Path('go/internal/shared/mcp/skills_test.go'); assert b'\r\n' in p.read_bytes(), 'checkout did not exercise CRLF'"
+          go test ./go/internal/shared/mcp -run '^Test(SkillFrontmatter.*|BundledSkill.*|SkillsImportOverStdio)$' -v -count=1 -timeout 120s | tee "$RUNNER_TEMP/skill-lines.log"
           for test in TestSkillFrontmatterWindowsLineEndings TestSkillFrontmatterPreservesAllFields TestSkillFrontmatterLineEndingsPreserveResourceBytes TestSkillsImportOverStdio; do
             grep -q "^--- PASS: $test " "$RUNNER_TEMP/skill-lines.log"
           done

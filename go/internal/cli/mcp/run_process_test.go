@@ -3,6 +3,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -69,8 +70,9 @@ func startRunProcessHelper(t *testing.T, ctx context.Context, mode string) (<-ch
 	t.Setenv("WENDY_MCP_RUN_PROCESS_PIDFILE", pidFile)
 	done := make(chan runProcessResult, 1)
 	go func() {
-		out, truncated, err := executeRunCommand(ctx, []string{"-test.run=^TestRunProcessHelper$"}, commandTarget{}, 16384)
-		done <- runProcessResult{out, truncated, err}
+		var buf bytes.Buffer
+		err := Launch(ctx, []string{"-test.run=^TestRunProcessHelper$"}, os.Environ(), &buf, &buf)
+		done <- runProcessResult{buf.String(), err}
 	}()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
@@ -89,9 +91,8 @@ func startRunProcessHelper(t *testing.T, ctx context.Context, mode string) (<-ch
 }
 
 type runProcessResult struct {
-	output    string
-	truncated bool
-	err       error
+	output string
+	err    error
 }
 
 func runProcessAlive(pid int) bool {

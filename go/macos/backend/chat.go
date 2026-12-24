@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/modelruntime"
 	"net"
 	"net/http"
 	"strconv"
@@ -12,10 +13,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/chat"
+
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 
 type ChatTurn struct {
@@ -78,7 +79,7 @@ func (t *chatTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		// Reuse the model HTTP tunnel over the authenticated Agent exec stream.
 		// LAN connections must not send prompts to an unauthenticated HTTP port.
-		return commands.DesktopModelRoundTrip(req, t.conn, t.port, t.ResponseHeaderTimeout)
+		return modelruntime.RoundTrip(req, t.conn.ContainerService, t.port, t.ResponseHeaderTimeout)
 	}
 	response, err := t.Transport.RoundTrip(req)
 	var unsupported *cloudrelay.UnsupportedServiceError
@@ -98,7 +99,7 @@ func (t *chatTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		defer retry.Body.Close()
 	}
-	response, fallbackErr := commands.DesktopModelRoundTrip(retry, t.conn, t.port, t.ResponseHeaderTimeout)
+	response, fallbackErr := modelruntime.RoundTrip(retry, t.conn.ContainerService, t.port, t.ResponseHeaderTimeout)
 	if fallbackErr != nil {
 		return nil, fmt.Errorf("Cloud model connection failed: %w", errors.Join(unsupported, fallbackErr))
 	}
@@ -129,7 +130,7 @@ func (b *Backend) ChatModels(session uint64, port uint32) ([]DeviceChatModel, er
 		return nil, errors.New("enter a port from 1 to 65535")
 	}
 	inventoryCtx, inventoryCancel := context.WithTimeout(ctx, 3*time.Second)
-	ports, _ := commands.DesktopModelPorts(inventoryCtx, conn)
+	ports, _ := modelruntime.Ports(inventoryCtx, conn.ContainerService)
 	inventoryCancel()
 	known := map[uint32]bool{}
 	for _, p := range ports {
@@ -151,7 +152,7 @@ func (b *Backend) ChatModels(session uint64, port uint32) ([]DeviceChatModel, er
 		if queryErr == nil || !known[port] {
 			return result, queryErr
 		}
-		names, inventoryErr := commands.DesktopDownloadedModelNames(ctx, conn, port)
+		names, inventoryErr := modelruntime.DownloadedNames(ctx, conn.ContainerService, port)
 		if inventoryErr != nil {
 			return nil, queryErr
 		}

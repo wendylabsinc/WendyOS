@@ -230,7 +230,7 @@ class ScenarioQuality(unittest.TestCase):
         self.assertTrue(build_trace('codex', codex)[0]['is_error'])
 
     def test_chat_tool_failures_are_errors(self):
-        # The result texts wendy chat writes for a failed, denied or skipped tool call (go/internal/cli/chat/engine.go).
+        # The result texts wendy chat writes for a failed, denied or skipped tool call (go/chat/engine.go).
         for text in ('Tool error: Wendy MCP tool reported an error\n[NOT_CONNECTED] no device is connected',
                      'User denied permission. Tool was not executed; do not retry this action without new user instructions.',
                      'Tool was not executed because the turn was canceled.'):

@@ -7,7 +7,7 @@ import (
 	"sort"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
-	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
+	"github.com/wendylabsinc/wendy/go/chat"
 )
 
 var trendsTool = dataChatTool{Tool: chat.Tool{Name: "device_data_compare", Description: "Compare retained event occurrence counts in two explicit time windows, grouped by event, app, or source. Uses one journal snapshot for both windows. Counts are event records, not unique people, boxes, or total activity. Full-history comparison and causal claims are not supported by this bounded journal. Read-only.", Parameters: json.RawMessage(`{"type":"object","properties":{"campaign":{"type":"string"},"app_id":{"type":"string"},"event":{"type":"string"},"source_id":{"type":"string"},"start":{"type":"string"},"end":{"type":"string"},"compare_start":{"type":"string"},"compare_end":{"type":"string"},"group_by":{"type":"string","enum":["event","app","source"]}},"required":["start","end","compare_start","compare_end","group_by"],"additionalProperties":false}`)}, run: compareChatEvents}

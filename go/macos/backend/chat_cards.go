@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/wendylabsinc/wendy/go/camera"
-	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
+	"github.com/wendylabsinc/wendy/go/chat"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"io"
 	"strings"

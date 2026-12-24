@@ -16,9 +16,10 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/cli/a2a"
-	"github.com/wendylabsinc/wendy/go/internal/cli/agentservice"
-	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
+	"github.com/wendylabsinc/wendy/go/a2a"
+	"github.com/wendylabsinc/wendy/go/agentservice"
+	"github.com/wendylabsinc/wendy/go/chat"
+	"github.com/wendylabsinc/wendy/go/internal/cli/assets"
 )
 
 func newAgentCmd() *cobra.Command {
@@ -101,6 +102,7 @@ func newAgentServeCmd() *cobra.Command {
 		}
 		runner := func(ctx context.Context, prompt string) (string, error) {
 			taskOpts := opts
+			taskOpts.Resources = assets.FS
 			taskOpts.DelegationDepth = a2a.DelegationDepth(ctx)
 			session, err := chat.NewSession(ctx, taskOpts)
 			if err != nil {

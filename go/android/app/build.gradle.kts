@@ -4,6 +4,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 android {
+    sourceSets["androidTest"].assets.srcDir("../../../sdk/testdata/video")
     namespace = "dev.wendy.android"
     compileSdk = 36
     defaultConfig {

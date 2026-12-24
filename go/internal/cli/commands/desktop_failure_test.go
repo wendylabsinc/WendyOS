@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/dialfailure"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 	"github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
@@ -31,7 +32,7 @@ func TestDesktopFailureEvidence(t *testing.T) {
 		{"denial text is not evidence", errors.New("local network access denied"), failure.Info{Code: failure.Unknown, Remedy: failure.None}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := DesktopFailure(fmt.Errorf("wrapped: %w", tc.err)); got != tc.want {
+			if got := dialfailure.Describe(fmt.Errorf("wrapped: %w", tc.err)); got != tc.want {
 				t.Fatalf("got %+v, want %+v", got, tc.want)
 			}
 		})

@@ -1329,11 +1329,11 @@ def main(argv=None):
                             dirs_exist_ok=True)
     treatment_root = args.treatment_root.resolve()
     if first:
-        for name, origin in (("chat", "go/internal/cli/chat"), ("config", "go/internal/shared/config")):
+        for name, origin in (("chat", "go/chat"), ("config", "go/internal/shared/config")):
             (source / name).mkdir(exist_ok=True)
             for file in (treatment_root / origin).glob("*.go"):
                 shutil.copy2(file, source / name / file.name)
-    run_process(["git", "diff", "--", "go/internal/cli/chat", "go/internal/shared/config"],
+    run_process(["git", "diff", "--", "go/chat", "go/internal/shared/config"],
                 treatment_root, output / "candidate-diff", 15)
     # "revision" identifies the runner checkout; snapshot["treatment"]["revision"] identifies the treatment.
     for name, argv in [("wendy", [wendy, "--version"]), ("revision", ["git", "rev-parse", "HEAD"])]:

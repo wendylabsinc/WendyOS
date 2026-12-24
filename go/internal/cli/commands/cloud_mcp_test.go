@@ -16,8 +16,9 @@ import (
 	"time"
 
 	"github.com/creack/pty"
-	wendymcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
+	"github.com/wendylabsinc/wendy/go/internal/cli/assets"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -130,7 +131,7 @@ func runRelaySessionWithTerminal(t *testing.T, opened *cloudpbv2.OpenRelaySessio
 	}()
 	done := make(chan error, 1)
 	if opts.server == nil {
-		opts.server = wendymcp.New(&config.Config{}, nil)
+		opts.server = wendymcp.NewServer(&config.Config{}, nil, assets.FS)
 	}
 	go func() {
 		err := serveCloudMCP(ctx, stream, opened, term, opts.server, policy, opts.autoAccept)

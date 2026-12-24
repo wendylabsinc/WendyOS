@@ -3,12 +3,13 @@ package backend
 import (
 	"errors"
 
+	"github.com/wendylabsinc/wendy/go/enrollment"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 )
 
-func (b *Backend) DeviceEnrollment(session uint64) (*commands.DesktopEnrollment, error) {
+func (b *Backend) DeviceEnrollment(session uint64) (*enrollment.Status, error) {
 	ctx, done := b.begin()
 	defer done()
 	if session == 0 {
@@ -34,7 +35,7 @@ func (b *Backend) DeviceEnrollment(session uint64) (*commands.DesktopEnrollment,
 		if !state.Enrolled && (state.GetDeviceId() != "" || state.GetTenantId() != "") {
 			return nil, errors.New("this device has a pending enrollment; allow it to finish before checking again")
 		}
-		return &commands.DesktopEnrollment{Enrolled: state.Enrolled, OrganizationID: state.GetTenantId(), DeviceID: state.GetDeviceId()}, nil
+		return &enrollment.Status{Enrolled: state.Enrolled, OrganizationID: state.GetTenantId(), DeviceID: state.GetDeviceId()}, nil
 	}
 	conn, err := b.connection(session)
 	if err != nil {
