@@ -1,3 +1,6 @@
+#if WENDY_COMPANION_SDK
+@_spi(Sites) import WendyUI
+#endif
 import SwiftUI
 
 /// Site files contain identities and geometry. The active Go session owns all

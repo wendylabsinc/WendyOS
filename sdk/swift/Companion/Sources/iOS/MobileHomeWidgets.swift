@@ -11,7 +11,7 @@ struct HomeWidgetDeck: View {
     let recordings: () -> Void
     let notifications: () -> Void
     let devices: () -> Void
-    let openDevice: (Device) -> Void
+    let openDevice: (DiscoveredDevice) -> Void
     @EnvironmentObject private var catalog: RecordingCatalog
     @Environment(\.scenePhase) private var phase
     @State private var active: HomeWidget?
@@ -384,7 +384,7 @@ private struct HomeWidgetSession: View {
     @State private var checked: Date?
     @State private var confirmRecording = false
     @State private var actions = AsyncActions()
-    private var device: Device? { HomeWidgetInventory.resolve(widget.devices.first, model: model) }
+    private var device: DiscoveredDevice? { HomeWidgetInventory.resolve(widget.devices.first, model: model) }
     private var ready: Bool { session != 0 && session == model.deviceSession && model.mobileScopeIsCurrent && model.selectedDeviceReady && model.connected?.id == device?.id }
     private var campaign: DeviceCampaign? { campaigns.first { $0.name == widget.resource } }
     var body: some View {

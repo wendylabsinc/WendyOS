@@ -1,12 +1,12 @@
 import AuthenticationServices
 import SwiftUI
 import UniformTypeIdentifiers
-import WendyCamera
+import WendyKit
 
 @main
 struct OrchardViewer: App {
     // Reopening the window must still respect any sign-out in progress.
-    @State private var session = CameraSession()
+    @State private var session = WendyClient()
 
     var body: some Scene {
         #if os(macOS)
@@ -40,7 +40,7 @@ struct Viewer: View {
         case imported(URL)
     }
 
-    let session: CameraSession
+    let session: WendyClient
     @State private var action: Action?
     @State private var tenant = ""
     @State private var assetID = ""
@@ -95,7 +95,7 @@ struct Viewer: View {
         }
     }
 
-    private func label(for activity: CameraSession.Activity) -> String {
+    private func label(for activity: WendyClient.Activity) -> String {
         switch activity {
         case .authenticating: action == .restore ? "Restoring session…" : "Signing in…"
         case .refreshingAssets: "Loading devices…"
@@ -106,7 +106,7 @@ struct Viewer: View {
         }
     }
 
-    @ViewBuilder private func cameraPicker(_ connection: CameraSession.Connection) -> some View {
+    @ViewBuilder private func cameraPicker(_ connection: WendyClient.Connection) -> some View {
         let cameras = connection.cameras
         let selected = selection.selected(in: cameras)
         Picker("Camera", selection: $selection.id) {
@@ -211,6 +211,7 @@ struct Viewer: View {
             case .connect(let asset):
                 selection = CameraSelection()
                 try await session.connect(to: asset)
+                try await session.refreshCameras()
             case .refreshCameras:
                 try await session.refreshCameras()
             case .imported(let url):
@@ -218,9 +219,10 @@ struct Viewer: View {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 try await session.connect(tenant: tenant, asset: assetID, login: Data(contentsOf: url))
+                try await session.refreshCameras()
             }
         } catch is CancellationError {
-        } catch CameraError.signIn where request == .restore {
+        } catch WendyClientError.signIn where request == .restore {
         } catch {
             guard !Task.isCancelled else { return }
             // Keep the saved session when the keychain or network is unavailable.
@@ -230,7 +232,7 @@ struct Viewer: View {
                 return
             }
             retryRestore = request == .restore && session.snapshot.profile == nil
-            message = (error as? CameraError)?.localizedDescription ?? "Could not complete the request."
+            message = (error as? WendyClientError)?.localizedDescription ?? "Could not complete the request."
         }
     }
 }

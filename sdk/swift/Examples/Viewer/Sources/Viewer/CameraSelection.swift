@@ -1,4 +1,4 @@
-import WendyCamera
+import WendyKit
 
 /// Keep the first displayed ID even when its camera disappears on refresh.
 struct CameraSelection {

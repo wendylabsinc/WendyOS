@@ -2,7 +2,7 @@ import SwiftUI
 
 struct DeviceOverview: View {
     @ObservedObject var model: AppModel
-    let device: Device
+    let device: DiscoveredDevice
     var showLogs: (() -> Void)? = nil
     let open: (String) -> Void
     @Environment(\.scenePhase) private var scenePhase
@@ -132,7 +132,7 @@ public struct ExperienceEvent: Identifiable, Sendable {
 
 struct ExperienceActivityView: View {
     @ObservedObject var model: AppModel
-    let select: (Device) -> Void
+    let select: (DiscoveredDevice) -> Void
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {

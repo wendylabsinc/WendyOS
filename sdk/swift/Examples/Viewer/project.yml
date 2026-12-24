@@ -1,7 +1,7 @@
 name: Orchard
 packages:
-  WendyCamera:
-    path: ../WendyCamera
+  WendyKit:
+    path: ../WendyKit
 targets:
   Orchard:
     type: application
@@ -15,7 +15,7 @@ targets:
       INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
       SWIFT_VERSION: "6.0"
     dependencies:
-      - package: WendyCamera
+      - package: WendyKit
   OrchardMac:
     type: application
     platform: macOS
@@ -26,4 +26,4 @@ targets:
       GENERATE_INFOPLIST_FILE: YES
       SWIFT_VERSION: "6.0"
     dependencies:
-      - package: WendyCamera
+      - package: WendyKit

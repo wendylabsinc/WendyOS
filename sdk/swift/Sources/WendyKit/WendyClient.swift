@@ -11,7 +11,7 @@ import Observation
 /// ```swift
 /// try await session.authenticate(settings: settings, store: store) { account in
 ///     do { return try await account.restore() }
-///     catch CameraError.signIn {
+///     catch WendyClientError.signIn {
 ///         return try await account.signIn(redirect: redirect, using: browser)
 ///     }
 /// }
@@ -23,7 +23,7 @@ import Observation
 /// session. Use ``Account`` directly to maintain multiple connections.
 @MainActor
 @Observable
-public final class CameraSession {
+public final class WendyClient {
     /// The operation currently in progress, suitable for disabling conflicting controls.
     public enum Activity: Equatable, Sendable {
         /// Creating an account and restoring or obtaining its login.
@@ -57,14 +57,14 @@ public final class CameraSession {
         public fileprivate(set) var profile: Account.Profile?
         /// The last fetched devices. A value of `nil` means no inventory yet.
         public fileprivate(set) var assets: [Asset]?
-        /// The selected device, available after its first camera listing succeeds.
+        /// The selected device, available immediately after connection.
         public fileprivate(set) var connection: Connection?
         /// The active request, or `nil` when idle.
         public fileprivate(set) var activity: Activity?
         /// The last operation failure. Starting a request clears this value.
-        public fileprivate(set) var error: CameraError?
+        public fileprivate(set) var error: WendyClientError?
         /// Local deletion has not been confirmed. Keep private content hidden
-        /// and offer another call to ``CameraSession/signOut()``.
+        /// and offer another call to ``WendyClient/signOut()``.
         public fileprivate(set) var signOutPending = false
     }
 
@@ -141,7 +141,7 @@ public final class CameraSession {
     ///   - store: A dedicated credential slot, or `nil` for in-memory login.
     ///   - identity: The signing-key policy required for this login and its restoration.
     ///   - login: Restore a session or present a browser and return the resulting profile.
-    /// - Throws: ``CameraError/invalid`` during sign-out, a login failure, or
+    /// - Throws: ``WendyClientError/invalid`` during sign-out, a login failure, or
     ///   `CancellationError` when interrupted or superseded.
     public func authenticate(
         settings: Account.Settings, store: (any CredentialStore)? = nil,
@@ -149,7 +149,7 @@ public final class CameraSession {
         using login: @escaping @MainActor (Account) async throws -> Account.Profile
     ) async throws {
         try Task.checkCancellation()
-        guard snapshot.activity != .signingOut else { throw CameraError.invalid }
+        guard snapshot.activity != .signingOut else { throw WendyClientError.invalid }
         reset()
         try await perform(.authenticating, starting: Snapshot()) {
             let candidate = try await Account(settings: settings, store: store, identity: identity)
@@ -197,22 +197,22 @@ public final class CameraSession {
     /// Updates the current account's device inventory.
     ///
     /// - Parameter onlineOnly: Request only devices reported online by Wendy Cloud.
-    /// - Throws: ``CameraError/signIn`` without an active account, or a request error.
+    /// - Throws: ``WendyClientError/signIn`` without an active account, or a request error.
     public func refreshAssets(onlineOnly: Bool = false) async throws {
-        guard let account else { throw CameraError.signIn }
+        guard let account else { throw WendyClientError.signIn }
         try await perform(.refreshingAssets) {
             try await account.assets(onlineOnly: onlineOnly)
         } commit: { $0.assets = $1 }
     }
 
-    /// Selects an asset and loads its cameras before publishing the connection.
+    /// Connects without requesting camera access. Call ``refreshCameras()`` to load video sources.
     ///
     /// - Parameter asset: A device from the active account's inventory.
-    /// - Throws: ``CameraError/signIn`` without an account, ``CameraError/invalid``
+    /// - Throws: ``WendyClientError/signIn`` without an account, ``WendyClientError/invalid``
     ///   if already connected or busy, or a discovery or connection failure.
     ///   Call ``disconnect()`` before switching devices.
     public func connect(to asset: Asset) async throws {
-        guard let account else { throw CameraError.signIn }
+        guard let account else { throw WendyClientError.signIn }
         try await connect(assetID: asset.id) { try await account.connect(to: asset) }
     }
 
@@ -224,28 +224,28 @@ public final class CameraSession {
     ///   - tenant: The tenant ID bound to the exported login.
     ///   - asset: The device's Cloud inventory identifier.
     ///   - login: Private exported login JSON.
-    /// - Throws: ``CameraError/invalid`` if busy, signed in or connected, or a
-    ///   credential, connection or inventory error.
+    /// - Throws: ``WendyClientError/invalid`` if busy, signed in or connected, or a
+    ///   credential or connection error.
     public func connect(tenant: String, asset: String, login: Data) async throws {
-        guard account == nil, pendingDeletion == nil else { throw CameraError.invalid }
+        guard account == nil, pendingDeletion == nil else { throw WendyClientError.invalid }
         try await connect(assetID: asset) {
             try await Device.connect(tenant: tenant, asset: asset, login: login)
         }
     }
 
     func connect(assetID: String, open: @escaping @MainActor () async throws -> Device) async throws {
-        guard snapshot.connection == nil else { throw CameraError.invalid }
+        guard snapshot.connection == nil else { throw WendyClientError.invalid }
         try await perform(.connecting(assetID: assetID)) {
             let device = try await open()
-            return Connection(assetID: assetID, device: device, cameras: try await device.cameras())
+            return Connection(assetID: assetID, device: device, cameras: [])
         } commit: { $0.connection = $1 }
     }
 
     /// Updates camera inventory without replacing the selected device.
     ///
-    /// - Throws: ``CameraError/disconnected`` without a connection, or a request error.
+    /// - Throws: ``WendyClientError/disconnected`` without a connection, or a request error.
     public func refreshCameras() async throws {
-        guard let device = snapshot.connection?.device else { throw CameraError.disconnected }
+        guard let device = snapshot.connection?.device else { throw WendyClientError.disconnected }
         try await perform(.refreshingCameras) {
             try await device.cameras()
         } commit: { $0.connection?.cameras = $1 }
@@ -278,12 +278,12 @@ public final class CameraSession {
     /// Retry while ``Snapshot/signOutPending`` is true. Closing the session,
     /// replacing the account or losing foreground access discards the retry handle.
     ///
-    /// - Throws: ``CameraError/signIn`` without an account, ``CameraError/invalid``
+    /// - Throws: ``WendyClientError/signIn`` without an account, ``WendyClientError/invalid``
     ///   during another sign-out, or the underlying deletion error.
     public func signOut() async throws {
         try Task.checkCancellation()
-        guard snapshot.activity != .signingOut else { throw CameraError.invalid }
-        guard let target = account ?? pendingDeletion else { throw CameraError.signIn }
+        guard snapshot.activity != .signingOut else { throw WendyClientError.invalid }
+        guard let target = account ?? pendingDeletion else { throw WendyClientError.signIn }
         invalidate()
         snapshot.connection?.device.close()
         account = nil
@@ -347,7 +347,7 @@ public final class CameraSession {
         // Account transitions have already checked cancellation and released
         // the previous handles. Always publish their empty starting snapshot.
         if starting == nil { try Task.checkCancellation() }
-        guard cancelWork == nil else { throw CameraError.invalid }
+        guard cancelWork == nil else { throw WendyClientError.invalid }
         let token = generation
         let task = Task {
             try Task.checkCancellation()
@@ -378,7 +378,7 @@ public final class CameraSession {
         case .failure(is CancellationError):
             throw CancellationError()
         case .failure(let error):
-            let failure = error as? CameraError ?? .failed
+            let failure = error as? WendyClientError ?? .failed
             if failure == .signIn {
                 reset()
                 next = Snapshot()

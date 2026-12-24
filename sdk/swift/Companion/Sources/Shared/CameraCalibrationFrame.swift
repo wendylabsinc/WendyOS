@@ -6,17 +6,17 @@ import CoreImage
 import VideoToolbox
 import Synchronization
 
-struct CameraCalibrationFrame: Sendable {
-    var gray: Data
-    var width: Int
-    var height: Int
-    var received: Date
-    var sequence: UInt64
-    var codec: String
+@_spi(Sites) public struct CameraCalibrationFrame: Sendable {
+    @_spi(Sites) public var gray: Data
+    @_spi(Sites) public var width: Int
+    @_spi(Sites) public var height: Int
+    @_spi(Sites) public var received: Date
+    @_spi(Sites) public var sequence: UInt64
+    @_spi(Sites) public var codec: String
 
-    func isFresh(at now: Date) -> Bool { (0...3).contains(now.timeIntervalSince(received)) }
+    @_spi(Sites) public func isFresh(at now: Date) -> Bool { (0...3).contains(now.timeIntervalSince(received)) }
 
-    static func jpeg(_ image: CGImage, received: Date, sequence: UInt64) -> Self? {
+    @_spi(Sites) public static func jpeg(_ image: CGImage, received: Date, sequence: UInt64) -> Self? {
         let width = image.width, height = image.height
         guard width > 0, height > 0, width <= 8192, height <= 8192, width*height <= 32_000_000 else { return nil }
         var gray = Data(count: width*height)
@@ -55,7 +55,7 @@ struct CameraCalibrationFrame: Sendable {
 /// Decodes only self-contained IDR frames while calibration is open. The normal
 /// display path stays unchanged. A generation prevents delayed decoder output
 /// from a previous camera/session from becoming a calibration input.
-final class H264CalibrationFrames: @unchecked Sendable {
+@_spi(Sites) public final class H264CalibrationFrames: @unchecked Sendable {
     private struct State {
         var enabled = false
         var explicitlyEnabled = false
@@ -71,7 +71,7 @@ final class H264CalibrationFrames: @unchecked Sendable {
     private let queue = DispatchQueue(label: "dev.wendy.calibration-frames", qos: .userInitiated)
     private let colorContext = CIContext(options: [.cacheIntermediates: false])
 
-    var latest: CameraCalibrationFrame? { state.withLock { $0.latest } }
+    @_spi(Sites) public var latest: CameraCalibrationFrame? { state.withLock { $0.latest } }
     var latestColor: SiteCameraColorFrame? { state.withLock { $0.latestColor } }
     func acquireColor() -> UUID {
         let token = UUID()
@@ -88,13 +88,13 @@ final class H264CalibrationFrames: @unchecked Sendable {
             Self.updateEnabled(&current)
         }
     }
-    func setEnabled(_ enabled: Bool) {
+    @_spi(Sites) public func setEnabled(_ enabled: Bool) {
         state.withLock { current in
             current.explicitlyEnabled = enabled
             Self.updateEnabled(&current)
         }
     }
-    func acquire() -> UUID {
+    @_spi(Sites) public func acquire() -> UUID {
         let token = UUID()
         state.withLock { current in
             current.owners.insert(token)
@@ -102,7 +102,7 @@ final class H264CalibrationFrames: @unchecked Sendable {
         }
         return token
     }
-    func release(_ token: UUID) {
+    @_spi(Sites) public func release(_ token: UUID) {
         state.withLock { current in
             current.owners.remove(token)
             Self.updateEnabled(&current)
@@ -117,11 +117,11 @@ final class H264CalibrationFrames: @unchecked Sendable {
         current.latestColor = nil
         current.pending = false
     }
-    var isEnabled: Bool { state.withLock { $0.enabled } }
-    func reset() {
+    public var isEnabled: Bool { state.withLock { $0.enabled } }
+    @_spi(Sites) public func reset() {
         state.withLock { $0.generation &+= 1; $0.latest = nil; $0.latestColor = nil; $0.pending = false }
     }
-    func accept(_ buffer: CMSampleBuffer, sequence: UInt64, received: Date) {
+    @_spi(Sites) public func accept(_ buffer: CMSampleBuffer, sequence: UInt64, received: Date) {
         let generation = state.withLock { current -> UInt64? in
             guard current.enabled, !current.pending else { return nil }
             current.pending = true
@@ -159,5 +159,27 @@ final class H264CalibrationFrames: @unchecked Sendable {
             }
             if status == noErr { VTDecompressionSessionWaitForAsynchronousFrames(session) }
         }
+    }
+}
+
+public struct SiteCameraColorFrame: Sendable {
+    public let image: CGImage
+    public let received: Date
+    public let sequence: UInt64
+
+}
+
+/// The scene owns decoding leases; twin capture manages video subscriptions.
+@MainActor public final class SiteCameraColorSource: Identifiable {
+    public let id = UUID()
+    public let frame: () -> SiteCameraColorFrame?
+    public let acquire: () -> UUID
+    public let release: (UUID) -> Void
+    public var unavailableReason: () -> String? = { nil }
+
+    public init(frame: @escaping () -> SiteCameraColorFrame?, acquire: @escaping () -> UUID,
+         release: @escaping (UUID) -> Void, unavailableReason: @escaping () -> String? = { nil }) {
+        self.frame = frame; self.acquire = acquire; self.release = release
+        self.unavailableReason = unavailableReason
     }
 }

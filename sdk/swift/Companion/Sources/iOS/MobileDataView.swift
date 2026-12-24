@@ -9,7 +9,7 @@ public struct DataVisualizerView: View {
     let session: UInt64
     let deviceName: String
     var initialEpisode: String?
-    var recordingDevice: Device?
+    var recordingDevice: DiscoveredDevice?
     var recordingKind: MobileRecordingKind?
     var startPlaying = false
     @State private var episodes: [DataVisualEpisode] = []
@@ -35,7 +35,7 @@ public struct DataVisualizerView: View {
 
     /// Loads an episode directly from a device without changing the selected session.
     /// Supply the recording kind to avoid loading video for an audio-only recording.
-    public init(device: Device, episode: String, kind: RecordingKind? = nil, autoplay: Bool = false) {
+    public init(device: DiscoveredDevice, episode: String, kind: RecordingKind? = nil, autoplay: Bool = false) {
         self.init(session: 0, deviceName: device.title, initialEpisode: episode)
         recordingDevice = device
         recordingKind = kind

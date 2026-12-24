@@ -174,7 +174,7 @@ extension HostSession {
     }
 
     /// Lists episodes for a gallery device without switching the primary connection.
-    public func recordingEpisodes(device: Device) async throws -> [RecordingEpisode] {
+    public func recordingEpisodes(device: DiscoveredDevice) async throws -> [RecordingEpisode] {
         try await BlockingWork.run(on: Self.galleryQueue) {
             guard let result = Self.withCString(device.selector, { WDVisualEpisodesAt($0, device.requiresMTLS ? 1 : 0) }) else {
                 throw WendyError(message: "Missing episode list.")
@@ -194,7 +194,7 @@ extension HostSession {
 
     /// Reads the episode’s gallery metadata. Use `mediaOnly` for media classification when
     /// detection labels are unnecessary.
-    public func recordingMetadata(device: Device, episode: String, mediaOnly: Bool = false) async throws -> RecordingMetadata {
+    public func recordingMetadata(device: DiscoveredDevice, episode: String, mediaOnly: Bool = false) async throws -> RecordingMetadata {
         try await BlockingWork.run(on: Self.metadataQueue) {
             let response = Self.withCString(device.selector) { selector in
                 Self.withCString(episode) {
@@ -211,7 +211,7 @@ extension HostSession {
 
     /// Downloads the available preview and temperature summary for an episode. A successful
     /// response can have no movie.
-    public func recordingPreview(device: Device, episode: String) async throws -> RecordingPreview {
+    public func recordingPreview(device: DiscoveredDevice, episode: String) async throws -> RecordingPreview {
         let index = (device.selector + "/" + episode).utf8.reduce(0) { ($0 + Int($1)) % Self.previewQueues.count }
         return try await BlockingWork.run(on: Self.previewQueues[index]) {
             let response = Self.withCString(device.selector) { selector in
@@ -231,7 +231,7 @@ extension HostSession {
 
     /// Finds the recording associated with an event near its notification date. Supply a known
     /// episode ID as a hint. Returns nil while no matching recording is available.
-    public func notificationRecording(device: Device, campaign: String, eventID: String,
+    public func notificationRecording(device: DiscoveredDevice, campaign: String, eventID: String,
                                       date: Date, episodeHint: String = "") async throws -> NotificationRecording? {
         try await BlockingWork.run(on: Self.videoQueue) {
             let response = Self.withCString(device.selector) { selector in

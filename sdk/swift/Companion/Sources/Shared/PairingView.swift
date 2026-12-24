@@ -43,7 +43,7 @@ final class PairingScan {
     }
 }
 
-struct PairingView: View {
+@_spi(Sites) public struct PairingView: View {
     @State private var actions = AsyncActions()
     let session: UInt64
     let deviceName: String
@@ -52,7 +52,12 @@ struct PairingView: View {
     @State private var login: PairingDevice?
     @State private var forgetting: PairingDevice?
 
-    var body: some View {
+    @_spi(Sites) public init(session: UInt64, deviceName: String) {
+        self.session = session
+        self.deviceName = deviceName
+    }
+
+    public var body: some View {
         actionContent.task { await actions.run() }
     }
 

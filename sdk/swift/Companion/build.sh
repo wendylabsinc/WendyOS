@@ -11,7 +11,7 @@ fi
 cd "$(dirname "$0")"
 work=$(mktemp -d "$(dirname "$destination")/.companion.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-package="$work/WendyCompanionKit"
+package="$work/WendyKit"
 mkdir -p "$package"
 bash build-slice.sh iphoneos "$work" &
 device=$!
@@ -25,9 +25,9 @@ wait "$device" || status=$?
 wait "$simulator" || status=$?
 wait "$mac" || status=$?
 if [[ $status != 0 ]]; then exit "$status"; fi
-for name in WendyHost WendyPlayback WendyCamera WendyCompanion; do
+for name in WendyHost WendyPlayback WendyKit WendyUI WendySites; do
     frameworks=(-framework "$work/iphoneos/$name.framework")
-    if [[ "$name" != WendyCompanion ]]; then frameworks+=(-framework "$work/macosx/$name.framework"); fi
+    if [[ "$name" != WendyUI && "$name" != WendySites ]]; then frameworks+=(-framework "$work/macosx/$name.framework"); fi
     xcodebuild -create-xcframework "${frameworks[@]}" \
         -framework "$work/iphonesimulator/$name.framework" -output "$package/$name.xcframework"
 done

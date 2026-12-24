@@ -1,30 +1,14 @@
+#if WENDY_COMPANION_SDK
+@_spi(Sites) import WendyUI
+#endif
 import CoreGraphics
 import MetalKit
 @preconcurrency import SceneKit
 
-public struct SiteCameraColorFrame: Sendable {
-    let image: CGImage
-    let received: Date
-    let sequence: UInt64
-
+extension SiteCameraColorFrame {
     func matches(_ lens: SiteCameraLens, at now: Date) -> Bool {
         lens.isValid && image.width == lens.width && image.height == lens.height
             && (0...3).contains(now.timeIntervalSince(received))
-    }
-}
-
-/// The scene owns decoding leases; twin capture manages video subscriptions.
-@MainActor public final class SiteCameraColorSource: Identifiable {
-    public let id = UUID()
-    let frame: () -> SiteCameraColorFrame?
-    let acquire: () -> UUID
-    let release: (UUID) -> Void
-    var unavailableReason: () -> String? = { nil }
-
-    init(frame: @escaping () -> SiteCameraColorFrame?, acquire: @escaping () -> UUID,
-         release: @escaping (UUID) -> Void, unavailableReason: @escaping () -> String? = { nil }) {
-        self.frame = frame; self.acquire = acquire; self.release = release
-        self.unavailableReason = unavailableReason
     }
 }
 

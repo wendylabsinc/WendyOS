@@ -98,7 +98,7 @@ extension HostSession {
     ///
     /// Omit `name` for a read. To write, pass the exact name of a mutable control and a value
     /// within its supported range and step.
-    public func cameraControls(camera: Camera, session: UInt64, name: String = "", value: Int32 = 0) async throws -> [CameraControl] {
+    public func cameraControls(camera: HostCamera, session: UInt64, name: String = "", value: Int32 = 0) async throws -> [CameraControl] {
         try await perform {
             try Self.withCString(camera.stableID) { stable in
                 try Self.withCString(name) { key in

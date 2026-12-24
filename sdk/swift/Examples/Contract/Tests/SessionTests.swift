@@ -3,9 +3,9 @@ import Foundation
 import Observation
 import Synchronization
 #if DEBUG
-@testable import WendyCamera
+@testable import WendyKit
 #else
-import WendyCamera
+import WendyKit
 #endif
 import XCTest
 
@@ -20,8 +20,8 @@ final class SessionTests: XCTestCase {
     }
 
     @MainActor func testSnapshotsAndIndependentConnections() async throws {
-        let session = CameraSession()
-        let other = CameraSession()
+        let session = WendyClient()
+        let other = WendyClient()
         defer { session.close(); other.close() }
         let changed = Mutex(false)
         withObservationTracking {
@@ -30,21 +30,24 @@ final class SessionTests: XCTestCase {
             changed.withLock { $0 = true }
         }
 
-        var activities: [CameraSession.Activity?] = []
+        var activities: [WendyClient.Activity?] = []
         let subscription = session.publisher.sink { activities.append($0.activity) }
         defer { subscription.cancel() }
         try await session.connect(tenant: "fixture", asset: "a", login: Data([1]))
         XCTAssertTrue(changed.withLock { $0 })
         XCTAssertEqual(activities, [nil, .connecting(assetID: "a"), nil])
         let connection = try XCTUnwrap(session.snapshot.connection)
-        XCTAssertEqual(connection.cameras.map(\.id), ["front", "loss", "auth"])
+        XCTAssertTrue(connection.cameras.isEmpty)
+        let apps = try await connection.device.apps()
+        XCTAssertEqual(apps.first?.id, "sample")
 
-        var replayed: CameraSession.Snapshot?
+        var replayed: WendyClient.Snapshot?
         let late = session.publisher.sink { replayed = $0 }
         XCTAssertEqual(replayed?.connection?.assetID, "a")
         late.cancel()
 
         try await session.refreshCameras()
+        XCTAssertEqual(session.snapshot.connection?.cameras.map(\.id), ["front", "loss", "auth"])
         XCTAssertEqual(Array(activities.suffix(2)), [.refreshingCameras, nil])
         try await other.connect(tenant: "fixture", asset: "b", login: Data([2]))
         session.disconnect()
@@ -52,13 +55,13 @@ final class SessionTests: XCTestCase {
         do {
             _ = try await connection.device.cameras()
             XCTFail("Disconnect should close the session-owned device")
-        } catch CameraError.closed {}
+        } catch WendyClientError.closed {}
         try await other.refreshCameras()
         XCTAssertEqual(other.snapshot.connection?.assetID, "b")
     }
 
     @MainActor func testExpiredAccountClearsStaleData() async throws {
-        let session = CameraSession()
+        let session = WendyClient()
         defer { session.close() }
         // Report a profile without installing credentials to force the next
         // inventory call down the same path as a revoked session.
@@ -68,7 +71,7 @@ final class SessionTests: XCTestCase {
         do {
             try await session.refreshAssets(onlineOnly: true)
             XCTFail("Missing credentials should force sign-in")
-        } catch CameraError.signIn {}
+        } catch WendyClientError.signIn {}
         XCTAssertEqual(session.snapshot.error, .signIn)
         XCTAssertNil(session.snapshot.profile)
         XCTAssertNil(session.snapshot.assets)
@@ -80,7 +83,7 @@ final class SessionTests: XCTestCase {
     }
 
     @MainActor func testReplacementDiscardsLateBrowserResult() async throws {
-        let session = CameraSession()
+        let session = WendyClient()
         defer { session.close() }
         let old = try JSONDecoder().decode(Account.Profile.self, from: Data(#"{"tenant":"old"}"#.utf8))
         let new = try JSONDecoder().decode(Account.Profile.self, from: Data(#"{"tenant":"new"}"#.utf8))
@@ -110,7 +113,7 @@ final class SessionTests: XCTestCase {
     }
 
     @MainActor func testCallerAndExplicitCancellationReachBrowser() async throws {
-        let session = CameraSession()
+        let session = WendyClient()
         defer { session.close() }
         let settings = settings
         let redirect = try XCTUnwrap(URL(string: "https://orchard.example.invalid/auth/callback"))
@@ -150,28 +153,28 @@ final class SessionTests: XCTestCase {
         func save(_ record: Data) throws { XCTFail("Unexpected credential write") }
         func clear() throws {
             let count = attempts.withLock { $0 += 1; return $0 }
-            if count == 1 { throw CameraError.storage }
+            if count == 1 { throw WendyClientError.storage }
         }
     }
 
     @MainActor func testFailedDeletionCanRetryWithoutRestoringPrivateContent() async throws {
-        let session = CameraSession()
+        let session = WendyClient()
         defer { session.close() }
         let store = RetryStore()
         let profile = try JSONDecoder().decode(Account.Profile.self, from: Data(#"{"tenant":"test"}"#.utf8))
         try await session.authenticate(settings: settings, store: store) { _ in profile }
         do { try await session.signOut(); XCTFail("Expected deletion failure") }
-        catch CameraError.storage {}
+        catch WendyClientError.storage {}
         XCTAssertNil(session.snapshot.profile)
         XCTAssertTrue(session.snapshot.signOutPending)
         do { try await session.refreshAssets(); XCTFail("Reused the old account") }
-        catch CameraError.signIn {}
+        catch WendyClientError.signIn {}
         try await session.signOut()
         XCTAssertFalse(session.snapshot.signOutPending)
         XCTAssertNil(session.snapshot.error)
         XCTAssertEqual(store.attempts.withLock { $0 }, 2)
         do { try await session.signOut(); XCTFail("Retained deleted login") }
-        catch CameraError.signIn {}
+        catch WendyClientError.signIn {}
     }
 
     // Model a store that is still deleting credentials when a view disappears.
@@ -182,12 +185,12 @@ final class SessionTests: XCTestCase {
         func save(_ record: Data) throws {}
         func clear() throws {
             clearing.continuation.finish()
-            guard resume.wait(timeout: .now() + 5) == .success else { throw CameraError.storage }
+            guard resume.wait(timeout: .now() + 5) == .success else { throw WendyClientError.storage }
         }
     }
 
     @MainActor func testCloseDuringSignOutProtectsNextLogin() async throws {
-        let session = CameraSession()
+        let session = WendyClient()
         defer { session.close() }
         let store = SlowStore()
         let profile = try JSONDecoder().decode(Account.Profile.self, from: Data(#"{"tenant":"test"}"#.utf8))
@@ -211,7 +214,7 @@ final class SessionTests: XCTestCase {
         do {
             _ = try await device.cameras()
             XCTFail("Sign-out left the previous operator's device open")
-        } catch CameraError.closed {}
+        } catch WendyClientError.closed {}
         #endif
         session.close()
         XCTAssertEqual(session.snapshot.activity, .signingOut)
@@ -219,7 +222,7 @@ final class SessionTests: XCTestCase {
         do {
             try await session.authenticate(settings: settings, store: store) { _ in profile }
             XCTFail("A previous deletion could erase the replacement credentials")
-        } catch CameraError.invalid {}
+        } catch WendyClientError.invalid {}
         store.resume.signal()
         do {
             try await signOut.value
@@ -232,7 +235,7 @@ final class SessionTests: XCTestCase {
     }
 
     @MainActor func testReentrantCleanupOnlyPublishesChanges() async throws {
-        let session = CameraSession()
+        let session = WendyClient()
         for cleanup in [session.disconnect, session.close] {
             try await session.connect(tenant: "fixture", asset: "a", login: Data([1]))
             var deliveries = 0
@@ -249,11 +252,11 @@ final class SessionTests: XCTestCase {
     }
 
     @MainActor func testCloseDuringConnectPreventsResurrection() async throws {
-        let session = CameraSession()
+        let session = WendyClient()
         let subscription = session.publisher.sink { snapshot in
             if case .connecting = snapshot.activity { session.close() }
         }
-        var seen: [CameraSession.Activity?] = []
+        var seen: [WendyClient.Activity?] = []
         let observer = session.publisher.sink { seen.append($0.activity) }
         defer { subscription.cancel(); observer.cancel() }
         do {

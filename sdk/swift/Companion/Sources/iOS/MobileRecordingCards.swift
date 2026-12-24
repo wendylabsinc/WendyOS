@@ -136,7 +136,7 @@ struct RecordingDeviceCard: View {
 }
 
 struct RecordingThumbnail: View {
-    let device: Device
+    let device: DiscoveredDevice
     let episode: MobileRecordingEpisode
     @Environment(\.recordingPosters) private var posters
     @State private var visible = false

@@ -1,6 +1,6 @@
 import AVFoundation
 import XCTest
-import WendyCamera
+import WendyKit
 #if DEBUG
 @testable import WendyPlayback
 #endif
@@ -40,6 +40,9 @@ final class Playback: XCTestCase {
         let bytes = try Data(contentsOf: XCTUnwrap(Bundle.module.url(forResource: "test", withExtension: "h264")))
         let device = try await Device.connect(tenant: "fixture", asset: "test", login: bytes)
         defer { device.close() }
+        let apps = try await device.apps()
+        XCTAssertEqual(apps.map(\.id), ["sample"])
+        XCTAssertEqual(apps.first?.isRunning, true)
         let cameras = try await device.cameras()
         XCTAssertEqual(cameras.map(\.id), ["front", "loss", "auth"])
         let stream = try await device.open("front")
@@ -58,14 +61,14 @@ final class Playback: XCTestCase {
         let chunk = try await peer.next()
         XCTAssertEqual(chunk, bytes)
         peer.close()
-        for (id, expected) in [("loss", CameraError.disconnected), ("auth", .signIn)] {
+        for (id, expected) in [("loss", WendyClientError.disconnected), ("auth", .signIn)] {
             let s = try await device.open(id)
             defer { s.close() }
             if id == "loss" { _ = try await s.next() }
             do {
                 _ = try await s.next()
                 XCTFail("expected \(expected)")
-            } catch let error as CameraError { XCTAssertEqual(error, expected) }
+            } catch let error as WendyClientError { XCTAssertEqual(error, expected) }
         }
         let reopened = try await device.open("front")
         defer { reopened.close() }
@@ -139,7 +142,7 @@ final class Playback: XCTestCase {
         do {
             _ = try await first.next()
             XCTFail("Cancelled stream should close")
-        } catch CameraError.closed {}
+        } catch WendyClientError.closed {}
         var iterator = second.makeAsyncIterator()
         let chunk = try await iterator.next()
         XCTAssertEqual(chunk, bytes)

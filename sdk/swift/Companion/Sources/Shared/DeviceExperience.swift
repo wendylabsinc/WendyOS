@@ -21,7 +21,7 @@ struct DeviceEmblem: View {
 }
 
 struct DeviceIdentityRow: View {
-    let device: Device
+    let device: DiscoveredDevice
     var connected = false
     var connecting = false
     var offline = false
@@ -64,13 +64,13 @@ enum ConnectionRecovery {
 
 /// Displays connection progress and recovery actions for a selected device.
 public struct DeviceConnectionView: View {
-    public init(model: AppModel, device: Device) {
+    public init(model: AppModel, device: DiscoveredDevice) {
         self.model = model
         self.device = device
     }
 
     @ObservedObject var model: AppModel
-    let device: Device
+    let device: DiscoveredDevice
     @State private var actions = AsyncActions()
     @Environment(\.openURL) private var openURL
     public var body: some View {

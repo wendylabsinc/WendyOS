@@ -2,13 +2,13 @@ import SwiftUI
 
 struct MobileEpisodeRoute: Identifiable {
     let id = UUID()
-    let device: Device
+    let device: DiscoveredDevice
     var trigger: String?
 }
 
 // Enrolled devices can appear both on the LAN and through Cloud. A display
 // name or IP address alone cannot establish that two recordings have one owner.
-func recordingDeviceID(_ device: Device) -> String {
+func recordingDeviceID(_ device: DiscoveredDevice) -> String {
     guard let url = URL(string: device.id) else { return device.id }
     let path = url.pathComponents
     guard path.count == 5, path[1] == "tenant",
@@ -19,7 +19,7 @@ func recordingDeviceID(_ device: Device) -> String {
 
 struct MobileRecordingTarget: Hashable {
     let id: String
-    var routes: [Device]
+    var routes: [DiscoveredDevice]
 }
 
 struct RecordingSources: Hashable {
@@ -29,7 +29,7 @@ struct RecordingSources: Hashable {
 
     @MainActor init(model: AppModel) {
         guard model.mobileScopeIsCurrent else { return }
-        var routes: [String: [Device]] = [:]
+        var routes: [String: [DiscoveredDevice]] = [:]
         let nearby = model.nearby.filter { !$0.lite && !$0.selector.hasPrefix("vm:") }
         for device in nearby { routes[recordingDeviceID(device), default: []].append(device) }
         let fleet = model.mobilePresence
@@ -100,11 +100,11 @@ struct RecordingRead: Sendable {
     private var refreshedAt: [String: Date] = [:]
     private let now: () -> Date
     private let fetch: @Sendable (MobileRecordingTarget) async -> RecordingRead
-    private let fetchDetails: @Sendable (Device, [MobileRecordingEpisode]) async throws -> [MobileRecordingEpisode]
+    private let fetchDetails: @Sendable (DiscoveredDevice, [MobileRecordingEpisode]) async throws -> [MobileRecordingEpisode]
 
     init(now: @escaping () -> Date = Date.init,
          fetch: @escaping @Sendable (MobileRecordingTarget) async -> RecordingRead = RecordingRead.fetch,
-         details: @escaping @Sendable (Device, [MobileRecordingEpisode]) async throws -> [MobileRecordingEpisode] = { device, episodes in
+         details: @escaping @Sendable (DiscoveredDevice, [MobileRecordingEpisode]) async throws -> [MobileRecordingEpisode] = { device, episodes in
              try await GoClient.shared.recordingDetails(device: device, episodes: episodes)
          }) {
         self.now = now
@@ -228,7 +228,7 @@ struct RecordingRead: Sendable {
 // presenting its sheet races navigation and can strand the sheet's load task.
 struct MobileDeviceRecordingBrowser: View {
     @ObservedObject var model: AppModel
-    let device: Device
+    let device: DiscoveredDevice
     @EnvironmentObject private var catalog: RecordingCatalog
     @Environment(\.scenePhase) private var phase
     @Environment(\.dismiss) private var dismiss

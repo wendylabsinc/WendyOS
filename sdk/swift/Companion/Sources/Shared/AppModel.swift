@@ -13,18 +13,18 @@ import SwiftUI
 @MainActor
 public final class AppModel: ObservableObject {
     var nearbySetupPromptHistory = NearbySetupPromptHistory()
-    @Published public internal(set) var nearby: [Device] = []
+    @Published public internal(set) var nearby: [DiscoveredDevice] = []
     #if os(macOS)
     @Published var nearbyUnitree: [UnitreeRobot] = UnitreeSavedDevices.load()
     @Published var unitreeDiscoveryError: String?
     #endif
-    @Published var cloud: [Device] = []
-    @Published public var selection: Device?
-    @Published public var requestedDevice: Device?
+    @Published var cloud: [DiscoveredDevice] = []
+    @Published public var selection: DiscoveredDevice?
+    @Published public var requestedDevice: DiscoveredDevice?
     var setupSessions = 0
     private var experienceObserver: UUID?
     @Published public private(set) var experienceEvents: [ExperienceEvent] = []
-    @Published public internal(set) var connected: Device?
+    @Published public internal(set) var connected: DiscoveredDevice?
     @Published public private(set) var connectedLite = false
     @Published var appActions: Set<String> = []
     @Published var appDeletion: AppDeletion?
@@ -51,23 +51,23 @@ public final class AppModel: ObservableObject {
     @Published private var camerasReadSession: UInt64?
     var appsInitialLoading: Bool { selectedDeviceReady && appsReadSession != session }
     public var camerasInitialLoading: Bool { selectedDeviceReady && camerasReadSession != session }
-    @Published public internal(set) var cameras: [Camera] = []
+    @Published public internal(set) var cameras: [HostCamera] = []
     @Published var logs: [LogEntry] = []
     @Published public internal(set) var cameraFeeds: [CameraFeed] = []
     @Published var logApp = ""
-    @Published var connectingDevice: Device?
-    @Published var failedConnection: Device?
+    @Published var connectingDevice: DiscoveredDevice?
+    @Published var failedConnection: DiscoveredDevice?
     @Published public internal(set) var connectionError: WendyError?
     private var connectionAttempt: UInt64 = 0
-    private let connectDevice: (Device, UInt64, Bool) async throws -> DeviceConnection
+    private let connectDevice: (DiscoveredDevice, UInt64, Bool) async throws -> DeviceConnection
 
     private let loadDeviceApps: () async throws -> [DeviceApp]
-    private let loadDeviceCameras: () async throws -> [Camera]
+    private let loadDeviceCameras: () async throws -> [HostCamera]
     private let stopDeviceApp: (String, UInt64) async throws -> Void
     private var appsRevision: UInt64 = 0
 
     /// Uses the shared host session unless supplied a custom connection handler.
-    public convenience init(connectDevice: @escaping (Device, UInt64, Bool) async throws -> DeviceConnection = { device, request, forgetIdentity in
+    public convenience init(connectDevice: @escaping (DiscoveredDevice, UInt64, Bool) async throws -> DeviceConnection = { device, request, forgetIdentity in
         try await GoClient.shared.connect(selector: device.selector, request: request, forgetIdentity: forgetIdentity, requiresMTLS: device.requiresMTLS)
     }) {
         self.init(loadDeviceApps: { try await GoClient.shared.apps() },
@@ -76,8 +76,8 @@ public final class AppModel: ObservableObject {
 
     /// Supplies custom inventory and connection handlers for testing or alternate transports.
     public init(loadDeviceApps: @escaping () async throws -> [DeviceApp],
-                loadDeviceCameras: @escaping () async throws -> [Camera],
-                connectDevice: @escaping (Device, UInt64, Bool) async throws -> DeviceConnection,
+                loadDeviceCameras: @escaping () async throws -> [HostCamera],
+                connectDevice: @escaping (DiscoveredDevice, UInt64, Bool) async throws -> DeviceConnection,
                 stopDeviceApp: @escaping (String, UInt64) async throws -> Void = { try await GoClient.shared.stopApp($0, session: $1) }) {
         self.connectDevice = connectDevice
         self.loadDeviceApps = loadDeviceApps
@@ -100,7 +100,7 @@ public final class AppModel: ObservableObject {
     @Published public internal(set) var account: CloudAccount?
     @Published public internal(set) var accountError: WendyError?
     @Published public internal(set) var initialized = false
-    @Published var alertFailure: WendyError?
+    @_spi(Sites) @Published public var alertFailure: WendyError?
     public var alert: String? {
         get { alertFailure?.message }
         set { alertFailure = newValue.map { WendyError(message: $0) } }
@@ -244,7 +244,7 @@ public final class AppModel: ObservableObject {
     /// Discover nearby devices. Automatic refreshes back off after a denied network permission.
     public func refreshNearby(
         automatic: Bool = false,
-        load: () async throws -> (devices: [Device], warning: WendyError?) = { try await GoClient.shared.nearbyInventory() }
+        load: () async throws -> (devices: [DiscoveredDevice], warning: WendyError?) = { try await GoClient.shared.nearbyInventory() }
     ) async {
         guard initialized, !nearbyLoading else { return }
         // Access is granted in Settings, outside the app. Check a denied browse
@@ -307,7 +307,7 @@ public final class AppModel: ObservableObject {
     }
 
     @discardableResult
-    func refreshCloud(load: () async throws -> [Device]) async -> Bool {
+    func refreshCloud(load: () async throws -> [DiscoveredDevice]) async -> Bool {
         guard initialized, !cloudLoading else { return false }
         #if os(iOS)
         let scope = mobileCloudSelectionKey
@@ -338,7 +338,7 @@ public final class AppModel: ObservableObject {
     }
 
     /// Select and connect to a device. A later connection supersedes this attempt.
-    public func connect(_ device: Device, forgetIdentity: Bool = false, force: Bool = false, loadApps: Bool = true) async {
+    public func connect(_ device: DiscoveredDevice, forgetIdentity: Bool = false, force: Bool = false, loadApps: Bool = true) async {
         let attempt = client.beginConnection()
         connectionAttempt = attempt
         selection = device
@@ -408,7 +408,7 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    func retryConnection(_ device: Device) async {
+    func retryConnection(_ device: DiscoveredDevice) async {
         if device.transport == .cloud || device.transport == .lan || device.transport == .usb {
             // Reuse the trusted address (or a newer sighting of the same identity).
             // A full discovery scan on every retry adds seconds before any dial.
@@ -438,7 +438,7 @@ public final class AppModel: ObservableObject {
         }
     }
 
-    private func recordExperience(_ title: String, symbol: String, device: Device) {
+    private func recordExperience(_ title: String, symbol: String, device: DiscoveredDevice) {
         if let recent = experienceEvents.first,
            recent.deviceID == device.id && recent.title == title && Date.now.timeIntervalSince(recent.date) < 60 { return }
         experienceEvents.insert(ExperienceEvent(deviceID: device.id, deviceName: device.title, title: title, symbol: symbol), at: 0)

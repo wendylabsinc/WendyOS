@@ -2,7 +2,7 @@ import Synchronization
 
 /// A single callback result, including cancellation before the waiter is installed.
 /// Completion resumes outside the lock and only the first result is delivered.
-final class AsyncCallback<Value: Sendable>: Sendable {
+@_spi(Sites) public final class AsyncCallback<Value: Sendable>: Sendable {
     private enum State {
         case pending
         case waiting(CheckedContinuation<Value, Error>)
@@ -10,7 +10,9 @@ final class AsyncCallback<Value: Sendable>: Sendable {
     }
     private let state = Mutex<State>(.pending)
 
-    func value() async throws -> Value {
+    @_spi(Sites) public init() {}
+
+    @_spi(Sites) public func value() async throws -> Value {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let result = state.withLock { state -> Result<Value, Error>? in
@@ -27,7 +29,7 @@ final class AsyncCallback<Value: Sendable>: Sendable {
         }
     }
 
-    func finish(_ result: Result<Value, Error>) {
+    @_spi(Sites) public func finish(_ result: Result<Value, Error>) {
         let continuation = state.withLock { state -> CheckedContinuation<Value, Error>? in
             switch state {
             case .finished: return nil

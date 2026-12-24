@@ -86,7 +86,7 @@ public struct RecordingEntry: Identifiable, Equatable, Sendable {
 /// A snapshot of one device’s recording catalog and any warning returned with it.
 public struct RecordingLibrary: Sendable {
     /// The device used to load this catalog. Use it for subsequent detail and media requests.
-    public let device: Device
+    public let device: DiscoveredDevice
     /// Device model, when reported.
     public let model: String?
     /// Entries returned by the index. Some may still need detailed metadata.
@@ -95,7 +95,7 @@ public struct RecordingLibrary: Sendable {
     public let warning: String?
 
     /// Groups a device and its catalog entries into a single snapshot.
-    public init(device: Device, model: String?, episodes: [RecordingEntry], warning: String?) {
+    public init(device: DiscoveredDevice, model: String?, episodes: [RecordingEntry], warning: String?) {
         self.device = device
         self.model = model
         self.episodes = episodes
@@ -158,7 +158,7 @@ extension HostSession {
     private static let thumbnailQueue = DispatchQueue(label: "dev.wendy.recording-thumbnails", qos: .utility)
 
     private func readRecordings<T: Sendable>(
-        device: Device, queue: DispatchQueue = HostSession.recordingQueue, _ operation: @escaping @Sendable (UInt64, UnsafeMutablePointer<CChar>, Int32) throws -> T
+        device: DiscoveredDevice, queue: DispatchQueue = HostSession.recordingQueue, _ operation: @escaping @Sendable (UInt64, UnsafeMutablePointer<CChar>, Int32) throws -> T
     ) async throws -> T {
         guard !device.lite else { throw WendyError(message: "Wendy Lite does not store recordings.") }
         try Task.checkCancellation()
@@ -178,7 +178,7 @@ extension HostSession {
 
     /// Loads a catalog without replacing the primary connection. Wendy Lite does not support
     /// recording storage. Cancelling this task interrupts the device read.
-    public func recordingLibrary(device: Device) async throws -> RecordingLibrary {
+    public func recordingLibrary(device: DiscoveredDevice) async throws -> RecordingLibrary {
         try await readRecordings(device: device) { request, selector, secure in
             guard let p = WDRecordingLibrary(request, selector, secure) else {
                 throw WendyError(message: "Missing recording library.")
@@ -196,7 +196,7 @@ extension HostSession {
 
     /// Loads up to ``RecordingEntry/detailBatchLimit`` entries from the same device. The result
     /// preserves order and retains the original entry if its details are unavailable.
-    public func recordingDetails(device: Device, episodes: [RecordingEntry]) async throws -> [RecordingEntry] {
+    public func recordingDetails(device: DiscoveredDevice, episodes: [RecordingEntry]) async throws -> [RecordingEntry] {
         guard !episodes.isEmpty else { return [] }
         guard episodes.count <= RecordingEntry.detailBatchLimit else {
             throw WendyError(message: "Too many recordings in one request.")
@@ -248,7 +248,7 @@ extension HostSession {
 
     /// Fetches the format identifier and encoded thumbnail bytes for an episode. Pass the matching
     /// entry’s ``RecordingEntry/previewFile`` as `file`.
-    public func recordingThumbnail(device: Device, episode: String, file: String) async throws -> (String, Data) {
+    public func recordingThumbnail(device: DiscoveredDevice, episode: String, file: String) async throws -> (String, Data) {
         try await readRecordings(device: device, queue: Self.thumbnailQueue) { request, selector, secure in
             try Self.withCString(episode) { id in
                 try Self.withCString(file) { descriptor in
@@ -269,7 +269,7 @@ extension HostSession {
 
     /// Loads an episode from the specified device with its discovery transport policy. Task
     /// cancellation interrupts this read. Retain the snapshot throughout playback.
-    public func visualEpisode(device: Device, episode: String, mode: RecordingLoadMode = .full) async throws -> RecordingSnapshot {
+    public func visualEpisode(device: DiscoveredDevice, episode: String, mode: RecordingLoadMode = .full) async throws -> RecordingSnapshot {
         let queue = mode == .summary ? Self.recordingSummaryQueue : mode == .audio ? Self.recordingAudioQueue : Self.recordingQueue
         return try await readRecordings(device: device, queue: queue) { request, selector, secure in
             try Self.withCString(episode) {
@@ -280,7 +280,7 @@ extension HostSession {
 
     /// Exports a nonempty selection as temporary ZIP files. Cancelling the task interrupts the
     /// transfer. Retain the returned owner while sharing or copying its files.
-    public func exportRecordingEpisodes(device: Device, episodes: [RecordingEntry]) async throws -> RecordingExport {
+    public func exportRecordingEpisodes(device: DiscoveredDevice, episodes: [RecordingEntry]) async throws -> RecordingExport {
         try await readRecordings(device: device) { request, selector, secure in
             let strings = NativeStrings()
             defer { withExtendedLifetime(strings) {} }

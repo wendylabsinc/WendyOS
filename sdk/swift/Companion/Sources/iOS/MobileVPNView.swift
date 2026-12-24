@@ -10,7 +10,7 @@ public struct MobileVPNView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var vpn: VPNController
     @State private var actions = AsyncActions()
-    private var devices: [Device] { model.nearby.filter { $0.transport == .mesh } }
+    private var devices: [DiscoveredDevice] { model.nearby.filter { $0.transport == .mesh } }
 
     public var body: some View {
         Form {

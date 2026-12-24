@@ -27,7 +27,7 @@ public struct FleetDevice: Identifiable, Sendable {
 
     var siteKey: String { siteID.isEmpty ? site : siteID }
     /// The cloud connection target for this entry.
-    public var device: Device { Device(id: selector, name: name, selector: selector, transport: .cloud, address: address, lite: lite) }
+    public var device: DiscoveredDevice { DiscoveredDevice(id: selector, name: name, selector: selector, transport: .cloud, address: address, lite: lite) }
 }
 
 /// Presence can fail independently of the device inventory.
@@ -153,7 +153,7 @@ struct SitesView: View {
     #else
     @State private var onlineOnly = false
     #endif
-    let connect: (Device) -> Void
+    let connect: (DiscoveredDevice) -> Void
     private var devices: [FleetDevice] {
         (model.snapshot?.devices ?? []).filter {
             (!onlineOnly || !presenceKnown || $0.online) && (search.isEmpty || [$0.name, $0.site, $0.hardware].contains { $0.localizedCaseInsensitiveContains(search) })

@@ -61,7 +61,7 @@ enum HomeWidgetSize: String, Codable, CaseIterable { case small = "Small", mediu
 struct HomeWidgetDevice: Codable, Equatable, Identifiable {
     let id: String
     let title: String
-    init(_ device: Device) { id = recordingDeviceID(device); title = device.title }
+    init(_ device: DiscoveredDevice) { id = recordingDeviceID(device); title = device.title }
 }
 struct HomeWidget: Codable, Identifiable, Equatable {
     var id = UUID()
@@ -160,17 +160,17 @@ struct HomeWidget: Codable, Identifiable, Equatable {
 }
 
 @MainActor enum HomeWidgetInventory {
-    static func devices(_ model: AppModel) -> [Device] {
+    static func devices(_ model: AppModel) -> [DiscoveredDevice] {
         guard model.mobileScopeIsCurrent else { return [] }
         var seen = Set<String>()
         return (model.nearby + model.cloud).filter { seen.insert(recordingDeviceID($0)).inserted }
             .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
-    static func resolve(_ reference: HomeWidgetDevice?, model: AppModel) -> Device? {
+    static func resolve(_ reference: HomeWidgetDevice?, model: AppModel) -> DiscoveredDevice? {
         guard let reference else { return nil }
         return devices(model).first { recordingDeviceID($0) == reference.id }
     }
-    static func status(_ device: Device, model: AppModel) -> String {
+    static func status(_ device: DiscoveredDevice, model: AppModel) -> String {
         if model.selectedDeviceReady, model.connected?.id == device.id { return "Connected" }
         if device.transport != .cloud { return "Nearby" }
         guard model.cloudError == nil, let presence = model.mobilePresence,

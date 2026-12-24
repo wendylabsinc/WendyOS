@@ -6,7 +6,7 @@ set -euo pipefail
 source "$(dirname "$0")/framework.sh"
 : "${1:?usage: build-tunnel.sh OUTPUT_DIRECTORY}"
 mkdir -p "$1"
-output="$(cd "$1" && pwd)/WendyTunnel.xcframework"
+output="$(cd "$1" && pwd)/WendyVPN.xcframework"
 if [[ -e "$output" ]]; then
     echo "$output already exists" >&2
     exit 1
@@ -16,7 +16,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 sources="../../sdk/swift/Companion/Sources"
 cat > "$work/Provider.swift" <<'SWIFT'
-import WendyTunnel
+import WendyVPN
 final class PacketTunnelProvider: WendyPacketTunnelProvider, @unchecked Sendable {}
 SWIFT
 args=()
@@ -31,16 +31,16 @@ for sdk in iphoneos iphonesimulator; do
     # uses a private C module for the bridge to the embedded Go archive.
     xcrun --sdk "$sdk" swiftc -swift-version 6 -target "$target" -application-extension \
         -O -whole-module-optimization -parse-as-library -enable-library-evolution \
-        -I "$sources/Tunnel" -D WENDY_TUNNEL_SDK -module-name WendyTunnel \
-        -emit-module-path "$work/$sdk/WendyTunnel.swiftmodule" \
-        -emit-module-interface-path "$work/$sdk/WendyTunnel.swiftinterface" \
-        -emit-object -o "$work/$sdk/WendyTunnel.o" \
+        -I "$sources/Tunnel" -D WENDY_TUNNEL_SDK -module-name WendyVPN \
+        -emit-module-path "$work/$sdk/WendyVPN.swiftmodule" \
+        -emit-module-interface-path "$work/$sdk/WendyVPN.swiftinterface" \
+        -emit-object -o "$work/$sdk/WendyVPN.o" \
         "$sources/Shared/VPNConfiguration.swift" "$sources/Tunnel/WendyPacketTunnelProvider.swift"
-    framework "$work/$sdk" "$sdk" WendyTunnel "$work/$sdk/libwendyvpn.a"
+    framework "$work/$sdk" "$sdk" WendyVPN "$work/$sdk/libwendyvpn.a"
     # A separate Swift module must be able to link the provider using only
     # the framework, without seeing the private module map or Go inputs.
     xcrun --sdk "$sdk" swiftc -swift-version 6 -target "$target" -application-extension \
-        -F "$work/$sdk" -framework WendyTunnel -emit-library -o "$work/$sdk/Provider.dylib" "$work/Provider.swift"
-    args+=(-framework "$work/$sdk/WendyTunnel.framework")
+        -F "$work/$sdk" -framework WendyVPN -emit-library -o "$work/$sdk/Provider.dylib" "$work/Provider.swift"
+    args+=(-framework "$work/$sdk/WendyVPN.framework")
 done
 xcodebuild -create-xcframework "${args[@]}" -output "$output"

@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-import WendyCamera
+import WendyKit
 
 final class IteratorTests: XCTestCase {
     @MainActor func testIteratorTerminatesAfterThrowing() async throws {
@@ -14,7 +14,7 @@ final class IteratorTests: XCTestCase {
         do {
             _ = try await iterator.next()
             XCTFail("Expected loss of connection")
-        } catch CameraError.disconnected {}
+        } catch WendyClientError.disconnected {}
         let end = try await iterator.next()
         XCTAssertNil(end)
     }

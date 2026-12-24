@@ -1,3 +1,6 @@
+#if WENDY_COMPANION_SDK
+@_spi(Sites) import WendyUI
+#endif
 import WendyPlayback
 #if os(iOS)
 import SwiftUI

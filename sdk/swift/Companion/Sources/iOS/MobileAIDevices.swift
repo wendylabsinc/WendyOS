@@ -29,7 +29,7 @@ struct RememberedAIDevice: Codable, Equatable, Identifiable {
         guard let data = defaults.data(forKey: key(account: account, organization: organization)) else { return [] }
         return (try? JSONDecoder().decode([RememberedAIDevice].self, from: data)) ?? []
     }
-    func discovered(device: Device, models: [ChatModelOption], account: String, organization: String, now: Date = Date()) {
+    func discovered(device: DiscoveredDevice, models: [ChatModelOption], account: String, organization: String, now: Date = Date()) {
         var rows = records(account: account, organization: organization)
         let id = recordingDeviceID(device)
         let previous = rows.first { $0.id == id }
@@ -58,9 +58,9 @@ struct MobileAIDeviceSuggestions: View {
     @ObservedObject var model: AppModel
     @ObservedObject var remembered: RememberedAIDevices
     let chooseDevice: () -> Void
-    let select: (RememberedAIDevice, Device) -> Void
+    let select: (RememberedAIDevice, DiscoveredDevice) -> Void
     var excludedID: String?
-    private var suggestions: [(RememberedAIDevice, Device, String)] {
+    private var suggestions: [(RememberedAIDevice, DiscoveredDevice, String)] {
         let devices = HomeWidgetInventory.devices(model)
         return remembered.records(account: model.mobileCloudAccount, organization: model.mobileCloudOrganization).compactMap { record in
             guard record.id != excludedID, let device = devices.first(where: { recordingDeviceID($0) == record.id }) else { return nil }

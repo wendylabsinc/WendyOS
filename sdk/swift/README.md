@@ -5,7 +5,7 @@ package includes device discovery within your account, browser sign-in,
 Keychain storage and a player. Requires Swift 6 with iOS 18+ or macOS 15+.
 
 In Xcode, choose **File → Add Package Dependencies**. Choose **Add Local** and select
-the staged `WendyCamera` directory. Link the **WendyCamera** product to your
+the staged `WendyKit` directory. Link the **WendyKit** product to your
 app target. You can now import a single module.
 
 ## Display a camera
@@ -15,7 +15,7 @@ alive for the lifetime of the screen. The view owns its video subscription.
 
 ```swift
 import SwiftUI
-import WendyCamera
+import WendyKit
 
 struct LiveFeed: View {
     let device: Device
@@ -40,7 +40,7 @@ one selected device. Multiple views can share it, each with an independent
 camera subscription.
 
 ```swift
-@State private var session = CameraSession()
+@State private var session = WendyClient()
 @Environment(\.webAuthenticationSession) private var browser
 ```
 
@@ -52,7 +52,7 @@ expects to sign in. For silent restore, omit the browser fallback.
 let store = try KeychainStore(settings: settings, slot: "primary")
 try await session.authenticate(settings: settings, store: store) { account in
     do { return try await account.restore() }
-    catch CameraError.signIn {
+    catch WendyClientError.signIn {
         return try await account.signIn(redirect: redirect, using: browser)
     }
 }
@@ -65,13 +65,13 @@ Pass the same restore and sign-in closure as above. Use `.biometryCurrentSet`
 to require the current biometric enrollment. Each policy uses a separate slot
 and leaves earlier logins untouched. On iOS include `NSFaceIDUsageDescription`.
 The session locks on iOS background entry or macOS deactivation. See
-`CameraSession.unlock` in Xcode for recovery options.
+`WendyClient.unlock` in Xcode for recovery options.
 
 For a new hardware-backed login, pass `identity: .secureEnclave` to
 `Account`, `session.authenticate` or `session.unlock`. Use a fresh slot and
 the same identity policy on restore. This requires Xcode 26 or later and
 a compatible device running iOS 26+ or macOS 26+. Unsupported builds and
-devices throw `CameraError.hardwareUnavailable` without a software fallback.
+devices throw `WendyClientError.hardwareUnavailable` without a software fallback.
 Protect the saved login even when the device holds the signing key.
 
 Present `session.snapshot.assets` in a picker. When switching devices, call `session.disconnect()` first. After selection call
@@ -137,9 +137,9 @@ Each subscription has one reader. Cancelling a pending read closes that subscrip
 ## Run the example from the source checkout
 
 To build the package from source, run
-`SDK_OUTPUT=/absolute/path/to/WendyCamera bash sdk/swift/build.sh` from the
+`SDK_OUTPUT=/absolute/path/to/WendyKit bash sdk/swift/build.sh` from the
 repository root with Xcode, Go, CMake, Ninja and an unused destination.
-From `sdk/swift`, copy `Examples/Viewer` beside the generated WendyCamera package and run
+From `sdk/swift`, copy `Examples/Viewer` beside the generated WendyKit package and run
 `xcodegen generate` inside Viewer. Open Orchard.xcodeproj, choose Orchard
 or OrchardMac, and configure signing. The example accepts an exported login.
 Treat the file as a credential and keep it outside the app bundle.
@@ -158,15 +158,18 @@ isolated from the package for real devices.
 
 ## Apple binary package
 
-Run `bash sdk/swift/Companion/build.sh /path/to/WendyCompanionKit` in a clean
+Run `bash sdk/swift/Companion/build.sh /path/to/WendyKit` in a clean
 checkout with Xcode, Go, CMake and Ninja. Copy the resulting folder to the
 consumer, verify `shasum -a 256 -c SHA256SUMS` inside it and add it as a local
 Swift package in Xcode. It supports arm64 devices and simulators on iOS 18+ and Apple silicon Macs on macOS 15+.
 `REVISION` identifies the source commit. Rebuild the whole package when updating.
 
-Choose `WendyHost` for device services, `WendyPlayback` for video, or
-`WendyCamera` for a sign-in and streaming client. On iOS, `WendyCompanion`
-adds SwiftUI screens. These products share one native runtime. Camera sessions
+Import `WendyKit` for accounts, device services, video decoding and streaming.
+After `try await session.connect(to: asset)`, use the connected device's
+`apps()`, `startApp(_:)`, `stopApp(_:)` and `cameras()` without another login.
+A `DiscoveredDevice` describes a sighting. A `Device` owns an authenticated connection.
+On iOS, add `WendyUI` for prebuilt SwiftUI screens or `WendySites` for 3D
+scenes and calibration. Only the sites product links the vision libraries. These products share one native runtime. Camera sessions
 and the companion manage their own sign-in state. For the companion,
 set `WendyProfileAccessGroup` in Info.plist to an entitled App Group. Supply
 the privacy descriptions for the features you enable, including Bluetooth and
@@ -176,7 +179,7 @@ instead of starting the model.
 
 ```swift
 import SwiftUI
-import WendyCompanion
+import WendyUI
 
 struct Devices: View {
     @StateObject private var model = AppModel()
@@ -194,7 +197,7 @@ struct Devices: View {
 }
 ```
 
-For VPN, link `WendyTunnel` only in a packet tunnel extension with the same
+For VPN, link `WendyVPN` only in a packet tunnel extension with the same
 App Group and `WendyProfileAccessGroup`. Set its principal class to a stateless
 `final class PacketTunnelProvider: WendyPacketTunnelProvider, @unchecked Sendable {}`.
 Use the app identifier plus `.NetProxy` or set `WendyTunnelProviderIdentifier`
@@ -212,6 +215,6 @@ Each session supports one reader. Cancel the consuming task and await
 `preview.close()` when leaving the view. The main session stays connected.
 Use `HostSession.shared.events` for app-wide account, logging and device events.
 
-`WendyPlayback` is pure Swift. Its `CameraSurface` and
+`WendyKit` includes pure Swift playback. Its `CameraSurface` and
 `VideoDecoder` support custom playback and calibration without choosing
 a transport. The camera product uses the same decoder.

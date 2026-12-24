@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Owns one operator login and opens independent device connections.
 ///
-/// Use ``CameraSession`` for a single observable selection. Use an account
+/// Use ``WendyClient`` for a single observable selection. Use an account
 /// directly when an app needs several devices at once. A credential store
 /// lets the app resume after relaunch.
 ///
@@ -28,7 +28,7 @@ public final class Account: Sendable {
 
         func checkSupport() throws {
             if self == .secureEnclave && !EnclaveSigner.isAvailable {
-                throw CameraError.hardwareUnavailable
+                throw WendyClientError.hardwareUnavailable
             }
         }
     }
@@ -115,15 +115,15 @@ public final class Account: Sendable {
     ///   - settings: Trusted settings for the intended deployment.
     ///   - store: A store dedicated to one account. The default keeps the login in memory.
     ///   - identity: The required signing-key policy for new and restored logins.
-    /// - Throws: ``CameraError/invalid`` for rejected deployment settings, or
-    ///   ``CameraError/hardwareUnavailable`` if Secure Enclave support is absent.
+    /// - Throws: ``WendyClientError/invalid`` for rejected deployment settings, or
+    ///   ``WendyClientError/hardwareUnavailable`` if Secure Enclave support is absent.
     ///   Actual key creation occurs during enrollment and may still fail.
     public init(settings: Settings, store: (any CredentialStore)? = nil, identity: Identity = .software) async throws {
         try Task.checkCancellation()
         try identity.checkSupport()
         let request = Request(op: "account", settings: settings)
         guard let h = try await request.run(store: store, identity: identity).handle else {
-            throw CameraError.failed
+            throw WendyClientError.failed
         }
         handle = h
     }
@@ -131,11 +131,11 @@ public final class Account: Sendable {
     /// Loads a saved session and refreshes credentials when needed.
     ///
     /// - Returns: The restored operator profile.
-    /// - Throws: ``CameraError/signIn`` if a new login is needed,
-    ///   ``CameraError/storage`` if the store is unavailable, or a connection error.
+    /// - Throws: ``WendyClientError/signIn`` if a new login is needed,
+    ///   ``WendyClientError/storage`` if the store is unavailable, or a connection error.
     public func restore() async throws -> Profile {
         guard let profile = try await Request(op: "restore", handle: handle).run().profile else {
-            throw CameraError.failed
+            throw WendyClientError.failed
         }
         return profile
     }
@@ -144,7 +144,7 @@ public final class Account: Sendable {
     ///
     /// - Parameter onlineOnly: Whether to exclude devices reported offline.
     /// - Returns: The matching assets. Online status can change before connection.
-    /// - Throws: ``CameraError/signIn`` if the session needs a login, or a request error.
+    /// - Throws: ``WendyClientError/signIn`` if the session needs a login, or a request error.
     public func assets(onlineOnly: Bool = false) async throws -> [Asset] {
         try await Request(op: "assets", handle: handle, onlineOnly: onlineOnly).run().assets ?? []
     }
@@ -162,7 +162,7 @@ public final class Account: Sendable {
     ///   authentication or browser error.
     @MainActor
     public func signIn(email: String = "", redirect: URL, using browser: WebAuthenticationSession) async throws -> Profile {
-        guard let host = redirect.host else { throw CameraError.invalid }
+        guard let host = redirect.host else { throw WendyClientError.invalid }
         return try await signIn(email: email, redirect: redirect) { url in
             do {
                 return try await browser.authenticate(
@@ -217,10 +217,10 @@ public final class Account: Sendable {
     public func begin(email: String, redirect: URL) async throws -> LoginAttempt {
         let request = Request(op: "begin", handle: handle, email: email, redirect: redirect)
         let reply = try await request.run()
-        guard let id = reply.attempt, !id.isEmpty else { throw CameraError.failed }
+        guard let id = reply.attempt, !id.isEmpty else { throw WendyClientError.failed }
         guard let url = reply.url, url.scheme == "https", url.host != nil else {
             try? await Request(op: "cancelLogin", handle: handle, attempt: id).cleanUpLogin()
-            throw CameraError.failed
+            throw WendyClientError.failed
         }
         return LoginAttempt(url: url, id: id)
     }
@@ -235,14 +235,14 @@ public final class Account: Sendable {
     ///   Begin a fresh attempt before retrying.
     public func complete(_ attempt: LoginAttempt, callback: URL) async throws -> Profile {
         guard let profile = try await Request(op: "complete", handle: handle, callback: callback, attempt: attempt.id).run().profile else {
-            throw CameraError.failed
+            throw WendyClientError.failed
         }
         return profile
     }
 
     /// Discards this login even when the calling task is already cancelled.
     ///
-    /// - Throws: ``CameraError/closed`` if the account was released.
+    /// - Throws: ``WendyClientError/closed`` if the account was released.
     public func cancelLogin(_ attempt: LoginAttempt) async throws {
         try await Request(op: "cancelLogin", handle: handle, attempt: attempt.id).cleanUpLogin()
     }
@@ -258,10 +258,10 @@ public final class Account: Sendable {
     ///
     /// - Parameter asset: The inventory identifier for this deployment and tenant.
     /// - Returns: A new device connection. Close it before signing out.
-    /// - Throws: ``CameraError/signIn`` when login is required, or a connection error.
+    /// - Throws: ``WendyClientError/signIn`` when login is required, or a connection error.
     public func connect(asset: String) async throws -> Device {
         guard let id = try await Request(op: "connectAccount", handle: handle, asset: asset).run().handle else {
-            throw CameraError.failed
+            throw WendyClientError.failed
         }
         return Device(id)
     }
