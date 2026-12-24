@@ -37,26 +37,3 @@ func TestStreamConsoleCancelsCloudConnection(t *testing.T) {
 		t.Fatal("console connection ignored cancellation")
 	}
 }
-
-func TestSerialRetryStopsOnCancellation(t *testing.T) {
-	previous, previousDelay := connectSerialFn, serialConnectRetryDelay
-	t.Cleanup(func() { connectSerialFn, serialConnectRetryDelay = previous, previousDelay })
-	serialConnectRetryDelay = time.Hour
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	attempts := 0
-	connectSerialFn = func(gotCtx context.Context, _ *liteclient.WendyLiteClient, _ string) error {
-		if gotCtx != ctx {
-			t.Fatal("serial connection did not receive the caller context")
-		}
-		attempts++
-		cancel()
-		return errors.New("temporary serial failure")
-	}
-	if err := connectSerialWithRetry(ctx, nil, "test"); !errors.Is(err, context.Canceled) {
-		t.Fatalf("retry error = %v", err)
-	}
-	if attempts != 1 {
-		t.Fatalf("made %d attempts after cancellation", attempts)
-	}
-}

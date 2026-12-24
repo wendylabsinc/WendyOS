@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	"google.golang.org/grpc"
@@ -217,8 +217,8 @@ func TestDesktopConnectionsIsolateCredentialsDevicesAndAccountGenerations(t *tes
 	renewed.Certificates = append([]config.CertificateInfo(nil), auth.Certificates...)
 	renewed.Certificates[0].PemCertificate = "renewed certificate"
 	open(&renewed, asset)
-	otherAsset := asset
-	otherAsset.key = "43"
+	second := &cloudpb.Asset{Id: 43, Name: "camera"}
+	otherAsset := cloudDiscoveryDevice{cloudAssetMetadata: second, legacy: second, key: "43"}
 	open(auth, otherAsset)
 	if dials.Load() != 5 {
 		t.Fatal("different device or credential scopes shared a channel")

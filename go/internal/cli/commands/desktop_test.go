@@ -242,7 +242,9 @@ func TestDesktopSecureLANRenewsExpiredSelectedAccount(t *testing.T) {
 			t.Cleanup(server.Stop)
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
-			conn, err := DesktopConnectSecureLAN(ctx, listener.Addr().String())
+			transport := Transport()
+			transport.PrepareCertificate = prepareDefaultCloudCertificate
+			conn, err := transport.ConnectSecureLAN(ctx, listener.Addr().String())
 			if calls != 1 {
 				t.Fatalf("refresh calls = %d", calls)
 			}

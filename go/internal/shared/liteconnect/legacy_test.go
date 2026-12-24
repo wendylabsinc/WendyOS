@@ -1,4 +1,4 @@
-package providers
+package liteconnect
 
 import (
 	"context"
@@ -6,14 +6,14 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
 
 func TestLegacyLiteDiscoveryPreservesEnrollment(t *testing.T) {
-	device := (&MicroWendyProvider{}).mdnsExternalDevice(discovery.MDNSService{
+	device := discovery.LiteMDNSDevice(discovery.MDNSService{
 		Hostname: "board.local", IPAddress: "192.0.2.1", Port: 5054,
 		TXTRecords: map[string]string{"id": "020000000001", "mtls": "true", "orgid": "2", "assetid": "609"},
 	})
@@ -53,6 +53,7 @@ func TestLegacyLiteIdentitySelection(t *testing.T) {
 }
 
 func TestLegacyLiteSelectsMatchingUserCertificate(t *testing.T) {
+	connector := New()
 	wrongOrg := localLiteTestCertificate(t, "urn:wendy:org:77:user:42", false)
 	wrongOrg.OrganizationID = 2 // Metadata cannot override the signed identity.
 	primary := localLiteTestCertificate(t, localLiteOperator, true)
@@ -65,15 +66,15 @@ func TestLegacyLiteSelectsMatchingUserCertificate(t *testing.T) {
 		config.AuthConfig{Name: "org-2", Certificates: []config.CertificateInfo{user}},
 	)
 	var selected []string
-	LiteIdentityResolver = func(_ context.Context, auth *config.AuthConfig) (config.CertificateInfo, string, error) {
+	connector.identity = func(_ context.Context, auth *config.AuthConfig) (config.CertificateInfo, string, error) {
 		selected = append(selected, auth.Name)
 		return auth.Certificates[0], "device trust", nil
 	}
-	LiteLeafResolver = func(context.Context, *config.AuthConfig) (config.CertificateInfo, error) {
+	connector.Leaf = func(context.Context, *config.AuthConfig) (config.CertificateInfo, error) {
 		t.Fatal("a legacy connection asked for a Lite operator leaf")
 		return config.CertificateInfo{}, nil
 	}
-	err := connectWithLegacyCLIIdentities(context.Background(), 2, func(_ tls.Certificate, trust string, _ liteclient.LiteDeviceCAChain, _ liteclient.LiteOperatorLeaf) error {
+	err := connector.connectWithLegacyIdentities(context.Background(), 2, func(_ tls.Certificate, trust string, _ liteclient.LiteDeviceCAChain, _ liteclient.LiteOperatorLeaf) error {
 		if trust != "device trust" {
 			t.Fatal("lost the selected device trust")
 		}

@@ -1,4 +1,4 @@
-package providers
+package liteconnect
 
 import (
 	"context"
@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/ble"
+	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 )
 
 func TestPhysicalLiteBLESelectorReadsOnlySelectedGATTInfo(t *testing.T) {
@@ -45,5 +46,41 @@ func TestPhysicalLiteBLESelectorReadsOnlySelectedGATTInfo(t *testing.T) {
 	// Existing other selector forms remain outside this direct BLE path.
 	if _, matched, err = ResolveLiteBLESelector(ctx, "wendy-lite:board.local"); matched || err != nil || reads != 1 {
 		t.Fatalf("unexpected unrelated selection %v %v", matched, err)
+	}
+}
+
+func TestBLELiteDisplayName(t *testing.T) {
+	tests := []struct {
+		name string
+		dev  discovery.BLELiteDevice
+		want string
+	}{
+		{
+			name: "display name wins",
+			dev:  discovery.BLELiteDevice{Name: "adv", Info: ble.LiteInfo{DeviceName: "device", DisplayName: "display"}},
+			want: "display",
+		},
+		{
+			name: "falls back to the device name",
+			dev:  discovery.BLELiteDevice{Name: "adv", Info: ble.LiteInfo{DeviceName: "device"}},
+			want: "device",
+		},
+		{
+			name: "falls back to the advertised name",
+			dev:  discovery.BLELiteDevice{Name: "adv"},
+			want: "adv",
+		},
+		{
+			name: "generic label when the board named itself nothing",
+			dev:  discovery.BLELiteDevice{Address: "aa:bb"},
+			want: "Wendy Lite",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := bleLiteDisplayName(tt.dev); got != tt.want {
+				t.Errorf("bleLiteDisplayName(%+v) = %q, want %q", tt.dev, got, tt.want)
+			}
+		})
 	}
 }

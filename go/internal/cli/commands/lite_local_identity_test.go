@@ -24,9 +24,9 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteconnect"
 	"github.com/wendylabsinc/wendy/go/internal/shared/literelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
-
 	wendypb "github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 	"google.golang.org/protobuf/proto"
 )
@@ -63,9 +63,9 @@ func TestLocalLiteDeviceInfoUsesTenantPrimaryIdentity(t *testing.T) {
 				auth.LitePrivateKey = liteIdentity[0].PemPrivateKey
 			}
 			if tc.stallIssuer {
-				previous := providers.LiteLeafResolver
-				t.Cleanup(func() { providers.LiteLeafResolver = previous })
-				providers.LiteLeafResolver = func(ctx context.Context, _ *config.AuthConfig) (config.CertificateInfo, error) {
+				previous := providers.LiteTransport.Leaf
+				t.Cleanup(func() { providers.LiteTransport.Leaf = previous })
+				providers.LiteTransport.Leaf = func(ctx context.Context, _ *config.AuthConfig) (config.CertificateInfo, error) {
 					t.Error("requested a Lite credential for a primary-capable board")
 					<-ctx.Done()
 					return config.CertificateInfo{}, ctx.Err()
@@ -224,7 +224,7 @@ func TestLiteDeviceTLSConfigPicksCertificateForBoard(t *testing.T) {
 	}
 }
 
-// localLiteLeaf returns the stored leaf without asking pki-core (the session
+// liteconnect.LocalLeaf returns the stored leaf without asking pki-core (the session
 // has no OAuth issuer to ask), and none when an explicit identity is set.
 func TestLocalLiteLeafUsesStoredLeafUnlessOverridden(t *testing.T) {
 	t.Setenv("WENDY_LITE_OPERATOR_CERT", "")
@@ -233,14 +233,14 @@ func TestLocalLiteLeafUsesStoredLeafUnlessOverridden(t *testing.T) {
 	leafInfo, _ := liteRelayTestPKIForPrincipal(t, auth.Certificates[0].PrincipalURI)
 	auth.LiteCertificate = leafInfo[0].PemCertificate + leafInfo[0].PemCertificateChain
 	auth.LitePrivateKey = leafInfo[0].PemPrivateKey
-	got, err := localLiteLeaf(context.Background(), auth)
+	got, err := liteconnect.LocalLeaf(context.Background(), auth)
 	if err != nil || got.PemCertificate != leafInfo[0].PemCertificate || got.PemPrivateKey != leafInfo[0].PemPrivateKey {
-		t.Fatalf("localLiteLeaf = %q, %v; want the stored Lite leaf", got.PemCertificate, err)
+		t.Fatalf("liteconnect.LocalLeaf = %q, %v; want the stored Lite leaf", got.PemCertificate, err)
 	}
 	t.Setenv("WENDY_LITE_OPERATOR_CERT", "operator.pem")
 	t.Setenv("WENDY_LITE_OPERATOR_KEY", "operator-key.pem")
-	if got, err := localLiteLeaf(context.Background(), auth); err != nil || got.PemCertificate != "" {
-		t.Fatalf("localLiteLeaf with an explicit identity = %q, %v; want none", got.PemCertificate, err)
+	if got, err := liteconnect.LocalLeaf(context.Background(), auth); err != nil || got.PemCertificate != "" {
+		t.Fatalf("liteconnect.LocalLeaf with an explicit identity = %q, %v; want none", got.PemCertificate, err)
 	}
 }
 
@@ -250,9 +250,9 @@ func TestLocalLiteIdentityRejectsExpiredPrimary(t *testing.T) {
 	keyPEM, key := newP256KeyPEM(t)
 	auth.LiteCertificate = liteLeafPEM(t, key, auth.Certificates[0].PrincipalURI, time.Now().Add(time.Hour), true)
 	auth.LitePrivateKey = keyPEM
-	_, _, err := localLiteIdentity(context.Background(), auth)
+	_, _, err := liteconnect.LocalIdentity(context.Background(), auth)
 	if !errors.Is(err, cloudaccess.ErrCertExpired) {
-		t.Fatalf("localLiteIdentity = %v, want expired primary rejection despite valid cached Lite leaf", err)
+		t.Fatalf("liteconnect.LocalIdentity = %v, want expired primary rejection despite valid cached Lite leaf", err)
 	}
 }
 
@@ -261,9 +261,9 @@ func TestLocalLiteIdentityHonorsCancellation(t *testing.T) {
 	auth := localLiteTestSession(t, "unused device CA", time.Now().Add(time.Hour))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, _, err := localLiteIdentity(ctx, auth)
+	_, _, err := liteconnect.LocalIdentity(ctx, auth)
 	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("localLiteIdentity = %v, want context.Canceled before resolving the operator certificate", err)
+		t.Fatalf("liteconnect.LocalIdentity = %v, want context.Canceled before resolving the operator certificate", err)
 	}
 }
 

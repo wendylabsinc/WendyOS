@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/mark3labs/mcp-go/server"
 	"github.com/wendylabsinc/wendy/go/internal/shared/assets"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
@@ -28,9 +27,4 @@ func MCPServices() wendymcp.Services {
 		Simulator:      simulatorBackend(),
 		Project:        wendymcp.ProjectBackend{Run: runMCPProject, Validate: validateMCPProject, WaitReadyUnsupported: waitReadyUnsupportedForMCP},
 	}
-}
-
-// DesktopEmbeddedMCP connects a native host to the in-process tool catalog.
-func DesktopEmbeddedMCP(ctx context.Context) (*server.MCPServer, func(), error) {
-	return MCPServices().Embedded(ctx)
 }

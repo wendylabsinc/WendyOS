@@ -6,94 +6,24 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
-	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"github.com/wendylabsinc/wendy/go/simulator"
-	g1bundle "github.com/wendylabsinc/wendy/go/simulator/g1"
-	go2bundle "github.com/wendylabsinc/wendy/go/simulator/go2"
-	r2bundle "github.com/wendylabsinc/wendy/go/simulator/rosmaster_r2"
-	so101bundle "github.com/wendylabsinc/wendy/go/simulator/so101"
 )
 
 const (
-	go2RuntimeAppID   = "sh.wendy.simulator.go2"
-	g1RuntimeAppID    = "sh.wendy.simulator.g1"
-	so101RuntimeAppID = "sh.wendy.simulator.so101"
-	so101ModelBundle  = "so101-follower-a758567-v1"
-	r2RuntimeAppID    = "sh.wendy.simulator.rosmaster-r2"
-	r2ModelBundle     = "r2-ackermann-kinematic-v1"
-	go2PolicyBundle   = "go2-moe-cts-164k-0.6715-v1"
-	g1PolicyBundle    = "g1-29dof-velocity-v0-4960b847-v1"
+	go2RuntimeAppID   = managedvm.Go2AppID
+	g1RuntimeAppID    = managedvm.G1AppID
+	so101RuntimeAppID = managedvm.SO101AppID
+	r2RuntimeAppID    = managedvm.R2AppID
 )
-
-type robotRuntime struct {
-	name, appID, agentFeature, policyBundle, envPrefix string
-	sourceDigest                                       func() string
-	materialize                                        func(string) (string, error)
-}
-
-func robotRuntimeForKind(kind string) (robotRuntime, error) {
-	switch kind {
-	case vm.RobotKindGo2:
-		return robotRuntime{
-			name: "Unitree Go2", appID: go2RuntimeAppID, agentFeature: "go2-virtual-robot",
-			policyBundle: go2PolicyBundle, envPrefix: "GO2_",
-			sourceDigest: go2bundle.SourceDigest, materialize: go2bundle.Materialize,
-		}, nil
-	case vm.RobotKindG1:
-		return robotRuntime{
-			name: "Unitree G1", appID: g1RuntimeAppID, agentFeature: "g1-virtual-robot",
-			policyBundle: g1PolicyBundle, envPrefix: "G1_",
-			sourceDigest: g1bundle.SourceDigest, materialize: g1bundle.Materialize,
-		}, nil
-	case vm.RobotKindSO101:
-		return robotRuntime{
-			name: "LeRobot SO-101 follower", appID: so101RuntimeAppID, agentFeature: "so101-virtual-robot",
-			policyBundle: so101ModelBundle, envPrefix: "SO101_",
-			sourceDigest: so101bundle.SourceDigest, materialize: so101bundle.Materialize,
-		}, nil
-	case vm.RobotKindRosmasterR2:
-		return robotRuntime{
-			name: "Yahboom ROSMASTER R2", appID: r2RuntimeAppID, agentFeature: "rosmaster-r2-virtual-robot",
-			policyBundle: r2ModelBundle, envPrefix: "R2_",
-			sourceDigest: r2bundle.SourceDigest, materialize: r2bundle.Materialize,
-		}, nil
-	default:
-		return robotRuntime{}, fmt.Errorf("unsupported robot kind %q", kind)
-	}
-}
-
-func (r robotRuntime) environment(name string, profile vm.RobotProfile) []string {
-	return []string{r.envPrefix + "VM_NAME=" + name, r.envPrefix + "SOURCE_DIGEST=" + profile.SourceDigest,
-		r.envPrefix + "WORLD=" + profile.World, r.envPrefix + "SEED=" + strconv.FormatUint(uint64(profile.Seed), 10),
-		r.envPrefix + "VISUAL_DETAIL=" + profile.VisualDetail}
-}
-
-func (r robotRuntime) validateSource(name string, profile vm.RobotProfile) error {
-	if profile.SourceDigest != r.sourceDigest() {
-		return &robotSourceMismatchError{name: name, runtimeName: r.name}
-	}
-	return nil
-}
-
-type robotSourceMismatchError struct {
-	name, runtimeName string
-}
-
-func (e *robotSourceMismatchError) Error() string {
-	return fmt.Sprintf("VM %q pins a different %s runtime source; use 'wendy vm robot update %s' to apply this CLI's runtime", e.name, e.runtimeName, e.name)
-}
 
 // Tests provide a temporary store without redirecting the user's home or
 // inspecting any real VM. Every production call uses the standard VM store.
@@ -126,11 +56,11 @@ func attachSimulatorProfile(name, kind string) error {
 	if kind == "generic" {
 		return nil
 	}
-	runtime, err := robotRuntimeForKind(kind)
+	runtime, err := managedvm.RuntimeForKind(kind)
 	if err != nil {
 		return err
 	}
-	cliLogln("%s profile created. Run 'wendy vm robot start %s' or connect to vm:%s to build and start its robot runtime.", runtime.name, name, name)
+	cliLogln("%s profile created. Run 'wendy vm robot start %s' or connect to vm:%s to build and start its robot runtime.", runtime.Name, name, name)
 	return nil
 }
 
@@ -146,11 +76,11 @@ func attachSimulatorProfileQuiet(name, kind string) error {
 	if err := vm.ValidName(name); err != nil {
 		return err
 	}
-	runtime, err := robotRuntimeForKind(kind)
+	runtime, err := managedvm.RuntimeForKind(kind)
 	if err != nil {
 		return err
 	}
-	profile, err := vm.NewRobotProfile(kind, runtime.sourceDigest(), runtime.policyBundle)
+	profile, err := vm.NewRobotProfile(kind, runtime.SourceDigest(), runtime.PolicyBundle)
 	if err != nil {
 		return err
 	}
@@ -177,32 +107,6 @@ func simulatorResources(store *vm.Store, name string) (vmStartOptions, error) {
 		o.cpus, o.memoryMiB = profile.CPUs, profile.MemoryMiB
 	}
 	return o, nil
-}
-
-func validateRobotVMResources(conn *grpcclient.AgentConnection, profile vm.RobotProfile) error {
-	name, err := userVMForConnection(conn)
-	if err != nil {
-		return err
-	}
-	if name == "" {
-		return fmt.Errorf("managed robot requires a verified running VM")
-	}
-	statuses, err := vmStatusesFn()
-	if err != nil {
-		return err
-	}
-	for _, status := range statuses {
-		if status.Name != name || !status.Running {
-			continue
-		}
-		if status.State.CPUs >= profile.CPUs && status.State.MemoryMiB >= profile.MemoryMiB {
-			return nil
-		}
-		return fmt.Errorf("VM %q is running with %d CPUs and %d MiB; its %s profile requires at least %d CPUs and %d MiB. "+
-			"Run 'wendy vm stop %s', then 'wendy vm robot start %s' to apply the profile's resources",
-			name, status.State.CPUs, status.State.MemoryMiB, profile.Kind, profile.CPUs, profile.MemoryMiB, name, name)
-	}
-	return fmt.Errorf("VM %q stopped while checking robot resources; reconnect to vm:%s", name, name)
 }
 
 type robotRuntimeStatus = simulator.RuntimeStatus
@@ -250,8 +154,8 @@ func reconcileSimulatorRobot(ctx context.Context, conn *grpcclient.AgentConnecti
 	if maintenance, _ := ctx.Value(robotAgentMaintenanceKey{}).(bool); maintenance {
 		return nil
 	}
-	err := reconcileRobot(ctx, conn, false)
-	var mismatch *robotSourceMismatchError
+	err := managedRobots().Reconcile(ctx, conn, false)
+	var mismatch *managedvm.SourceMismatchError
 	nonInteractive, _ := ctx.Value(robotRuntimeNonInteractiveKey{}).(bool)
 	if !errors.As(err, &mismatch) || nonInteractive || jsonOutput || !isInteractiveTerminalFn() {
 		return err
@@ -261,26 +165,14 @@ func reconcileSimulatorRobot(ctx context.Context, conn *grpcclient.AgentConnecti
 	}
 	// The failed reconciliation released its provisioning lock before asking.
 	// Reuse the explicit update path after approval, including readiness checks.
-	question := fmt.Sprintf("%s in simulator %q needs a runtime update. Rebuild it and reset its robot world now?", mismatch.runtimeName, mismatch.name)
+	question := fmt.Sprintf("%s in simulator %q needs a runtime update. Rebuild it and reset its robot world now?", mismatch.RuntimeName, mismatch.Name)
 	if !confirmFn(question) {
 		return ErrUserCancelled
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return reconcileRobot(ctx, conn, true)
-}
-
-type robotAgentCapabilityError struct {
-	name    string
-	runtime robotRuntime
-	info    *agentpb.GetAgentVersionResponse
-}
-
-func (e *robotAgentCapabilityError) Error() string {
-	return fmt.Sprintf("VM %q agent %q lacks %s support. Update it with 'wendy --device vm:%s device update', "+
-		"or use 'wendy --device vm:%s device update --binary <path-to-agent-binary>' for a development build. "+
-		"The selected release or binary must include virtual robot support", e.name, e.info.GetVersion(), e.runtime.agentFeature, e.name, e.name)
+	return managedRobots().Reconcile(ctx, conn, true)
 }
 
 var robotAgentUpdateFn = performAgentUpdate
@@ -289,20 +181,20 @@ var robotAgentUpdateFn = performAgentUpdate
 // caller owns its cleanup. Reconciliation releases its lock before we prompt.
 func reconcileSimulatorRobotWithAgentUpdate(ctx context.Context, conn *grpcclient.AgentConnection) (*grpcclient.AgentConnection, error) {
 	err := reconcileSimulatorRobotFn(ctx, conn)
-	var missing *robotAgentCapabilityError
+	var missing *managedvm.AgentCapabilityError
 	nonInteractive, _ := ctx.Value(robotRuntimeNonInteractiveKey{}).(bool)
 	if !errors.As(err, &missing) || nonInteractive || jsonOutput || !isInteractiveTerminalFn() {
 		return conn, err
 	}
 	// An update cannot turn a physical device or a different platform into a VM.
-	info := missing.info
-	if !agentIsWendyOSVM(info) {
+	info := missing.Info
+	if !managedvm.IsVM(info) {
 		return conn, err
 	}
 	if err := ctx.Err(); err != nil {
 		return conn, err
 	}
-	question := fmt.Sprintf("VM %q agent %q lacks %s support. Update the agent now?", missing.name, info.GetVersion(), missing.runtime.name)
+	question := fmt.Sprintf("VM %q agent %q lacks %s support. Update the agent now?", missing.Name, info.GetVersion(), missing.Runtime.Name)
 	if !confirmFn(question) {
 		return conn, ErrUserCancelled
 	}
@@ -331,247 +223,35 @@ func reconcileSimulatorRobotWithAgentUpdate(ctx context.Context, conn *grpcclien
 	return conn, reconcileSimulatorRobotFn(ctx, conn)
 }
 
-func requireRobotAgentCapability(ctx context.Context, conn *grpcclient.AgentConnection, kind string) error {
-	runtime, err := robotRuntimeForKind(kind)
-	if err != nil {
-		return err
-	}
-	if conn == nil || conn.AgentService == nil {
-		return fmt.Errorf("managed %s runtime requires a verified agent connection", runtime.name)
-	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	info, err := conn.AgentService.GetAgentVersion(ctx, &agentpb.GetAgentVersionRequest{})
-	if err != nil {
-		return fmt.Errorf("checking virtual robot agent support: %w", err)
-	}
-	if agentIsWendyOSVM(info) && slices.Contains(info.GetFeatureset(), runtime.agentFeature) {
-		return nil
-	}
-	return &robotAgentCapabilityError{name: conn.SimulatorName, runtime: runtime, info: info}
+func deployManagedRobot(ctx context.Context, conn *grpcclient.AgentConnection, p managedvm.Project) error {
+	return runWithAgent(withoutProgressHints(ctx), conn, p.Source, p.Config, runOptions{
+		managedRobot: true, buildType: "docker", builder: "docker", dockerfile: "Dockerfile",
+		detach: true, yes: true, restartUnlessStopped: true, env: p.Environment,
+	})
 }
 
-// agentIsWendyOSVM reports whether the agent runs on one of the WendyOS VM
-// boards. Physical devices, x86 ones included, never qualify for virtual
-// robots. The reported OS is the WendyOS distribution, or the kernel platform
-// on older agents.
-func agentIsWendyOSVM(info *agentpb.GetAgentVersionResponse) bool {
-	if info == nil || (info.GetOs() != "linux" && info.GetOs() != "wendyos") {
-		return false
-	}
-	_, ok := vm.ArchForBoard(info.GetDeviceType())
-	return ok
-}
-
-func reconcileRobot(ctx context.Context, conn *grpcclient.AgentConnection, update bool) error {
-	if conn == nil || conn.SimulatorName == "" {
-		return nil
-	}
-	name := conn.SimulatorName
-	store, err := robotVMStore()
-	if err != nil {
-		return err
-	}
-	if _, exists, err := store.ReadRobotProfile(name); err != nil {
-		return err
-	} else if !exists {
-		return nil
-	}
-	unlock, err := lockRobotProvision(ctx, store, name)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	return reconcileRobotLocked(ctx, conn, store, update)
-}
-
-// Caller holds the provisioning lock. Explicit restart can use this when the
-// runtime is absent without recursively taking the same lock.
-func reconcileRobotLocked(ctx context.Context, conn *grpcclient.AgentConnection, store *vm.Store, update bool) error {
-	name := conn.SimulatorName
-	if update {
-		if err := store.UpdateRobotProfile(name, func(p *vm.RobotProfile) error {
-			runtime, err := robotRuntimeForKind(p.Kind)
-			if err != nil {
-				return err
-			}
-			p.SourceDigest, p.PolicyBundle, p.RuntimeDigest = runtime.sourceDigest(), runtime.policyBundle, ""
-			return nil
-		}); err != nil {
-			return err
-		}
-	}
-	profile, exists, err := store.ReadRobotProfile(name)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return vm.ErrRobotProfileMissing
-	}
-	runtime, err := robotRuntimeForKind(profile.Kind)
-	if err != nil {
-		return err
-	}
-	if err := runtime.validateSource(name, profile); err != nil {
-		return err
-	}
-	if err := validateRobotVMResources(conn, profile); err != nil {
-		return err
-	}
-	if err := requireRobotAgentCapability(ctx, conn, profile.Kind); err != nil {
-		return err
-	}
-	port, err := robotSandboxPort(store, ctx, name)
-	if err != nil {
-		return err
-	}
-	deployment := simulator.RuntimeDeployment{
-		Name: name, Profile: profile, Port: port, Client: robotHTTPClient,
-		Containers: conn.ContainerService, AppID: runtime.appID, Version: robotAppVersion(profile), RuntimeName: runtime.name,
-		Provision: func(ctx context.Context) error {
-			cache, err := config.CacheDir()
-			if err != nil {
-				return err
-			}
-			source, err := runtime.materialize(filepath.Join(cache, "simulator"))
-			if err != nil {
-				return err
-			}
-			cfg, err := appconfig.LoadFromFile(filepath.Join(source, "wendy.json"))
-			if err != nil {
-				return err
-			}
-			if cfg.AppID != runtime.appID {
-				return fmt.Errorf("embedded %s manifest has an unexpected app ID", runtime.name)
-			}
-			cfg.Version = robotAppVersion(profile)
-			cfg.Readiness, cfg.Hooks = nil, nil // This runtime uses its own mapped HTTP identity/readiness check.
-			if _, err := userVMForConnection(conn); err != nil {
-				return err
-			}
+func managedRobots() managedvm.Robots {
+	return managedvm.Robots{
+		Store: robotVMStore, Statuses: vmStatusesFn, SandboxPort: robotSandboxPort, Client: robotHTTPClient,
+		Deploy: func(ctx context.Context, conn *grpcclient.AgentConnection, p managedvm.Project) error {
 			if isRobotTour(ctx) {
 				cliLogln("Preparing the robot simulation. First setup can take a few minutes...")
 			} else {
-				cliLogln("Building and provisioning %s in %s (the first build downloads pinned assets and runtime dependencies)...", runtime.name, name)
+				cliLogln("Building and provisioning %s in %s (the first build downloads pinned assets and runtime dependencies)...", p.RuntimeName, conn.SimulatorName)
 			}
-			// The deploy's progress views would otherwise rotate tips about scaffolding
-			// a project or editing wendy.json, which is not what the user is doing.
-			err = runWithAgent(withoutProgressHints(ctx), conn, source, cfg, runOptions{
-				managedRobot: true, buildType: "docker", builder: "docker", dockerfile: "Dockerfile",
-				detach: true, yes: true, restartUnlessStopped: true,
-				env: runtime.environment(name, profile),
-			})
-			if err != nil {
-				return fmt.Errorf("provisioning %s runtime: %w", runtime.name, err)
+			return deployManagedRobot(ctx, conn, p)
+		},
+		Ready: func(ctx context.Context, name, runtime, url string, restarted bool) {
+			if restarted {
+				cliLogln("Restarted %s in %s. Sandbox: %s", runtime, name, url)
+			} else if !isRobotTour(ctx) {
+				cliLogln("%s ready. Sandbox: %s", runtime, url)
+				if err := browserOpen(url); err != nil {
+					cliLogln("Open %s in your browser to view the sandbox (auto-open failed: %v).", url, err)
+				}
 			}
-
-			return nil
 		},
 	}
-	provisioned, err := deployment.Reconcile(ctx, update)
-	var unhealthy *simulator.UnhealthyRuntimeError
-	if errors.As(err, &unhealthy) {
-		return fmt.Errorf("%w; inspect 'wendy vm robot status %s' or recover with 'wendy vm robot restart %s'", err, name, name)
-	}
-	if err != nil || !provisioned {
-		return err
-	}
-	if !isRobotTour(ctx) {
-		cliLogln("%s ready. Sandbox: %s", runtime.name, robotURL(port))
-		if err := browserOpen(robotURL(port)); err != nil {
-			cliLogln("Open %s in your browser to view the sandbox (auto-open failed: %v).", robotURL(port), err)
-		}
-	}
-	return nil
-}
-
-func restartRobot(ctx context.Context, conn *grpcclient.AgentConnection) error {
-	if conn == nil || conn.SimulatorName == "" {
-		return fmt.Errorf("managed robot restart requires a named simulator")
-	}
-	name := conn.SimulatorName
-	store, err := robotVMStore()
-	if err != nil {
-		return err
-	}
-	unlock, err := lockRobotProvision(ctx, store, name)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	profile, exists, err := store.ReadRobotProfile(name)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return vm.ErrRobotProfileMissing
-	}
-	runtime, err := robotRuntimeForKind(profile.Kind)
-	if err != nil {
-		return err
-	}
-	if err := runtime.validateSource(name, profile); err != nil {
-		return err
-	}
-	if err := validateRobotVMResources(conn, profile); err != nil {
-		return err
-	}
-	if err := requireRobotAgentCapability(ctx, conn, profile.Kind); err != nil {
-		return err
-	}
-	app, err := findRobotContainer(ctx, conn, runtime.appID)
-	if err != nil {
-		return err
-	}
-	if app == nil {
-		return reconcileRobotLocked(ctx, conn, store, false)
-	}
-	if app.GetAppVersion() != robotAppVersion(profile) {
-		return fmt.Errorf("managed robot app version %q does not match the pinned profile; use 'wendy vm robot update %s'", app.GetAppVersion(), name)
-	}
-	port, err := robotSandboxPort(store, ctx, name)
-	if err != nil {
-		return err
-	}
-	// A failed worker may leave HTTP responding. It still has to identify this
-	// exact managed runtime before restart can stop it. An unavailable endpoint
-	// is recoverable once the agent verifies the app ID and pinned version.
-	if state, err := readRobotStatus(ctx, port); err == nil {
-		if err := state.Matches(name, profile); err != nil {
-			return err
-		}
-	}
-	if _, err := userVMForConnection(conn); err != nil {
-		return err
-	}
-	if _, err := conn.ContainerService.StopContainer(ctx, &agentpb.StopContainerRequest{AppName: runtime.appID}); err != nil {
-		return fmt.Errorf("stopping managed %s runtime for restart: %w", runtime.name, err)
-	}
-	if _, err := userVMForConnection(conn); err != nil {
-		return err
-	}
-	stream, err := conn.ContainerService.StartContainer(ctx, &agentpb.StartContainerRequest{
-		AppName: runtime.appID, RestartPolicy: &agentpb.RestartPolicy{Mode: agentpb.RestartPolicyMode_UNLESS_STOPPED},
-	})
-	if err != nil {
-		return fmt.Errorf("restarting managed %s runtime: %w", runtime.name, err)
-	}
-	if err := awaitStarted(stream); err != nil {
-		return err
-	}
-	if err := waitForRobot(ctx, name, port, profile); err != nil {
-		return err
-	}
-	cliLogln("Restarted %s in %s. Sandbox: %s", runtime.name, name, robotURL(port))
-	return nil
-}
-
-func robotAppVersion(p vm.RobotProfile) string {
-	return "0.1.0-" + strings.TrimPrefix(p.SourceDigest, "sha256:")[:12]
-}
-
-func findRobotContainer(ctx context.Context, conn *grpcclient.AgentConnection, appID string) (*agentpb.AppContainer, error) {
-	return simulator.FindRuntimeContainer(ctx, conn.ContainerService, appID)
 }
 
 func robotEndpoint(ctx context.Context, name string) (*vm.Store, vm.RobotProfile, int, error) {
@@ -620,7 +300,7 @@ func runVMRobot(cmd *cobra.Command, action, name string) error {
 				return err
 			}
 		}
-		if _, err := robotRuntimeForKind(kind); err != nil {
+		if _, err := managedvm.RuntimeForKind(kind); err != nil {
 			return err
 		}
 		return attachSimulatorProfile(name, kind)
@@ -633,7 +313,7 @@ func runVMRobot(cmd *cobra.Command, action, name string) error {
 	if err != nil {
 		return err
 	}
-	runtime, err := robotRuntimeForKind(profile.Kind)
+	runtime, err := managedvm.RuntimeForKind(profile.Kind)
 	if err != nil {
 		return err
 	}
@@ -659,7 +339,7 @@ func runVMRobot(cmd *cobra.Command, action, name string) error {
 				SandboxURL string `json:"sandbox_url"`
 			}{robotRuntimeStatus: state, SandboxURL: robotURL(port)})
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "%s: %s, %s, healthy=%t, ready=%t, epoch=%d\nSandbox: %s\n", name, runtime.name, state.Mode, state.Healthy, state.Ready, state.Epoch, robotURL(port))
+		fmt.Fprintf(cmd.OutOrStdout(), "%s: %s, %s, healthy=%t, ready=%t, epoch=%d\nSandbox: %s\n", name, runtime.Name, state.Mode, state.Healthy, state.Ready, state.Epoch, robotURL(port))
 	case "open":
 		return browserOpen(robotURL(port))
 	}
@@ -822,12 +502,12 @@ func readSimulatorRobots(ctx context.Context, statuses []vm.Status) map[string]s
 		if !exists {
 			continue
 		}
-		runtime, err := robotRuntimeForKind(profile.Kind)
+		runtime, err := managedvm.RuntimeForKind(profile.Kind)
 		if err != nil {
 			result[status.Name] = simulatorRobotInfo{Kind: "Invalid", State: "profile error", Hint: err.Error()}
 			continue
 		}
-		info := simulatorRobotInfo{Kind: runtime.name, State: "stopped", Hint: "Press s to start " + status.Name + " and its robot; then 'wendy vm robot open " + status.Name + "' opens the sandbox."}
+		info := simulatorRobotInfo{Kind: runtime.Name, State: "stopped", Hint: "Press s to start " + status.Name + " and its robot; then 'wendy vm robot open " + status.Name + "' opens the sandbox."}
 		if !status.Running {
 			result[status.Name] = info
 			continue
@@ -869,50 +549,24 @@ func readSimulatorRobots(ctx context.Context, statuses []vm.Status) map[string]s
 }
 
 func runRobotLifecycle(ctx context.Context, action, name string) error {
-	if err := vm.ValidName(name); err != nil {
-		return err
-	}
-	if action == "start" || action == "restart" || action == "update" {
-		store, err := robotVMStore()
-		if err != nil {
+	service := managedvm.NewService(SimulatorAdapters())
+	service.Robots = managedRobots()
+	switch action {
+	case "restart":
+		return service.RestartRuntime(ctx, name)
+	case "update":
+		return service.UpdateRuntime(ctx, name)
+	case "start":
+		if _, err := service.VerifySource(name, true); err != nil {
 			return err
 		}
-		if profile, exists, err := store.ReadRobotProfile(name); err != nil {
-			return err
-		} else if !exists {
-			return vm.ErrRobotProfileMissing
-		} else if action != "update" {
-			runtime, err := robotRuntimeForKind(profile.Kind)
-			if err != nil {
-				return err
-			}
-			if err := runtime.validateSource(name, profile); err != nil {
-				return err
-			}
-		}
-	}
-	if action == "update" || action == "restart" {
-		addr, started, err := ensureSimulatorRunning(ctx, name)
-		if err != nil {
-			return err
-		}
-		conn, err := awaitSimulator(ctx, name, addr, started)
-		if err != nil {
-			return err
-		}
-		defer conn.Close()
-		if action == "restart" {
-			return restartRobot(ctx, conn)
-		}
-		return reconcileRobot(ctx, conn, true)
-	}
-	if action == "start" {
 		picked, err := connectSimulatorChoice(ctx, &simulatorChoice{Name: name}, true)
 		if err != nil {
 			return err
 		}
-		picked.Agent.Close()
+		picked.Close()
 		return nil
+	default:
+		return fmt.Errorf("unsupported simulator lifecycle operation")
 	}
-	return fmt.Errorf("unsupported simulator lifecycle operation")
 }
