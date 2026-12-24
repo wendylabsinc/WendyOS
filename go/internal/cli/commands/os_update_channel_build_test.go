@@ -377,3 +377,41 @@ func fastTakeBack(t *testing.T) {
 	takeBackRetryDelay = 0
 	t.Cleanup(func() { takeBackRetryDelay = delay })
 }
+
+// A failed reconnect can hide the supervisor's verdict until the next probe.
+func TestTakeBackChecksLateRejectionAgainstUploadedSHA(t *testing.T) {
+	for _, tc := range []struct {
+		rejectedSHA string
+		wantUploads int
+	}{
+		{"release-sha", 1},
+		{"other-sha", 2},
+	} {
+		t.Run(tc.rejectedSHA, func(t *testing.T) {
+			serveChannelManifest(t)
+			fastTakeBack(t)
+			const nightly = "2026.12.19-212814"
+			client := &scriptedVersionClient{steps: []versionStep{
+				supervised(nightly, "approved", "approved", "nightly-sha", ""),
+				supervised(nightly, "approved", "rejected", tc.rejectedSHA, "trial failed"),
+			}}
+			prior := &grpcclient.AgentConnection{Reconnect: func(context.Context) (*grpcclient.AgentConnection, error) {
+				return &grpcclient.AgentConnection{AgentService: client, Reconnect: noReconnect}, nil
+			}}
+			old := performAgentUpdateFn
+			t.Cleanup(func() { performAgentUpdateFn = old })
+			uploads := 0
+			performAgentUpdateFn = func(context.Context, *grpcclient.AgentConnection, string, string, bool) (string, error) {
+				uploads++
+				if uploads == 1 {
+					return "release-sha", errAgentUpdateUnconfirmed
+				}
+				return "", &agentUpdatesPausedError{reason: "updates paused"}
+			}
+			out := captureStdout(t, func() { takeAgentBackToRelease(context.Background(), prior) })
+			if uploads != tc.wantUploads || strings.Contains(out, "trial failed") != (tc.rejectedSHA == "release-sha") || !strings.Contains(out, nightly) {
+				t.Fatalf("uploads = %d, want %d\n%s", uploads, tc.wantUploads, out)
+			}
+		})
+	}
+}
