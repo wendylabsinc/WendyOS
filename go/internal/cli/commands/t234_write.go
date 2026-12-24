@@ -4,7 +4,7 @@ package commands
 
 import (
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/t234"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/t234"
 )
 
 // newT234WriteCmd builds the hidden `__t234-write` subcommand: the privileged

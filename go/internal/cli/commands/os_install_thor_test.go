@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/flashpack"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashpack"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cliupdate"
 )
 

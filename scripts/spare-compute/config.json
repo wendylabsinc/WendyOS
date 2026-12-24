@@ -7,7 +7,7 @@
       "target": "FuzzH264ChunkBoundaries"
     },
     {
-      "package": "go/internal/cli/tegraflash/t234",
+      "package": "go/internal/shared/tegraflash/t234",
       "target": "FuzzStaleExtentsPreserveWrittenBytes"
     },
     {
@@ -67,7 +67,7 @@
       "target": "FuzzDeliveryAdmission"
     },
     {
-      "package": "go/internal/cli/archive",
+      "package": "go/internal/shared/archive",
       "target": "FuzzTarExtraction"
     },
     {
@@ -80,7 +80,7 @@
     }
   ],
   "mutation": [
-    "go/internal/cli/tegraflash/t234",
+    "go/internal/shared/tegraflash/t234",
     "go/internal/agent/udpmessage"
   ],
   "race": [

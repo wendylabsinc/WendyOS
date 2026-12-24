@@ -54,7 +54,7 @@ class MacOSSetupTests(unittest.TestCase):
         install = next(i for i, step in enumerate(steps)
                        if 'for f in libusb pkg-config;' in step.get('run', ''))
         compile_usb = next(i for i, step in enumerate(steps)
-                           if 'go test ./go/internal/cli/tegraflash/t234' in step.get('run', ''))
+                           if 'go test ./go/internal/shared/tegraflash/t234' in step.get('run', ''))
         self.assertLess(install, compile_usb)
 
     def test_base_installs_only_missing_packages_and_uses_brew_python(self):

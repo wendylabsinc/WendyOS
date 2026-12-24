@@ -920,7 +920,7 @@
       "evidence": [
         {
           "url": "https://github.com/wendylabsinc/WendyOS/actions/runs/43212978003/job/131165366824",
-          "test_file": "go/internal/cli/tegraflash/t234/disk_darwin_test.go",
+          "test_file": "go/internal/shared/tegraflash/t234/disk_darwin_test.go",
           "result": "Native macOS t234 package passed nested/direct USB trees, path topology, serial and per-LUN media matching."
         }
       ],
@@ -3924,7 +3924,7 @@
       "evidence": [
         {
           "tests": [
-            "go/internal/cli/espidftoolchain/project_docker_linux_test.go",
+            "go/internal/shared/espidftoolchain/project_docker_linux_test.go",
             ".github/scripts/test-esp-idf-ownership.py",
             ".github/scripts/esp_idf_ownership_test.py",
             ".github/scripts/fixtures/esp-idf-ownership-2406.md"
@@ -3933,7 +3933,7 @@
         },
         {
           "tests": [
-            "go/internal/cli/espidftoolchain/project_docker_linux_test.go",
+            "go/internal/shared/espidftoolchain/project_docker_linux_test.go",
             ".github/scripts/test-esp-idf-ownership.py",
             ".github/scripts/esp_idf_ownership_test.py",
             ".github/scripts/fixtures/esp-idf-ownership-2406.md"
@@ -4419,7 +4419,7 @@
       "evidence": [
         {
           "tests": [
-            "go/internal/cli/jobops/lifecycle_linux_test.go",
+            "go/jobops/lifecycle_linux_test.go",
             ".github/scripts/test-job-supervisor-lifetime.sh"
           ],
           "result": "Real local RPC/job hosts test transport reconnection without duplicate steps, supervisor death, bounded TERM/timeout and startup, safe artifact retrieval and readiness defaults. A reproduced supervisor-death leak is fixed with an owned process guard. Existing macOS jobops tests pass; Linux cases compile. Final reviewed Linux execution and the lost-supervisor cleanup negative control await required CI."
@@ -5515,7 +5515,7 @@
       "required_follow_up": "Candidate for closure after PR merge and successful required execution; verify exact assertions and CI path selection.",
       "evidence": [
         {
-          "test": "go/internal/cli/vm:TestWindowsSerialPendingIO,TestWindowsSerialCloseCancelsPendingIO",
+          "test": "go/internal/shared/vm:TestWindowsSerialPendingIO,TestWindowsSerialCloseCancelsPendingIO",
           "job": "windows-telemetry",
           "url": "https://github.com/wendylabsinc/WendyOS/actions/runs/43206058751",
           "result": "Real Windows named-pipe pending I/O with GC and cancellation/close races each pass three times. Skips cannot satisfy the job."

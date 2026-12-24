@@ -34,6 +34,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
+	"github.com/wendylabsinc/wendy/go/release"
 )
 
 // The conformance vectors' device with a valid key registration (service-protos
@@ -913,7 +914,7 @@ func TestPutBlobRefusedOnDigestMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	delete(fake.blobs, b.GetCiphertextDigest())
-	if err := op.putBlob(context.Background(), releaseID, b, path); status.Code(err) != codes.InvalidArgument {
+	if err := release.UploadBlob(context.Background(), cloudpb.NewArtifactRegistryServiceClient(op.reg), releaseID, b, path); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("tampered upload: %v", err)
 	}
 	if _, ok := fake.blobs[b.GetCiphertextDigest()]; ok {

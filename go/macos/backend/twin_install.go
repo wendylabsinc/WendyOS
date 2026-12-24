@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/containerops"
 	"io"
 	"net"
 	"net/http"
@@ -116,7 +117,7 @@ func ensureTwin(ctx context.Context, conn *grpcclient.AgentConnection, directory
 		if app.GetAppVersion() == version {
 			install = false
 			if app.GetRunningState() != pb.AppRunningState_RUNNING {
-				if err = commands.DesktopStartApp(ctx, conn, TwinAppID); err != nil {
+				if err = containerops.Start(ctx, conn.ContainerService, TwinAppID); err != nil {
 					return err
 				}
 			}

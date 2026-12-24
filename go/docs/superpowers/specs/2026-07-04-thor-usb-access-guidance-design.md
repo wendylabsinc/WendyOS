@@ -34,7 +34,7 @@ stage-1 message plus the raw libusb string.
 
 ## Root cause
 
-In `go/internal/cli/tegraflash/rcm/device.go`, `openDevice` wraps every claim failure as a
+In `go/internal/shared/tegraflash/rcm/device.go`, `openDevice` wraps every claim failure as a
 plain error:
 
 ```go
@@ -143,7 +143,7 @@ the border. This lets tests assert both OS branches regardless of the CI runner'
 
 ## Affected files
 
-- `go/internal/cli/tegraflash/rcm/device.go` — classify claim-time access errors
-- `go/internal/cli/tegraflash/rcm/device_test.go` — `isUSBAccessErr` tests
+- `go/internal/shared/tegraflash/rcm/device.go` — classify claim-time access errors
+- `go/internal/shared/tegraflash/rcm/device_test.go` — `isUSBAccessErr` tests
 - `go/internal/cli/commands/os_install_thor.go` — `usbAccessHintLines` refactor + macOS wording
 - `go/internal/cli/commands/os_install_thor_test.go` — hint-lines tests

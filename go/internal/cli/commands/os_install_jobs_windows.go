@@ -12,8 +12,8 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/onboarding"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/rcm"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/winusb"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/rcm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/winusb"
 	"github.com/wendylabsinc/wendy/go/internal/shared/env"
 )
 
