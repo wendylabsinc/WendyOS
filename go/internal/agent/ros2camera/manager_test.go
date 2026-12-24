@@ -41,11 +41,13 @@ type fakeWriter struct {
 	width  int
 	height int
 	codec  Codec
+	data   []byte
 }
 
 func (w *fakeWriter) WriteFrame(frame Frame) error {
 	w.frames++
 	w.width, w.height, w.codec = frame.Width, frame.Height, frame.Codec
+	w.data = frame.Data
 	return nil
 }
 func (*fakeWriter) Close() error { return nil }
@@ -166,14 +168,17 @@ func TestManagerSkipsDecodeWhenLoopbackNodeIsMissing(t *testing.T) {
 	}
 }
 
-func TestFrameIntervalBudgetsLargeRawFrames(t *testing.T) {
-	if got := frameInterval(TypeCompressedImage, largeRawBytes+1); got != minFrameInterval {
+func TestFrameIntervalBudgetsLargeFrames(t *testing.T) {
+	if got := frameInterval(TypeCompressedImage, largeRawBytes+1, false); got != minFrameInterval {
 		t.Fatalf("compressed interval = %s; want %s", got, minFrameInterval)
 	}
-	if got := frameInterval(TypeImage, mediumRawBytes+1); got != mediumRawInterval {
+	if got := frameInterval(TypeCompressedImage, largeRawBytes+1, true); got != largeRawInterval {
+		t.Fatalf("large candidate interval = %s; want %s", got, largeRawInterval)
+	}
+	if got := frameInterval(TypeImage, mediumRawBytes+1, false); got != mediumRawInterval {
 		t.Fatalf("medium raw interval = %s; want %s", got, mediumRawInterval)
 	}
-	if got := frameInterval(TypeImage, largeRawBytes+1); got != largeRawInterval {
+	if got := frameInterval(TypeImage, largeRawBytes+1, false); got != largeRawInterval {
 		t.Fatalf("large raw interval = %s; want %s", got, largeRawInterval)
 	}
 }
@@ -234,6 +239,8 @@ type fakeDiscoveryLease struct {
 	done      chan struct{}
 	subs      map[rtps.GUID]bool
 	once      sync.Once
+
+	afterSnapshot func()
 }
 
 func newFakeLease(iface string) *fakeDiscoveryLease {
@@ -242,8 +249,14 @@ func newFakeLease(iface string) *fakeDiscoveryLease {
 func (l *fakeDiscoveryLease) Interface() string { return l.iface }
 func (l *fakeDiscoveryLease) Endpoints() []rtps.Endpoint {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	return append([]rtps.Endpoint(nil), l.endpoints...)
+	endpoints := append([]rtps.Endpoint(nil), l.endpoints...)
+	after := l.afterSnapshot
+	l.afterSnapshot = nil
+	l.mu.Unlock()
+	if after != nil {
+		after()
+	}
+	return endpoints
 }
 func (l *fakeDiscoveryLease) Changed() <-chan struct{}    { return l.changed }
 func (l *fakeDiscoveryLease) Samples() <-chan rtps.Sample { return l.samples }
