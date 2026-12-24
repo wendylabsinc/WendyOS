@@ -58,6 +58,10 @@ type prImageDevice struct {
 	// SHA-256 of the uploaded agent that runs; empty for the image's own.
 	agent   string
 	uploads []string
+	// The uploaded agent is still on trial.
+	onTrial bool
+	// The supervisor re-checks the agent the device runs, as after an OS update.
+	recheck bool
 }
 
 func (d *prImageDevice) GetAgentVersion(context.Context, *agentpb.GetAgentVersionRequest) (*agentpb.GetAgentVersionResponse, error) {
@@ -73,6 +77,9 @@ func (d *prImageDevice) GetAgentVersion(context.Context, *agentpb.GetAgentVersio
 		OsVersion: &osVersion, DeviceType: &deviceType, Featureset: []string{"wendyos-update", "wendyos-build-id"},
 		Supervision: &agentpb.AgentSupervision{Role: agentpb.AgentRole_AGENT_ROLE_APPROVED},
 	}
+	if d.recheck && d.agent == "" {
+		resp.Supervision.Role = agentpb.AgentRole_AGENT_ROLE_TRIAL
+	}
 	if d.bannerOnly {
 		resp.Featureset = []string{"wendyos-update"}
 	}
@@ -82,6 +89,9 @@ func (d *prImageDevice) GetAgentVersion(context.Context, *agentpb.GetAgentVersio
 	if d.agent != "" {
 		resp.BinarySha256 = d.agent
 		resp.Supervision.UpdateState, resp.Supervision.UpdateSha256 = agentpb.AgentUpdateState_AGENT_UPDATE_STATE_APPROVED, d.agent
+		if d.onTrial {
+			resp.Supervision.Role, resp.Supervision.UpdateState = agentpb.AgentRole_AGENT_ROLE_TRIAL, agentpb.AgentUpdateState_AGENT_UPDATE_STATE_TRIAL
+		}
 	}
 	if d.updated && (d.agent != "" || !d.imageAgentSilent) {
 		resp.OsBuild = &d.image

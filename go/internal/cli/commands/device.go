@@ -3328,6 +3328,9 @@ func sendAgentUpdate(stream agentpb.WendyAgentService_UpdateAgentClient, binaryD
 	return stream.CloseSend()
 }
 
+// errAgentUploadRefused marks a refusal that resending the same upload cannot fix.
+var errAgentUploadRefused = errors.New("agent rejected the update")
+
 // agentUpdateTerminalError maps the update stream's terminal Recv error to
 // what the user is told. Transport-level drops (bare io.EOF, Unavailable,
 // Canceled) carry no verdict and map to errAgentUpdateUnconfirmed; a real
@@ -3371,6 +3374,12 @@ func agentUpdateTerminalError(recvErr error) error {
 		}
 		return errors.New(s.Message())
 	default:
+		// ResourceExhausted can also mean temporary load. Only the explicit
+		// binary size limit is permanent. Integrity failures can be retried.
+		tooLarge := s.Code() == codes.ResourceExhausted && strings.HasPrefix(s.Message(), "update stream exceeds maximum agent binary size")
+		if tooLarge || s.Code() == codes.PermissionDenied || s.Code() == codes.Unimplemented {
+			return fmt.Errorf("%w: %s", errAgentUploadRefused, s.Message())
+		}
 		return fmt.Errorf("agent rejected the update: %s", s.Message())
 	}
 }

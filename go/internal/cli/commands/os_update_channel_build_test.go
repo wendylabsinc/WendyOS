@@ -150,15 +150,18 @@ func TestAFailedAgentTakeBackDoesNotFailTheUpdate(t *testing.T) {
 		args   []string
 	}{{newOSUpdateCmd, nil}, {newDeviceUpdateCmd, []string{"--yes"}}} {
 		serveChannelManifest(t)
+		fastTakeBack(t)
 		perform := performAgentUpdateFn
 		t.Cleanup(func() { performAgentUpdateFn = perform })
+		tries := 0
 		performAgentUpdateFn = func(context.Context, *grpcclient.AgentConnection, string, string, bool) (string, error) {
+			tries++
 			return "", errors.New("upload interrupted")
 		}
 		device := &prImageDevice{agentVersion: "2026.12.19-212814", running: channelNightly, image: channelRelease, osVersion: "WendyOS-" + channelRelease}
 		out, err := runPRUpdate(t, device, cmd.newCmd, cmd.args...)
-		if err != nil || !strings.Contains(out, "agent update outcome is unknown") {
-			t.Fatalf("error = %v, want success and a warning that the agent outcome is unknown\n%s", err, out)
+		if err != nil || tries != takeBackAttempts || !strings.Contains(out, "still runs agent 2026.12.19-212814") {
+			t.Fatalf("error = %v, tries = %d, want %d tries, success and a warning naming the agent that runs\n%s", err, tries, takeBackAttempts, out)
 		}
 	}
 }
@@ -253,6 +256,7 @@ func TestReleaseAgentLostAcknowledgement(t *testing.T) {
 	for _, landed := range []bool{false, true} {
 		t.Run(fmt.Sprint(landed), func(t *testing.T) {
 			serveChannelManifest(t)
+			fastTakeBack(t)
 			device := &prImageDevice{agentVersion: "2026.12.19-212814", running: channelNightly, image: channelRelease, osVersion: "WendyOS-" + channelRelease}
 			old := performAgentUpdateFn
 			t.Cleanup(func() { performAgentUpdateFn = old })
@@ -267,8 +271,178 @@ func TestReleaseAgentLostAcknowledgement(t *testing.T) {
 				return "new-sha", errAgentUpdateUnconfirmed
 			}
 			out, err := runPRUpdate(t, device, newOSUpdateCmd)
-			if err != nil || !called || strings.Contains(out, "agent update outcome is unknown") == landed || strings.Contains(out, "kept agent") {
+			if err != nil || !called || strings.Contains(out, "still runs agent 2026.12.19-212814") == landed || strings.Contains(out, "kept agent") {
 				t.Fatalf("err=%v landed=%v\n%s", err, landed, out)
+			}
+		})
+	}
+}
+
+// The connection can drop before the release agent lands. The next try, after
+// the device answers again, must still switch the agent.
+func TestTheAgentTakeBackRetriesADroppedUpload(t *testing.T) {
+	for _, cmd := range []struct {
+		newCmd func() *cobra.Command
+		args   []string
+	}{{newOSUpdateCmd, nil}, {newDeviceUpdateCmd, []string{"--yes"}}} {
+		serveChannelManifest(t)
+		fastTakeBack(t)
+		device := &prImageDevice{agentVersion: "2026.12.19-212814", running: channelNightly, image: channelRelease, osVersion: "WendyOS-" + channelRelease}
+		old := performAgentUpdateFn
+		t.Cleanup(func() { performAgentUpdateFn = old })
+		tries := 0
+		performAgentUpdateFn = func(context.Context, *grpcclient.AgentConnection, string, string, bool) (string, error) {
+			tries++
+			if tries == 1 {
+				return "release-sha", errAgentUpdateUnconfirmed
+			}
+			device.mu.Lock()
+			device.agent = "release-sha"
+			device.mu.Unlock()
+			return "release-sha", nil
+		}
+		out, err := runPRUpdate(t, device, cmd.newCmd, cmd.args...)
+		if err != nil || tries != 2 || device.agent != "release-sha" || strings.Contains(out, "still runs agent") {
+			t.Fatalf("error = %v, tries = %d, agent = %q, want the release agent on the second try\n%s", err, tries, device.agent, out)
+		}
+	}
+}
+
+// A release agent the device rejects is not uploaded again.
+func TestARejectedReleaseAgentIsNotRetried(t *testing.T) {
+	serveChannelManifest(t)
+	fastTakeBack(t)
+	device := &prImageDevice{agentVersion: "2026.12.19-212814", running: channelNightly, image: channelRelease, osVersion: "WendyOS-" + channelRelease}
+	old := performAgentUpdateFn
+	t.Cleanup(func() { performAgentUpdateFn = old })
+	tries := 0
+	performAgentUpdateFn = func(context.Context, *grpcclient.AgentConnection, string, string, bool) (string, error) {
+		tries++
+		return "", &agentRejectedError{v: agentVerdict{Running: "2026.12.19-212814"}}
+	}
+	out, err := runPRUpdate(t, device, newOSUpdateCmd)
+	if err != nil || tries != 1 || !strings.Contains(out, "kept agent 2026.12.19-212814") {
+		t.Fatalf("error = %v, tries = %d, want one try and a warning\n%s", err, tries, out)
+	}
+}
+
+// A release agent still on trial can roll back, so it does not count as switched
+// and is not uploaded again.
+func TestAReleaseAgentOnTrialIsNotCountedAsSwitched(t *testing.T) {
+	serveChannelManifest(t)
+	fastTakeBack(t)
+	device := &prImageDevice{agentVersion: "2026.12.19-212814", running: channelNightly, image: channelRelease, osVersion: "WendyOS-" + channelRelease}
+	old := performAgentUpdateFn
+	t.Cleanup(func() { performAgentUpdateFn = old })
+	tries := 0
+	performAgentUpdateFn = func(context.Context, *grpcclient.AgentConnection, string, string, bool) (string, error) {
+		tries++
+		device.mu.Lock()
+		device.agent, device.onTrial = "release-sha", true
+		device.mu.Unlock()
+		return "release-sha", errAgentUpdateUnconfirmed
+	}
+	out, err := runPRUpdate(t, device, newOSUpdateCmd)
+	if err != nil || tries != 1 || strings.Contains(out, "Agent is back on the release") || !strings.Contains(out, "still testing agent") {
+		t.Fatalf("error = %v, tries = %d, want one try and a warning that the device is still testing the agent\n%s", err, tries, out)
+	}
+}
+
+// After the OS update the supervisor re-checks the nightly on trial. The device
+// takes uploads during that re-check, so the first try still uploads.
+func TestANightlyBeingRecheckedIsTakenBackAtOnce(t *testing.T) {
+	serveChannelManifest(t)
+	fastTakeBack(t)
+	device := &prImageDevice{agentVersion: "2026.12.19-212814", running: channelNightly, image: channelRelease, osVersion: "WendyOS-" + channelRelease, recheck: true}
+	old := performAgentUpdateFn
+	t.Cleanup(func() { performAgentUpdateFn = old })
+	tries := 0
+	performAgentUpdateFn = func(context.Context, *grpcclient.AgentConnection, string, string, bool) (string, error) {
+		tries++
+		device.mu.Lock()
+		device.agent = "release-sha"
+		device.mu.Unlock()
+		return "release-sha", nil
+	}
+	out, err := runPRUpdate(t, device, newOSUpdateCmd)
+	if err != nil || tries != 1 || device.agent != "release-sha" || strings.Contains(out, "not switched yet") {
+		t.Fatalf("error = %v, tries = %d, agent = %q, want the release agent on the first try\n%s", err, tries, device.agent, out)
+	}
+}
+
+func fastTakeBack(t *testing.T) {
+	t.Helper()
+	fastVerdict(t)
+	delay := takeBackRetryDelay
+	takeBackRetryDelay = 0
+	t.Cleanup(func() { takeBackRetryDelay = delay })
+}
+
+// A failed reconnect can hide the supervisor's verdict until the next probe.
+func TestTakeBackChecksLateRejectionAgainstUploadedSHA(t *testing.T) {
+	for _, tc := range []struct {
+		rejectedSHA string
+		wantUploads int
+	}{
+		{"release-sha", 1},
+		{"other-sha", 2},
+	} {
+		t.Run(tc.rejectedSHA, func(t *testing.T) {
+			serveChannelManifest(t)
+			fastTakeBack(t)
+			const nightly = "2026.12.19-212814"
+			client := &scriptedVersionClient{steps: []versionStep{
+				supervised(nightly, "approved", "approved", "nightly-sha", ""),
+				supervised(nightly, "approved", "rejected", tc.rejectedSHA, "trial failed"),
+			}}
+			prior := &grpcclient.AgentConnection{Reconnect: func(context.Context) (*grpcclient.AgentConnection, error) {
+				return &grpcclient.AgentConnection{AgentService: client, Reconnect: noReconnect}, nil
+			}}
+			old := performAgentUpdateFn
+			t.Cleanup(func() { performAgentUpdateFn = old })
+			uploads := 0
+			performAgentUpdateFn = func(context.Context, *grpcclient.AgentConnection, string, string, bool) (string, error) {
+				uploads++
+				if uploads == 1 {
+					return "release-sha", errAgentUpdateUnconfirmed
+				}
+				return "", &agentUpdatesPausedError{reason: "updates paused"}
+			}
+			out := captureStdout(t, func() { takeAgentBackToRelease(context.Background(), prior) })
+			if uploads != tc.wantUploads || strings.Contains(out, "trial failed") != (tc.rejectedSHA == "release-sha") || !strings.Contains(out, nightly) {
+				t.Fatalf("uploads = %d, want %d\n%s", uploads, tc.wantUploads, out)
+			}
+		})
+	}
+}
+
+func TestTakeBackUploadRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		code        codes.Code
+		message     string
+		wantUploads int
+	}{
+		{codes.ResourceExhausted, "update stream exceeds maximum agent binary size (128 MiB)", 1},
+		{codes.PermissionDenied, "permission denied", 1},
+		{codes.Unimplemented, "unknown method UpdateAgent", 1},
+		{codes.ResourceExhausted, "server busy", takeBackAttempts},
+		{codes.DataLoss, "agent update binary signature verification failed; refusing install", takeBackAttempts},
+		{codes.DataLoss, "SHA256 mismatch", takeBackAttempts},
+	} {
+		t.Run(tc.message, func(t *testing.T) {
+			serveChannelManifest(t)
+			fastTakeBack(t)
+			device := &prImageDevice{agentVersion: "2026.12.19-212814", running: channelNightly, image: channelRelease, osVersion: "WendyOS-" + channelRelease}
+			old := performAgentUpdateFn
+			t.Cleanup(func() { performAgentUpdateFn = old })
+			uploads := 0
+			performAgentUpdateFn = func(context.Context, *grpcclient.AgentConnection, string, string, bool) (string, error) {
+				uploads++
+				return "release-sha", agentUpdateTerminalError(status.Error(tc.code, tc.message))
+			}
+			out, err := runPRUpdate(t, device, newOSUpdateCmd)
+			if err != nil || uploads != tc.wantUploads || !strings.Contains(out, tc.message) {
+				t.Fatalf("error = %v, uploads = %d, want %d and the refusal reason\n%s", err, uploads, tc.wantUploads, out)
 			}
 		})
 	}

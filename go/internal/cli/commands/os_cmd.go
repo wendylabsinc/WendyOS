@@ -1761,7 +1761,7 @@ func ensureAgentUpToDate(ctx context.Context, conn *grpcclient.AgentConnection, 
 		fmt.Printf("Agent is up to date (%s)\n", agentVer)
 		return conn, nil
 	}
-	next, err := updateAgentTo(ctx, conn, versionResp, latestVer, nightly)
+	next, _, err := updateAgentTo(ctx, conn, versionResp, latestVer, nightly)
 	if next == conn {
 		fmt.Println("Continuing with the OS update.")
 	}
@@ -1770,7 +1770,8 @@ func ensureAgentUpToDate(ctx context.Context, conn *grpcclient.AgentConnection, 
 
 // updateAgentTo installs the channel's latest agent (latestVer names it) and
 // returns the connection to it, or conn when the device refuses or pauses.
-func updateAgentTo(ctx context.Context, conn *grpcclient.AgentConnection, versionResp *agentpb.GetAgentVersionResponse, latestVer string, nightly bool) (*grpcclient.AgentConnection, error) {
+// The SHA identifies a possible upload even when its verdict could not be read.
+func updateAgentTo(ctx context.Context, conn *grpcclient.AgentConnection, versionResp *agentpb.GetAgentVersionResponse, latestVer string, nightly bool) (*grpcclient.AgentConnection, string, error) {
 	agentVer := versionResp.GetVersion()
 	fmt.Printf("Updating agent: %s → %s\n", agentVer, latestVer)
 	sha, err := performAgentUpdateFn(ctx, conn, versionResp.GetOs(), versionResp.GetCpuArchitecture(), nightly)
@@ -1780,9 +1781,9 @@ func updateAgentTo(ctx context.Context, conn *grpcclient.AgentConnection, versio
 		var paused *agentUpdatesPausedError
 		if errors.As(err, &refused) || errors.As(err, &paused) {
 			fmt.Printf("%v; the device kept agent %s.\n", err, agentVer)
-			return conn, nil
+			return conn, "", nil
 		}
-		return nil, fmt.Errorf("agent update failed: %w", err)
+		return nil, "", fmt.Errorf("agent update failed: %w", err)
 	}
 	conn.Close()
 
@@ -1801,47 +1802,112 @@ func updateAgentTo(ctx context.Context, conn *grpcclient.AgentConnection, versio
 			if next != nil {
 				next.Close()
 			}
-			return nil, fmt.Errorf("could not confirm the agent update after losing the upload acknowledgement: %w", verifyErr)
+			return nil, sha, fmt.Errorf("could not confirm the agent update after losing the upload acknowledgement: %w", verifyErr)
 		}
-		return next, nil
+		return next, sha, nil
 	}
 	// The OS update must not start while the new agent is on trial.
-	return confirmAgentAfterRestart(ctx, versionResp.GetSupervision() != nil, reconnect, sha, os.Stdout)
+	next, err := confirmAgentAfterRestart(ctx, versionResp.GetSupervision() != nil, reconnect, sha, os.Stdout)
+	return next, sha, err
 }
+
+// How many times, and how far apart, the agent take-back is tried; seams for tests.
+var (
+	takeBackAttempts   = 3
+	takeBackRetryDelay = 15 * time.Second
+)
 
 // takeAgentBackToRelease replaces a nightly agent with the release once a stable
 // update has replaced a nightly or PR image: the device keeps an agent newer than
-// the image's own. The OS update already succeeded, so a failure only warns.
+// the image's own. The upload can drop, so each try first asks the device which
+// agent runs, and a failed try is tried again. The OS update already succeeded,
+// so a failure only warns.
 func takeAgentBackToRelease(ctx context.Context, prior *grpcclient.AgentConnection) {
 	manifest, err := fetchAgentManifest()
 	if err != nil {
 		fmt.Printf("Could not check the agent after the OS update: %v\n", err)
 		return
 	}
+	release := manifest.Latest
+	var attemptedSHA string
+	var last error
+	for try := 0; try <= takeBackAttempts; try++ {
+		if try > 0 {
+			if ctx.Err() != nil {
+				return
+			}
+			fmt.Printf("Agent not switched yet; checking the device again in %s...\n", takeBackRetryDelay)
+			if sleepContext(ctx, takeBackRetryDelay) != nil {
+				return
+			}
+		}
+		conn, ver, err := runningAgent(ctx, prior)
+		if err != nil {
+			last = err
+			continue
+		}
+		// The supervisor may have rolled back while the device was unreachable.
+		// A rejection of a different binary says nothing about this upload.
+		sup := ver.GetSupervision()
+		if attemptedSHA != "" && sup.GetUpdateSha256() == attemptedSHA && sup.GetUpdateState() == agentpb.AgentUpdateState_AGENT_UPDATE_STATE_REJECTED {
+			conn.Close()
+			fmt.Printf("The OS is back on the release, but the device rejected the agent update (%s) and runs agent %s.\n", sup.GetReason(), ver.GetVersion())
+			return
+		}
+		// Only downgrade a known nightly. A missing entry or flag is inconclusive.
+		// The device takes an upload while it re-checks the nightly after the OS update.
+		if release == "" || !manifest.Versions[ver.GetVersion()].IsNightly || !agentAheadOfRelease(ver.GetVersion(), release) {
+			conn.Close()
+			if try == 0 || ver.GetVersion() != release {
+				return
+			}
+			// The release on trial can still roll back: it has not switched yet.
+			if sup.GetRole() == agentpb.AgentRole_AGENT_ROLE_TRIAL {
+				last = fmt.Errorf("the device is still testing agent %s", release)
+				continue
+			}
+			fmt.Printf("Agent is back on the release (%s).\n", release)
+			return
+		}
+		if try == takeBackAttempts {
+			conn.Close()
+			fmt.Printf("The OS is back on the release, but the device still runs agent %s (%v).\n", ver.GetVersion(), last)
+			return
+		}
+		next, sha, err := updateAgentTo(ctx, conn, ver, release, false)
+		if sha != "" {
+			attemptedSHA = sha
+		}
+		conn.Close()
+		next.Close()
+		var rejected *agentRejectedError
+		if errors.As(err, &rejected) || errors.Is(err, errAgentUploadRefused) {
+			fmt.Printf("The OS is back on the release, but the device kept agent %s: %v\n", ver.GetVersion(), err)
+			return
+		}
+		if err == nil {
+			// updateAgentTo has told the user the outcome.
+			return
+		}
+		last = err
+	}
+	fmt.Printf("The OS is back on the release, but the agent switch is not confirmed (%v). Check it later with 'wendy device info'.\n", last)
+}
+
+// runningAgent connects to the device and asks which agent it runs.
+func runningAgent(ctx context.Context, prior *grpcclient.AgentConnection) (*grpcclient.AgentConnection, *agentpb.GetAgentVersionResponse, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	conn, err := dialOSUpdateAgent(probeCtx, prior)
-	var ver *agentpb.GetAgentVersionResponse
-	if err == nil {
-		defer conn.Close()
-		ver, err = conn.AgentService.GetAgentVersion(probeCtx, &agentpb.GetAgentVersionRequest{})
-	}
 	if err != nil {
-		fmt.Printf("Could not check the agent after the OS update: %v\n", err)
-		return
+		return nil, nil, err
 	}
-	release := manifest.Latest
-	// Only downgrade a known nightly. A missing entry or flag is inconclusive.
-	if release == "" || !manifest.Versions[ver.GetVersion()].IsNightly || !agentAheadOfRelease(ver.GetVersion(), release) {
-		return
-	}
-	next, err := updateAgentTo(ctx, conn, ver, release, false)
-	if next != nil {
-		next.Close()
-	}
+	ver, err := conn.AgentService.GetAgentVersion(probeCtx, &agentpb.GetAgentVersionRequest{})
 	if err != nil {
-		fmt.Printf("The OS is back on the release, but the agent update outcome is unknown: %v\n", err)
+		conn.Close()
+		return nil, nil, err
 	}
+	return conn, ver, nil
 }
 
 // Seams over the release lookup and download, the upload and the OS step for tests.
