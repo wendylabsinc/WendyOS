@@ -13,13 +13,14 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/nmcli"
+	"github.com/wendylabsinc/wendy/go/internal/shared/usbsetup"
 )
 
 const (
 	// usbSetupNMConnPrefix prefixes the per-device NetworkManager profile name
 	// (see usbSetupConnName). The bare prefix was the name of the old
 	// interface-bound "shared" profile, which setup now deletes.
-	usbSetupNMConnPrefix = "wendy-usb"
+	usbSetupNMConnPrefix = usbsetup.ConnectionPrefix
 	// usbSetupUdevPath is the host udev rule that keeps ModemManager off the gadget.
 	usbSetupUdevPath = "/etc/udev/rules.d/99-wendy-usb.rules"
 	// usbGadgetVID/PID identify the WendyOS USB-CDC composite gadget.
@@ -55,7 +56,7 @@ func runUSBSetup(ctx context.Context, iface string, w io.Writer) error {
 		return err
 	}
 
-	mac, err := usbIfaceMAC(iface)
+	mac, err := usbsetup.InterfaceMAC(iface)
 	if err != nil {
 		return err
 	}
@@ -97,23 +98,7 @@ func runUSBSetup(ctx context.Context, iface string, w io.Writer) error {
 	return nil
 }
 
-// usbIfaceMAC returns the MAC address of iface, which the profile binds to.
-func usbIfaceMAC(iface string) (net.HardwareAddr, error) {
-	link, err := net.InterfaceByName(iface)
-	if err != nil {
-		return nil, fmt.Errorf("looking up %s: %w", iface, err)
-	}
-	if len(link.HardwareAddr) == 0 {
-		return nil, fmt.Errorf("%s has no MAC address to bind the profile to", iface)
-	}
-	return link.HardwareAddr, nil
-}
-
-// usbSetupConnName names the profile for the gadget whose host-side interface
-// has this MAC, so every tethered device gets its own profile.
-func usbSetupConnName(mac net.HardwareAddr) string {
-	return usbSetupNMConnPrefix + "-" + strings.ReplaceAll(mac.String(), ":", "")
-}
+func usbSetupConnName(mac net.HardwareAddr) string { return usbsetup.ConnectionName(mac) }
 
 // usbSetupAddArgs is the nmcli argv that creates the link-local profile for the
 // gadget with this host-side MAC. No ifname: the MAC alone selects the device.

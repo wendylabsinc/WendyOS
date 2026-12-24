@@ -612,15 +612,15 @@ func TestSimulatorRobotRefreshIsReadOnlyAndSeparatesPowerFromReadiness(t *testin
 			t.Fatalf("refresh started provisioning: %s: %v", path, err)
 		}
 	}
-	resources, err := simulatorResources(store, "robot")
-	if err != nil || resources.cpus != p.CPUs || resources.memoryMiB != p.MemoryMiB {
+	resources, err := managedvm.Resources(store, "robot")
+	if err != nil || resources.CPUs != p.CPUs || resources.MemoryMiB != p.MemoryMiB {
 		t.Fatalf("robot restart lost resources: %+v %v", resources, err)
 	}
 	if err := store.UpdateRobotProfile("robot", func(p *vm.RobotProfile) error { p.CPUs, p.MemoryMiB = 6, 8192; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	resources, err = simulatorResources(store, "robot")
-	if err != nil || resources.cpus != 6 || resources.memoryMiB != 8192 {
+	resources, err = managedvm.Resources(store, "robot")
+	if err != nil || resources.CPUs != 6 || resources.MemoryMiB != 8192 {
 		t.Fatalf("robot restart ignored persisted resources: %+v %v", resources, err)
 	}
 }

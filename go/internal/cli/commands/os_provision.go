@@ -3,7 +3,6 @@ package commands
 import (
 	"context"
 	"crypto/x509"
-	"encoding/binary"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -16,12 +15,12 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudenroll"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/enrolltoken"
+	"github.com/wendylabsinc/wendy/go/internal/shared/litefirmware"
 	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 	"github.com/wendylabsinc/wendy/go/provision"
 	"google.golang.org/grpc"
-	"google.golang.org/protobuf/proto"
 )
 
 // PreProvisionedState is written to the config partition during imaging.
@@ -314,16 +313,8 @@ func buildWendyConf(creds []wendyconf.WifiCredential, deviceName string, state *
 	return conf, nil
 }
 
-// wendyConfPayload returns the content of the wendy_conf partition of a
-// Wendy Lite flash image: the magic "WYC0", the length of the protobuf
-// (uint32, little endian), then the protobuf-encoded conf.
 func wendyConfPayload(conf *litepb.WendyConf) ([]byte, error) {
-	pb, err := proto.Marshal(conf)
-	if err != nil {
-		return nil, err
-	}
-	payload := binary.LittleEndian.AppendUint32([]byte("WYC0"), uint32(len(pb)))
-	return append(payload, pb...), nil
+	return litefirmware.ConfigPayload(conf)
 }
 
 // pemBlockToDER decodes the first PEM block from s and returns its raw DER bytes.

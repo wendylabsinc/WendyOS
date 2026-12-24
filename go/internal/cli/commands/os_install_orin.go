@@ -16,11 +16,12 @@ import (
 	"time"
 
 	diskfs "github.com/diskfs/go-diskfs"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/installjobs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashpack"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/rcm"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/t234"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
 )
 
@@ -459,15 +460,8 @@ func confirmOrinReady(opts t234InstallOptions) error {
 	return err
 }
 
-// orinRecoveryMatch selects only recovery devices whose module family matches
-// the install's device type: T234 modules share a chip but each SKU has its own
-// recovery PID, and a jetson-orin-nano install must never pick up an AGX Orin
-// sitting in recovery on the same host (or vice versa).
 func orinRecoveryMatch(deviceType string) func(rcm.RecoveryDevice) bool {
-	if deviceType == orinNanoDeviceType {
-		return func(d rcm.RecoveryDevice) bool { return d.IsOrinNano() }
-	}
-	return func(d rcm.RecoveryDevice) bool { return d.IsOrinAGX() }
+	return installjobs.OrinRecoveryMatch(deviceType)
 }
 
 // orinRecoveryPort names the USB-C port carrying recovery/device mode for the

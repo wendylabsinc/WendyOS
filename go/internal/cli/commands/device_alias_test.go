@@ -5,12 +5,14 @@ package commands
 import (
 	"context"
 	"encoding/json"
-	"github.com/wendylabsinc/wendy/go/onboarding"
-	"github.com/wendylabsinc/wendy/go/osimage"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/installjobs"
+	"github.com/wendylabsinc/wendy/go/onboarding"
+	"github.com/wendylabsinc/wendy/go/osimage"
 )
 
 // masterWithAlias is master.json as the publisher writes it for the AGX eMMC alias.
@@ -91,7 +93,7 @@ func TestInstallPlanResolvesAlias(t *testing.T) {
 	recovery := `{"versions":{"1.0.0":{"install_mode":"recovery","emmc_flashpack_path":"emmc.tar.zst","emmc_flashpack_checksum":"sha","emmc_flashpack_size_bytes":100}}}`
 	serveManifests(t, map[string]string{"manifests/master.json": masterWithAlias, "manifests/agx.json": recovery})
 	opts := onboarding.Options{DeviceType: "jetson-agx-orin-emmc", Carrier: "developer-kit"}
-	p, err := planOSInstall(context.Background(), opts)
+	p, err := installjobs.Plan(context.Background(), opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +105,7 @@ func TestInstallPlanResolvesAlias(t *testing.T) {
 
 	for _, storage := range []string{"nvme", "bogus"} {
 		opts.Storage = storage
-		_, err := planOSInstall(context.Background(), opts)
+		_, err := installjobs.Plan(context.Background(), opts)
 		if err == nil || strings.Contains(err.Error(), storage) {
 			t.Fatalf("storage %q: error = %v, want a refusal that does not suggest it", storage, err)
 		}

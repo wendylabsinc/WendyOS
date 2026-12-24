@@ -12,10 +12,9 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/liteprompt"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildlog"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/espidftoolchain"
-	"github.com/wendylabsinc/wendy/go/internal/shared/flock"
+	"github.com/wendylabsinc/wendy/go/internal/shared/litefirmware"
 	"github.com/wendylabsinc/wendy/go/internal/shared/processoutput"
 	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"github.com/wendylabsinc/wendy/go/litebuild"
@@ -112,7 +111,7 @@ type liteBuildOptions struct {
 
 	// simulator is the profile of the simulator that the firmware is built
 	// for (see createLiteSimulator). The values then come from the simulator
-	// section of the master configuration (liteSimulatorGiven), attrs and
+	// section of the master configuration (litefirmware.ConfigureSimulator), attrs and
 	// required are not used, nothing is asked, and the answers of the last
 	// install are neither used nor replaced.
 	simulator string
@@ -302,13 +301,7 @@ var (
 	// liteBuildRoot returns the cache folder of the Wendy Lite build: the
 	// build folders (see litebuild.PrepareSources), the answers and the
 	// lock.
-	liteBuildRoot = func() (string, error) {
-		dir, err := config.CacheDir()
-		if err != nil {
-			return "", err
-		}
-		return filepath.Join(dir, "wendy-lite-build"), nil
-	}
+	liteBuildRoot = litefirmware.CacheRoot
 
 	// liteBuildAnswersPath returns the file that keeps the configurator
 	// answers between runs.
@@ -419,82 +412,31 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (_ *liteFirmware
 	case err != nil:
 		return nil, err
 	}
-	configurator, err := litebuild.NewConfigurator(model, nil)
-	if err != nil {
-		return nil, err
-	}
 	if o.simulator != "" {
-		configurator.Given, err = liteSimulatorGiven(model, src, o.simulator)
-	} else {
-		configurator.Given, err = liteBuildGiven(model, o.attrs, o.required)
+		fmt.Fprintln(out)
+		img, err := litefirmware.BuildSimulator(ctx, dir, model, src, o.simulator, &liteprompt.TUIPrompter{Out: os.Stderr}, litefirmware.CompileOptions{Out: out, RunCommand: runLiteBuildCommand})
+		if err != nil {
+			return nil, err
+		}
+		return &liteFirmware{img: img, chip: chipESP32C6, src: src}, nil
 	}
+	result, err := o.configure(model, out, interactive)
 	if err != nil {
 		return nil, err
 	}
-	answersPath, answersErr := liteBuildAnswersPath()
-	// Without a terminal, the answers of the last run are not used: the
-	// result depends only on the command line. A simulator build asks
-	// nothing, and keeps the answers of the install.
-	saveAnswers := o.simulator == ""
-	if answersErr == nil && interactive && saveAnswers {
-		configurator.Previous = litebuild.LoadAnswers(model, answersPath)
-	}
-	var prompter litebuild.Prompter = &liteprompt.TUIPrompter{In: os.Stdin, Out: os.Stderr}
-	switch {
-	case o.simulator != "":
-		prompter = &liteSimulatorPrompter{TUIPrompter: liteprompt.TUIPrompter{Out: os.Stderr}, src: src, profile: o.simulator}
-	case !interactive:
-		prompter = &noTerminalPrompter{liteprompt.TUIPrompter{Out: os.Stderr}}
-	}
-	fmt.Fprintln(out)
-	result, err := configurator.Run(prompter)
-	if errors.Is(err, tui.ErrCancelled) {
-		return nil, ErrUserCancelled
-	}
-	var givenErr *litebuild.GivenError
-	if errors.As(err, &givenErr) {
-		if o.simulator != "" {
-			return nil, liteSimulatorIncompatible(src, o.simulator, err)
-		}
-		if _, ok := o.attrs[givenErr.Name]; ok {
-			return nil, usageErrorf("--build-attr %v", err)
-		}
-		return nil, fmt.Errorf("Wendy Lite cannot be built for this board: %w", err)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if saveAnswers {
-		if answersErr == nil {
-			answersErr = litebuild.SaveAnswers(model, answersPath, configurator.Previous, result.Inputs)
-		}
-		if answersErr != nil {
-			fmt.Fprintln(os.Stderr, tui.WarningMessage(fmt.Sprintf("The answers are not saved for the next run: %v", answersErr)))
-		}
-	}
-	build, err := liteBuildSteps(model, result)
+	build, err := litefirmware.Steps(model, result)
 	if err != nil {
 		return nil, err
 	}
 	// Before the questions of the device configuration and the long build.
-	if err := liteinstall.CheckCompanionHost(liteBuildGOOS, build.companionIDF); err != nil {
+	if err := liteinstall.CheckCompanionHost(liteBuildGOOS, build.CompanionIDF); err != nil {
 		return nil, err
 	}
-	// Before the long build: the simulator emulates one chip, and the
-	// flasher must know the chip.
-	if o.simulator != "" {
-		if err := checkLiteSimulatorChip(src, o.simulator, build.chip); err != nil {
-			return nil, err
-		}
-	}
-	chip, err := chipModelForTarget(build.chip)
+	chip, err := chipModelForTarget(build.Chip)
 	if err != nil {
 		return nil, err
 	}
-	// Not used by the build: written to compare with configure.py's
-	// sdkconfig.defaults.wendy.
-	sdkconfigText := model.SdkconfigText(model.Header(result.Inputs), result.Inputs, result.Solution)
-	if err := os.WriteFile(filepath.Join(dir, "sdkconfig.wendy.go"), []byte(sdkconfigText), 0o644); err != nil {
+	if err := litefirmware.WriteConfig(dir, model, result); err != nil {
 		return nil, err
 	}
 
@@ -523,57 +465,20 @@ func buildLiteFirmware(ctx context.Context, o liteBuildOptions) (_ *liteFirmware
 			retErr = finishLiteBuildLog(ctx, console, o.errOut, capture, file, retErr)
 		}()
 	}
-	fmt.Fprintln(out)
-	toolchain := espidftoolchain.EIMToolchain{Version: build.eimVersion, Target: build.chip, Preview: build.preview}
-	if err := ensureLiteEIMToolchain(ctx, toolchain, out, interactive && o.simulator == ""); err != nil {
-		return nil, err
-	}
-	if capture, ok := out.(*processoutput.Capture); ok {
-		capture.StartStep("Building Wendy Lite...")
-	}
-
-	fmt.Fprintf(out, "\nBuild folder: %s\n", dir)
-	sourceVersion, err := litebuild.SourceVersion(ctx, dir)
+	img, err := build.Compile(ctx, dir, model.BuildProfile(result.Inputs), litefirmware.CompileOptions{
+		Out: out, Enroll: enroll, RunCommand: runLiteBuildCommand,
+		EnsureToolchain: func(ctx context.Context, toolchain espidftoolchain.EIMToolchain, out io.Writer) error {
+			return ensureLiteEIMToolchain(ctx, toolchain, out, interactive)
+		},
+	})
 	if err != nil {
 		return nil, err
-	}
-	reason, err := liteBuildConfigureReason(ctx, dir, model.BuildProfile(result.Inputs), sourceVersion, build.eimVersion)
-	if err != nil {
-		return nil, err
-	}
-	if reason == "" {
-		fmt.Fprintln(out, "The build folder is configured for these answers: tools/configure.py is skipped.")
-	} else {
-		fmt.Fprintf(out, "Configuring the build: %s.\n", reason)
-		if err := resetLiteBuildFolder(ctx, dir); err != nil {
-			return nil, err
-		}
-		configureArgs := append([]string{"tools/configure.py"}, build.configure...)
-		if err := runLiteBuildCommand(ctx, out, dir, build.eimVersion, "python", configureArgs...); err != nil {
-			return nil, fmt.Errorf("tools/configure.py: %w", err)
-		}
-	}
-	if err := runLiteBuildCommand(ctx, out, dir, build.eimVersion, "idf.py", build.idfArgs("build")...); err != nil {
-		return nil, fmt.Errorf("idf.py build: %w", err)
-	}
-	if enroll {
-		if err := liteinstall.CheckBuildEnrollment(filepath.Join(dir, "build")); err != nil {
-			return nil, err
-		}
-	}
-	if err := runLiteBuildCommand(ctx, out, dir, build.eimVersion, "idf.py", build.idfArgs("merge-bin")...); err != nil {
-		return nil, fmt.Errorf("idf.py merge-bin: %w", err)
-	}
-
-	img, err := LoadEspFlashImage(filepath.Join(dir, "build", "merged-binary.bin"))
-	if err != nil {
-		return nil, fmt.Errorf("loading the merged image: %w", err)
 	}
 	fw := &liteFirmware{img: img, chip: chip, src: src}
-	if build.companionIDF != "" {
+	if build.CompanionIDF != "" {
 		// After the main build: it fetches the ESP-Hosted sources that the
 		// companion build uses.
-		fw.companion, err = buildLiteCompanion(ctx, out, dir, build.companionIDF, interactive && o.simulator == "")
+		fw.companion, err = buildLiteCompanion(ctx, out, dir, build.CompanionIDF, interactive)
 		if err != nil {
 			return nil, err
 		}
@@ -765,93 +670,21 @@ func ensureLiteBuildEIM(ctx context.Context, offer bool) error {
 	return nil
 }
 
-// openLiteBuildFolder resolves the requested Wendy Lite version at url
-// (see litebuild.ResolveSource) and returns its build folder and source.
-// Its progress goes to out. It locks the build cache
-// first: release unlocks it, and calling it more than once is harmless. It
-// checks that the version has a master configuration that this CLI loads
-// (checkLiteBuildSource): a version without it changes nothing in the
-// cache. Then it removes the old build folders
-// (litebuild.PruneBuildFolders), and reuses or clones the folder of the
-// commit (litebuild.PrepareSources).
-func openLiteBuildFolder(ctx context.Context, out io.Writer, url string, nightly bool, version string) (dir string, src litebuild.Source, release func(), err error) {
+// openLiteBuildFolder adds terminal warnings and CLI-specific version guidance.
+func openLiteBuildFolder(ctx context.Context, out io.Writer, url string, nightly bool, version string) (string, litebuild.Source, func(), error) {
 	root, err := liteBuildRoot()
 	if err != nil {
 		return "", litebuild.Source{}, nil, err
 	}
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		return "", litebuild.Source{}, nil, err
-	}
-	// One lock for the cache: the cleanup removes folders that another
-	// build could use.
-	unlock, err := flock.Acquire(filepath.Join(root, ".lock"), 0)
-	if errors.Is(err, flock.ErrTimeout) {
-		return "", litebuild.Source{}, nil, fmt.Errorf("another Wendy Lite build is running (it uses %s): wait until it ends", root)
-	}
-	if err != nil {
-		return "", litebuild.Source{}, nil, fmt.Errorf("locking the Wendy Lite build cache %s: %w", root, err)
-	}
-	defer func() {
-		if err != nil {
-			unlock()
-		}
-	}()
-
-	fmt.Fprintf(out, "Looking up %s at %s...\n", liteBuildRequest(nightly, version), url)
-	src, err = litebuild.ResolveSource(ctx, url, nightly, version)
-	if err != nil {
-		return "", litebuild.Source{}, nil, err
-	}
-	if err := checkLiteBuildSource(ctx, root, url, src); err != nil {
-		return "", litebuild.Source{}, nil, err
-	}
-	logf := func(format string, args ...any) { fmt.Fprintf(out, format+"\n", args...) }
-	warnf := func(format string, args ...any) {
+	warn := func(format string, args ...any) {
 		fmt.Fprintln(os.Stderr, tui.WarningMessage(fmt.Sprintf(format, args...)))
 	}
-	litebuild.PruneBuildFolders(root, src.Commit, logf, warnf)
-	dir, err = litebuild.PrepareSources(ctx, root, url, src, logf)
-	if err != nil {
-		return "", litebuild.Source{}, nil, err
+	dir, src, release, err := litefirmware.OpenFolder(ctx, root, out, warn, url, nightly, version)
+	var bad *litefirmware.IncompatibleError
+	if errors.As(err, &bad) {
+		err = &liteBuildIncompatibleError{src: bad.Source, err: bad.Err}
 	}
-	return dir, src, unlock, nil
-}
-
-// liteBuildRequest names the Wendy Lite version that nightly and version
-// ask for, before litebuild.ResolveSource resolves it.
-func liteBuildRequest(nightly bool, version string) string {
-	switch {
-	case nightly:
-		return "the latest Wendy Lite nightly tag"
-	case version != "":
-		return "wendy-lite " + version
-	}
-	return "the latest Wendy Lite release"
-}
-
-// checkLiteBuildSource checks that src, a version of the wendy-lite
-// repository at url, has a master configuration that this CLI loads: the
-// versions without it are older than the configurator, a newer format needs
-// a newer CLI, and a content that this CLI rejects may need one too. It
-// reads the file in the build folder of src in root when the folder has it,
-// else the file of src at url.
-func checkLiteBuildSource(ctx context.Context, root, url string, src litebuild.Source) error {
-	folder := filepath.Join(root, litebuild.BuildFolderName(src.Commit))
-	data, err := os.ReadFile(litebuild.MasterConfPath(folder))
-	if err != nil {
-		var found bool
-		data, found, err = litebuild.LookupMasterConf(ctx, url, src.Commit)
-		if err != nil {
-			return err
-		}
-		if !found {
-			return liteBuildIncompatible(src)
-		}
-	}
-	if _, err := litebuild.Load(data, litebuild.MasterConfFile); litebuild.IsConfigError(err) {
-		return &liteBuildIncompatibleError{src: src, err: err}
-	}
-	return nil
+	return dir, src, release, err
 }
 
 // liteBuildIncompatibleError is the error of a Wendy Lite version that this
@@ -900,52 +733,6 @@ func (o liteBuildOptions) withVersionHint(err error) error {
 	return err
 }
 
-// liteBuildConfigureReason tells why the wendy-lite checkout in dir needs
-// tools/configure.py for the build profile and the version (see
-// litebuild.ConfigureReason), or for ESP-IDF eimVersion: the CMake
-// configuration is missing, or was made with another ESP-IDF version or
-// Python environment. It
-// returns "" when the checkout is configured, and idf.py build is then
-// incremental.
-func liteBuildConfigureReason(ctx context.Context, dir, profile, version, eimVersion string) (string, error) {
-	reason, err := litebuild.ConfigureReason(dir, profile, version)
-	if err != nil || reason != "" {
-		return reason, err
-	}
-	cachedPython, err := espidftoolchain.CachedBuildPython(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return "the build folder has no CMake configuration", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	if configured := espidftoolchain.BuildIDFVersion(dir); configured != "" && !espidftoolchain.SameIDFVersion(configured, eimVersion) {
-		return fmt.Sprintf("the build folder was configured with ESP-IDF %s, and this build uses ESP-IDF %s", configured, eimVersion), nil
-	}
-	changed, err := espidftoolchain.EIMBuildPythonChanged(ctx, eimVersion, cachedPython)
-	if changed {
-		return "the ESP-IDF Python interpreter path changed", nil
-	}
-	return "", err
-}
-
-// resetLiteBuildFolder prepares the wendy-lite checkout in dir for
-// tools/configure.py. It deletes the ESP-IDF build folder, as the fullclean
-// of idf.py set-target does: deleting it here also works when another
-// ESP-IDF version made it, or when fullclean refuses it (no CMakeCache.txt).
-// It restores the tracked files, which a build changes (the component
-// manager rewrites dependencies.lock for its target): configure.py would
-// otherwise add -dirty to the version.
-func resetLiteBuildFolder(ctx context.Context, dir string) error {
-	if err := os.RemoveAll(filepath.Join(dir, "build")); err != nil {
-		return fmt.Errorf("removing the ESP-IDF build folder: %w", err)
-	}
-	if _, err := litebuild.Git(ctx, dir, "reset", "--quiet", "--hard"); err != nil {
-		return fmt.Errorf("restoring the wendy-lite sources: %w", err)
-	}
-	return nil
-}
-
 // runLiteBuildCommand runs name in dir, in the environment of the ESP-IDF
 // version (an eim name), writing both streams to the capture when enabled.
 func runLiteBuildCommand(ctx context.Context, out io.Writer, dir, version, name string, args ...string) error {
@@ -967,60 +754,46 @@ func runLiteEIMCommand(ctx context.Context, out io.Writer, dir string, cmd *exec
 	return cmd.Run()
 }
 
-// liteBuild is what the build needs from the configurator result.
-type liteBuild struct {
-	chip       string   // the IDF target, for example "esp32s3"
-	eimVersion string   // the eim name of the ESP-IDF version, for example "v6.0.3"
-	preview    bool     // idf.py --preview
-	configure  []string // the NAME=VALUE arguments of configure.py
-	// companionIDF is the eim name of the ESP-IDF version of the ESP-NOW
-	// companion (see buildLiteCompanion); "" when the board has none.
-	companionIDF string
-}
+func (o liteBuildOptions) configure(model *litebuild.Model, out io.Writer, interactive bool) (*litebuild.Result, error) {
+	configurator, err := litebuild.NewConfigurator(model, nil)
+	if err != nil {
+		return nil, err
+	}
+	configurator.Given, err = liteBuildGiven(model, o.attrs, o.required)
+	if err != nil {
+		return nil, err
+	}
+	answersPath, answersErr := liteBuildAnswersPath()
+	// Without a terminal, the answers of the last run are not used: the
+	// result depends only on the command line.
 
-// liteBuildSteps returns what the build needs from the configurator result.
-// configure.py gets the answers and the only allowed values: it then gives
-// the same solution.
-func liteBuildSteps(m *litebuild.Model, res *litebuild.Result) (liteBuild, error) {
-	values := res.Solution.Values
-	chip, ok := values[litebuild.Chip].(string)
-	if !ok {
-		return liteBuild{}, fmt.Errorf("the build configuration has no %s", litebuild.Chip)
+	if answersErr == nil && interactive {
+		configurator.Previous = litebuild.LoadAnswers(model, answersPath)
 	}
-	idfVersion, ok := values[litebuild.IDFVersion].(string)
-	if !ok {
-		return liteBuild{}, fmt.Errorf("the build configuration has no %s", litebuild.IDFVersion)
+	var prompter litebuild.Prompter = &liteprompt.TUIPrompter{In: os.Stdin, Out: os.Stderr}
+	if !interactive {
+		prompter = &noTerminalPrompter{liteprompt.TUIPrompter{Out: os.Stderr}}
 	}
-	preview, ok := values[litebuild.IDFPreview].(bool)
-	if !ok {
-		return liteBuild{}, fmt.Errorf("the build configuration has no %s", litebuild.IDFPreview)
+	fmt.Fprintln(out)
+	result, err := configurator.Run(prompter)
+	if errors.Is(err, tui.ErrCancelled) {
+		return nil, ErrUserCancelled
 	}
-	b := liteBuild{
-		chip:       chip,
-		eimVersion: espidftoolchain.EIMVersion(idfVersion),
-		preview:    preview,
-		configure:  m.Assignments(res.Inputs),
-	}
-	// A master configuration older than the companion has no such attribute.
-	if companion, _ := values[litebuild.ESPNowCompanion].(bool); companion {
-		companionIDF, ok := values[litebuild.ESPNowCompanionIDF].(string)
-		if !ok {
-			return liteBuild{}, fmt.Errorf("the build configuration has no %s", litebuild.ESPNowCompanionIDF)
+	var givenErr *litebuild.GivenError
+	if errors.As(err, &givenErr) {
+		if _, ok := o.attrs[givenErr.Name]; ok {
+			return nil, usageErrorf("--build-attr %v", err)
 		}
-		// The companion is installed through an ESP32-P4 host.
-		if chip != "esp32p4" {
-			return liteBuild{}, fmt.Errorf("the build configuration has an ESP-NOW companion for the %s; only an ESP32-P4 can install one", chip)
-		}
-		b.companionIDF = espidftoolchain.EIMVersion(companionIDF)
+		return nil, fmt.Errorf("Wendy Lite cannot be built for this board: %w", err)
 	}
-	return b, nil
-}
-
-// idfArgs returns the idf.py arguments, with --preview first when the chip
-// is an ESP-IDF preview target.
-func (b liteBuild) idfArgs(args ...string) []string {
-	if b.preview {
-		return append([]string{"--preview"}, args...)
+	if err != nil {
+		return nil, err
 	}
-	return args
+	if answersErr == nil {
+		answersErr = litebuild.SaveAnswers(model, answersPath, configurator.Previous, result.Inputs)
+	}
+	if answersErr != nil {
+		fmt.Fprintln(os.Stderr, tui.WarningMessage(fmt.Sprintf("The answers are not saved for the next run: %v", answersErr)))
+	}
+	return result, nil
 }
