@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
 )
@@ -135,7 +137,7 @@ func (m tourWizardModel) cmdSampleReadiness() tea.Cmd {
 				}
 				text := fmt.Sprintf("the app was deployed, but %s did not return the tour starter response before the readiness deadline; inspect 'wendy device logs --device %s' and rerun from %s: %v", url, m.foundAddr, m.projectPath, ctx.Err())
 				cause := fmt.Errorf("the app was deployed, but %s did not return the tour starter response before the readiness deadline; rerun from %s: %w", url, m.projectPath, ctx.Err())
-				quote := shellQuoteArg
+				quote := agentdial.ShellQuoteArg
 				if runtime.GOOS == "windows" {
 					quote = powershellSingleQuote
 				}

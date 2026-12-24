@@ -13,9 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
 
@@ -73,13 +74,13 @@ func TestExpiredTenantLoginIsNotReportedAsAClockError(t *testing.T) {
 	cfg, expiredAt := meshReportConfig(t, "default")
 	bad := errors.New("remote error: tls: bad certificate")
 
-	before := chooseRejectionError(context.Background(), 0, storedCerts(cfg), bad)
-	if expiredLoginFrom(before) != nil || certificateRefreshReason(before) != "" || !strings.Contains(before.Error(), "device clock") {
+	before := cliDial.ChooseRejectionError(context.Background(), 0, storedCerts(cfg), bad)
+	if agentdial.ExpiredLoginFrom(before) != nil || agentdial.CertificateRefreshReason(before) != "" || !strings.Contains(before.Error(), "device clock") {
 		t.Fatalf("org-only diagnosis changed; want the old clock wording without a tenant: %v", before)
 	}
 
-	err := chooseRejectionErrorForScope(context.Background(), certs.Scope{TenantUUID: meshTenant}, storedCerts(cfg), bad)
-	login := expiredLoginFrom(err)
+	err := cliDial.ChooseRejectionErrorForScope(context.Background(), certs.Scope{TenantUUID: meshTenant}, storedCerts(cfg), bad)
+	login := agentdial.ExpiredLoginFrom(err)
 	if login == nil {
 		t.Fatalf("expired login not found: %v", err)
 	}
@@ -95,7 +96,7 @@ func TestExpiredTenantLoginIsNotReportedAsAClockError(t *testing.T) {
 			t.Fatalf("expired login described with %q: %v", forbidden, err)
 		}
 	}
-	if !login.renewable || login.context != "default" {
+	if !login.Renewable || login.Context != "default" {
 		t.Fatalf("login = %+v, want the renewable default context", login)
 	}
 	if got := ErrorClass(err); got != "auth_login_expired" {
@@ -103,7 +104,7 @@ func TestExpiredTenantLoginIsNotReportedAsAClockError(t *testing.T) {
 	}
 	// Terminal for the entry points: neither another address, the default
 	// device picker nor a Cloud name lookup can help a reachable device.
-	if !errors.Is(err, errProvisionedAgentUnauthorized) || !errors.Is(err, errTLSHandshakeRejected) {
+	if !errors.Is(err, agentdial.ErrProvisionedAgentUnauthorized) || !errors.Is(err, agentdial.ErrTLSHandshakeRejected) {
 		t.Fatalf("classification lost: %v", err)
 	}
 	if failure := classifyLANProbeFailure(models.LANDevice{}, err); failure.Code != "login_expired" || !strings.Contains(failure.Message, "expired at") {
@@ -111,16 +112,16 @@ func TestExpiredTenantLoginIsNotReportedAsAClockError(t *testing.T) {
 	}
 
 	// A development login names the flag that reaches its Cloud.
-	dev := expiredLoginFrom(chooseRejectionErrorForScope(context.Background(), certs.Scope{TenantUUID: devTenant}, storedCerts(cfg), bad))
-	if dev == nil || !strings.Contains(dev.loginStep, "wendy auth login --development") {
+	dev := agentdial.ExpiredLoginFrom(cliDial.ChooseRejectionErrorForScope(context.Background(), certs.Scope{TenantUUID: devTenant}, storedCerts(cfg), bad))
+	if dev == nil || !strings.Contains(dev.LoginStep, "wendy auth login --development") {
 		t.Fatalf("development login = %+v", dev)
 	}
 	// The device's tenant holds a valid login: expiry is not why it refused.
-	if got := chooseRejectionErrorForScope(context.Background(), certs.Scope{TenantUUID: otherTenant}, storedCerts(cfg), bad); expiredLoginFrom(got) != nil {
+	if got := cliDial.ChooseRejectionErrorForScope(context.Background(), certs.Scope{TenantUUID: otherTenant}, storedCerts(cfg), bad); agentdial.ExpiredLoginFrom(got) != nil {
 		t.Fatalf("valid login reported as expired: %v", got)
 	}
 	// No login for the device's tenant at all: not an expired login either.
-	if got := chooseRejectionErrorForScope(context.Background(), certs.Scope{TenantUUID: "00000000-0000-4000-8000-000000000000"}, storedCerts(cfg), bad); expiredLoginFrom(got) != nil {
+	if got := cliDial.ChooseRejectionErrorForScope(context.Background(), certs.Scope{TenantUUID: "00000000-0000-4000-8000-000000000000"}, storedCerts(cfg), bad); agentdial.ExpiredLoginFrom(got) != nil {
 		t.Fatalf("unrelated logins reported as the device's: %v", got)
 	}
 }
@@ -132,13 +133,13 @@ func TestExpiredTenantLoginIsNotReportedAsAClockError(t *testing.T) {
 func TestPinnedRefusalCarriesTheExpiredLogin(t *testing.T) {
 	cfg, _ := meshReportConfig(t, "default")
 	now := time.Now()
-	rejected := &noAuthenticatedEndpointError{msg: "pinned, tls: bad certificate", certSeen: true}
+	rejected := &agentdial.NoAuthenticatedEndpointError{Msg: "pinned, tls: bad certificate", CertSeen: true}
 
-	err := pinnedRefusalError(rejected, meshTenant, storedCerts(cfg), now)
-	if login := expiredLoginFrom(err); login == nil || login.context != "default" {
+	err := agentdial.PinnedRefusalError(rejected, meshTenant, storedCerts(cfg), now)
+	if login := agentdial.ExpiredLoginFrom(err); login == nil || login.Context != "default" {
 		t.Fatalf("expired login not attached: %v", err)
 	}
-	if !blocksUnauthenticatedFallback(err) || !errors.Is(err, errProvisionedAgentUnauthorized) {
+	if !agentdial.BlocksUnauthenticatedFallback(err) || !errors.Is(err, agentdial.ErrProvisionedAgentUnauthorized) {
 		t.Fatalf("pinned refusal lost from the chain: %v", err)
 	}
 	if strings.Contains(err.Error(), "clock") || !strings.Contains(err.Error(), "wendy auth login") {
@@ -147,13 +148,13 @@ func TestPinnedRefusalCarriesTheExpiredLogin(t *testing.T) {
 
 	// Unchanged when nothing rejected our certificate, when the pinned tenant
 	// holds a valid login, and when the pin names no tenant.
-	silent := &noAuthenticatedEndpointError{msg: "pinned, silent"}
+	silent := &agentdial.NoAuthenticatedEndpointError{Msg: "pinned, silent"}
 	for name, got := range map[string]error{
-		"silent":      pinnedRefusalError(silent, meshTenant, storedCerts(cfg), now),
-		"valid login": pinnedRefusalError(rejected, otherTenant, storedCerts(cfg), now),
-		"no tenant":   pinnedRefusalError(rejected, "", storedCerts(cfg), now),
+		"silent":      agentdial.PinnedRefusalError(silent, meshTenant, storedCerts(cfg), now),
+		"valid login": agentdial.PinnedRefusalError(rejected, otherTenant, storedCerts(cfg), now),
+		"no tenant":   agentdial.PinnedRefusalError(rejected, "", storedCerts(cfg), now),
 	} {
-		if expiredLoginFrom(got) != nil {
+		if agentdial.ExpiredLoginFrom(got) != nil {
 			t.Fatalf("%s: expired login attached: %v", name, got)
 		}
 	}
@@ -196,7 +197,7 @@ func TestDialLadderFindsTheDeviceTenantsExpiredLogin(t *testing.T) {
 	withTempCertOrderCache(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	conn, _, err := dialAgentLadderWithCerts(ctx, newDialTarget("mesh-1.local", addr), storedCerts(cfg))
+	conn, _, err := cliDial.WithCerts(ctx, cliDial.NewTarget("mesh-1.local", addr), storedCerts(cfg))
 	if conn != nil {
 		conn.Close()
 		t.Fatal("a refused handshake returned a connection")
@@ -204,7 +205,7 @@ func TestDialLadderFindsTheDeviceTenantsExpiredLogin(t *testing.T) {
 	if got := attempts.Load(); got != 1 {
 		t.Fatalf("TLS attempts = %d, want 1: expired logins stay out of the transport", got)
 	}
-	if login := expiredLoginFrom(err); login == nil || login.context != "default" {
+	if login := agentdial.ExpiredLoginFrom(err); login == nil || login.Context != "default" {
 		t.Fatalf("expired login not diagnosed from the device's tenant: %v", err)
 	}
 }
@@ -225,7 +226,7 @@ func TestExpiredLoginRecoveryRenewsInsteadOfSyncingTheClock(t *testing.T) {
 		{"renewed and connected", true, nil, nil, 1, 1, []string{"expired at", "Renewing it...", "Login renewed. Connected."}},
 		{"renewal refused", true, errors.New("refresh token expired"), nil, 1, 0, []string{"Could not renew the login: refresh token expired"}},
 		{"not renewable", false, nil, nil, 0, 0, nil},
-		{"renewed but refused again", true, nil, errDeviceIdentityRefused, 1, 1, []string{"Login renewed, but the connection retry failed."}},
+		{"renewed but refused again", true, nil, agentdial.ErrDeviceIdentityRefused, 1, 1, []string{"Login renewed, but the connection retry failed."}},
 	} {
 		for _, entry := range []string{"named", "picked"} {
 			t.Run(tc.name+"/"+entry, func(t *testing.T) {
@@ -233,10 +234,10 @@ func TestExpiredLoginRecoveryRenewsInsteadOfSyncingTheClock(t *testing.T) {
 				oldRenew, oldAttempted := renewExpiredLoginFn, expiredLoginRenewalAttempted
 				t.Cleanup(func() { renewExpiredLoginFn, expiredLoginRenewalAttempted = oldRenew, oldAttempted })
 				expiredLoginRenewalAttempted = false
-				login := &expiredLogin{tenant: meshTenant, context: "default", label: "Wendy Labs, Inc.", notAfter: time.Now().Add(-time.Hour), renewable: tc.renewable, loginStep: "Run 'wendy auth login' and sign in to Wendy Labs, Inc., then retry."}
-				cause := tlsHandshakeRejectedError{cause: errors.New("remote error: tls: bad certificate"), expiredLogin: login}
+				login := &agentdial.ExpiredLogin{Tenant: meshTenant, Context: "default", Label: "Wendy Labs, Inc.", NotAfter: time.Now().Add(-time.Hour), Renewable: tc.renewable, LoginStep: "Run 'wendy auth login' and sign in to Wendy Labs, Inc., then retry."}
+				cause := agentdial.TLSHandshakeRejectedError{Cause: errors.New("remote error: tls: bad certificate"), ExpiredLogin: login}
 				renewals, retries := 0, 0
-				renewExpiredLoginFn = func(_ context.Context, got *expiredLogin) error {
+				renewExpiredLoginFn = func(_ context.Context, got *agentdial.ExpiredLogin) error {
 					if got != login {
 						t.Fatalf("renewed %+v, want the device's login", got)
 					}
@@ -276,7 +277,7 @@ func TestExpiredLoginRecoveryRenewsInsteadOfSyncingTheClock(t *testing.T) {
 						t.Fatalf("conn=%v err=%v", conn, err)
 					}
 				default:
-					if conn != nil || expiredLoginFrom(err) != login || !strings.Contains(err.Error(), "wendy auth login") {
+					if conn != nil || agentdial.ExpiredLoginFrom(err) != login || !strings.Contains(err.Error(), "wendy auth login") {
 						t.Fatalf("conn=%v err=%v, want the expired login and its next step", conn, err)
 					}
 				}
@@ -298,7 +299,7 @@ func TestExpiredLoginRecoveryRenewsInsteadOfSyncingTheClock(t *testing.T) {
 // when another process already renewed it.
 func TestRenewExpiredLoginRenewsOnlyThatLogin(t *testing.T) {
 	cfg, _ := meshReportConfig(t, "gmail")
-	login := expiredLoginForTenant(meshTenant, storedCerts(cfg), time.Now())
+	login := agentdial.ExpiredLoginForTenant(meshTenant, storedCerts(cfg), time.Now())
 	if login == nil {
 		t.Fatal("expired login not found")
 	}
@@ -350,15 +351,15 @@ func TestMCPWatchRetriesOnlyWhenNothingAnswered(t *testing.T) {
 		err  error
 		want bool
 	}{
-		"pinned device silent":   {&noAuthenticatedEndpointError{msg: "pinned, nothing answered"}, true},
+		"pinned device silent":   {&agentdial.NoAuthenticatedEndpointError{Msg: "pinned, nothing answered"}, true},
 		"connection refused":     {errors.New("dial tcp 192.168.1.20:50052: connect: connection refused"), true},
 		"deadline":               {context.DeadlineExceeded, true},
 		"i/o timeout":            {errors.New("dial tcp 192.168.1.20:50052: i/o timeout"), true},
-		"expired login":          {chooseRejectionErrorForScope(context.Background(), certs.Scope{TenantUUID: meshTenant}, storedCerts(cfg), bad), false},
-		"pinned, expired login":  {pinnedRefusalError(&noAuthenticatedEndpointError{msg: "pinned", certSeen: true}, meshTenant, storedCerts(cfg), time.Now()), false},
-		"pinned, no login":       {pinnedRefusalError(&noAuthenticatedEndpointError{msg: "pinned"}, meshTenant, nil, time.Now()), false},
-		"TLS rejection":          {newTLSHandshakeRejectedError(bad), false},
-		"identity refused":       {errDeviceIdentityRefused, false},
+		"expired login":          {cliDial.ChooseRejectionErrorForScope(context.Background(), certs.Scope{TenantUUID: meshTenant}, storedCerts(cfg), bad), false},
+		"pinned, expired login":  {agentdial.PinnedRefusalError(&agentdial.NoAuthenticatedEndpointError{Msg: "pinned", CertSeen: true}, meshTenant, storedCerts(cfg), time.Now()), false},
+		"pinned, no login":       {agentdial.PinnedRefusalError(&agentdial.NoAuthenticatedEndpointError{Msg: "pinned"}, meshTenant, nil, time.Now()), false},
+		"TLS rejection":          {agentdial.NewTLSHandshakeRejectedError(bad), false},
+		"identity refused":       {agentdial.ErrDeviceIdentityRefused, false},
 		"not logged in":          {config.ErrNotLoggedIn, false},
 		"unclassified, answered": {errors.New("unexpected agent response"), false},
 	} {
@@ -412,8 +413,8 @@ func TestRenewExpiredLoginRefusesASessionWithoutRefreshToken(t *testing.T) {
 	if err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
-	login := expiredLoginForTenant(meshTenant, storedCerts(cfg), time.Now())
-	if login == nil || login.renewable {
+	login := agentdial.ExpiredLoginForTenant(meshTenant, storedCerts(cfg), time.Now())
+	if login == nil || login.Renewable {
 		t.Fatalf("login = %+v, want a non-renewable expired login", login)
 	}
 	oldRefresh := refreshCertsForAuthFn
@@ -424,5 +425,29 @@ func TestRenewExpiredLoginRefusesASessionWithoutRefreshToken(t *testing.T) {
 	}
 	if err := renewExpiredLogin(context.Background(), login); err == nil {
 		t.Fatal("renewal of a non-OAuth login succeeded")
+	}
+}
+
+func TestRenewExpiredLoginRejectsReplacedIssuer(t *testing.T) {
+	cfg, _ := meshReportConfig(t, "default")
+	login := agentdial.ExpiredLoginForTenant(meshTenant, storedCerts(cfg), time.Now())
+	if login == nil || !login.Renewable {
+		t.Fatalf("expected a renewable expired login, got %+v", login)
+	}
+
+	// Another process replaced the login under the same name and tenant
+	// between the failed handshake and the CLI's renewal attempt.
+	cfg.Auth[0].OAuthIssuer = "https://other.example/issuer"
+	if err := config.Save(cfg); err != nil {
+		t.Fatal(err)
+	}
+	oldRefresh := refreshCertsForAuthFn
+	t.Cleanup(func() { refreshCertsForAuthFn = oldRefresh })
+	refreshCertsForAuthFn = func(context.Context, *config.AuthConfig) error {
+		t.Fatal("refreshed the replacement login")
+		return nil
+	}
+	if err := renewExpiredLogin(t.Context(), login); err == nil {
+		t.Fatal("accepted a replacement login under the original name")
 	}
 }

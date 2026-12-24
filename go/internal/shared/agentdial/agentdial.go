@@ -24,7 +24,7 @@ import (
 // Dialer holds the transport and discovery hooks for a single client.
 // Construct it with New and finish configuring it before concurrent use.
 type Dialer struct {
-	WarnLocalKey         func(error)
+	WarnLocalKey         func(context.Context, error)
 	VMPort               func(name string) (int, bool)
 	LoopbackVM           func(port int) (string, bool)
 	PinMismatch          func(*grpcclient.AgentConnection) (*devicepin.PinMismatchError, bool)

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/browserlogin"
@@ -17,7 +19,7 @@ import (
 // just the endpoint when the session holds no certificate (and thus no org).
 func authSessionLabel(a *config.AuthConfig) string {
 	if len(a.Certificates) > 0 {
-		if name := cachedCloudOrganizationName(a); name != "" {
+		if name := agentdial.CachedCloudOrganizationName(a); name != "" {
 			return fmt.Sprintf("%s — %s", name, a.CloudGRPC)
 		}
 		return fmt.Sprintf("org %s — %s", a.OrganizationKey(), a.CloudGRPC)
@@ -119,7 +121,7 @@ func authPickerItems(cfg *config.Config, orgNames map[string]string) []tui.Picke
 		}
 		if resolved := orgNames[key]; resolved != "" {
 			name = resolved
-		} else if cached := cachedCloudOrganizationName(a); cached != "" {
+		} else if cached := agentdial.CachedCloudOrganizationName(a); cached != "" {
 			name = cached
 		}
 

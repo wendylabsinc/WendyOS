@@ -15,9 +15,9 @@ import (
 func countingBrowse(t *testing.T) *atomic.Int64 {
 	t.Helper()
 	var calls atomic.Int64
-	orig := lanBrowseFn
-	t.Cleanup(func() { lanBrowseFn = orig })
-	lanBrowseFn = func(context.Context, time.Duration) ([]models.LANDevice, error) {
+	orig := cliDial.BrowseLAN
+	t.Cleanup(func() { cliDial.BrowseLAN = orig })
+	cliDial.BrowseLAN = func(context.Context, time.Duration) ([]models.LANDevice, error) {
 		calls.Add(1)
 		return []models.LANDevice{{Hostname: "orin.local", IPAddress: "192.168.0.9"}}, nil
 	}
@@ -32,7 +32,7 @@ func countingBrowse(t *testing.T) *atomic.Int64 {
 func TestResolveMDNSHostRefusesToBrowseInsideAProbe(t *testing.T) {
 	calls := countingBrowse(t)
 
-	got := resolveMDNSHost(discovery.WithinProbe(context.Background()), "orin.local")
+	got := cliDial.ResolveMDNSHost(discovery.WithinProbe(context.Background()), "orin.local")
 
 	if got != "" {
 		t.Fatalf("resolveMDNSHost returned %q inside a probe; it must decline", got)
@@ -47,7 +47,7 @@ func TestResolveMDNSHostRefusesToBrowseInsideAProbe(t *testing.T) {
 func TestResolveMDNSHostStillBrowsesOutsideAProbe(t *testing.T) {
 	calls := countingBrowse(t)
 
-	got := resolveMDNSHost(context.Background(), "orin.local")
+	got := cliDial.ResolveMDNSHost(context.Background(), "orin.local")
 
 	if got != "192.168.0.9" {
 		t.Fatalf("resolveMDNSHost = %q, want the advertised IP 192.168.0.9", got)
@@ -62,13 +62,13 @@ func TestResolveMDNSHostStillBrowsesOutsideAProbe(t *testing.T) {
 // browse, and an unresolvable name inside a probe must not fall through to one.
 func TestResolveHostMDNSFallbackDoesNotBrowseInsideAProbe(t *testing.T) {
 	calls := countingBrowse(t)
-	origLookup := osLookupHostFn
-	t.Cleanup(func() { osLookupHostFn = origLookup })
-	osLookupHostFn = func(context.Context, string) ([]string, error) {
+	origLookup := cliDial.LookupHost
+	t.Cleanup(func() { cliDial.LookupHost = origLookup })
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) {
 		return nil, context.DeadlineExceeded // force the mDNS fallback
 	}
 
-	got := resolveHostMDNSFallback(discovery.WithinProbe(context.Background()), "orin.local")
+	got := cliDial.ResolveHostMDNSFallback(discovery.WithinProbe(context.Background()), "orin.local")
 
 	if got != "" {
 		t.Fatalf("resolveHostMDNSFallback returned %q inside a probe, want \"\"", got)

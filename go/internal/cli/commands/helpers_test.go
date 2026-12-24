@@ -18,6 +18,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
@@ -62,7 +63,7 @@ func TestHostPort(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := hostPort(tt.host, tt.port)
+			got := agentdial.HostPort(tt.host, tt.port)
 			if got != tt.want {
 				t.Fatalf("hostPort(%q, %d) = %q, want %q", tt.host, tt.port, got, tt.want)
 			}
@@ -134,7 +135,7 @@ func TestLANAgentAddressesPrefersIPAddress(t *testing.T) {
 	dev := models.LANDevice{
 		IPAddress: "192.168.1.23",
 		Hostname:  "wendyos-otter.local",
-		Port:      defaultAgentPort,
+		Port:      agentdial.DefaultPort,
 	}
 
 	got := lanAgentAddresses(dev)
@@ -214,7 +215,7 @@ func TestProvisionedAgentAdvertisedMTLSMatchesDiscoveredMTLSDevice(t *testing.T)
 	stubDiscoverLANDevices(t, []models.LANDevice{
 		{
 			IPAddress: "127.0.0.1",
-			Port:      defaultAgentPort + agentMTLSPortOffset,
+			Port:      agentdial.DefaultPort + agentdial.MTLSPortOffset,
 			IsMTLS:    true,
 		},
 	}, nil)
@@ -228,7 +229,7 @@ func TestProvisionedAgentAdvertisedMTLSIgnoresPlaintextDevices(t *testing.T) {
 	stubDiscoverLANDevices(t, []models.LANDevice{
 		{
 			IPAddress: "127.0.0.1",
-			Port:      defaultAgentPort,
+			Port:      agentdial.DefaultPort,
 			IsMTLS:    false,
 		},
 	}, nil)
@@ -242,7 +243,7 @@ func TestProvisionedAgentAdvertisedMTLSMatchesHostnameCaseInsensitively(t *testi
 	stubDiscoverLANDevices(t, []models.LANDevice{
 		{
 			Hostname: "WENDYOS-OTTER.LOCAL.",
-			Port:     defaultAgentPort + agentMTLSPortOffset,
+			Port:     agentdial.DefaultPort + agentdial.MTLSPortOffset,
 			IsMTLS:   true,
 		},
 	}, nil)
@@ -256,7 +257,7 @@ func TestLANAgentAddressesDeduplicatesIdenticalHosts(t *testing.T) {
 	dev := models.LANDevice{
 		IPAddress: "192.168.1.23",
 		Hostname:  "192.168.1.23",
-		Port:      defaultAgentPort,
+		Port:      agentdial.DefaultPort,
 	}
 
 	got := lanAgentAddresses(dev)
@@ -271,7 +272,7 @@ func TestLANAgentAddresses_IPv6LinkLocal(t *testing.T) {
 	dev := models.LANDevice{
 		IPAddress: "fe80::8c13:12bf:4df8:b976%en24",
 		Hostname:  "wendyos-otter.local",
-		Port:      defaultAgentPort,
+		Port:      agentdial.DefaultPort,
 	}
 
 	got := lanAgentAddresses(dev)
@@ -288,7 +289,7 @@ func TestLANAgentAddresses_IPv6LinkLocal(t *testing.T) {
 func TestLANAgentAddresses_IPv6OnlyNoHostname(t *testing.T) {
 	dev := models.LANDevice{
 		IPAddress: "fe80::1%en0",
-		Port:      defaultAgentPort,
+		Port:      agentdial.DefaultPort,
 	}
 
 	got := lanAgentAddresses(dev)
@@ -319,7 +320,7 @@ func TestLANAgentAddressesFallsBackToDefaultPort(t *testing.T) {
 func TestIsCertRejectionErrorIgnoresPlaintextTLSProbe(t *testing.T) {
 	err := errors.New(`rpc error: code = Unavailable desc = connection error: desc = "transport: authentication handshake failed: tls: first record does not look like a TLS handshake"`)
 
-	if isCertRejectionError("192.168.2.253:50052", err) {
+	if agentdial.IsCertRejectionError("192.168.2.253:50052", err) {
 		t.Fatal("isCertRejectionError() = true, want false for plaintext TLS probe")
 	}
 }
@@ -327,7 +328,7 @@ func TestIsCertRejectionErrorIgnoresPlaintextTLSProbe(t *testing.T) {
 func TestIsCertRejectionErrorDetectsTLSAlert(t *testing.T) {
 	err := errors.New("rpc error: code = Unavailable desc = remote error: tls: bad certificate")
 
-	if !isCertRejectionError("192.168.2.253:50052", err) {
+	if !agentdial.IsCertRejectionError("192.168.2.253:50052", err) {
 		t.Fatal("isCertRejectionError() = false, want true for TLS alert")
 	}
 }
@@ -354,7 +355,7 @@ func TestResolveLANAgentVersionFallsBackAcrossAddresses(t *testing.T) {
 	dev := models.LANDevice{
 		IPAddress: "192.168.1.23",
 		Hostname:  "wendyos-otter.local",
-		Port:      defaultAgentPort,
+		Port:      agentdial.DefaultPort,
 	}
 
 	address, _, resp, _, err := resolveLANAgentVersion(context.Background(), dev)
@@ -389,7 +390,7 @@ func TestResolveLANVersionSanitisesProbeStrings(t *testing.T) {
 		return false, &agentpb.GetAgentVersionResponse{Version: "\x1b[31m1.2.3\u202e", Os: "linux\x07", OsVersion: &osVersion}, certs.WendyIdentity{}, nil
 	}
 
-	dev, _, err := resolveLANVersion(context.Background(), models.LANDevice{IPAddress: "192.168.1.50", Port: defaultAgentPort})
+	dev, _, err := resolveLANVersion(context.Background(), models.LANDevice{IPAddress: "192.168.1.50", Port: agentdial.DefaultPort})
 	if err != nil {
 		t.Fatalf("resolveLANVersion() error = %v", err)
 	}
@@ -422,7 +423,7 @@ func TestResolveLANAgentVersionAllowsMTLSHandshakeTime(t *testing.T) {
 		}
 	}
 
-	dev := models.LANDevice{IPAddress: "192.168.1.50", Port: defaultAgentPort}
+	dev := models.LANDevice{IPAddress: "192.168.1.50", Port: agentdial.DefaultPort}
 
 	_, _, resp, _, err := resolveLANAgentVersion(context.Background(), dev)
 	if err != nil {
@@ -444,17 +445,17 @@ func TestResolveLANAgentVersionAllowsMTLSHandshakeTime(t *testing.T) {
 func TestMTLSBudgetInvariants(t *testing.T) {
 	const minTolerableHandshake = 6 * time.Second
 
-	if mtlsProbeTimeout < minTolerableHandshake {
-		t.Fatalf("mtlsProbeTimeout = %s, want >= %s to tolerate a slow ML-DSA handshake on constrained hardware", mtlsProbeTimeout, minTolerableHandshake)
+	if agentdial.ProbeTimeout < minTolerableHandshake {
+		t.Fatalf("mtlsProbeTimeout = %s, want >= %s to tolerate a slow ML-DSA handshake on constrained hardware", agentdial.ProbeTimeout, minTolerableHandshake)
 	}
 	// Evaluate the single-cert budget (the old lanAddressProbeTimeout) against
 	// mtlsProbeTimeout — a single mTLS probe must never be cancelled before it
 	// can answer.
-	singleCertBudget := lanAddressProbeBudget(1)
-	if singleCertBudget <= mtlsProbeTimeout {
-		t.Fatalf("lanAddressProbeBudget(1) (%s) must be strictly greater than mtlsProbeTimeout (%s), or a single mTLS probe can be cancelled before it answers", singleCertBudget, mtlsProbeTimeout)
+	singleCertBudget := agentdial.LanAddressProbeBudget(1)
+	if singleCertBudget <= agentdial.ProbeTimeout {
+		t.Fatalf("lanAddressProbeBudget(1) (%s) must be strictly greater than mtlsProbeTimeout (%s), or a single mTLS probe can be cancelled before it answers", singleCertBudget, agentdial.ProbeTimeout)
 	}
-	if headroom := singleCertBudget - mtlsProbeTimeout; headroom < time.Second {
+	if headroom := singleCertBudget - agentdial.ProbeTimeout; headroom < time.Second {
 		t.Fatalf("lanAddressProbeBudget(1) headroom over mtlsProbeTimeout = %s, want >= 1s so the two budgets can't converge to the point of flaking again", headroom)
 	}
 
@@ -471,7 +472,7 @@ func TestMTLSBudgetInvariants(t *testing.T) {
 		t.Fatalf("maxHandshakeTimeoutRetries = %d, want <= 3 so a genuinely-down device isn't retried into a multi-minute stall", maxHandshakeTimeoutRetries)
 	}
 	const maxSanePerCertBudget = 60 * time.Second
-	singleCertAttempt := 2*mtlsProbeTimeout + agentPlaintextProbeTimeout
+	singleCertAttempt := 2*agentdial.ProbeTimeout + agentdial.AgentPlaintextProbeTimeout
 	worstCasePerCert := time.Duration(maxHandshakeTimeoutRetries+1) * singleCertAttempt
 	if worstCasePerCert > maxSanePerCertBudget {
 		t.Fatalf("worst-case per-certificate direct-connect budget = %s ((retries+1) * (2*mtlsProbeTimeout + agentPlaintextProbeTimeout)), want <= %s so a genuinely-down device with one stored cert fails in bounded time", worstCasePerCert, maxSanePerCertBudget)
@@ -486,21 +487,21 @@ func TestMTLSBudgetInvariants(t *testing.T) {
 // it answered, so the picker showed a failure glyph even though `wendy device
 // info` (uncapped) connected fine.
 func TestLANAddressProbeBudgetScalesWithOrgCount(t *testing.T) {
-	single := lanAddressProbeBudget(1)
-	if want := mtlsProbeTimeout + 2*time.Second; single != want {
+	single := agentdial.LanAddressProbeBudget(1)
+	if want := agentdial.ProbeTimeout + 2*time.Second; single != want {
 		t.Fatalf("lanAddressProbeBudget(1) = %v, want %v", single, want)
 	}
 	// Zero/negative cert counts clamp to the single-probe budget.
-	if got := lanAddressProbeBudget(0); got != single {
+	if got := agentdial.LanAddressProbeBudget(0); got != single {
 		t.Fatalf("lanAddressProbeBudget(0) = %v, want %v (clamped)", got, single)
 	}
 	// Each additional org must add at least one mTLS probe of headroom, so the
 	// last cert tried still has a full mtlsProbeTimeout to answer.
-	if got := lanAddressProbeBudget(2); got < single+mtlsProbeTimeout {
-		t.Fatalf("lanAddressProbeBudget(2) = %v, want >= %v", got, single+mtlsProbeTimeout)
+	if got := agentdial.LanAddressProbeBudget(2); got < single+agentdial.ProbeTimeout {
+		t.Fatalf("lanAddressProbeBudget(2) = %v, want >= %v", got, single+agentdial.ProbeTimeout)
 	}
 	// Budget must be strictly monotonic in the org count.
-	if lanAddressProbeBudget(3) <= lanAddressProbeBudget(2) {
+	if agentdial.LanAddressProbeBudget(3) <= agentdial.LanAddressProbeBudget(2) {
 		t.Fatal("lanAddressProbeBudget must increase with org count")
 	}
 }
@@ -657,11 +658,11 @@ func TestConnectResolvedAgent_NoAuthProvisionedAgentRequiresLogin(t *testing.T) 
 		conn.Close()
 		t.Fatal("connectResolvedAgent() returned a connection for an auth-only agent")
 	}
-	if !errors.Is(err, errProvisionedAgentUnauthorized) {
-		t.Fatalf("connectResolvedAgent() error = %v, want %v", err, errProvisionedAgentUnauthorized)
+	if !errors.Is(err, agentdial.ErrProvisionedAgentUnauthorized) {
+		t.Fatalf("connectResolvedAgent() error = %v, want %v", err, agentdial.ErrProvisionedAgentUnauthorized)
 	}
-	if err.Error() != provisionedAgentUnauthorizedMessage {
-		t.Fatalf("connectResolvedAgent() message = %q, want %q", err.Error(), provisionedAgentUnauthorizedMessage)
+	if err.Error() != agentdial.ProvisionedAgentUnauthorizedMessage {
+		t.Fatalf("connectResolvedAgent() message = %q, want %q", err.Error(), agentdial.ProvisionedAgentUnauthorizedMessage)
 	}
 }
 
@@ -700,7 +701,7 @@ func TestConnectResolvedAgent_ExpectedDevicePreservesMTLSError(t *testing.T) {
 		conn.Close()
 		t.Fatal("connectResolvedAgent() returned a connection for an auth-only agent")
 	}
-	if !errors.Is(err, errNoAuthenticatedEndpoint) {
+	if !errors.Is(err, agentdial.ErrNoAuthenticatedEndpoint) {
 		t.Fatalf("connectResolvedAgent() error = %v, want authenticated endpoint failure", err)
 	}
 	if !strings.Contains(err.Error(), "loading TLS cert") {
@@ -721,7 +722,7 @@ func stubProvisionedMTLSDiscovery(t *testing.T, plaintextAddr string) bool {
 	stubDiscoverLANDevices(t, []models.LANDevice{
 		{
 			IPAddress: host,
-			Port:      port + agentMTLSPortOffset,
+			Port:      port + agentdial.MTLSPortOffset,
 			IsMTLS:    true,
 		},
 	}, nil)
@@ -806,10 +807,10 @@ func seedDeviceCache(t *testing.T, path string, entries ...discoverycache.Entry)
 func TestConnectWithAutoTLSDiagnostics_CacheHitSkipsResolution(t *testing.T) {
 	setTempConfig(t, &config.Config{}) // no certs → plaintext-only ladder
 
-	origLoad, origLookup := deviceCacheLoadFn, osLookupHostFn
+	origLoad, origLookup := cliDial.LoadCache, cliDial.LookupHost
 	defer func() {
-		deviceCacheLoadFn = origLoad
-		osLookupHostFn = origLookup
+		cliDial.LoadCache = origLoad
+		cliDial.LookupHost = origLookup
 	}()
 
 	realAddr := startPlaintextVersionAgent(t)
@@ -822,10 +823,10 @@ func TestConnectWithAutoTLSDiagnostics_CacheHitSkipsResolution(t *testing.T) {
 	seedDeviceCache(t, cachePath, discoverycache.Entry{
 		ID: "orin", DisplayName: "orin", Hostname: "orin.local", IP: realHost, Port: 50051,
 	})
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
 
 	lookupCalls := 0
-	osLookupHostFn = func(context.Context, string) ([]string, error) {
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) {
 		lookupCalls++
 		return nil, errors.New("OS resolver should not run on a fresh cache hit")
 	}
@@ -833,7 +834,7 @@ func TestConnectWithAutoTLSDiagnostics_CacheHitSkipsResolution(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	conn, _, err := connectWithAutoTLSDiagnostics(ctx, "orin.local:"+realPort)
+	conn, _, err := cliDial.Connect(ctx, "orin.local:"+realPort)
 	if err != nil {
 		t.Fatalf("connectWithAutoTLSDiagnostics: %v", err)
 	}
@@ -851,14 +852,14 @@ func TestConnectWithAutoTLSDiagnostics_CacheHitSkipsResolution(t *testing.T) {
 func TestConnectWithAutoTLSDiagnostics_CacheMissUsesOSResolver(t *testing.T) {
 	setTempConfig(t, &config.Config{})
 
-	origLoad, origLookup := deviceCacheLoadFn, osLookupHostFn
+	origLoad, origLookup := cliDial.LoadCache, cliDial.LookupHost
 	defer func() {
-		deviceCacheLoadFn = origLoad
-		osLookupHostFn = origLookup
+		cliDial.LoadCache = origLoad
+		cliDial.LookupHost = origLookup
 	}()
 
 	cachePath := filepath.Join(t.TempDir(), "devices.json") // never seeded: empty cache
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
 
 	realAddr := startPlaintextVersionAgent(t)
 	realHost, realPort, err := net.SplitHostPort(realAddr)
@@ -867,7 +868,7 @@ func TestConnectWithAutoTLSDiagnostics_CacheMissUsesOSResolver(t *testing.T) {
 	}
 
 	lookupCalls := 0
-	osLookupHostFn = func(context.Context, string) ([]string, error) {
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) {
 		lookupCalls++
 		return []string{realHost}, nil
 	}
@@ -875,7 +876,7 @@ func TestConnectWithAutoTLSDiagnostics_CacheMissUsesOSResolver(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	conn, _, err := connectWithAutoTLSDiagnostics(ctx, "orin2.local:"+realPort)
+	conn, _, err := cliDial.Connect(ctx, "orin2.local:"+realPort)
 	if err != nil {
 		t.Fatalf("connectWithAutoTLSDiagnostics: %v", err)
 	}
@@ -900,12 +901,12 @@ func TestConnectWithAutoTLSDiagnostics_CacheMissUsesOSResolver(t *testing.T) {
 func TestConnectWithAutoTLSDiagnostics_StaleCacheRetriesViaMDNS(t *testing.T) {
 	setTempConfig(t, &config.Config{})
 
-	origLoad, origLookup, origBrowse, origTCP := deviceCacheLoadFn, osLookupHostFn, lanBrowseFn, tcpDialTimeoutFn
+	origLoad, origLookup, origBrowse, origTCP := cliDial.LoadCache, cliDial.LookupHost, cliDial.BrowseLAN, cliDial.TCPDial
 	defer func() {
-		deviceCacheLoadFn = origLoad
-		osLookupHostFn = origLookup
-		lanBrowseFn = origBrowse
-		tcpDialTimeoutFn = origTCP
+		cliDial.LoadCache = origLoad
+		cliDial.LookupHost = origLookup
+		cliDial.BrowseLAN = origBrowse
+		cliDial.TCPDial = origTCP
 	}()
 
 	realAddr := startPlaintextVersionAgent(t)
@@ -921,7 +922,7 @@ func TestConnectWithAutoTLSDiagnostics_StaleCacheRetriesViaMDNS(t *testing.T) {
 	seedDeviceCache(t, cachePath, discoverycache.Entry{
 		ID: "orin", DisplayName: "orin", Hostname: "orin.local", IP: staleIP, Port: 50051,
 	})
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
 
 	// This entry is LKG-ineligible (MTLS unset), so the fromCache path now
 	// runs through the same TCP-bounded pre-check (Finding 2) before it ever
@@ -929,24 +930,24 @@ func TestConnectWithAutoTLSDiagnostics_StaleCacheRetriesViaMDNS(t *testing.T) {
 	// real dial to an unbound loopback address, whose refusal timing is
 	// environment-dependent — so the pre-check itself sends this straight to
 	// fresh resolution, exactly the stale-IP path this test means to cover.
-	tcpDialTimeoutFn = func(network, addr string, timeout time.Duration) (net.Conn, error) {
+	cliDial.TCPDial = func(network, addr string, timeout time.Duration) (net.Conn, error) {
 		return nil, errors.New("no route to host")
 	}
 
 	// The OS resolver can't see the device (the Windows/Linux ".local" gap
 	// issue #1155 works around); only the mDNS browse fallback can — which is
 	// what the post-pre-check fall-through must use to reach the device.
-	osLookupHostFn = func(context.Context, string) ([]string, error) {
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) {
 		return nil, errors.New("no such host")
 	}
-	lanBrowseFn = func(context.Context, time.Duration) ([]models.LANDevice, error) {
+	cliDial.BrowseLAN = func(context.Context, time.Duration) ([]models.LANDevice, error) {
 		return []models.LANDevice{{Hostname: "orin.local", IPAddress: realHost}}, nil
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	conn, _, err := connectWithAutoTLSDiagnostics(ctx, "orin.local:"+realPort)
+	conn, _, err := cliDial.Connect(ctx, "orin.local:"+realPort)
 	if err != nil {
 		t.Fatalf("connectWithAutoTLSDiagnostics: %v", err)
 	}
@@ -967,28 +968,28 @@ func TestConnectWithAutoTLSDiagnostics_StaleCacheRetriesViaMDNS(t *testing.T) {
 func TestConnectWithAutoTLSDiagnostics_DoesNotWriteCacheDirectly(t *testing.T) {
 	setTempConfig(t, &config.Config{})
 
-	origLoad, origLookup := deviceCacheLoadFn, osLookupHostFn
+	origLoad, origLookup := cliDial.LoadCache, cliDial.LookupHost
 	defer func() {
-		deviceCacheLoadFn = origLoad
-		osLookupHostFn = origLookup
+		cliDial.LoadCache = origLoad
+		cliDial.LookupHost = origLookup
 	}()
 
 	cachePath := filepath.Join(t.TempDir(), "devices.json")
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
 
 	realAddr := startPlaintextVersionAgent(t)
 	realHost, realPort, err := net.SplitHostPort(realAddr)
 	if err != nil {
 		t.Fatalf("split real address: %v", err)
 	}
-	osLookupHostFn = func(context.Context, string) ([]string, error) {
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) {
 		return []string{realHost}, nil
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	conn, _, err := connectWithAutoTLSDiagnostics(ctx, "orin.local:"+realPort)
+	conn, _, err := cliDial.Connect(ctx, "orin.local:"+realPort)
 	if err != nil {
 		t.Fatalf("connectWithAutoTLSDiagnostics: %v", err)
 	}
@@ -1012,48 +1013,48 @@ func TestConnectWithAutoTLSDiagnostics_DoesNotWriteCacheDirectly(t *testing.T) {
 func TestConnectWithAutoTLSDiagnostics_RejectionClassRetriedWhenAddressRotated(t *testing.T) {
 	setTempConfig(t, &config.Config{})
 
-	origLoad, origLookup, origLadder, origReachable, origTCP := deviceCacheLoadFn, osLookupHostFn, dialAgentLadderFn, cacheFastPathReachableFn, tcpDialTimeoutFn
+	origLoad, origLookup, origLadder, origReachable, origTCP := cliDial.LoadCache, cliDial.LookupHost, cliDial.DialTarget, cliDial.CachedReachable, cliDial.TCPDial
 	defer func() {
-		deviceCacheLoadFn = origLoad
-		osLookupHostFn = origLookup
-		dialAgentLadderFn = origLadder
-		cacheFastPathReachableFn = origReachable
-		tcpDialTimeoutFn = origTCP
+		cliDial.LoadCache = origLoad
+		cliDial.LookupHost = origLookup
+		cliDial.DialTarget = origLadder
+		cliDial.CachedReachable = origReachable
+		cliDial.TCPDial = origTCP
 	}()
 
 	cachePath := filepath.Join(t.TempDir(), "devices.json")
 	seedDeviceCache(t, cachePath, discoverycache.Entry{
 		ID: "orin", DisplayName: "orin", Hostname: "orin.local", IP: "10.0.0.5", Port: 50051,
 	})
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
 
 	// This entry is LKG-ineligible (MTLS unset), so the fromCache path runs
 	// through the same TCP-bounded pre-check. Stub it live so the test
 	// exercises the fromCache ladder + retry logic, not a real network dial.
-	tcpDialTimeoutFn = func(network, addr string, timeout time.Duration) (net.Conn, error) {
+	cliDial.TCPDial = func(network, addr string, timeout time.Duration) (net.Conn, error) {
 		c1, c2 := net.Pipe()
 		go c2.Close()
 		return c1, nil
 	}
 
 	// The lease moved: the name now resolves somewhere else entirely.
-	osLookupHostFn = func(context.Context, string) ([]string, error) {
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) {
 		return []string{"10.0.0.9"}, nil
 	}
 
 	var dialled []string
-	rejectionErr := newTLSHandshakeRejectedError(errors.New("cert rejected"))
-	dialAgentLadderFn = func(_ context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	rejectionErr := agentdial.NewTLSHandshakeRejectedError(errors.New("cert rejected"))
+	cliDial.DialTarget = func(_ context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		dialled = append(dialled, target.Addr)
 		return nil, nil, rejectionErr
 	}
-	cacheFastPathReachableFn = func(context.Context, *grpcclient.AgentConnection, error) bool { return false }
+	cliDial.CachedReachable = func(context.Context, *grpcclient.AgentConnection, error) bool { return false }
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	_, _, err := connectWithAutoTLSDiagnostics(ctx, "orin.local:50051")
-	if !errors.Is(err, errTLSHandshakeRejected) {
+	_, _, err := cliDial.Connect(ctx, "orin.local:50051")
+	if !errors.Is(err, agentdial.ErrTLSHandshakeRejected) {
 		t.Fatalf("err = %v, want the handshake-rejected error to survive the retry", err)
 	}
 	if len(dialled) != 2 || dialled[0] != "10.0.0.5:50051" || dialled[1] != "10.0.0.9:50051" {
@@ -1068,44 +1069,44 @@ func TestConnectWithAutoTLSDiagnostics_OrgMismatchRetriedWhenAddressRotated(t *t
 	setTempConfig(t, &config.Config{})
 	stubOrgNameResolver(t, nil)
 
-	origLoad, origLookup, origLadder, origReachable, origTCP := deviceCacheLoadFn, osLookupHostFn, dialAgentLadderFn, cacheFastPathReachableFn, tcpDialTimeoutFn
+	origLoad, origLookup, origLadder, origReachable, origTCP := cliDial.LoadCache, cliDial.LookupHost, cliDial.DialTarget, cliDial.CachedReachable, cliDial.TCPDial
 	defer func() {
-		deviceCacheLoadFn = origLoad
-		osLookupHostFn = origLookup
-		dialAgentLadderFn = origLadder
-		cacheFastPathReachableFn = origReachable
-		tcpDialTimeoutFn = origTCP
+		cliDial.LoadCache = origLoad
+		cliDial.LookupHost = origLookup
+		cliDial.DialTarget = origLadder
+		cliDial.CachedReachable = origReachable
+		cliDial.TCPDial = origTCP
 	}()
 
 	cachePath := filepath.Join(t.TempDir(), "devices.json")
 	seedDeviceCache(t, cachePath, discoverycache.Entry{
 		ID: "orin", DisplayName: "orin", Hostname: "orin.local", IP: "10.0.0.5", Port: 50051,
 	})
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
 
-	tcpDialTimeoutFn = func(network, addr string, timeout time.Duration) (net.Conn, error) {
+	cliDial.TCPDial = func(network, addr string, timeout time.Duration) (net.Conn, error) {
 		c1, c2 := net.Pipe()
 		go c2.Close()
 		return c1, nil
 	}
-	osLookupHostFn = func(context.Context, string) ([]string, error) {
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) {
 		return []string{"10.0.0.9"}, nil
 	}
 
 	calls := 0
 	certs := []config.CertificateInfo{{OrganizationID: 3}}
-	orgErr := chooseRejectionError(context.Background(), 42, certs, errors.New("boom"))
-	dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+	orgErr := cliDial.ChooseRejectionError(context.Background(), 42, certs, errors.New("boom"))
+	cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		calls++
 		return nil, nil, orgErr
 	}
-	cacheFastPathReachableFn = func(context.Context, *grpcclient.AgentConnection, error) bool { return false }
+	cliDial.CachedReachable = func(context.Context, *grpcclient.AgentConnection, error) bool { return false }
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	var mismatch orgMismatchDeviceError
-	_, _, err := connectWithAutoTLSDiagnostics(ctx, "orin.local:50051")
+	var mismatch agentdial.OrgMismatchDeviceError
+	_, _, err := cliDial.Connect(ctx, "orin.local:50051")
 	if !errors.As(err, &mismatch) {
 		t.Fatalf("err = %v (%T), want an orgMismatchDeviceError", err, err)
 	}
@@ -1120,13 +1121,13 @@ func TestConnectWithAutoTLSDiagnostics_OrgMismatchRetriedWhenAddressRotated(t *t
 func TestConnectWithAutoTLSDiagnostics_SameAddressRetrySkipped(t *testing.T) {
 	setTempConfig(t, &config.Config{})
 
-	origLoad, origLookup, origLadder, origReachable, origTCP := deviceCacheLoadFn, osLookupHostFn, dialAgentLadderFn, cacheFastPathReachableFn, tcpDialTimeoutFn
+	origLoad, origLookup, origLadder, origReachable, origTCP := cliDial.LoadCache, cliDial.LookupHost, cliDial.DialTarget, cliDial.CachedReachable, cliDial.TCPDial
 	defer func() {
-		deviceCacheLoadFn = origLoad
-		osLookupHostFn = origLookup
-		dialAgentLadderFn = origLadder
-		cacheFastPathReachableFn = origReachable
-		tcpDialTimeoutFn = origTCP
+		cliDial.LoadCache = origLoad
+		cliDial.LookupHost = origLookup
+		cliDial.DialTarget = origLadder
+		cliDial.CachedReachable = origReachable
+		cliDial.TCPDial = origTCP
 	}()
 
 	const staleIP = "127.0.0.2"
@@ -1134,13 +1135,13 @@ func TestConnectWithAutoTLSDiagnostics_SameAddressRetrySkipped(t *testing.T) {
 	seedDeviceCache(t, cachePath, discoverycache.Entry{
 		ID: "orin", DisplayName: "orin", Hostname: "orin.local", IP: staleIP, Port: 50051,
 	})
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
 
 	// This entry is LKG-ineligible (MTLS unset), so the fromCache path now
 	// runs through the same TCP-bounded pre-check (Finding 2). Stub it live
 	// so the test still exercises the fromCache ladder + same-address-skip
 	// logic below, not a real network dial.
-	tcpDialTimeoutFn = func(network, addr string, timeout time.Duration) (net.Conn, error) {
+	cliDial.TCPDial = func(network, addr string, timeout time.Duration) (net.Conn, error) {
 		c1, c2 := net.Pipe()
 		go c2.Close()
 		return c1, nil
@@ -1148,21 +1149,21 @@ func TestConnectWithAutoTLSDiagnostics_SameAddressRetrySkipped(t *testing.T) {
 
 	// Re-resolution via the OS resolver yields the EXACT same (stale) IP —
 	// no new information for a retry to find.
-	osLookupHostFn = func(context.Context, string) ([]string, error) {
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) {
 		return []string{staleIP}, nil
 	}
 
 	calls := 0
-	dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+	cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		calls++
 		return nil, nil, errors.New("connection refused")
 	}
-	cacheFastPathReachableFn = func(context.Context, *grpcclient.AgentConnection, error) bool { return false }
+	cliDial.CachedReachable = func(context.Context, *grpcclient.AgentConnection, error) bool { return false }
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if _, _, err := connectWithAutoTLSDiagnostics(ctx, "orin.local:50051"); err == nil {
+	if _, _, err := cliDial.Connect(ctx, "orin.local:50051"); err == nil {
 		t.Fatal("expected the unresolved failure to surface")
 	}
 	if calls != 1 {
@@ -1175,41 +1176,41 @@ func TestConnectWithAutoTLSDiagnostics_SameAddressRetrySkipped(t *testing.T) {
 func TestConnectWithAutoTLSDiagnostics_SkipsRetryWhenContextExpired(t *testing.T) {
 	setTempConfig(t, &config.Config{})
 
-	origLoad, origLadder, origReachable, origTCP := deviceCacheLoadFn, dialAgentLadderFn, cacheFastPathReachableFn, tcpDialTimeoutFn
+	origLoad, origLadder, origReachable, origTCP := cliDial.LoadCache, cliDial.DialTarget, cliDial.CachedReachable, cliDial.TCPDial
 	defer func() {
-		deviceCacheLoadFn = origLoad
-		dialAgentLadderFn = origLadder
-		cacheFastPathReachableFn = origReachable
-		tcpDialTimeoutFn = origTCP
+		cliDial.LoadCache = origLoad
+		cliDial.DialTarget = origLadder
+		cliDial.CachedReachable = origReachable
+		cliDial.TCPDial = origTCP
 	}()
 
 	cachePath := filepath.Join(t.TempDir(), "devices.json")
 	seedDeviceCache(t, cachePath, discoverycache.Entry{
 		ID: "orin", DisplayName: "orin", Hostname: "orin.local", IP: "127.0.0.2", Port: 50051,
 	})
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
 
 	// This entry is LKG-ineligible (MTLS unset), so the fromCache path now
 	// runs through the same TCP-bounded pre-check (Finding 2). Stub it live
 	// so the test still exercises the expired-context retry-skip logic
 	// below, not a real network dial.
-	tcpDialTimeoutFn = func(network, addr string, timeout time.Duration) (net.Conn, error) {
+	cliDial.TCPDial = func(network, addr string, timeout time.Duration) (net.Conn, error) {
 		c1, c2 := net.Pipe()
 		go c2.Close()
 		return c1, nil
 	}
 
 	calls := 0
-	dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+	cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		calls++
 		return nil, nil, errors.New("connection refused")
 	}
-	cacheFastPathReachableFn = func(context.Context, *grpcclient.AgentConnection, error) bool { return false }
+	cliDial.CachedReachable = func(context.Context, *grpcclient.AgentConnection, error) bool { return false }
 
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 
-	if _, _, err := connectWithAutoTLSDiagnostics(ctx, "orin.local:50051"); err == nil {
+	if _, _, err := cliDial.Connect(ctx, "orin.local:50051"); err == nil {
 		t.Fatal("expected an error when the cached IP fails under an already-expired context")
 	}
 	if calls != 1 {
@@ -1233,7 +1234,7 @@ func TestCacheFastPathReachable_BoundsProbeByRemainingDeadline(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	reachable := cacheFastPathReachable(ctx, conn, nil)
+	reachable := agentdial.CacheFastPathReachable(ctx, conn, nil)
 	elapsed := time.Since(start)
 
 	if reachable {
@@ -1258,7 +1259,7 @@ func TestIsMDNSShapedHost(t *testing.T) {
 		{"my-tunnel.wendy.example", false},
 	}
 	for _, c := range cases {
-		if got := isMDNSShapedHost(c.host); got != c.want {
+		if got := agentdial.IsMDNSShapedHost(c.host); got != c.want {
 			t.Errorf("isMDNSShapedHost(%q) = %v, want %v", c.host, got, c.want)
 		}
 	}
@@ -1272,12 +1273,12 @@ func TestIsMDNSShapedHost(t *testing.T) {
 func TestConnectAgentAtAddressWithProvisionedHint_SelfHealsExistingDiscoveryEntry(t *testing.T) {
 	setTempConfig(t, &config.Config{})
 
-	origLoad, origLookup, origBrowse, origTCP := deviceCacheLoadFn, osLookupHostFn, lanBrowseFn, tcpDialTimeoutFn
+	origLoad, origLookup, origBrowse, origTCP := cliDial.LoadCache, cliDial.LookupHost, cliDial.BrowseLAN, cliDial.TCPDial
 	defer func() {
-		deviceCacheLoadFn = origLoad
-		osLookupHostFn = origLookup
-		lanBrowseFn = origBrowse
-		tcpDialTimeoutFn = origTCP
+		cliDial.LoadCache = origLoad
+		cliDial.LookupHost = origLookup
+		cliDial.BrowseLAN = origBrowse
+		cliDial.TCPDial = origTCP
 	}()
 
 	realAddr := startPlaintextVersionAgent(t)
@@ -1293,20 +1294,20 @@ func TestConnectAgentAtAddressWithProvisionedHint_SelfHealsExistingDiscoveryEntr
 		ID: discoveryID, DisplayName: "Orin Nano", Hostname: "orin.local",
 		IP: staleIP, Port: 50051, AgentVersion: "1.4.0", OS: "wendyos",
 	})
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
 
 	// This entry is LKG-ineligible (MTLS unset), so the fromCache path now
 	// runs through the same TCP-bounded pre-check (Finding 2) first. Stub it
 	// dead — deterministic and instant — so the pre-check itself sends this
 	// straight to fresh resolution via the stubs below.
-	tcpDialTimeoutFn = func(network, addr string, timeout time.Duration) (net.Conn, error) {
+	cliDial.TCPDial = func(network, addr string, timeout time.Duration) (net.Conn, error) {
 		return nil, errors.New("no route to host")
 	}
 
-	osLookupHostFn = func(context.Context, string) ([]string, error) {
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) {
 		return nil, errors.New("no such host")
 	}
-	lanBrowseFn = func(context.Context, time.Duration) ([]models.LANDevice, error) {
+	cliDial.BrowseLAN = func(context.Context, time.Duration) ([]models.LANDevice, error) {
 		return []models.LANDevice{{Hostname: "orin.local", IPAddress: realHost}}, nil
 	}
 
@@ -1349,21 +1350,21 @@ func TestConnectAgentAtAddressWithProvisionedHint_SelfHealsExistingDiscoveryEntr
 func TestConnectAgentAtAddressWithProvisionedHint_FailedProbeDoesNotWriteCache(t *testing.T) {
 	setTempConfig(t, &config.Config{})
 
-	origLoad, origLookup := deviceCacheLoadFn, osLookupHostFn
+	origLoad, origLookup := cliDial.LoadCache, cliDial.LookupHost
 	defer func() {
-		deviceCacheLoadFn = origLoad
-		osLookupHostFn = origLookup
+		cliDial.LoadCache = origLoad
+		cliDial.LookupHost = origLookup
 	}()
 
 	cachePath := filepath.Join(t.TempDir(), "devices.json")
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(cachePath) }
 
 	failingAddr := startFailingPlaintextAgent(t)
 	failingHost, failingPort, err := net.SplitHostPort(failingAddr)
 	if err != nil {
 		t.Fatalf("split failing address: %v", err)
 	}
-	osLookupHostFn = func(context.Context, string) ([]string, error) {
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) {
 		return []string{failingHost}, nil
 	}
 
@@ -1380,29 +1381,29 @@ func TestConnectAgentAtAddressWithProvisionedHint_FailedProbeDoesNotWriteCache(t
 }
 
 func TestCachedDeviceHostEntry(t *testing.T) {
-	orig := deviceCacheLoadFn
-	defer func() { deviceCacheLoadFn = orig }()
+	orig := cliDial.LoadCache
+	defer func() { cliDial.LoadCache = orig }()
 
 	path := filepath.Join(t.TempDir(), "devices.json")
 	seedDeviceCache(t, path, discoverycache.Entry{
 		ID: "orin", DisplayName: "orin", Hostname: "orin.local", IP: "10.0.0.5", Port: 50051,
 	})
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
 
-	if e, ok := cachedDeviceHostEntry("orin.local"); !ok || e.IP != "10.0.0.5" {
+	if e, ok := cliDial.CachedDeviceHostEntry("orin.local"); !ok || e.IP != "10.0.0.5" {
 		t.Errorf("cachedDeviceHostEntry(fresh match) = %+v, %v; want IP %q, true", e, ok, "10.0.0.5")
 	}
-	if e, ok := cachedDeviceHostEntry("Orin.LOCAL."); !ok || e.IP != "10.0.0.5" {
+	if e, ok := cliDial.CachedDeviceHostEntry("Orin.LOCAL."); !ok || e.IP != "10.0.0.5" {
 		t.Errorf("cachedDeviceHostEntry(case/dot-insensitive) = %+v, %v; want IP %q, true", e, ok, "10.0.0.5")
 	}
-	if e, ok := cachedDeviceHostEntry("other.local"); ok {
+	if e, ok := cliDial.CachedDeviceHostEntry("other.local"); ok {
 		t.Errorf("cachedDeviceHostEntry(no match) = %+v, %v; want false", e, ok)
 	}
 }
 
 func TestCachedDeviceHostEntry_MatchesStaleEntry(t *testing.T) {
-	orig := deviceCacheLoadFn
-	defer func() { deviceCacheLoadFn = orig }()
+	orig := cliDial.LoadCache
+	defer func() { cliDial.LoadCache = orig }()
 
 	path := filepath.Join(t.TempDir(), "devices.json")
 	c, err := discoverycache.LoadFrom(path)
@@ -1414,41 +1415,41 @@ func TestCachedDeviceHostEntry_MatchesStaleEntry(t *testing.T) {
 	if err := c.Flush(stale); err != nil {
 		t.Fatal(err)
 	}
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
 
-	if e, ok := cachedDeviceHostEntry("orin.local"); !ok || e.IP != "10.0.0.5" {
+	if e, ok := cliDial.CachedDeviceHostEntry("orin.local"); !ok || e.IP != "10.0.0.5" {
 		t.Fatalf("cachedDeviceHostEntry(stale entry) = %+v, %v; want IP 10.0.0.5, true (connect lookup uses any-age entries)", e, ok)
 	}
 }
 
 func TestCachedDeviceHostEntry_LoadErrorYieldsEmpty(t *testing.T) {
-	orig := deviceCacheLoadFn
-	defer func() { deviceCacheLoadFn = orig }()
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return nil, errors.New("boom") }
+	orig := cliDial.LoadCache
+	defer func() { cliDial.LoadCache = orig }()
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return nil, errors.New("boom") }
 
-	if e, ok := cachedDeviceHostEntry("orin.local"); ok {
+	if e, ok := cliDial.CachedDeviceHostEntry("orin.local"); ok {
 		t.Fatalf("cachedDeviceHostEntry(load error) = %+v, %v; want false", e, ok)
 	}
 }
 
 func TestDialAgentLKGSkipsOnTCPPrecheckFailure(t *testing.T) {
-	origTCP := tcpDialTimeoutFn
-	tcpDialTimeoutFn = func(network, addr string, timeout time.Duration) (net.Conn, error) {
-		if timeout != lkgTCPConnectTimeout {
-			t.Errorf("pre-check timeout = %v, want %v", timeout, lkgTCPConnectTimeout)
+	origTCP := cliDial.TCPDial
+	cliDial.TCPDial = func(network, addr string, timeout time.Duration) (net.Conn, error) {
+		if timeout != agentdial.LkgTCPConnectTimeout {
+			t.Errorf("pre-check timeout = %v, want %v", timeout, agentdial.LkgTCPConnectTimeout)
 		}
 		return nil, errors.New("no route to host")
 	}
 	ladderCalled := false
-	origLadder := dialAgentLadderWithCertsFn
-	dialAgentLadderWithCertsFn = func(ctx context.Context, target dialTarget, certs []config.CertificateInfo) (*grpcclient.AgentConnection, error, error) {
+	origLadder := cliDial.DialWithCerts
+	cliDial.DialWithCerts = func(ctx context.Context, target agentdial.Target, certs []config.CertificateInfo) (*grpcclient.AgentConnection, error, error) {
 		ladderCalled = true
 		return nil, nil, errors.New("must not be reached")
 	}
-	t.Cleanup(func() { tcpDialTimeoutFn = origTCP; dialAgentLadderWithCertsFn = origLadder })
+	t.Cleanup(func() { cliDial.TCPDial = origTCP; cliDial.DialWithCerts = origLadder })
 
-	_, _, outcome := dialAgentLKG(context.Background(), discoverycache.Entry{IP: "10.0.0.9", Port: 50052, MTLS: true, OrgID: 2}, "orin.local")
-	if outcome != lkgDeadTCP {
+	_, _, outcome := cliDial.DialCached(context.Background(), discoverycache.Entry{IP: "10.0.0.9", Port: 50052, MTLS: true, OrgID: 2}, "orin.local")
+	if outcome != agentdial.LkgDeadTCP {
 		t.Fatalf("dialAgentLKG outcome = %v, want lkgDeadTCP", outcome)
 	}
 	if ladderCalled {
@@ -1463,16 +1464,16 @@ func TestDialAgentLKGRotatesCertsAndDialsMTLSPort(t *testing.T) {
 		{Certificates: []config.CertificateInfo{selfSignedCLICert(t, 1)}},
 		{Certificates: []config.CertificateInfo{selfSignedCLICertUntil(t, 2, time.Now().Add(-time.Hour))}},
 	}})
-	origTCP := tcpDialTimeoutFn
-	tcpDialTimeoutFn = func(network, addr string, timeout time.Duration) (net.Conn, error) {
+	origTCP := cliDial.TCPDial
+	cliDial.TCPDial = func(network, addr string, timeout time.Duration) (net.Conn, error) {
 		c1, c2 := net.Pipe()
 		go c2.Close()
 		return c1, nil
 	}
 	var gotAddr, gotPinKey string
 	var gotOrgs []int
-	origLadder := dialAgentLadderWithCertsFn
-	dialAgentLadderWithCertsFn = func(ctx context.Context, target dialTarget, certs []config.CertificateInfo) (*grpcclient.AgentConnection, error, error) {
+	origLadder := cliDial.DialWithCerts
+	cliDial.DialWithCerts = func(ctx context.Context, target agentdial.Target, certs []config.CertificateInfo) (*grpcclient.AgentConnection, error, error) {
 		gotAddr = target.Addr
 		gotPinKey = target.PinKey
 		for _, c := range certs {
@@ -1481,12 +1482,12 @@ func TestDialAgentLKGRotatesCertsAndDialsMTLSPort(t *testing.T) {
 		return &grpcclient.AgentConnection{IsMTLS: true}, nil, nil
 	}
 	t.Cleanup(func() {
-		tcpDialTimeoutFn = origTCP
-		dialAgentLadderWithCertsFn = origLadder
+		cliDial.TCPDial = origTCP
+		cliDial.DialWithCerts = origLadder
 	})
 
-	conn, _, outcome := dialAgentLKG(context.Background(), discoverycache.Entry{IP: "10.0.0.9", Port: 50052, MTLS: true, OrgID: 2}, "orin.local")
-	if outcome != lkgConnected || conn == nil {
+	conn, _, outcome := cliDial.DialCached(context.Background(), discoverycache.Entry{IP: "10.0.0.9", Port: 50052, MTLS: true, OrgID: 2}, "orin.local")
+	if outcome != agentdial.LkgConnected || conn == nil {
 		t.Fatalf("dialAgentLKG outcome = %v, conn = %v; want lkgConnected with a connection", outcome, conn)
 	}
 	if gotAddr != "10.0.0.9:50052" {
@@ -1501,38 +1502,38 @@ func TestDialAgentLKGRotatesCertsAndDialsMTLSPort(t *testing.T) {
 }
 
 func TestDialAgentLKGFallsThroughOnPlaintextDowngrade(t *testing.T) {
-	origTCP := tcpDialTimeoutFn
-	tcpDialTimeoutFn = func(network, addr string, timeout time.Duration) (net.Conn, error) {
+	origTCP := cliDial.TCPDial
+	cliDial.TCPDial = func(network, addr string, timeout time.Duration) (net.Conn, error) {
 		c1, c2 := net.Pipe()
 		go c2.Close()
 		return c1, nil
 	}
-	origLadder := dialAgentLadderWithCertsFn
-	dialAgentLadderWithCertsFn = func(ctx context.Context, target dialTarget, certs []config.CertificateInfo) (*grpcclient.AgentConnection, error, error) {
+	origLadder := cliDial.DialWithCerts
+	cliDial.DialWithCerts = func(ctx context.Context, target agentdial.Target, certs []config.CertificateInfo) (*grpcclient.AgentConnection, error, error) {
 		return grpcclient.NewFromConn(nil), nil, nil // IsMTLS=false: ladder fell to plaintext
 	}
-	origCerts := loadStoredCLICertsFn
-	loadStoredCLICertsFn = func() []config.CertificateInfo { return []config.CertificateInfo{{OrganizationID: 1}} }
+	origCerts := cliDial.StoredCertificates
+	cliDial.StoredCertificates = func() ([]config.CertificateInfo, error) { return []config.CertificateInfo{{OrganizationID: 1}}, nil }
 	t.Cleanup(func() {
-		tcpDialTimeoutFn = origTCP
-		dialAgentLadderWithCertsFn = origLadder
-		loadStoredCLICertsFn = origCerts
+		cliDial.TCPDial = origTCP
+		cliDial.DialWithCerts = origLadder
+		cliDial.StoredCertificates = origCerts
 	})
 
-	_, _, outcome := dialAgentLKG(context.Background(), discoverycache.Entry{IP: "10.0.0.9", Port: 50052, MTLS: true}, "orin.local")
-	if outcome != lkgHandshakeFailed {
+	_, _, outcome := cliDial.DialCached(context.Background(), discoverycache.Entry{IP: "10.0.0.9", Port: 50052, MTLS: true}, "orin.local")
+	if outcome != agentdial.LkgHandshakeFailed {
 		t.Fatalf("LKG outcome = %v, want lkgHandshakeFailed for a plaintext downgrade of an entry advertised as mTLS", outcome)
 	}
 }
 
 func TestCacheConnectSuccess_UpsertsFreshEntry(t *testing.T) {
-	orig := deviceCacheLoadFn
-	defer func() { deviceCacheLoadFn = orig }()
+	orig := cliDial.LoadCache
+	defer func() { cliDial.LoadCache = orig }()
 
 	path := filepath.Join(t.TempDir(), "devices.json")
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
 
-	cacheConnectSuccess("orin.local:50051", &grpcclient.AgentConnection{Host: "10.0.0.9"})
+	cliDial.CacheConnectSuccess("orin.local:50051", &grpcclient.AgentConnection{Host: "10.0.0.9"})
 
 	reloaded, err := discoverycache.LoadFrom(path)
 	if err != nil {
@@ -1549,7 +1550,7 @@ func TestCacheConnectSuccess_UpsertsFreshEntry(t *testing.T) {
 	if e.Port != 50051 {
 		t.Errorf("Port = %d, want 50051", e.Port)
 	}
-	if normalizeMDNSHost(e.Hostname) != "orin" {
+	if agentdial.NormalizeMDNSHost(e.Hostname) != "orin" {
 		t.Errorf("Hostname = %q, does not normalize to %q", e.Hostname, "orin")
 	}
 	// No existing entry to reuse an identity from: mint one from the host.
@@ -1559,13 +1560,13 @@ func TestCacheConnectSuccess_UpsertsFreshEntry(t *testing.T) {
 }
 
 func TestCacheConnectSuccess_SkipsLiteralIPHost(t *testing.T) {
-	orig := deviceCacheLoadFn
-	defer func() { deviceCacheLoadFn = orig }()
+	orig := cliDial.LoadCache
+	defer func() { cliDial.LoadCache = orig }()
 
 	path := filepath.Join(t.TempDir(), "devices.json")
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
 
-	cacheConnectSuccess("192.168.1.50:50051", &grpcclient.AgentConnection{Host: "192.168.1.50"})
+	cliDial.CacheConnectSuccess("192.168.1.50:50051", &grpcclient.AgentConnection{Host: "192.168.1.50"})
 
 	if _, err := os.Stat(path); err == nil {
 		t.Fatal("expected no cache file written for a literal-IP host")
@@ -1578,13 +1579,13 @@ func TestCacheConnectSuccess_SkipsLiteralIPHost(t *testing.T) {
 // in the IP field would poison the next cachedDeviceHostEntry lookup with
 // exactly the ".local" resolution gap issue #1155 exists to work around.
 func TestCacheConnectSuccess_RejectsNonIPDialedHost(t *testing.T) {
-	orig := deviceCacheLoadFn
-	defer func() { deviceCacheLoadFn = orig }()
+	orig := cliDial.LoadCache
+	defer func() { cliDial.LoadCache = orig }()
 
 	path := filepath.Join(t.TempDir(), "devices.json")
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
 
-	cacheConnectSuccess("orin.local:50051", &grpcclient.AgentConnection{Host: "orin.local"})
+	cliDial.CacheConnectSuccess("orin.local:50051", &grpcclient.AgentConnection{Host: "orin.local"})
 
 	if _, err := os.Stat(path); err == nil {
 		t.Fatal("expected no cache file written when the dialed host is a name, not an IP")
@@ -1597,13 +1598,13 @@ func TestCacheConnectSuccess_RejectsNonIPDialedHost(t *testing.T) {
 func TestCacheConnectSuccess_SkipsNonMDNSShapedHost(t *testing.T) {
 	for _, host := range []string{"localhost", "device.example.com"} {
 		t.Run(host, func(t *testing.T) {
-			orig := deviceCacheLoadFn
-			defer func() { deviceCacheLoadFn = orig }()
+			orig := cliDial.LoadCache
+			defer func() { cliDial.LoadCache = orig }()
 
 			path := filepath.Join(t.TempDir(), "devices.json")
-			deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
+			cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
 
-			cacheConnectSuccess(host+":50051", &grpcclient.AgentConnection{Host: "10.0.0.9"})
+			cliDial.CacheConnectSuccess(host+":50051", &grpcclient.AgentConnection{Host: "10.0.0.9"})
 
 			if _, err := os.Stat(path); err == nil {
 				t.Fatalf("expected no cache file written for non-mDNS-shaped host %q", host)
@@ -1616,11 +1617,11 @@ func TestCacheConnectSuccess_SkipsNonMDNSShapedHost(t *testing.T) {
 // allowed to surface — cacheConnectSuccess is best-effort and must not panic
 // or otherwise disrupt an already-successful connect.
 func TestCacheConnectSuccess_IgnoresLoadError(t *testing.T) {
-	orig := deviceCacheLoadFn
-	defer func() { deviceCacheLoadFn = orig }()
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return nil, errors.New("boom") }
+	orig := cliDial.LoadCache
+	defer func() { cliDial.LoadCache = orig }()
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return nil, errors.New("boom") }
 
-	cacheConnectSuccess("orin.local:50051", &grpcclient.AgentConnection{Host: "10.0.0.9"})
+	cliDial.CacheConnectSuccess("orin.local:50051", &grpcclient.AgentConnection{Host: "10.0.0.9"})
 }
 
 // Critical fix: cacheConnectSuccess must write under an EXISTING entry (any age)
@@ -1632,8 +1633,8 @@ func TestCacheConnectSuccess_IgnoresLoadError(t *testing.T) {
 // (no probed AgentVersion/OS) must Upsert, not Replace, so it never wipes
 // those fields.
 func TestCacheConnectSuccess_ReusesExistingDiscoveryIdentity(t *testing.T) {
-	orig := deviceCacheLoadFn
-	defer func() { deviceCacheLoadFn = orig }()
+	orig := cliDial.LoadCache
+	defer func() { cliDial.LoadCache = orig }()
 
 	const discoveryID = "3f9b2c10-91b4-4a52-9c11-000000000001"
 	path := filepath.Join(t.TempDir(), "devices.json")
@@ -1641,9 +1642,9 @@ func TestCacheConnectSuccess_ReusesExistingDiscoveryIdentity(t *testing.T) {
 		ID: discoveryID, DisplayName: "Orin Nano", Hostname: "orin.local",
 		IP: "10.0.0.5", Port: 50051, AgentVersion: "1.2.3", OS: "wendyos",
 	})
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
 
-	cacheConnectSuccess("orin.local:50051", &grpcclient.AgentConnection{Host: "10.0.0.6"})
+	cliDial.CacheConnectSuccess("orin.local:50051", &grpcclient.AgentConnection{Host: "10.0.0.6"})
 
 	reloaded, err := discoverycache.LoadFrom(path)
 	if err != nil {
@@ -1679,15 +1680,15 @@ func TestCacheConnectSuccessStoresActualEndpoint(t *testing.T) {
 	if err := seed.Flush(now); err != nil {
 		t.Fatalf("Flush: %v", err)
 	}
-	origLoad := deviceCacheLoadFn
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
-	t.Cleanup(func() { deviceCacheLoadFn = origLoad })
+	origLoad := cliDial.LoadCache
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
+	t.Cleanup(func() { cliDial.LoadCache = origLoad })
 
 	conn := &grpcclient.AgentConnection{Host: "10.0.0.9", IsMTLS: true, Addr: "10.0.0.9:50052"}
-	cacheConnectSuccess("orin.local:50051", conn)
+	cliDial.CacheConnectSuccess("orin.local:50051", conn)
 
 	after, _ := discoverycache.LoadFrom(path)
-	e, ok := cachedDeviceEntry(after, "orin.local")
+	e, ok := agentdial.CachedDeviceEntry(after, "orin.local")
 	if !ok {
 		t.Fatal("entry missing after write-back")
 	}
@@ -1700,7 +1701,7 @@ func TestCacheConnectSuccessStoresActualEndpoint(t *testing.T) {
 }
 
 func TestProvisionedAgentTimeoutDoesNotBlameCredentials(t *testing.T) {
-	err := newProvisionedAgentUnauthorizedError(errors.New("dial tcp 192.168.1.50:50051: i/o timeout"))
+	err := agentdial.NewProvisionedAgentUnauthorizedError(errors.New("dial tcp 192.168.1.50:50051: i/o timeout"))
 	for _, advice := range []string{"upgrade", "refresh-certs", "auth login", "Unauthorized"} {
 		if strings.Contains(err.Error(), advice) {
 			t.Fatalf("timeout gives speculative advice: %s", err)
@@ -1785,7 +1786,7 @@ func TestIsCertRejectionError(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := isCertRejectionError("192.168.2.253:50052", tc.err); got != tc.want {
+			if got := agentdial.IsCertRejectionError("192.168.2.253:50052", tc.err); got != tc.want {
 				t.Errorf("isCertRejectionError(%v) = %v, want %v", tc.err, got, tc.want)
 			}
 		})
@@ -1813,7 +1814,7 @@ func TestRotateCertsForOrg(t *testing.T) {
 		{"no match = unchanged", 9, []int{1, 2, 3, 2}},
 	}
 	for _, tc := range cases {
-		got := orgs(rotateCertsForOrg(certs, tc.orgID))
+		got := orgs(agentdial.RotateCertsForOrg(certs, tc.orgID))
 		if fmt.Sprint(got) != fmt.Sprint(tc.want) {
 			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
 		}
@@ -2381,7 +2382,7 @@ func TestCachedDeviceEntryAnyAgeMostRecentWins(t *testing.T) {
 	cache.Upsert(discoverycache.Entry{ID: "dev-old", Hostname: "orin.local", IP: "10.0.0.8"}, old)
 	cache.Upsert(discoverycache.Entry{ID: "dev-new", Hostname: "orin.local", IP: "10.0.0.9"}, newer)
 
-	e, ok := cachedDeviceEntry(cache, "orin.local")
+	e, ok := agentdial.CachedDeviceEntry(cache, "orin.local")
 	if !ok {
 		t.Fatal("stale entries not matched — connect lookup must be any-age")
 	}
@@ -2389,7 +2390,7 @@ func TestCachedDeviceEntryAnyAgeMostRecentWins(t *testing.T) {
 		t.Errorf("matched IP %q, want most-recent 10.0.0.9", e.IP)
 	}
 	// Bare-name form matches the .local stored form.
-	if _, ok := cachedDeviceEntry(cache, "orin"); !ok {
+	if _, ok := agentdial.CachedDeviceEntry(cache, "orin"); !ok {
 		t.Error("bare hostname did not match .local entry")
 	}
 }
@@ -2418,7 +2419,7 @@ func TestIsCertRejectionErrorClassifiesHandshakeFailures(t *testing.T) {
 		want: true,
 	}}
 	for _, tc := range cases {
-		if got := isCertRejectionError("192.168.2.253:50052", errors.New(tc.msg)); got != tc.want {
+		if got := agentdial.IsCertRejectionError("192.168.2.253:50052", errors.New(tc.msg)); got != tc.want {
 			t.Errorf("%s: isCertRejectionError() = %v, want %v", tc.name, got, tc.want)
 		}
 	}
@@ -2439,12 +2440,12 @@ func TestLoopbackClosedPortIsNotTreatedAsACertRejection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			err := errors.New(tc.msg)
 			for _, addr := range []string{"127.0.0.1:50054", "localhost:50054", "[::1]:50054"} {
-				if isCertRejectionError(addr, err) {
+				if agentdial.IsCertRejectionError(addr, err) {
 					t.Errorf("%s: a loopback closed port still counts as a cert rejection", addr)
 				}
 			}
 			for _, addr := range []string{"192.168.2.253:50052", "robot.local:50052", "[2001:db8::1]:50052"} {
-				if !isCertRejectionError(addr, err) {
+				if !agentdial.IsCertRejectionError(addr, err) {
 					t.Errorf("%s: a handshake failure off loopback stopped counting as a cert rejection", addr)
 				}
 			}
@@ -2460,7 +2461,7 @@ func TestLoopbackStillRejectsTLSAlertsAndOtherHandshakeFailures(t *testing.T) {
 		// A transport detail must not hide an explicit TLS rejection signal.
 		`transport: authentication handshake failed: read tcp 127.0.0.1:62970->127.0.0.1:50054: read: connection reset by peer; remote error: tls: bad certificate`,
 	} {
-		if !isCertRejectionError("127.0.0.1:50054", errors.New(msg)) {
+		if !agentdial.IsCertRejectionError("127.0.0.1:50054", errors.New(msg)) {
 			t.Errorf("loopback handshake failure stopped counting as a cert rejection: %s", msg)
 		}
 	}

@@ -5,9 +5,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
+
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -32,7 +35,7 @@ func TestCloudDefaultIdentityMustMatchSavedPin(t *testing.T) {
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("identity check = %v, want error %t", err, tc.wantErr)
 			}
-			if tc.wantErr && (!errors.Is(err, errDeviceIdentityRefused) || !strings.Contains(err.Error(), "wendy device unpin")) {
+			if tc.wantErr && (!errors.Is(err, agentdial.ErrDeviceIdentityRefused) || !strings.Contains(err.Error(), "wendy device unpin")) {
 				t.Fatalf("identity mismatch = %v, want actionable identity refusal", err)
 			}
 		})
@@ -69,7 +72,7 @@ func TestCloudDefaultIdentityUsesPKIBindingInsteadOfAssetID(t *testing.T) {
 		t.Fatalf("bound device refused: %v", err)
 	}
 	wrong := certs.WendyIdentity{Principal: certs.DeviceSPIFFEURI(tenant, assetID)}
-	if err := verifyCloudPinnedIdentity("simsim", &wrong, actual); !errors.Is(err, errDeviceIdentityRefused) {
+	if err := verifyCloudPinnedIdentity("simsim", &wrong, actual); !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 		t.Fatalf("database ID accepted as device identity: %v", err)
 	}
 }

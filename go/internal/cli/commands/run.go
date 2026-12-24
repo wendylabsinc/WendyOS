@@ -6,6 +6,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectcheck"
+
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"time"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
@@ -32,22 +52,6 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"gopkg.in/yaml.v3"
-	"io"
-	"net"
-	"net/netip"
-	"os"
-	"os/exec"
-	"os/signal"
-	"path/filepath"
-	"runtime"
-	"sort"
-	"strconv"
-	"strings"
-	"sync/atomic"
-	"syscall"
-	"time"
-
-	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 )
 
 var cliStyle = lipgloss.NewStyle().Foreground(tui.ColorDim)
@@ -856,7 +860,7 @@ func resolveWithCloudFallback(ctx context.Context, cloudName string, opts ...res
 	// is pinned here.
 	cloudConn, cloudErr := cloudFallbackConnectFn(ctx, cfg, deviceName)
 	if cloudErr != nil {
-		if errors.Is(cloudErr, errDeviceIdentityRefused) {
+		if errors.Is(cloudErr, agentdial.ErrDeviceIdentityRefused) {
 			return nil, cloudErr
 		}
 		return nil, err
@@ -1247,18 +1251,7 @@ func appConfigFileMissing(cfgPath string) (bool, error) {
 // not probe during dial still perform the RPC here, then make the result
 // available to later run phases on this connection.
 func agentVersionForRun(ctx context.Context, conn *grpcclient.AgentConnection) (*agentpb.GetAgentVersionResponse, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if resp, ok := conn.CachedAgentVersion(); ok {
-		return resp, nil
-	}
-	resp, err := conn.AgentService.GetAgentVersion(ctx, &agentpb.GetAgentVersionRequest{})
-	if err != nil {
-		return nil, err
-	}
-	conn.CacheAgentVersion(resp)
-	return resp, nil
+	return projectcheck.AgentVersion(ctx, conn)
 }
 
 func preflightMissingAppConfigForMacTarget(ctx context.Context, target *SelectedDevice, projectType string) error {
@@ -2953,7 +2946,7 @@ func startExistingContainer(ctx context.Context, conn *grpcclient.AgentConnectio
 // HTTP-over-mesh probes complete a request instead of leaving an empty relayed TCP connection in
 // front of the browser request that follows.
 func makeReadinessProbe(hostname string, port int, useHTTP bool) (string, func(context.Context) error, func()) {
-	return makeReadinessProbeWithDial(hostname, port, useHTTP, deviceLinkDialFn)
+	return makeReadinessProbeWithDial(hostname, port, useHTTP, cliDial.DeviceLinkDial)
 }
 
 func makeAgentReadinessProbe(conn *grpcclient.AgentConnection, hostname string, port int, useHTTP bool) (string, func(context.Context) error, func()) {
@@ -3199,7 +3192,7 @@ func activeMeshHost(ctx context.Context, conn *grpcclient.AgentConnection) strin
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	addrs, err := osLookupHostFn(lookupCtx, conn.MeshHost)
+	addrs, err := cliDial.LookupHost(lookupCtx, conn.MeshHost)
 	if err != nil {
 		return ""
 	}
@@ -3231,7 +3224,7 @@ const cloudLANProbeTimeout = 1500 * time.Millisecond
 // defaultAgentPort+agentMTLSPortOffset and shuts the plaintext port down (see
 // cloud_tunnel.go); the plaintext port covers an agent that still serves it.
 // A variable so tests can point it at a local listener.
-var cloudLANAgentPorts = []int{defaultAgentPort + agentMTLSPortOffset, defaultAgentPort}
+var cloudLANAgentPorts = []int{agentdial.DefaultPort + agentdial.MTLSPortOffset, agentdial.DefaultPort}
 
 // lanAddressReachable reports whether this machine can reach ip, a cloud
 // device's LAN address: whether a TCP connect to one of the device agent's

@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 )
 
 func TestWithNextStepsKeepsTextLayoutAndExposesSteps(t *testing.T) {
@@ -66,7 +68,7 @@ func TestErrorsWithAdviceExposeTheirSteps(t *testing.T) {
 		t.Errorf("StripNextSteps = %q, want %q", got, want)
 	}
 
-	tlsErr := newTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate"))
+	tlsErr := agentdial.NewTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate"))
 	if got, want := NextSteps(fmt.Errorf("connecting: %w", tlsErr)), []string{
 		"If the device clock may be wrong, run 'wendy device sync-time' on the same LAN, then retry.",
 		"For connection details rerun with WENDY_TLS_DEBUG=1.",
@@ -77,8 +79,8 @@ func TestErrorsWithAdviceExposeTheirSteps(t *testing.T) {
 		t.Errorf("TLS rejection text changed: %q", tlsErr.Error())
 	}
 
-	unauthorized := newProvisionedAgentUnauthorizedError(nil)
-	if unauthorized.Error() != provisionedAgentUnauthorizedMessage || !errors.Is(unauthorized, errProvisionedAgentUnauthorized) {
+	unauthorized := agentdial.NewProvisionedAgentUnauthorizedError(nil)
+	if unauthorized.Error() != agentdial.ProvisionedAgentUnauthorizedMessage || !errors.Is(unauthorized, agentdial.ErrProvisionedAgentUnauthorized) {
 		t.Errorf("unauthorized = %q, want the sentinel's text and identity", unauthorized.Error())
 	}
 	if got, want := NextSteps(unauthorized), []string{"Run 'wendy auth login' with an account that can access this provisioned wendy-agent."}; !reflect.DeepEqual(got, want) {
@@ -91,22 +93,22 @@ func TestErrorsWithAdviceExposeTheirSteps(t *testing.T) {
 	}{
 		{
 			name: "peer claims expiry",
-			err:  newProvisionedAgentUnauthorizedError(errors.New("tls: expired certificate")),
+			err:  agentdial.NewProvisionedAgentUnauthorizedError(errors.New("tls: expired certificate")),
 			want: []string{"If the device clock may be wrong, run 'wendy device sync-time' on the same LAN, then retry.", "For connection details rerun with WENDY_TLS_DEBUG=1."},
 		},
 		{
 			name: "client authentication capability missing",
-			err:  newProvisionedAgentUnauthorizedError(errors.New("certificate is not valid for client authentication")),
+			err:  agentdial.NewProvisionedAgentUnauthorizedError(errors.New("certificate is not valid for client authentication")),
 			want: []string{"Run 'wendy auth refresh-certs', then retry."},
 		},
 		{
 			name: "timeout",
-			err:  newProvisionedAgentUnauthorizedError(errors.New("i/o timeout")),
+			err:  agentdial.NewProvisionedAgentUnauthorizedError(errors.New("i/o timeout")),
 			want: []string{"Check its network connection and retry.", "For connection details rerun with WENDY_TLS_DEBUG=1."},
 		},
 		{
 			name: "other transport failure",
-			err:  newProvisionedAgentUnauthorizedError(errors.New("EOF")),
+			err:  agentdial.NewProvisionedAgentUnauthorizedError(errors.New("EOF")),
 			want: []string{"For connection details rerun with WENDY_TLS_DEBUG=1."},
 		},
 	} {

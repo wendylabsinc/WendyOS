@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudroster"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -44,11 +45,11 @@ func TestUUIDCloudDiscoveryReplacesLegacyHostnamePin(t *testing.T) {
 			if pin.Principal != principal || pin.AssetID != id || pin.OrgID != 0 || pin.CloudGRPC != auth.CloudGRPC || pin.Source != config.PinSourceCloud {
 				t.Fatalf("legacy hostname pin not refreshed: %+v", pin)
 			}
-			obs := observedDeviceIdentity{mTLS: true, assetID: id, principal: principal}
+			obs := agentdial.ObservedIdentity{MTLS: true, AssetID: id, Principal: principal}
 			if _, err := applyDeviceIdentity(cfg, "online-device.local", "", obs); err != nil {
 				t.Fatalf("refreshed hostname rejected: %v", err)
 			}
-			obs.principal = certs.DeviceSPIFFEURI(pinUUIDOtherTenant, id)
+			obs.Principal = certs.DeviceSPIFFEURI(pinUUIDOtherTenant, id)
 			if _, err := applyDeviceIdentity(cfg, "online-device.local", "", obs); err == nil {
 				t.Fatal("accepted a different tenant after refreshing")
 			}
@@ -117,7 +118,7 @@ func TestUUIDCloudLookupKeepsPinnedNameRefused(t *testing.T) {
 		if pin != before {
 			t.Fatalf("attempt %d: a Cloud lookup replaced the pinned identity: %+v", attempt, pin)
 		}
-		selector := cloudNameSelector("online-device", expectedIdentityForPin(pin))
+		selector := cloudNameSelector("online-device", agentdial.ExpectedIdentityForPin(pin))
 		if _, err := pickCloudDiscoveryDevice(context.Background(), auth, selector, ""); err == nil {
 			t.Fatalf("attempt %d reached the name's new holder", attempt)
 		}

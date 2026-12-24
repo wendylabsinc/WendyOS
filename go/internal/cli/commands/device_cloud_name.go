@@ -7,9 +7,10 @@ import (
 	"net"
 	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 
 var connectCloudLookupFn = connectToCloudAgentWithAuthExpecting
@@ -37,14 +38,14 @@ func connectKnownCloudName(ctx context.Context, device string, options resolveCo
 	if err != nil {
 		return nil, false, nil
 	}
-	pin, _, pinned := lookupPin(cfg, pinKeyForAddr(device))
-	expected := expectedIdentityForPin(pin)
+	pin, _, pinned := agentdial.LookupPin(cfg, cliDial.PinKeyForAddr(device))
+	expected := agentdial.ExpectedIdentityForPin(pin)
 	if !pinned || pin.Source != config.PinSourceCloud || pin.CloudGRPC == "" || expected == nil || expected.EntityType != certs.EntityAsset || expected.EntityID == "" {
 		return nil, false, nil
 	}
 	conn, err := connectToPinnedCloudName(ctx, cfg, device)
 	if err != nil {
-		var localPin *localPinnedUnreachableError
+		var localPin *agentdial.LocalPinnedUnreachableError
 		if errors.As(err, &localPin) {
 			return nil, false, nil // Try the pinned device on the LAN.
 		}
@@ -73,7 +74,7 @@ func recordKnownCloudLookup(lookup *knownCloudLookup) resolveOption {
 
 // A refusal stands over any other evidence; another route must not bypass it.
 func cloudNameRefusal(err error) bool {
-	return stopConnectionRecovery(err) || errors.Is(err, errProvisionedAgentUnauthorized) || errors.Is(err, errTLSHandshakeRejected)
+	return stopConnectionRecovery(err) || errors.Is(err, agentdial.ErrProvisionedAgentUnauthorized) || errors.Is(err, agentdial.ErrTLSHandshakeRejected)
 }
 
 // localMissDefersToCloud reports whether a failed local connection to device
@@ -84,8 +85,8 @@ func localMissDefersToCloud(ctx context.Context, device string, cause error) boo
 	missingExpected := errors.Is(cause, certs.ErrExpectedDeviceIdentity)
 	return device != "" && !strings.ContainsAny(device, ".:/[]") && net.ParseIP(device) == nil &&
 		cause != nil && ctx.Err() == nil && !cloudFallbackDisabled("") &&
-		(!stopConnectionRecovery(cause) || missingExpected) && !errors.Is(cause, errProvisionedAgentUnauthorized) &&
-		!errors.Is(cause, errTLSHandshakeRejected) && (isResolverMiss(cause) || missingExpected)
+		(!stopConnectionRecovery(cause) || missingExpected) && !errors.Is(cause, agentdial.ErrProvisionedAgentUnauthorized) &&
+		!errors.Is(cause, agentdial.ErrTLSHandshakeRejected) && (isResolverMiss(cause) || missingExpected)
 }
 
 // An explicit Cloud display name or UUID need not exist in local DNS. After
@@ -133,12 +134,12 @@ func connectToPinnedCloudName(ctx context.Context, cfg *config.Config, name stri
 	var auth *config.AuthConfig
 	var expected *certs.WendyIdentity
 	var err error
-	key := pinKeyForAddr(name)
-	if hasSavedLocalDeviceKey(key) {
-		return nil, &localPinnedUnreachableError{msg: fmt.Sprintf("device %q has a saved Closed-device key and cannot be reached by cloud name; if you verified that it was enrolled, run 'wendy device unpin %s'", name, key)}
+	key := cliDial.PinKeyForAddr(name)
+	if cliDial.HasSavedLocalDeviceKey(key) {
+		return nil, &agentdial.LocalPinnedUnreachableError{Msg: fmt.Sprintf("device %q has a saved Closed-device key and cannot be reached by cloud name; if you verified that it was enrolled, run 'wendy device unpin %s'", name, key)}
 	}
-	if pin, key, pinned := lookupPin(cfg, key); pinned {
-		expected = expectedIdentityForPin(pin)
+	if pin, key, pinned := agentdial.LookupPin(cfg, key); pinned {
+		expected = agentdial.ExpectedIdentityForPin(pin)
 		auth, err = resolvePinnedCloudAuth(ctx, cfg, key, pin)
 	} else {
 		auth, err = pickAuthEntry("")
@@ -196,5 +197,5 @@ func resolvePinnedCloudAuth(ctx context.Context, cfg *config.Config, key string,
 // An organization-only pin can never match a tenant login, so unpinning is the
 // way forward once its organization has migrated.
 func noPinnedCloudLogin(lead, key string) error {
-	return commandErrorf(config.ErrNotLoggedIn, "%s Log in to that organization, or if the device moved to another organization, run: wendy device unpin %s", fmt.Sprintf(lead, key), shellQuoteArg(key))
+	return commandErrorf(config.ErrNotLoggedIn, "%s Log in to that organization, or if the device moved to another organization, run: wendy device unpin %s", fmt.Sprintf(lead, key), agentdial.ShellQuoteArg(key))
 }

@@ -5,28 +5,31 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
-	"github.com/wendylabsinc/wendy/go/remotebuild"
 	"io"
 	"net"
 	"path/filepath"
 	"strconv"
 	"strings"
 
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/peer"
-	"google.golang.org/grpc/status"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
+	"github.com/wendylabsinc/wendy/go/remotebuild"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
+
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
@@ -648,7 +651,7 @@ func appRepository(appCfg *appconfig.AppConfig) string {
 // currently reach the standard provisioned-agent port, so use that default.
 func connectedTargetAgentPort(ctx context.Context, target *grpcclient.AgentConnection) (uint32, error) {
 	if target.Addr == "" {
-		return uint32(defaultAgentPort + agentMTLSPortOffset), nil
+		return uint32(agentdial.DefaultPort + agentdial.MTLSPortOffset), nil
 	}
 	address := target.Addr
 	if _, matched, err := sessionbroker.ParseMeshSelector(address); err != nil {

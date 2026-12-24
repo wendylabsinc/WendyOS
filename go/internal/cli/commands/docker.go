@@ -3068,7 +3068,7 @@ func startMTLSRegistryHTTPProxy(target, certPEM, keyPEM, caPEM string) (*mtlsReg
 		},
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-				return deviceLinkDialFn(ctx, addr)
+				return cliDial.DeviceLinkDial(ctx, addr)
 			},
 			TLSClientConfig: &tls.Config{
 				Certificates: []tls.Certificate{cert},
@@ -3178,7 +3178,7 @@ type registryProxy struct {
 
 func startRegistryProxy(ctx context.Context, listenAddr string, target string) (*registryProxy, error) {
 	return startRegistryProxyWithDialer(ctx, listenAddr, func(ctx context.Context) (net.Conn, error) {
-		return deviceLinkDialFn(ctx, target)
+		return cliDial.DeviceLinkDial(ctx, target)
 	}, target)
 }
 
@@ -3354,7 +3354,7 @@ func resolveHostPreferRoutable(hostname string) string {
 		// The shipped CGO_ENABLED=0 binary can't resolve ".local" via the OS
 		// resolver; fall back to an mDNS browse so a device reached by its
 		// ".local" name still resolves for registry use (issue #1155).
-		if ip := resolveMDNSHost(context.Background(), hostname); ip != "" {
+		if ip := cliDial.ResolveMDNSHost(context.Background(), hostname); ip != "" {
 			addrs = []string{ip}
 		} else {
 			return ""

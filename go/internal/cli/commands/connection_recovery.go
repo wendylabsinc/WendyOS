@@ -10,97 +10,20 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/timeproof"
 )
 
-// Capture local credential evidence when the dial fails, rather than reading
-// mutable configuration while formatting an error. If the device's org is
-// known, unrelated sessions cannot establish or disprove its credential expiry.
-func expiredClientCertificateReason(org int32, credentials []config.CertificateInfo, now time.Time) string {
-	count := 0
-	for _, credential := range credentials {
-		if org != 0 && credential.OrganizationID != int(org) {
-			continue
-		}
-		count++
-		if !certExpired(credential, now) {
-			return ""
-		}
-	}
-	if count == 0 {
-		return ""
-	}
-	return "The available client certificates are expired by this computer's clock. Check this computer's clock before refreshing."
-}
-
-// A peer's generic TLS alert (including "expired certificate") describes its
-// verdict using its own clock. Only local expiry evidence or a specific missing
-// clientAuth capability warrants offering to reissue credentials.
-func certificateRefreshReason(err error) string {
-	if rejection, ok := err.(tlsHandshakeRejectedError); ok {
-		if rejection.refreshReason != "" {
-			return rejection.refreshReason
-		}
-		return certificateRefreshReason(rejection.cause)
-	}
-	if err == nil {
-		return ""
-	}
-	if wrapped, ok := err.(interface{ Unwrap() []error }); ok {
-		for _, cause := range wrapped.Unwrap() {
-			if reason := certificateRefreshReason(cause); reason != "" {
-				return reason
-			}
-		}
-		return ""
-	}
-	if cause := errors.Unwrap(err); cause != nil {
-		return certificateRefreshReason(cause)
-	}
-	if strings.Contains(err.Error(), "certificate is not valid for client authentication") {
-		return "The client certificate does not permit client authentication."
-	}
-	return ""
-}
-
-func isCertRefreshableError(err error) bool { return certificateRefreshReason(err) != "" }
-
-func tlsRecoveryMessage(err error) string {
-	if login := expiredLoginFrom(err); login != nil {
-		return login.message() + "\n  " + login.loginStep
-	}
-	message := "TLS authentication failed. A wrong device clock or incompatible credentials may be responsible."
-	if reason := certificateRefreshReason(err); reason != "" {
-		message = "TLS authentication failed. " + reason
-	}
-	return message + "\n  " + strings.Join(tlsRecoveryNextSteps(err), "\n  ")
-}
-
-func tlsRecoveryNextSteps(err error) []string {
-	if login := expiredLoginFrom(err); login != nil {
-		return []string{login.loginStep}
-	}
-	if certificateRefreshReason(err) != "" {
-		var rejection tlsHandshakeRejectedError
-		errors.As(err, &rejection)
-		return []string{refreshCertsStep(rejection.switchStep)}
-	}
-	return []string{
-		"If the device clock may be wrong, run 'wendy device sync-time' on the same LAN, then retry.",
-		"For connection details rerun with WENDY_TLS_DEBUG=1.",
-	}
-}
-
 func stopConnectionRecovery(err error) bool {
-	var org orgMismatchDeviceError
+	var org agentdial.OrgMismatchDeviceError
 	var identity *certs.IdentityMismatchError
 	var pin certs.BlockingPinError
 	return errors.Is(err, context.Canceled) || errors.Is(err, ErrUserCancelled) ||
-		errors.Is(err, certs.ErrExpectedDeviceIdentity) ||
-		errors.Is(err, errDeviceIdentityRefused) || errors.As(err, &org) ||
+		agentdial.IsProfileReadError(err) || errors.Is(err, certs.ErrExpectedDeviceIdentity) ||
+		errors.Is(err, agentdial.ErrDeviceIdentityRefused) || errors.As(err, &org) ||
 		errors.As(err, &identity) || errors.As(err, &pin)
 }
 
@@ -115,7 +38,7 @@ func recoverAgentConnection(ctx context.Context, device string, nonInteractive b
 	if stopConnectionRecovery(cause) {
 		return nil, cause
 	}
-	if !isCertRefreshableError(cause) {
+	if !agentdial.IsCertRefreshableError(cause) {
 		conn, err := recoverRejectedHandshake(ctx, device, cause, retry)
 		if err == nil {
 			return conn, nil
@@ -131,7 +54,7 @@ func recoverAgentConnection(ctx context.Context, device string, nonInteractive b
 // time proof: the device refused a certificate that has expired by this
 // computer's own clock, and the device clock cannot change that.
 func recoverRejectedHandshake(ctx context.Context, device string, cause error, retry func() (*grpcclient.AgentConnection, error)) (*grpcclient.AgentConnection, error) {
-	if login := expiredLoginFrom(cause); login != nil {
+	if login := agentdial.ExpiredLoginFrom(cause); login != nil {
 		conn, err, retried := renewExpiredLoginAndRetry(ctx, login, cause, retry)
 		if !retried || err == nil || ctx.Err() != nil {
 			return conn, err
@@ -150,7 +73,7 @@ func offerCertRefreshAndRetry(ctx context.Context, nonInteractive bool, cause er
 	if stopConnectionRecovery(cause) {
 		return nil, cause
 	}
-	reason := certificateRefreshReason(cause)
+	reason := agentdial.CertificateRefreshReason(cause)
 	if reason == "" {
 		return nil, cause
 	}
@@ -158,9 +81,9 @@ func offerCertRefreshAndRetry(ctx context.Context, nonInteractive bool, cause er
 	// Renewing the current context cannot fix a certificate another context
 	// holds, or one whose context is unknown, and would spend its refresh
 	// token (WDY-3864).
-	var rejection tlsHandshakeRejectedError
-	if errors.As(cause, &rejection) && rejection.switchStep != "" {
-		fmt.Fprintln(os.Stderr, rejection.switchStep)
+	var rejection agentdial.TLSHandshakeRejectedError
+	if errors.As(cause, &rejection) && rejection.SwitchStep != "" {
+		fmt.Fprintln(os.Stderr, rejection.SwitchStep)
 		return nil, cause
 	}
 	// An OIDC sign-in supplies issuance authority independently of the old
@@ -266,19 +189,6 @@ var waitForTimeProofFn = func(ctx context.Context, d time.Duration) error {
 // invocation, even when multiple targets fail.
 var clockSkewSyncAttempted bool
 
-func isClockSkewSuspectError(err error) bool {
-	// A pinned device whose candidate walk ended without a connection reports
-	// the pinned refusal, which carries no TLS error text. If any address
-	// rejected our certificate, that rejection is the same clock signal.
-	var unauthenticated *noAuthenticatedEndpointError
-	if errors.As(err, &unauthenticated) && unauthenticated.certSeen {
-		return true
-	}
-	// Keep the existing bounded recovery attempt for a dial-ladder rejection,
-	// even when its final port attempt obscures the original TLS alert.
-	return errors.Is(err, errTLSHandshakeRejected) || isTLSCertificateError(err)
-}
-
 // hostProofStep is the remedy when this computer, not the device, lacks a
 // current time: no proof could be fetched, or only a saved one was sent.
 const hostProofStep = "Connect this computer to the internet so it can fetch a fresh time proof, then retry."
@@ -326,7 +236,7 @@ func autoSyncTimeAndRetry(ctx context.Context, device string, cause error, retry
 	// A rejection with local evidence against our own certificate (expired by
 	// this computer's clock, no clientAuth) is not a device clock problem. The
 	// named path filters it before calling here; the picker does not.
-	if stopConnectionRecovery(cause) || !isClockSkewSuspectError(cause) || expiredLoginFrom(cause) != nil || isCertRefreshableError(cause) || clockSkewSyncAttempted {
+	if stopConnectionRecovery(cause) || !agentdial.IsClockSkewSuspectError(cause) || agentdial.ExpiredLoginFrom(cause) != nil || agentdial.IsCertRefreshableError(cause) || clockSkewSyncAttempted {
 		return nil, cause
 	}
 	clockSkewSyncAttempted = true
@@ -378,7 +288,7 @@ func autoSyncTimeAndRetry(ctx context.Context, device string, cause error, retry
 		if ctx.Err() != nil {
 			return nil, err
 		}
-		if stopConnectionRecovery(err) || !isClockSkewSuspectError(err) || expiredLoginFrom(err) != nil || isCertRefreshableError(err) {
+		if stopConnectionRecovery(err) || !agentdial.IsClockSkewSuspectError(err) || agentdial.ExpiredLoginFrom(err) != nil || agentdial.IsCertRefreshableError(err) {
 			// The device now fails for another reason, which its error explains.
 			fmt.Fprintln(os.Stderr, tui.Dim("  Sent the time proof, but the connection failed for another reason."))
 			return nil, err

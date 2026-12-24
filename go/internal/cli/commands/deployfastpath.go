@@ -18,8 +18,9 @@ import (
 	"time"
 
 	"github.com/distribution/reference"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectcheck"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -144,11 +145,7 @@ func deployFingerprintPath(appID, deviceKey string) (string, error) {
 // otherwise we fall back to a generic key (the worst case is that two devices
 // without public keys share a fingerprint slot and occasionally rebuild).
 func deviceFingerprintKey(v *agentpb.GetAgentVersionResponse) string {
-	if pk := v.GetPublicKey(); pk != "" {
-		sum := sha256.Sum256([]byte(pk))
-		return hex.EncodeToString(sum[:8])
-	}
-	return "default"
+	return projectcheck.DeviceFingerprintKey(v)
 }
 
 // sanitizeCacheKey makes a string safe to use as a filename component.

@@ -3,12 +3,12 @@ package commands
 import (
 	"context"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
-	"github.com/wendylabsinc/wendy/go/internal/shared/pintarget"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/nearby"
@@ -16,19 +16,9 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 )
 
-// vmDeviceIDPrefix marks a discovery row as a local VM rather than a device on
-// the network. Dotless, so resolveTargetInner still treats it as a provider-ish
-// key rather than an address.
-const vmDeviceIDPrefix = "vm:"
-
 // vmProbeBudget bounds the whole sweep, matching usbDirectProbeBudget's role
 // for the USB probe.
 const vmProbeBudget = 8 * time.Second
-
-// vmStatusesFn reports what the local VM store holds. A seam so tests can
-// describe a set of VMs directly, rather than having to hold a real run lock
-// to make one look running.
-var vmStatusesFn = pintarget.Statuses
 
 // vmRecordHostnameFn remembers the hostname a VM's guest reported. A seam so
 // tests never write to the developer's real VM store.
@@ -38,7 +28,7 @@ var vmRecordHostnameFn = nearby.RecordVMHostname
 // The forward maps host port onto the guest's plaintext port and port+1 onto
 // its mTLS port, so a guest port shifts by the same delta to reach the host.
 func vmHostAddr(hostPort, guestPort int) string {
-	return fmt.Sprintf("127.0.0.1:%d", hostPort+guestPort-defaultAgentPort)
+	return fmt.Sprintf("127.0.0.1:%d", hostPort+guestPort-agentdial.DefaultPort)
 }
 
 // probeLocalVMDevices returns a row for every running user-mode VM whose agent
@@ -50,7 +40,7 @@ func vmHostAddr(hostPort, guestPort int) string {
 // sightings are filtered. User-mode VMs are reachable only through
 // the forward, so this probe is the only way to list them with an address.
 func probeLocalVMDevices(ctx context.Context) []models.LANDevice {
-	statuses, err := vmStatusesFn()
+	statuses, err := cliDial.VMStatuses()
 	if err != nil {
 		return nil
 	}
@@ -85,7 +75,7 @@ func probeLocalVMDevices(ctx context.Context) []models.LANDevice {
 			if !anyAgentPortAnswers(pctx, hostAddrFor) {
 				return
 			}
-			conn, resp, err := probeSimulatorAgent(pctx, c.name, hostAddrFor(defaultAgentPort))
+			conn, resp, err := probeSimulatorAgent(pctx, c.name, hostAddrFor(agentdial.DefaultPort))
 			if err != nil || resp == nil {
 				return
 			}
@@ -96,10 +86,10 @@ func probeLocalVMDevices(ctx context.Context) []models.LANDevice {
 			_ = vmRecordHostnameFn(c.name, resp.GetHostname())
 			advertisedPort := c.port
 			if isMTLS {
-				advertisedPort += agentMTLSPortOffset
+				advertisedPort += agentdial.MTLSPortOffset
 			}
 			results[i] = &models.LANDevice{
-				ID:          vmDeviceIDPrefix + c.name,
+				ID:          agentdial.VMDeviceIDPrefix + c.name,
 				DisplayName: c.name,
 				// Hostname stays empty on purpose. Every VM booted from the
 				// same image reports the same guest hostname, and the dedup key
@@ -137,8 +127,8 @@ func probeLocalVMDevices(ctx context.Context) []models.LANDevice {
 // a provisioned VM silently goes unreachable. The constants live in two
 // packages, so this is what keeps them honest: a mismatch fails to compile.
 var (
-	_ = [1]struct{}{}[defaultAgentPort-vm.DefaultAgentPort]
-	_ = [1]struct{}{}[vm.AgentPortSpan-(agentMTLSPortOffset+1)]
+	_ = [1]struct{}{}[agentdial.DefaultPort-vm.DefaultAgentPort]
+	_ = [1]struct{}{}[vm.AgentPortSpan-(agentdial.MTLSPortOffset+1)]
 )
 
 func discoverLocalTargets(ctx context.Context, opts discovery.DiscoveryOptions) (*models.DevicesCollection, error) {
@@ -201,7 +191,7 @@ var (
 )
 
 func newSimulatorFilter(ctx context.Context) discovery.LANFilter {
-	return (nearby.Simulators{Statuses: vmStatusesFn, RecordHostname: vmRecordHostnameFn, Ask: askVMHostname, Retry: simulatorHostnameRetry}).SimulatorFilter(ctx)
+	return (nearby.Simulators{Statuses: cliDial.VMStatuses, RecordHostname: vmRecordHostnameFn, Ask: askVMHostname, Retry: simulatorHostnameRetry}).SimulatorFilter(ctx)
 }
 
 // askVMHostname makes one bounded attempt to read the guest's hostname
@@ -213,7 +203,7 @@ func askVMHostname(ctx context.Context, name string, port int) string {
 	if !anyAgentPortAnswers(actx, hostAddrFor) {
 		return ""
 	}
-	conn, resp, err := probeSimulatorAgent(actx, name, hostAddrFor(defaultAgentPort))
+	conn, resp, err := probeSimulatorAgent(actx, name, hostAddrFor(agentdial.DefaultPort))
 	if err != nil || resp == nil {
 		return ""
 	}

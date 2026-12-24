@@ -12,12 +12,13 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/durationpb"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -888,14 +889,14 @@ func rollbackRefusal(appID, name string, to int32, d *cloudpb.Deployment, target
 		what = fmt.Sprintf("Revision %d sets %s", to, setting)
 	}
 	release := releaseName(rels, target.GetAppReleaseId())
-	fix := []string{"wendy app deployment update", shellQuoteArg(appID + "/" + name)}
+	fix := []string{"wendy app deployment update", agentdial.ShellQuoteArg(appID + "/" + name)}
 	if target.GetAppReleaseId() != d.GetAppReleaseId() {
-		fix = append(fix, "--release", shellQuoteArg(release))
+		fix = append(fix, "--release", agentdial.ShellQuoteArg(release))
 	}
 	var current map[string]json.RawMessage
 	_ = json.Unmarshal([]byte(d.GetConfigJson()), &current)
 	if _, has := current[setting]; has && setting != "" {
-		fix = append(fix, "--remove-config", shellQuoteArg(setting))
+		fix = append(fix, "--remove-config", agentdial.ShellQuoteArg(setting))
 	}
 	if len(fix) == 2 {
 		return usageErrorf("%s, which devices refuse: %v. Choose another revision; the current one already runs release %s.", what, refused, release)

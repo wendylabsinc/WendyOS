@@ -7,12 +7,15 @@ import (
 	"io"
 	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+
 	grpcpeer "google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 )
@@ -65,7 +68,7 @@ func legacyResetIdentityKeys(conn *grpcclient.AgentConnection, verifiedPeer *grp
 func unpinCommandsFor(identityKeys []string) string {
 	commands := make([]string, len(identityKeys))
 	for i, key := range identityKeys {
-		commands[i] = "'wendy device unpin " + shellQuoteArg(key) + "'"
+		commands[i] = "'wendy device unpin " + agentdial.ShellQuoteArg(key) + "'"
 	}
 	return strings.Join(commands, " and ")
 }

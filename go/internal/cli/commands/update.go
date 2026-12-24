@@ -13,6 +13,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/cliupdate"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/githubapi"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 )
 
@@ -169,7 +170,7 @@ func checkLatestReleaseContext(ctx context.Context, channel string) (string, err
 	if channel == "nightly" {
 		req, err = http.NewRequestWithContext(ctx, http.MethodGet, cliInstallManifestURL, nil)
 	} else {
-		client = newGitHubAPIClient(10 * time.Second)
+		client = githubapi.NewClient(10 * time.Second)
 		req, err = newGitHubAPIGetRequest(githubReleasesURL)
 		if err == nil {
 			req = req.WithContext(ctx)

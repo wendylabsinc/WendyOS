@@ -57,7 +57,7 @@ func TestMain(m *testing.M) {
 	usbDirectCandidatesFn = func() []discovery.USBDirectCandidate { return nil }
 	// Ladder tests dial fake and unroutable endpoints; the local-key rung
 	// would dial each of them again. Tests of that rung install a key.
-	localOperatorKeyFn = func() (crypto.Signer, error) { return nil, fs.ErrNotExist }
+	cliDial.LocalOperatorKey = func() (crypto.Signer, error) { return nil, fs.ErrNotExist }
 	// Every os install with --device-type reads install aliases first. Tests
 	// that exercise an alias install a manifest; the rest must not reach GCS.
 	fetchInstallMainManifest = func(context.Context, int) (*mainManifest, error) {

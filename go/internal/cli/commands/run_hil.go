@@ -20,12 +20,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
+
 	stagefilelock "github.com/wendylabsinc/wendy/go/internal/stagefile/lock"
 )
 
@@ -46,7 +48,7 @@ func runHILCommand(ctx context.Context, opts runOptions, peerName string) error 
 	// The selected simulator is the target for both deployment and tunnel
 	// addressing. Keep this invocation's choice out of persistent defaults.
 	previousDevice := deviceFlag
-	deviceFlag = vmDeviceIDPrefix + name
+	deviceFlag = agentdial.VMDeviceIDPrefix + name
 	defer func() { deviceFlag = previousDevice }()
 	root, err := resolveRunWorkingDir(opts)
 	if err != nil {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
@@ -24,30 +25,30 @@ func classifyLANProbeFailure(dev models.LANDevice, err error) *models.ProbeFailu
 	if err == nil {
 		return nil
 	}
-	var org orgMismatchDeviceError
-	var notListening agentNotListeningError
-	var orgOnly orgOnlyBindingError
+	var org agentdial.OrgMismatchDeviceError
+	var notListening agentdial.AgentNotListeningError
+	var orgOnly agentdial.OrgOnlyBindingError
 	switch {
 	case isLANIdentityFailure(err):
 		return lanIdentityFailure(dev, err)
 	case errors.As(err, &orgOnly):
 		return orgOnlyBindingFailure(orgOnly)
-	case expiredLoginFrom(err) != nil:
-		login := expiredLoginFrom(err)
-		return probeFailure("login_expired", login.message(), login.loginStep)
+	case agentdial.ExpiredLoginFrom(err) != nil:
+		login := agentdial.ExpiredLoginFrom(err)
+		return probeFailure("login_expired", login.Message(), login.LoginStep)
 	case errors.As(err, &org):
 		return probeFailure("device_org_mismatch", "The device's certificate belongs to an organization for which this CLI has no credentials.", "Run 'wendy auth login' with an account that can access that organization.")
-	case probeErrorMatches(err, isExplicitTLSRejection):
+	case probeErrorMatches(err, agentdial.IsExplicitTLSRejection):
 		return probeFailure("tls_rejected", "TLS authentication failed. A wrong device clock or incompatible credentials may be responsible.", "If the device clock may be wrong, run 'wendy device sync-time' on the same LAN, then retry.")
-	case errors.As(err, &notListening), probeErrorMatches(err, isConnectionRefusedError):
+	case errors.As(err, &notListening), probeErrorMatches(err, agentdial.IsConnectionRefusedError):
 		return lanConnectionRefusedFailure(err)
-	case errors.Is(err, context.DeadlineExceeded), status.Code(err) == codes.DeadlineExceeded, probeErrorMatches(err, isReachabilityTimeoutError):
+	case errors.Is(err, context.DeadlineExceeded), status.Code(err) == codes.DeadlineExceeded, probeErrorMatches(err, agentdial.IsReachabilityTimeoutError):
 		return probeFailure("timeout", "The agent did not respond before the probe deadline.", "Check the device's network connection and retry; a timeout does not establish an authentication problem.")
-	case errors.Is(err, errTLSHandshakeRejected):
+	case errors.Is(err, agentdial.ErrTLSHandshakeRejected):
 		return probeFailure("tls_rejected", "TLS authentication failed; discovery could not establish the cause.", "Retry with WENDY_TLS_DEBUG=1 to inspect the certificate and connection details.")
 	case errors.Is(err, context.Canceled):
 		return probeFailure("probe_cancelled", "Device verification was cancelled before it completed.", "Run 'wendy discover' again to retry verification.")
-	case errors.Is(err, errProvisionedAgentUnauthorized):
+	case errors.Is(err, agentdial.ErrProvisionedAgentUnauthorized):
 		return missingLANCredentials()
 	default:
 		return probeFailure("probe_failed", "Discovery found the device, but could not verify its agent.", "Retry with WENDY_TLS_DEBUG=1 for connection details.")
@@ -59,11 +60,11 @@ func lanConnectionRefusedFailure(err error) *models.ProbeFailure {
 	// Use the address recorded for a refused dial, which can differ from the
 	// advertised endpoint. Never extract an address from raw gRPC text.
 	probeErrorMatches(err, func(cause error) bool {
-		attempt, ok := cause.(mtlsAttemptError)
-		if !ok || attempt.addr == "" || !isConnectionRefusedError(attempt.err) {
+		attempt, ok := cause.(agentdial.AttemptError)
+		if !ok || attempt.Addr == "" || !agentdial.IsConnectionRefusedError(attempt.Err) {
 			return false
 		}
-		message = fmt.Sprintf("Found the device. An agent connection to %q was refused.", attempt.addr)
+		message = fmt.Sprintf("Found the device. An agent connection to %q was refused.", attempt.Addr)
 		return true
 	})
 	return probeFailure("connection_refused", message+" The CLI could not read the current agent or OS version.",
@@ -75,10 +76,10 @@ func lanConnectionRefusedFailure(err error) *models.ProbeFailure {
 // attempted, because its saved binding names no device (orgOnlyBindingError),
 // and gives the step the direct commands give. A name carrying terminal
 // controls is never pasted into a command.
-func orgOnlyBindingFailure(refusal orgOnlyBindingError) *models.ProbeFailure {
+func orgOnlyBindingFailure(refusal agentdial.OrgOnlyBindingError) *models.ProbeFailure {
 	step := "Clear the saved identity with 'wendy device unpin', then run 'wendy discover' again."
-	if tui.StripControl(refusal.key) == refusal.key {
-		step = refusal.step()
+	if tui.StripControl(refusal.Key) == refusal.Key {
+		step = refusal.Step()
 	}
 	return probeFailure("probe_failed", "The identity this CLI saved for this device names an organization but no device, so discovery could not verify its agent.", step)
 }
@@ -110,7 +111,7 @@ func lanProbeFailure(dev models.LANDevice, err error, credentials []config.Certi
 	if failure == nil || !dev.IsMTLS {
 		return failure
 	}
-	var notListening agentNotListeningError
+	var notListening agentdial.AgentNotListeningError
 	if len(credentials) == 0 && !errors.As(err, &notListening) &&
 		(failure.Code == "probe_failed" || failure.Code == "connection_refused" || failure.Code == "timeout") {
 		return missingLANCredentials()
@@ -118,10 +119,10 @@ func lanProbeFailure(dev models.LANDevice, err error, credentials []config.Certi
 	if failure.Code == "tls_rejected" && len(credentials) > 0 {
 		allExpired := true
 		for _, credential := range credentials {
-			allExpired = allExpired && certExpired(credential, time.Now())
+			allExpired = allExpired && agentdial.CertExpired(credential, time.Now())
 		}
 		if allExpired {
-			return probeFailure("credentials_expired", "This CLI's stored client certificates are expired by this computer's clock.", "Check this computer's clock.", refreshCertsStep(switchContextStep(dev.OrgID)))
+			return probeFailure("credentials_expired", "This CLI's stored client certificates are expired by this computer's clock.", "Check this computer's clock.", agentdial.RefreshCertsStep(agentdial.SwitchContextStep(dev.OrgID)))
 		}
 	}
 	return failure
@@ -152,7 +153,7 @@ func probeErrorMatches(err error, match func(error) bool) bool {
 func isLANIdentityFailure(err error) bool {
 	var identity *certs.IdentityMismatchError
 	var pin certs.BlockingPinError
-	return errors.Is(err, errDeviceIdentityRefused) || errors.As(err, &identity) || errors.As(err, &pin)
+	return errors.Is(err, agentdial.ErrDeviceIdentityRefused) || errors.As(err, &identity) || errors.As(err, &pin)
 }
 
 // lanIdentityFailure explains a device blocked because its identity or its
@@ -169,14 +170,14 @@ func lanIdentityFailure(dev models.LANDevice, err error) *models.ProbeFailure {
 	change, saved := "does not match the identity or certificate key this CLI saved for it", "identity"
 	var explanation []string
 	identityChanged := func(presentedAnother bool) {
-		change, explanation = "identity changed", changedIdentityExplanation(false)
+		change, explanation = "identity changed", agentdial.ChangedIdentityExplanation(false)
 		if !presentedAnother {
 			// A certificate that names no Wendy device is not another identity.
 			explanation[0] = "It did not present the identity this CLI saved for it."
 		}
 	}
 	var key, details string
-	var refusal *deviceIdentityRefusalError
+	var refusal *agentdial.DeviceIdentityRefusalError
 	var pin *devicepin.PinMismatchError
 	var identity *certs.IdentityMismatchError
 	switch {
@@ -185,13 +186,13 @@ func lanIdentityFailure(dev models.LANDevice, err error) *models.ProbeFailure {
 		// nothing an unpin could clear. It is the identity the device presented,
 		// and the unpin step is where it is shown.
 		key, saved = pin.Key, "key"
-		change, explanation = "certificate key changed", changedIdentityExplanation(true)
+		change, explanation = "certificate key changed", agentdial.ChangedIdentityExplanation(true)
 		details = fmt.Sprintf("Saved key: %s\nNow key:   %s", pin.Want, pin.Got)
-	case errors.As(err, &refusal) && refusal.diagnostic != nil:
-		key, details = refusal.diagnostic.hostname, refusal.diagnostic.details
-		identityChanged(refusal.diagnostic.changed)
+	case errors.As(err, &refusal) && refusal.Diagnostic != nil:
+		key, details = refusal.Diagnostic.Hostname, refusal.Diagnostic.Details
+		identityChanged(refusal.Diagnostic.Changed)
 	case errors.As(err, &identity):
-		was, now := identityMismatchSides(identity)
+		was, now := agentdial.IdentityMismatchSides(identity)
 		details = fmt.Sprintf("Saved: %s\nNow:   %s", was, now)
 		identityChanged(identity.GotPrincipal != "" || identity.GotAsset != "")
 	}
@@ -207,7 +208,7 @@ func lanIdentityFailure(dev models.LANDevice, err error) *models.ProbeFailure {
 	// suggest a modified key: it could clear a different pin.
 	step := "Keep the saved " + saved + " unless you expected this change."
 	if key != "" && tui.StripControl(key) == key {
-		step = "If you expected this change, run: wendy device unpin " + shellQuoteArg(key)
+		step = "If you expected this change, run: wendy device unpin " + agentdial.ShellQuoteArg(key)
 	}
 	return probeFailure("device_identity_mismatch", message, step)
 }

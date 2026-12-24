@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/githubapi"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 )
 
@@ -87,7 +88,7 @@ func TestGitHubAPIClientRedirectAuthorizationHandling(t *testing.T) {
 		},
 	}
 
-	client := newGitHubAPIClient(0)
+	client := githubapi.NewClient(0)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			redirectURL, err := url.Parse(tt.redirectURL)
@@ -112,12 +113,12 @@ func TestGitHubAPIUserAgentRejectsUnsafeVersion(t *testing.T) {
 	version.Version = "1.2.3\r\nInjected: true\x00"
 	t.Cleanup(func() { version.Version = oldVersion })
 
-	got := githubAPIUserAgent()
+	got := githubapi.UserAgent()
 	if got != "wendy" {
-		t.Fatalf("githubAPIUserAgent = %q; want %q", got, "wendy")
+		t.Fatalf("githubapi.UserAgent = %q; want %q", got, "wendy")
 	}
 	if strings.Contains(got, "Injected") {
-		t.Fatalf("githubAPIUserAgent contains injected header content: %q", got)
+		t.Fatalf("githubapi.UserAgent contains injected header content: %q", got)
 	}
 }
 
@@ -126,7 +127,7 @@ func TestGitHubAPIUserAgentAllowsHTTPTokenVersion(t *testing.T) {
 	version.Version = "1.2.3-dev+build_5"
 	t.Cleanup(func() { version.Version = oldVersion })
 
-	if got, want := githubAPIUserAgent(), "wendy/1.2.3-dev+build_5"; got != want {
-		t.Fatalf("githubAPIUserAgent = %q; want %q", got, want)
+	if got, want := githubapi.UserAgent(), "wendy/1.2.3-dev+build_5"; got != want {
+		t.Fatalf("githubapi.UserAgent = %q; want %q", got, want)
 	}
 }

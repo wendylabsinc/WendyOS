@@ -14,11 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
 	"github.com/wendylabsinc/wendy/go/internal/shared/flock"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
 
@@ -31,13 +32,13 @@ func TestCloudGRPCForOrg(t *testing.T) {
 		{CloudGRPC: "grpc.b.sh:443", Certificates: []config.CertificateInfo{{OrganizationID: 9}}},
 	}}
 
-	if got := cloudGRPCForOrg(cfg, 9); got != "grpc.b.sh:443" {
+	if got := agentdial.CloudGRPCForOrg(cfg, 9); got != "grpc.b.sh:443" {
 		t.Errorf("org 9: got %q, want grpc.b.sh:443", got)
 	}
-	if got := cloudGRPCForOrg(cfg, 7); got != "grpc.a.sh:443" {
+	if got := agentdial.CloudGRPCForOrg(cfg, 7); got != "grpc.a.sh:443" {
 		t.Errorf("org 7: got %q, want grpc.a.sh:443", got)
 	}
-	if got := cloudGRPCForOrg(cfg, 42); got != "" {
+	if got := agentdial.CloudGRPCForOrg(cfg, 42); got != "" {
 		t.Errorf("unknown org: got %q, want empty", got)
 	}
 }
@@ -93,7 +94,7 @@ func TestEnforceDeviceIdentityRejectsUnprovisionedPinnedDevice(t *testing.T) {
 		"wendy-thor": {OrgID: 7, CloudGRPC: "grpc.a.sh:443", AssetID: "42"},
 	})
 
-	err := enforceDeviceIdentity("wendy-thor.local", observedDeviceIdentity{})
+	err := enforceDeviceIdentity("wendy-thor.local", agentdial.ObservedIdentity{})
 	if err == nil {
 		t.Fatal("pinned device answering unprovisioned: want an error, got nil")
 	}
@@ -114,7 +115,7 @@ func TestEnforceDeviceIdentityAllowsUnpinnedUnprovisionedDevice(t *testing.T) {
 	stubNonInteractive(t)
 	writePinTestConfig(t, nil)
 
-	if err := enforceDeviceIdentity("wendy-thor.local", observedDeviceIdentity{}); err != nil {
+	if err := enforceDeviceIdentity("wendy-thor.local", agentdial.ObservedIdentity{}); err != nil {
 		t.Fatalf("unpinned unprovisioned device: want nil, got %v", err)
 	}
 }
@@ -123,7 +124,7 @@ func TestEnforceDeviceIdentityRecordsAssetOnFirstUse(t *testing.T) {
 	stubNonInteractive(t)
 	readPins := writePinTestConfig(t, nil)
 
-	err := enforceDeviceIdentity("wendy-thor.local", observedDeviceIdentity{mTLS: true, orgID: 7, assetID: "42"})
+	err := enforceDeviceIdentity("wendy-thor.local", agentdial.ObservedIdentity{MTLS: true, OrgID: 7, AssetID: "42"})
 	if err != nil {
 		t.Fatalf("first use: want nil, got %v", err)
 	}
@@ -146,7 +147,7 @@ func TestEnforceDeviceIdentityRejectsDifferentAsset(t *testing.T) {
 		"wendy-thor": {OrgID: 7, CloudGRPC: "grpc.a.sh:443", AssetID: "42"},
 	})
 
-	err := enforceDeviceIdentity("wendy-thor.local", observedDeviceIdentity{mTLS: true, orgID: 7, assetID: "43"})
+	err := enforceDeviceIdentity("wendy-thor.local", agentdial.ObservedIdentity{MTLS: true, OrgID: 7, AssetID: "43"})
 	if err == nil {
 		t.Fatal("different asset id at pinned hostname: want an error, got nil")
 	}
@@ -161,7 +162,7 @@ func TestEnforceDeviceIdentityAcceptsRotatedCertForSameDevice(t *testing.T) {
 		"wendy-thor": {OrgID: 7, CloudGRPC: "grpc.a.sh:443", AssetID: "42"},
 	})
 
-	if err := enforceDeviceIdentity("wendy-thor.local", observedDeviceIdentity{mTLS: true, orgID: 7, assetID: "42"}); err != nil {
+	if err := enforceDeviceIdentity("wendy-thor.local", agentdial.ObservedIdentity{MTLS: true, OrgID: 7, AssetID: "42"}); err != nil {
 		t.Fatalf("same org+cloud+asset (rotated cert): want nil, got %v", err)
 	}
 }
@@ -176,7 +177,7 @@ func TestEnforceDeviceIdentityBackfillsLegacyPin(t *testing.T) {
 		"wendy-thor": {OrgID: 7, CloudGRPC: "grpc.a.sh:443"},
 	})
 
-	if err := enforceDeviceIdentity("wendy-thor.local", observedDeviceIdentity{mTLS: true, orgID: 7, assetID: "42"}); err != nil {
+	if err := enforceDeviceIdentity("wendy-thor.local", agentdial.ObservedIdentity{MTLS: true, OrgID: 7, AssetID: "42"}); err != nil {
 		t.Fatalf("legacy pin backfill: want nil, got %v", err)
 	}
 	if pin := readPins()["wendy-thor"]; pin.AssetID != "42" {
@@ -193,7 +194,7 @@ func TestEnforceDeviceIdentityAcceptsAssetlessCert(t *testing.T) {
 		"wendy-thor": {OrgID: 7, CloudGRPC: "grpc.a.sh:443", AssetID: "42"},
 	})
 
-	if err := enforceDeviceIdentity("wendy-thor.local", observedDeviceIdentity{mTLS: true, orgID: 7}); err != nil {
+	if err := enforceDeviceIdentity("wendy-thor.local", agentdial.ObservedIdentity{MTLS: true, OrgID: 7}); err != nil {
 		t.Fatalf("cert without asset identity: want nil, got %v", err)
 	}
 	if pin := readPins()["wendy-thor"]; pin.AssetID != "42" {
@@ -214,7 +215,7 @@ func TestEnforceDeviceIdentityHardFails(t *testing.T) {
 	readPins := writePinTestConfig(t, map[string]config.DevicePin{
 		"wendy-thor": {OrgID: 7, CloudGRPC: "grpc.a.sh:443", AssetID: "42"},
 	})
-	obs := observedDeviceIdentity{mTLS: true, orgID: 7, assetID: "43"}
+	obs := agentdial.ObservedIdentity{MTLS: true, OrgID: 7, AssetID: "43"}
 
 	origJSON := jsonOutput
 	t.Cleanup(func() { jsonOutput = origJSON })
@@ -226,7 +227,7 @@ func TestEnforceDeviceIdentityHardFails(t *testing.T) {
 	if interactiveErr == nil {
 		t.Fatal("interactive mismatch: want a refusal, got nil — a prompt is still deciding this")
 	}
-	if !strings.Contains(interactiveErr.Error(), changedIdentityStep) {
+	if !strings.Contains(interactiveErr.Error(), agentdial.ChangedIdentityStep) {
 		t.Errorf("refusal %q does not name the step that resolves it", interactiveErr)
 	}
 
@@ -340,23 +341,23 @@ func TestEnforceDeviceIdentityAppliesToDeviceFlag(t *testing.T) {
 		ID: "dev-1", Hostname: "wendy-thor.local", IP: "10.0.0.9", Port: 50052, MTLS: true,
 	}, 0)
 	var dialedPinKey string
-	origLKG := dialAgentLKGFn
-	dialAgentLKGFn = func(ctx context.Context, e discoverycache.Entry, pinKey string) (*grpcclient.AgentConnection, error, lkgOutcome) {
+	origLKG := cliDial.DialCached
+	cliDial.DialCached = func(ctx context.Context, e discoverycache.Entry, pinKey string) (*grpcclient.AgentConnection, error, agentdial.LKGOutcome) {
 		dialedPinKey = pinKey
 		return &grpcclient.AgentConnection{
 			IsMTLS:   true,
 			CertInfo: &config.CertificateInfo{OrganizationID: 7},
-		}, nil, lkgConnected
+		}, nil, agentdial.LkgConnected
 	}
-	origLadder := dialAgentLadderFn
-	dialAgentLadderFn = func(ctx context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	origLadder := cliDial.DialTarget
+	cliDial.DialTarget = func(ctx context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		t.Errorf("general ladder ran despite an LKG hit (addr %s)", target.Addr)
 		return nil, nil, errors.New("unreachable")
 	}
 	origDiscover := discoverLANDevices
 	discoverLANDevices = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
 	t.Cleanup(func() {
-		dialAgentLKGFn, dialAgentLadderFn = origLKG, origLadder
+		cliDial.DialCached, cliDial.DialTarget = origLKG, origLadder
 		discoverLANDevices = origDiscover
 	})
 
@@ -371,7 +372,7 @@ func TestEnforceDeviceIdentityAppliesToDeviceFlag(t *testing.T) {
 		t.Fatal("connectToAgent returned no error for a --device host whose certificate contradicts its pin")
 	}
 	if !strings.Contains(err.Error(), `device "wendy-thor.local" identity changed`) ||
-		!strings.Contains(err.Error(), changedIdentityStep) {
+		!strings.Contains(err.Error(), agentdial.ChangedIdentityStep) {
 		t.Fatalf("err = %v, want the identity refusal naming the device and how to accept it", err)
 	}
 	if dialedPinKey != "wendy-thor.local" {
@@ -447,8 +448,8 @@ func TestPickerEnforcesPinBeforeAgentUpdate(t *testing.T) {
 	// Whoever answers there presents a certificate for org 7; the pin above says
 	// this hostname is an org 9 device. Nothing about the picker row is evidence
 	// either way — mDNS is unauthenticated, so the row is the attacker's claim.
-	origLadder := dialAgentLadderFn
-	dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+	origLadder := cliDial.DialTarget
+	cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		return &grpcclient.AgentConnection{
 			IsMTLS:   true,
 			CertInfo: &config.CertificateInfo{OrganizationID: 7},
@@ -459,7 +460,7 @@ func TestPickerEnforcesPinBeforeAgentUpdate(t *testing.T) {
 		t.Error("the agent update check ran on a picker selection whose pin refuses it: that check can upload and restart a wendy-agent binary, so reaching it means the CLI offered to push an executable to a device it had not verified")
 		return conn, nil
 	}
-	t.Cleanup(func() { dialAgentLadderFn, checkAndOfferUpdateFn = origLadder, origUpdate })
+	t.Cleanup(func() { cliDial.DialTarget, checkAndOfferUpdateFn = origLadder, origUpdate })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -479,7 +480,7 @@ func TestPickerEnforcesPinBeforeAgentUpdate(t *testing.T) {
 		t.Errorf("refused selection = %+v, want nil — a refusal must not hand back a usable target", sel)
 	}
 	if !strings.Contains(err.Error(), `device "wendyos-agx-orin.local" identity changed`) ||
-		!strings.Contains(err.Error(), changedIdentityStep) {
+		!strings.Contains(err.Error(), agentdial.ChangedIdentityStep) {
 		t.Fatalf("err = %v, want the identity refusal naming the picked device and how to accept it", err)
 	}
 	if pin := readPins()["wendyos-agx-orin"]; pin.OrgID != 9 {
@@ -531,18 +532,18 @@ func TestPickerLadderRefusalDoesNotFallBackToBluetooth(t *testing.T) {
 	}
 
 	refusals := map[string]error{
-		"wrong device answered": identityRefusal("wendyos-agx-orin.local", &certs.IdentityMismatchError{
+		"wrong device answered": agentdial.IdentityRefusal("wendyos-agx-orin.local", &certs.IdentityMismatchError{
 			WantOrg: 7, WantAsset: "42", GotOrg: 7, GotAsset: "43",
 		}),
-		"pinned host offered no authenticated endpoint": pinnedHostNoAuthenticatedEndpointError(
+		"pinned host offered no authenticated endpoint": agentdial.PinnedHostNoAuthenticatedEndpointError(
 			"wendyos-agx-orin.local", []string{"10.0.0.9:50051"},
-			[]mtlsAttemptError{{addr: "10.0.0.9:50051", err: errors.New("connection refused")}}, false),
+			[]agentdial.AttemptError{{Addr: "10.0.0.9:50051", Err: errors.New("connection refused")}}, false),
 	}
 
 	for name, refusal := range refusals {
 		t.Run(name, func(t *testing.T) {
-			origLadder := dialAgentLadderFn
-			dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+			origLadder := cliDial.DialTarget
+			cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 				return nil, nil, refusal
 			}
 			origUpdate := checkAndOfferUpdateFn
@@ -550,7 +551,7 @@ func TestPickerLadderRefusalDoesNotFallBackToBluetooth(t *testing.T) {
 				t.Error("the agent update check ran despite the dial being refused")
 				return conn, nil
 			}
-			t.Cleanup(func() { dialAgentLadderFn, checkAndOfferUpdateFn = origLadder, origUpdate })
+			t.Cleanup(func() { cliDial.DialTarget, checkAndOfferUpdateFn = origLadder, origUpdate })
 
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
@@ -572,7 +573,7 @@ func TestPickerLadderRefusalDoesNotFallBackToBluetooth(t *testing.T) {
 			// identity is suspect — so the gate is the predicate that spans
 			// them, not either sentinel alone. Asserting one sentinel here is
 			// what would let the split silently reopen the fallback.
-			if !blocksUnauthenticatedFallback(err) {
+			if !agentdial.BlocksUnauthenticatedFallback(err) {
 				t.Errorf("err = %v does not block the unauthenticated fallback; the fallback is decided on the error's type, not its wording", err)
 			}
 		})
@@ -581,11 +582,11 @@ func TestPickerLadderRefusalDoesNotFallBackToBluetooth(t *testing.T) {
 	// The fallback itself must survive: an ordinary connect failure — the device
 	// is off, the port is shut — is exactly what BLE is there for.
 	t.Run("an ordinary connect failure still falls back", func(t *testing.T) {
-		origLadder := dialAgentLadderFn
-		dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+		origLadder := cliDial.DialTarget
+		cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 			return nil, nil, errors.New("dial tcp 10.0.0.9:50051: connect: connection refused")
 		}
-		t.Cleanup(func() { dialAgentLadderFn = origLadder })
+		t.Cleanup(func() { cliDial.DialTarget = origLadder })
 
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -621,8 +622,8 @@ func TestPickerRunsUpdateCheckOnceThePinHolds(t *testing.T) {
 		IsMTLS:      true,
 	}
 
-	origLadder := dialAgentLadderFn
-	dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+	origLadder := cliDial.DialTarget
+	cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		return &grpcclient.AgentConnection{
 			IsMTLS:   true,
 			CertInfo: &config.CertificateInfo{OrganizationID: 7},
@@ -635,7 +636,7 @@ func TestPickerRunsUpdateCheckOnceThePinHolds(t *testing.T) {
 		updateChecked = true
 		return replacement, nil
 	}
-	t.Cleanup(func() { dialAgentLadderFn, checkAndOfferUpdateFn = origLadder, origUpdate })
+	t.Cleanup(func() { cliDial.DialTarget, checkAndOfferUpdateFn = origLadder, origUpdate })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -664,7 +665,7 @@ func TestEnforceDeviceIdentityRejectsDifferentOrg(t *testing.T) {
 		"wendy-thor": {OrgID: 9, CloudGRPC: "grpc.b.sh:443", AssetID: "42"},
 	})
 
-	if err := enforceDeviceIdentity("wendy-thor.local", observedDeviceIdentity{mTLS: true, orgID: 7, assetID: "42"}); err == nil {
+	if err := enforceDeviceIdentity("wendy-thor.local", agentdial.ObservedIdentity{MTLS: true, OrgID: 7, AssetID: "42"}); err == nil {
 		t.Fatal("different org at pinned hostname: want an error, got nil")
 	}
 }
@@ -682,7 +683,7 @@ func TestEnforceDeviceIdentityKeepsConcurrentFirstUsePins(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			_ = enforceDeviceIdentity(fmt.Sprintf("wendy-dev-%d.local", i),
-				observedDeviceIdentity{mTLS: true, orgID: 7, assetID: strconv.Itoa(100 + i)})
+				agentdial.ObservedIdentity{MTLS: true, OrgID: 7, AssetID: strconv.Itoa(100 + i)})
 		}(i)
 	}
 	wg.Wait()
@@ -708,7 +709,7 @@ func TestEnforceDeviceIdentityIgnoresAnUnwritableConfigDir(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
-	if err := enforceDeviceIdentity("wendy-thor.local", observedDeviceIdentity{mTLS: true, orgID: 7, assetID: "42"}); err != nil {
+	if err := enforceDeviceIdentity("wendy-thor.local", agentdial.ObservedIdentity{MTLS: true, OrgID: 7, AssetID: "42"}); err != nil {
 		t.Fatalf("a config dir that cannot be written refused a verified device: %v", err)
 	}
 }
@@ -732,8 +733,8 @@ func TestEnforceDeviceIdentityStillRefusesWhenConfigCannotBeLocked(t *testing.T)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 
-	err = enforceDeviceIdentity("wendy-thor.local", observedDeviceIdentity{mTLS: true, orgID: 7, assetID: "43"})
-	if !errors.Is(err, errDeviceIdentityRefused) {
+	err = enforceDeviceIdentity("wendy-thor.local", agentdial.ObservedIdentity{MTLS: true, OrgID: 7, AssetID: "43"})
+	if !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 		t.Fatalf("different asset at a pinned hostname with an unlockable config: got %v, want a refusal (fail closed)", err)
 	}
 }
@@ -770,7 +771,7 @@ func TestEnforceDeviceIdentityRecordsAFirstUsePinWhenTheLockFileCannotBeOpened(t
 	// The directory and config.json are both still writable — only the lock
 	// file itself cannot be opened — so config.Update fails before fn ever
 	// runs, but a plain config.Save (what the fallback does) still succeeds.
-	if err := enforceDeviceIdentity("wendy-thor.local", observedDeviceIdentity{mTLS: true, orgID: 7, assetID: "42"}); err != nil {
+	if err := enforceDeviceIdentity("wendy-thor.local", agentdial.ObservedIdentity{MTLS: true, OrgID: 7, AssetID: "42"}); err != nil {
 		t.Fatalf("first use with an unopenable config.lock: want nil, got %v", err)
 	}
 	pin, ok := readPins()["wendy-thor"]
@@ -784,8 +785,8 @@ func TestEnforceDeviceIdentityRecordsAFirstUsePinWhenTheLockFileCannotBeOpened(t
 	// Same broken lock file, but now the hostname is pinned and a different
 	// asset answers: the refusal must still come back, exactly as it would
 	// under a healthy lock.
-	err = enforceDeviceIdentity("wendy-thor.local", observedDeviceIdentity{mTLS: true, orgID: 7, assetID: "99"})
-	if !errors.Is(err, errDeviceIdentityRefused) {
+	err = enforceDeviceIdentity("wendy-thor.local", agentdial.ObservedIdentity{MTLS: true, OrgID: 7, AssetID: "99"})
+	if !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 		t.Fatalf("mismatch with an unopenable config.lock: got %v, want a refusal (fail closed)", err)
 	}
 	if pin := readPins()["wendy-thor"]; pin.AssetID != "42" {
@@ -811,7 +812,7 @@ func TestEnforceDeviceIdentityRecordsAFirstUsePinWhenTheLockFileCannotBeOpened(t
 // timeout error, and this package's fallback reacts to that wrapping
 // correctly.
 func TestDecideFallbackAction(t *testing.T) {
-	refused := errDeviceIdentityRefused
+	refused := agentdial.ErrDeviceIdentityRefused
 	timeout := fmt.Errorf("%w: another wendy process has held config.lock for over 10s; retry once it finishes", flock.ErrTimeout)
 	otherErr := errors.New("locking /home/x/.wendy/config.lock: permission denied")
 

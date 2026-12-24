@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -14,29 +15,29 @@ import (
 // the test finishes.
 func stubOrgNameResolver(t *testing.T, names map[int32]string) {
 	t.Helper()
-	orig := resolveUserOrgNamesFn
-	t.Cleanup(func() { resolveUserOrgNamesFn = orig })
-	resolveUserOrgNamesFn = func(context.Context, []config.CertificateInfo) map[int32]string {
+	orig := cliDial.ResolveOrganizations
+	t.Cleanup(func() { cliDial.ResolveOrganizations = orig })
+	cliDial.ResolveOrganizations = func(context.Context, []config.CertificateInfo) map[int32]string {
 		return names
 	}
 }
 
 func TestOrgInCerts(t *testing.T) {
 	certs := []config.CertificateInfo{{OrganizationID: 3}, {OrganizationID: 8}}
-	if !orgInCerts(3, certs) {
+	if !agentdial.OrgInCerts(3, certs) {
 		t.Error("orgInCerts(3) = false, want true")
 	}
-	if orgInCerts(9, certs) {
+	if agentdial.OrgInCerts(9, certs) {
 		t.Error("orgInCerts(9) = true, want false")
 	}
-	if orgInCerts(3, nil) {
+	if agentdial.OrgInCerts(3, nil) {
 		t.Error("orgInCerts(3, nil) = true, want false")
 	}
 }
 
 func TestOrgMismatchDeviceError_Message(t *testing.T) {
 	userCerts := []config.CertificateInfo{{OrganizationID: 3}, {OrganizationID: 8}}
-	err := newOrgMismatchDeviceError(42, userCerts, nil)
+	err := agentdial.NewOrgMismatchDeviceError(42, userCerts, nil)
 	msg := err.Error()
 
 	for _, want := range []string{"org 42", "org 3", "org 8", "wendy cloud login"} {
@@ -51,7 +52,7 @@ func TestOrgMismatchDeviceError_Message(t *testing.T) {
 }
 
 func TestOrgMismatchDeviceError_SingleUserOrg(t *testing.T) {
-	err := newOrgMismatchDeviceError(42, []config.CertificateInfo{{OrganizationID: 3}}, nil)
+	err := agentdial.NewOrgMismatchDeviceError(42, []config.CertificateInfo{{OrganizationID: 3}}, nil)
 	msg := err.Error()
 	if !strings.Contains(msg, "org 42") || !strings.Contains(msg, "org 3") {
 		t.Errorf("message %q missing device org 42 or user org 3", msg)
@@ -64,7 +65,7 @@ func TestOrgMismatchDeviceError_SingleUserOrg(t *testing.T) {
 func TestOrgMismatchDeviceError_ShowsOrgNames(t *testing.T) {
 	userCerts := []config.CertificateInfo{{OrganizationID: 57}, {OrganizationID: 2}}
 	names := map[int32]string{57: "Acme Robotics", 2: "Contoso"}
-	err := newOrgMismatchDeviceError(9, userCerts, names)
+	err := agentdial.NewOrgMismatchDeviceError(9, userCerts, names)
 	msg := err.Error()
 
 	for _, want := range []string{"Acme Robotics (org 57)", "Contoso (org 2)"} {
@@ -74,7 +75,7 @@ func TestOrgMismatchDeviceError_ShowsOrgNames(t *testing.T) {
 	}
 
 	// A partial map: only one name resolved. The other renders as a bare ID.
-	partial := newOrgMismatchDeviceError(9, userCerts, map[int32]string{57: "Acme Robotics"})
+	partial := agentdial.NewOrgMismatchDeviceError(9, userCerts, map[int32]string{57: "Acme Robotics"})
 	pmsg := partial.Error()
 	if !strings.Contains(pmsg, "Acme Robotics (org 57)") {
 		t.Errorf("message %q missing resolved name", pmsg)
@@ -87,13 +88,13 @@ func TestOrgMismatchDeviceError_ShowsOrgNames(t *testing.T) {
 func TestChooseRejectionError_CrossOrgMismatch(t *testing.T) {
 	stubOrgNameResolver(t, map[int32]string{3: "Acme", 8: "Contoso"})
 	certs := []config.CertificateInfo{{OrganizationID: 3}, {OrganizationID: 8}}
-	err := chooseRejectionError(context.Background(), 42, certs, errors.New("boom"))
-	var mismatch orgMismatchDeviceError
+	err := cliDial.ChooseRejectionError(context.Background(), 42, certs, errors.New("boom"))
+	var mismatch agentdial.OrgMismatchDeviceError
 	if !errors.As(err, &mismatch) {
 		t.Fatalf("expected orgMismatchDeviceError, got %T: %v", err, err)
 	}
-	if mismatch.deviceOrg != 42 {
-		t.Errorf("deviceOrg = %d, want 42", mismatch.deviceOrg)
+	if mismatch.DeviceOrg != 42 {
+		t.Errorf("deviceOrg = %d, want 42", mismatch.DeviceOrg)
 	}
 	// The resolved names must flow through to the rendered message.
 	if msg := err.Error(); !strings.Contains(msg, "Acme (org 3)") {
@@ -104,11 +105,11 @@ func TestChooseRejectionError_CrossOrgMismatch(t *testing.T) {
 func TestChooseRejectionError_SameOrgFallsThrough(t *testing.T) {
 	stubOrgNameResolver(t, nil)
 	certs := []config.CertificateInfo{{OrganizationID: 3}, {OrganizationID: 8}}
-	err := chooseRejectionError(context.Background(), 3, certs, errors.New("boom"))
-	if !errors.Is(err, errTLSHandshakeRejected) {
+	err := cliDial.ChooseRejectionError(context.Background(), 3, certs, errors.New("boom"))
+	if !errors.Is(err, agentdial.ErrTLSHandshakeRejected) {
 		t.Errorf("same-org failure: expected errTLSHandshakeRejected, got %T: %v", err, err)
 	}
-	var mismatch orgMismatchDeviceError
+	var mismatch agentdial.OrgMismatchDeviceError
 	if errors.As(err, &mismatch) {
 		t.Error("same-org failure must not produce orgMismatchDeviceError")
 	}
@@ -117,8 +118,8 @@ func TestChooseRejectionError_SameOrgFallsThrough(t *testing.T) {
 func TestChooseRejectionError_NoObservedOrgFallsThrough(t *testing.T) {
 	stubOrgNameResolver(t, nil)
 	certs := []config.CertificateInfo{{OrganizationID: 3}}
-	err := chooseRejectionError(context.Background(), 0, certs, errors.New("boom"))
-	if !errors.Is(err, errTLSHandshakeRejected) {
+	err := cliDial.ChooseRejectionError(context.Background(), 0, certs, errors.New("boom"))
+	if !errors.Is(err, agentdial.ErrTLSHandshakeRejected) {
 		t.Errorf("no observed org: expected errTLSHandshakeRejected, got %T: %v", err, err)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentupgrade"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
@@ -162,7 +163,7 @@ func TestDeviceUpdateGoesOnToTheOSStepAfterACheckRefusal(t *testing.T) {
 
 func TestDeviceUpdateJSONReportsACheckRefusalAsRejected(t *testing.T) {
 	run := runDeviceUpdate(t, &refusingAgent{refuse: errContractRefusal}, true)
-	var refused *agentCheckRefusedError
+	var refused *agentupgrade.CheckRefusedError
 	if !errors.As(run.err, &refused) || !strings.Contains(run.out, `"status":"rejected"`) || run.osStep {
 		t.Fatalf("want a rejected object and a non-zero exit, got err %v, OS step %v\n%s", run.err, run.osStep, run.out)
 	}
@@ -171,7 +172,7 @@ func TestDeviceUpdateJSONReportsACheckRefusalAsRejected(t *testing.T) {
 func TestDeviceUpdateStopsWhenTheDeviceRefusesTheBinary(t *testing.T) {
 	for _, json := range []bool{false, true} {
 		run := runDeviceUpdate(t, &refusingAgent{refuse: errContractRefusal}, json, "--binary", localBinary(t))
-		var refused *agentCheckRefusedError
+		var refused *agentupgrade.CheckRefusedError
 		if !errors.As(run.err, &refused) || run.osStep {
 			t.Fatalf("json=%v: a refused --binary must fail, got err %v, OS step %v", json, run.err, run.osStep)
 		}
@@ -184,7 +185,7 @@ func TestDeviceUpdateStopsWhenTheDeviceRefusesTheBinary(t *testing.T) {
 func TestDeviceUpdateStopsWhenTheDeviceIsBusy(t *testing.T) {
 	busy := status.Error(codes.FailedPrecondition, "an agent update is being verified; retry in a few minutes")
 	run := runDeviceUpdate(t, &refusingAgent{refuse: busy}, false)
-	var refused *agentCheckRefusedError
+	var refused *agentupgrade.CheckRefusedError
 	if run.err == nil || errors.As(run.err, &refused) || run.osStep {
 		t.Fatalf("busy must stay fatal, got err %v, OS step %v", run.err, run.osStep)
 	}

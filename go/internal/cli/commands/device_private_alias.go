@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -20,6 +21,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/privatealias"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -51,13 +53,13 @@ func privateAliasPinIdentity(cfg *config.Config, key string) (*certs.WendyIdenti
 	if !ok {
 		return nil, false
 	}
-	return expectedIdentityForPin(pin), true
+	return agentdial.ExpectedIdentityForPin(pin), true
 }
 
 func (a privateDeviceAlias) expectedIdentity(cfg *config.Config, tenant meshid.Tenant) (*certs.WendyIdentity, error) {
 	if identity, found := privateAliasPinIdentity(cfg, a.pinKey(tenant)); found {
 		if identity == nil || identity.EntityType != certs.EntityAsset || identity.TenantUUID != tenant.String() {
-			return nil, refuseIdentity("private device alias %q has an invalid saved binding for the selected organization", a.host)
+			return nil, agentdial.RefuseIdentity("private device alias %q has an invalid saved binding for the selected organization", a.host)
 		}
 		return identity, nil
 	}
@@ -75,7 +77,9 @@ func parsePrivateDeviceAlias(value string) (privateDeviceAlias, bool, error) {
 	return privateDeviceAlias{host: a.Host, label: a.Label, uuid: a.UUID, tenant: a.Tenant}, matched, err
 }
 
-func privateAliasRefusal(format string, args ...any) error { return refuseIdentity(format, args...) }
+func privateAliasRefusal(format string, args ...any) error {
+	return agentdial.RefuseIdentity(format, args...)
+}
 
 func (a privateDeviceAlias) authScope(cfg *config.Config) (*config.AuthConfig, meshid.Tenant, error) {
 	return a.sharedAlias().AuthScope(cfg, privateAliasRefusal)
@@ -351,7 +355,7 @@ func selectPrivateAliasCandidate(alias privateDeviceAlias, tenant meshid.Tenant,
 		if expected != nil {
 			for _, candidate := range candidates {
 				if candidate.trusted && candidate.device.UUID().String() != expectedUUID {
-					return privateAliasCandidate{}, refuseIdentity("private device alias %q now points to a different device; verify the device UUID and use 'wendy device unpin %s' before reconnecting", alias.host, alias.host)
+					return privateAliasCandidate{}, agentdial.RefuseIdentity("private device alias %q now points to a different device; verify the device UUID and use 'wendy device unpin %s' before reconnecting", alias.host, alias.host)
 				}
 			}
 		}
@@ -385,7 +389,7 @@ func connectPrivateDeviceAlias(ctx context.Context, value string, suppress bool)
 		return nil, true, err
 	}
 	if alias.uuid != "" && expected != nil && expected.EntityID != alias.uuid {
-		return nil, true, refuseIdentity("private device alias %q does not match its saved device binding", alias.host)
+		return nil, true, agentdial.RefuseIdentity("private device alias %q does not match its saved device binding", alias.host)
 	}
 	sources, selected, err := gatherPrivateAliasSources(ctx, alias, tenant, expected, auth)
 	if selected != nil {
@@ -507,14 +511,14 @@ func connectPrivateAliasLAN(ctx context.Context, alias privateDeviceAlias, auth 
 	seen := map[string]bool{}
 	for _, row := range candidate.lan {
 		for _, addr := range lanDialCandidates(ctx, row) {
-			if !seen[addr] && len(addresses) < maxDialCandidates {
+			if !seen[addr] && len(addresses) < agentdial.MaxDialCandidates {
 				seen[addr] = true
 				addresses = append(addresses, addr)
 			}
 		}
 	}
 	if len(addresses) == 0 {
-		return nil, &noAuthenticatedEndpointError{msg: "private alias has no LAN agent address"}
+		return nil, &agentdial.NoAuthenticatedEndpointError{Msg: "private alias has no LAN agent address"}
 	}
 	pinKey := alias.pinKey(candidate.device.Tenant())
 	dial := func(ctx context.Context) (*grpcclient.AgentConnection, error) {
@@ -526,13 +530,13 @@ func connectPrivateAliasLAN(ctx context.Context, alias privateDeviceAlias, auth 
 		if len(credentials.Certificates) == 0 || credentials.Certificates[0].TenantUUID() != candidate.device.Tenant().String() {
 			return nil, fmt.Errorf("selected organization changed during private alias connection")
 		}
-		target := newDialTargetCandidates(pinKey, addresses)
+		target := cliDial.NewTargetCandidates(pinKey, addresses)
 		identity := certs.WendyIdentity{TenantUUID: candidate.device.Tenant().String(), EntityType: certs.EntityAsset, EntityID: candidate.device.UUID().String(), Principal: candidate.device.Principal()}
 		if target.Expected != nil && !target.Expected.SameEntity(identity) {
-			return nil, refuseIdentity("private device alias %q changed identity", alias.host)
+			return nil, agentdial.RefuseIdentity("private device alias %q changed identity", alias.host)
 		}
 		target.Expected = &identity
-		conn, _, err := dialAgentLadderWithCertsFn(ctx, target, credentials.Certificates)
+		conn, _, err := cliDial.DialWithCerts(ctx, target, credentials.Certificates)
 		if err != nil {
 			return nil, err
 		}
@@ -561,6 +565,6 @@ func connectPrivateAliasLAN(ctx context.Context, alias privateDeviceAlias, auth 
 // another route. The ladder distinguishes silent/unreachable endpoints from
 // certificate rejection and plaintext setup endpoints.
 func privateAliasLANUnreachable(err error) bool {
-	var failure *noAuthenticatedEndpointError
-	return errors.As(err, &failure) && !failure.certSeen && failure.diagnostic == nil
+	var failure *agentdial.NoAuthenticatedEndpointError
+	return errors.As(err, &failure) && !failure.CertSeen && failure.Diagnostic == nil
 }

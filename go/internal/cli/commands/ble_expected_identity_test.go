@@ -7,11 +7,13 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -129,12 +131,12 @@ func TestBLEAgentTLSUsesCloudInventoryName(t *testing.T) {
 // With no saved identity, a plaintext answer is used only when the device
 // proves it is unenrolled; this fake cannot.
 func TestMissingExpectedIdentityNeedsUnenrolledPlaintext(t *testing.T) {
-	orig := plaintextConnectFn
-	plaintextConnectFn = func(context.Context, string) (*grpcclient.AgentConnection, error) {
+	orig := cliDial.ConnectPlaintext
+	cliDial.ConnectPlaintext = func(context.Context, string) (*grpcclient.AgentConnection, error) {
 		return grpcclient.NewFromConn(nil), nil
 	}
-	t.Cleanup(func() { plaintextConnectFn = orig })
-	conn, _, err := dialAgentLadderWithCerts(context.Background(), dialTarget{Addr: "127.0.0.1:1"}, []config.CertificateInfo{{}})
+	t.Cleanup(func() { cliDial.ConnectPlaintext = orig })
+	conn, _, err := cliDial.WithCerts(context.Background(), agentdial.Target{Addr: "127.0.0.1:1"}, []config.CertificateInfo{{}})
 	if conn != nil || err == nil {
 		t.Fatalf("unproven plaintext answer returned connection=%v err=%v", conn != nil, err)
 	}

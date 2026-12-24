@@ -6,10 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
 
@@ -47,26 +48,26 @@ func TestRunCloudNameFailureDoesNotRetryThroughUnpinnedSession(t *testing.T) {
 			cfg.DevicePins = map[string]config.DevicePin{deviceFlag: pin}
 			setTempConfig(t, cfg)
 
-			oldLookup, oldBrowse, oldDiscover := osLookupHostFn, lanBrowseFn, discoverLANDevices
+			oldLookup, oldBrowse, oldDiscover := cliDial.LookupHost, cliDial.BrowseLAN, discoverLANDevices
 			oldUSB, oldFind := usbDirectCandidatesFn, findDeviceByIDFn
 			oldCloud, oldFallback := connectCloudLookupFn, cloudFallbackConnectFn
 			oldFresh, oldUpdate := ensureFreshCertificateFn, checkAndOfferUpdateFn
-			oldDial := dialAgentLadderFn
+			oldDial := cliDial.DialTarget
 			t.Cleanup(func() {
-				osLookupHostFn, lanBrowseFn, discoverLANDevices = oldLookup, oldBrowse, oldDiscover
+				cliDial.LookupHost, cliDial.BrowseLAN, discoverLANDevices = oldLookup, oldBrowse, oldDiscover
 				usbDirectCandidatesFn, findDeviceByIDFn = oldUSB, oldFind
 				connectCloudLookupFn, cloudFallbackConnectFn = oldCloud, oldFallback
 				ensureFreshCertificateFn, checkAndOfferUpdateFn = oldFresh, oldUpdate
-				dialAgentLadderFn = oldDial
+				cliDial.DialTarget = oldDial
 			})
-			osLookupHostFn = func(context.Context, string) ([]string, error) { return nil, unresolvedCloudNameError() }
-			lanBrowseFn = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
-			discoverLANDevices = lanBrowseFn
+			cliDial.LookupHost = func(context.Context, string) ([]string, error) { return nil, unresolvedCloudNameError() }
+			cliDial.BrowseLAN = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
+			discoverLANDevices = cliDial.BrowseLAN
 			usbDirectCandidatesFn = func() []discovery.USBDirectCandidate { return nil }
 			findDeviceByIDFn = func(context.Context, string) *SelectedDevice { return nil }
 			// The fixture certificates carry only session metadata. Return the
 			// resolver miss without building a real mTLS connection from them.
-			dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+			cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 				return nil, nil, unresolvedCloudNameError()
 			}
 			ensureFreshCertificateFn = func(context.Context, *config.AuthConfig) error {
@@ -129,21 +130,21 @@ func TestRunFinalCloudFallbackUsesPinnedSession(t *testing.T) {
 	deviceFlag = name
 	setTempConfig(t, cfg)
 
-	oldLookup, oldBrowse, oldDiscover := osLookupHostFn, lanBrowseFn, discoverLANDevices
+	oldLookup, oldBrowse, oldDiscover := cliDial.LookupHost, cliDial.BrowseLAN, discoverLANDevices
 	oldUSB, oldFind := usbDirectCandidatesFn, findDeviceByIDFn
-	oldCloud, oldFresh, oldDial := connectCloudLookupFn, ensureFreshCertificateFn, dialAgentLadderFn
+	oldCloud, oldFresh, oldDial := connectCloudLookupFn, ensureFreshCertificateFn, cliDial.DialTarget
 	t.Cleanup(func() {
-		osLookupHostFn, lanBrowseFn, discoverLANDevices = oldLookup, oldBrowse, oldDiscover
+		cliDial.LookupHost, cliDial.BrowseLAN, discoverLANDevices = oldLookup, oldBrowse, oldDiscover
 		usbDirectCandidatesFn, findDeviceByIDFn = oldUSB, oldFind
-		connectCloudLookupFn, ensureFreshCertificateFn, dialAgentLadderFn = oldCloud, oldFresh, oldDial
+		connectCloudLookupFn, ensureFreshCertificateFn, cliDial.DialTarget = oldCloud, oldFresh, oldDial
 	})
 	timeout := errors.New("dial tcp 192.0.2.10:50052: i/o timeout")
-	osLookupHostFn = func(context.Context, string) ([]string, error) { return []string{"192.0.2.10"}, nil }
-	lanBrowseFn = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
-	discoverLANDevices = lanBrowseFn
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) { return []string{"192.0.2.10"}, nil }
+	cliDial.BrowseLAN = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
+	discoverLANDevices = cliDial.BrowseLAN
 	usbDirectCandidatesFn = func() []discovery.USBDirectCandidate { return nil }
 	findDeviceByIDFn = func(context.Context, string) *SelectedDevice { return nil }
-	dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+	cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		return nil, nil, timeout
 	}
 	ensureFreshCertificateFn = func(context.Context, *config.AuthConfig) error { return nil }

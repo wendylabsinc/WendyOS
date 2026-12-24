@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicename"
 )
@@ -156,7 +157,7 @@ func numericCloudSelector(id string) string {
 func numericDeviceMessage(device, host, selector string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "device %q is only digits, so it is not a hostname or IP address: a direct connection would dial %s, which the system resolver can turn into an unrelated address.\n",
-		device, hostPort(host, defaultAgentPort))
+		device, agentdial.HostPort(host, agentdial.DefaultPort))
 	if selector != "" {
 		fmt.Fprintf(&b, "If %s is a Wendy Cloud asset ID, name it by its cloud selector:\n", host)
 		fmt.Fprintf(&b, "  wendy --device %s <command>\n", selector)

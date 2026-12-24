@@ -43,10 +43,16 @@ func TestAdoptLogin(t *testing.T) {
 
 	for _, platform := range []string{"ios", "android"} {
 		t.Run(platform, func(t *testing.T) {
-			cfg := &config.Config{CurrentContext: "dev", Auth: []config.AuthConfig{
-				session("dev", browserlogin.DefaultDevCloudGRPC, now.Add(time.Hour)), added,
-			}}
-			adoptLogin(platform, cfg, added)
+			// Both organizations are served by the same Cloud and issuer.
+			// Use the saved tenant identity to find the final context name.
+			added := session("acme", browserlogin.DefaultProdCloudGRPC, now.Add(time.Hour))
+			other := session("previous", added.CloudGRPC, now.Add(time.Hour))
+			other.Certificates[0].PrincipalURI = "spiffe://wendy.sh/tenant/11111111-1111-4111-8111-111111111111/operator/33333333-3333-4333-8333-333333333333"
+			added.Certificates[0].PrincipalURI = "spiffe://wendy.sh/tenant/22222222-2222-4222-8222-222222222222/operator/33333333-3333-4333-8333-333333333333"
+			cfg := &config.Config{CurrentContext: other.Name, Auth: []config.AuthConfig{other, added}}
+			incoming := added
+			incoming.Name = ""
+			adoptLogin(platform, cfg, incoming)
 			if cfg.CurrentContext != added.Name {
 				t.Fatalf("current context = %q, want %q", cfg.CurrentContext, added.Name)
 			}

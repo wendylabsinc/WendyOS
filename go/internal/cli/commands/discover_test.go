@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
@@ -256,7 +258,7 @@ func TestDiscoverModel_WindowWidthCropsViewLines(t *testing.T) {
 	updated, _ = m.Update(lanFoundEvent(models.LANDevice{
 		DisplayName:  "Ardent Cashew",
 		Hostname:     "wendyos-ardent-cashew.local",
-		Port:         defaultAgentPort,
+		Port:         agentdial.DefaultPort,
 		AgentVersion: "2026.05.30-161141",
 		OSVersion:    "WendyOS-0.13.2",
 	}))
@@ -285,7 +287,7 @@ func TestDiscoverModel_LeftRightScrollsWithoutBreakingVerticalNavigation(t *test
 	updated, _ = m.Update(lanFoundEvent(models.LANDevice{
 		DisplayName:  "alpha",
 		Hostname:     "wendyos-alpha.local",
-		Port:         defaultAgentPort,
+		Port:         agentdial.DefaultPort,
 		AgentVersion: "2026.05.30-161141",
 		OSVersion:    "WendyOS-0.13.2",
 	}))
@@ -293,7 +295,7 @@ func TestDiscoverModel_LeftRightScrollsWithoutBreakingVerticalNavigation(t *test
 	updated, _ = m.Update(lanFoundEvent(models.LANDevice{
 		DisplayName:  "beta",
 		Hostname:     "wendyos-beta.local",
-		Port:         defaultAgentPort,
+		Port:         agentdial.DefaultPort,
 		AgentVersion: "2026.05.30-161141",
 		OSVersion:    "WendyOS-0.13.2",
 	}))
@@ -363,7 +365,7 @@ func TestDiscoverModel_ViewShowsLegendWithDevices(t *testing.T) {
 	updated, _ := m.Update(lanFoundEvent(models.LANDevice{
 		DisplayName: "ubuntu",
 		Hostname:    "ubuntu.local",
-		Port:        defaultAgentPort,
+		Port:        agentdial.DefaultPort,
 	}))
 	m = updated.(discoverModel)
 

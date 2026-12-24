@@ -7,8 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentupgrade"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/supervisor"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -64,9 +65,9 @@ func testUpdateState(word string) agentpb.AgentUpdateState {
 
 func fastVerdict(t *testing.T) {
 	t.Helper()
-	timeout, poll, unknown := agentVerdictTimeout, agentVerdictPoll, agentUnknownUploadGrace
-	agentVerdictTimeout, agentVerdictPoll, agentUnknownUploadGrace = 200*time.Millisecond, time.Millisecond, 50*time.Millisecond
-	t.Cleanup(func() { agentVerdictTimeout, agentVerdictPoll, agentUnknownUploadGrace = timeout, poll, unknown })
+	previous := verdictOptions
+	verdictOptions = agentupgrade.VerdictOptions{Timeout: 200 * time.Millisecond, PollInterval: time.Millisecond, UnknownUploadGrace: 50 * time.Millisecond}
+	t.Cleanup(func() { verdictOptions = previous })
 }
 
 func noReconnect(context.Context) (*grpcclient.AgentConnection, error) {
@@ -108,7 +109,7 @@ func TestAwaitAgentVerdictIgnoresAVerdictAboutAnotherAgent(t *testing.T) {
 		supervised("2026.10.30-154553", "approved", "rejected", "new", "the client that sent the update has not reached the new agent yet"),
 	}}
 	v, _, err := awaitAgentVerdict(context.Background(), &grpcclient.AgentConnection{AgentService: client}, noReconnect, "new", func() {})
-	var rejected *agentRejectedError
+	var rejected *agentupgrade.RejectedError
 	if !errors.As(err, &rejected) || v.Approved || v.Running != "2026.10.30-154553" {
 		t.Fatalf("want this upload's rejection, got %+v, %v", v, err)
 	}
@@ -149,7 +150,7 @@ func TestAwaitAgentVerdictStopsWhenTheUploadNeverLanded(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "no record of the new agent") || v.Running != "2026.12.04-100000" {
 		t.Fatalf("want a fast failure, got %+v, %v", v, err)
 	}
-	var rejected *agentRejectedError
+	var rejected *agentupgrade.RejectedError
 	if errors.As(err, &rejected) {
 		t.Fatal("a lost upload is not a rejection")
 	}
@@ -199,7 +200,7 @@ func TestAwaitAgentVerdictStartsWithoutAConnection(t *testing.T) {
 		return &grpcclient.AgentConnection{AgentService: fallback}, nil
 	}
 	_, conn, err := awaitAgentVerdict(context.Background(), nil, reconnect, "new", func() {})
-	var rejected *agentRejectedError
+	var rejected *agentupgrade.RejectedError
 	if !errors.As(err, &rejected) || !strings.Contains(err.Error(), "failed 3 times") || conn == nil {
 		t.Fatalf("want the supervisor's rejection, got %v (conn %v)", err, conn)
 	}
@@ -208,8 +209,8 @@ func TestAwaitAgentVerdictStartsWithoutAConnection(t *testing.T) {
 const contractRefusal = "new agent failed its checks: this agent is too old to run under the agent supervisor"
 
 func TestAgentUpdateTerminalErrorMarksACheckRefusal(t *testing.T) {
-	var refused *agentCheckRefusedError
-	if err := agentUpdateTerminalError(status.Error(codes.FailedPrecondition, contractRefusal)); !errors.As(err, &refused) {
+	var refused *agentupgrade.CheckRefusedError
+	if err := agentupgrade.TerminalError(status.Error(codes.FailedPrecondition, contractRefusal)); !errors.As(err, &refused) {
 		t.Fatalf("a check refusal must be typed, got %T %v", err, err)
 	}
 	for _, msg := range []string{
@@ -217,14 +218,14 @@ func TestAgentUpdateTerminalErrorMarksACheckRefusal(t *testing.T) {
 		"an agent update is being verified; retry in a few minutes",
 		"agent updates are off until the agent config is restored",
 	} {
-		if err := agentUpdateTerminalError(status.Error(codes.FailedPrecondition, msg)); errors.As(err, &refused) {
+		if err := agentupgrade.TerminalError(status.Error(codes.FailedPrecondition, msg)); errors.As(err, &refused) {
 			t.Fatalf("%q is not a verdict on the agent", msg)
 		}
 	}
 }
 
 func TestPrintRejectedJSONReportsACheckRefusal(t *testing.T) {
-	err := agentUpdateTerminalError(status.Error(codes.FailedPrecondition, contractRefusal))
+	err := agentupgrade.TerminalError(status.Error(codes.FailedPrecondition, contractRefusal))
 	out := captureStdout(t, func() { printRejectedJSON(err, "2026.11.02-101010") })
 	if !strings.Contains(out, `"status":"rejected"`) || !strings.Contains(out, "2026.11.02-101010") || !strings.Contains(out, "too old") {
 		t.Fatalf("want a rejected object, got %q", out)
@@ -243,8 +244,8 @@ func TestCloudBinaryHint(t *testing.T) {
 
 func TestAgentVerdictTimeoutCoversAHungTrialAndItsStop(t *testing.T) {
 	// Trial deadline, the stop and the sweep after it, then the fallback starting.
-	if need := 3*time.Minute + 2*80*time.Second + time.Minute; agentVerdictTimeout < need {
-		t.Fatalf("agentVerdictTimeout = %s, want at least %s", agentVerdictTimeout, need)
+	if need := 3*time.Minute + 2*80*time.Second + time.Minute; agentupgrade.DefaultVerdictTimeout < need {
+		t.Fatalf("agentupgrade.DefaultVerdictTimeout = %s, want at least %s", agentupgrade.DefaultVerdictTimeout, need)
 	}
 }
 
@@ -253,7 +254,7 @@ func TestEnsureAgentUpToDateContinuesAfterACheckRefusal(t *testing.T) {
 	t.Cleanup(func() { resolveAgentVersionFn, performAgentUpdateFn = origResolve, origPerform })
 	resolveAgentVersionFn = func(bool) (string, string, error) { return "2026.11.04-081952", "test", nil }
 	performAgentUpdateFn = func(context.Context, *grpcclient.AgentConnection, string, string, bool) (string, error) {
-		return "", agentUpdateTerminalError(status.Error(codes.FailedPrecondition, contractRefusal))
+		return "", agentupgrade.TerminalError(status.Error(codes.FailedPrecondition, contractRefusal))
 	}
 	conn := &grpcclient.AgentConnection{Host: "device"}
 	var got *grpcclient.AgentConnection
@@ -279,7 +280,7 @@ func TestEnsureAgentUpToDateContinuesWhileAgentUpdatesArePaused(t *testing.T) {
 		"an agent update is being verified; retry in a few minutes",
 	} {
 		performAgentUpdateFn = func(context.Context, *grpcclient.AgentConnection, string, string, bool) (string, error) {
-			return "", agentUpdateTerminalError(status.Error(codes.FailedPrecondition, refusal))
+			return "", agentupgrade.TerminalError(status.Error(codes.FailedPrecondition, refusal))
 		}
 		conn := &grpcclient.AgentConnection{Host: "device"}
 		var got *grpcclient.AgentConnection
@@ -298,20 +299,20 @@ func TestEnsureAgentUpToDateContinuesWhileAgentUpdatesArePaused(t *testing.T) {
 }
 
 func TestAgentUpdateTerminalErrorTellsAPauseFromAFailure(t *testing.T) {
-	var paused *agentUpdatesPausedError
+	var paused *agentupgrade.UpdatesPausedError
 	for _, msg := range []string{"agent updates are off: /data is not mounted", "an agent update is being verified; retry in a few minutes"} {
-		if err := agentUpdateTerminalError(status.Error(codes.FailedPrecondition, msg)); !errors.As(err, &paused) || err.Error() != msg {
+		if err := agentupgrade.TerminalError(status.Error(codes.FailedPrecondition, msg)); !errors.As(err, &paused) || err.Error() != msg {
 			t.Fatalf("%q must read as a pause, got %T %v", msg, err, err)
 		}
 	}
-	if err := agentUpdateTerminalError(status.Error(codes.FailedPrecondition, "an update is already in progress")); errors.As(err, &paused) {
+	if err := agentupgrade.TerminalError(status.Error(codes.FailedPrecondition, "an update is already in progress")); errors.As(err, &paused) {
 		t.Fatal("a concurrent update is not a pause")
 	}
 }
 
 func TestUploadSpinnerShowsNoErrorForOutcomesTheCommandGoesOnFrom(t *testing.T) {
-	refused := agentUpdateTerminalError(status.Error(codes.FailedPrecondition, contractRefusal))
-	unconfirmed := agentUpdateTerminalError(status.Error(codes.Unavailable, "transport is closing"))
+	refused := agentupgrade.TerminalError(status.Error(codes.FailedPrecondition, contractRefusal))
+	unconfirmed := agentupgrade.TerminalError(status.Error(codes.Unavailable, "transport is closing"))
 	for _, err := range []error{refused, unconfirmed} {
 		m, _ := tui.NewSpinner("Uploading agent binary...").Update(uploadSpinnerDone(err))
 		model := m.(tui.SpinnerModel)
@@ -322,7 +323,7 @@ func TestUploadSpinnerShowsNoErrorForOutcomesTheCommandGoesOnFrom(t *testing.T) 
 			t.Fatalf("the outcome must still reach the caller, got %v", result)
 		}
 	}
-	busy := agentUpdateTerminalError(status.Error(codes.FailedPrecondition, "an update is already in progress"))
+	busy := agentupgrade.TerminalError(status.Error(codes.FailedPrecondition, "an update is already in progress"))
 	if uploadSpinnerDone(busy).Err == nil {
 		t.Fatal("a failure must still show as one")
 	}
@@ -371,17 +372,17 @@ func TestAgentUpdateTerminalErrorReadsTheReasonNotTheWording(t *testing.T) {
 		}
 		return st.Err()
 	}
-	var refused *agentCheckRefusedError
-	err := agentUpdateTerminalError(refusal(supervisor.RefusalCheckFailed, "reworded: the upload did not pass", "not an ELF binary"))
-	if !errors.As(err, &refused) || refused.reason != "not an ELF binary" {
+	var refused *agentupgrade.CheckRefusedError
+	err := agentupgrade.TerminalError(refusal(supervisor.RefusalCheckFailed, "reworded: the upload did not pass", "not an ELF binary"))
+	if !errors.As(err, &refused) || refused.Reason != "not an ELF binary" {
 		t.Fatalf("a reworded check refusal must still be one, got %v", err)
 	}
-	var paused *agentUpdatesPausedError
-	err = agentUpdateTerminalError(refusal(supervisor.RefusalUpdatesPaused, "reworded: updates wait for the OS check", ""))
+	var paused *agentupgrade.UpdatesPausedError
+	err = agentupgrade.TerminalError(refusal(supervisor.RefusalUpdatesPaused, "reworded: updates wait for the OS check", ""))
 	if !errors.As(err, &paused) {
 		t.Fatalf("a reworded pause must still be one, got %v", err)
 	}
-	err = agentUpdateTerminalError(status.Error(codes.FailedPrecondition, "something else went wrong"))
+	err = agentupgrade.TerminalError(status.Error(codes.FailedPrecondition, "something else went wrong"))
 	if errors.As(err, &refused) || errors.As(err, &paused) {
 		t.Fatalf("a status without the detail or the known wording is a plain failure, got %v", err)
 	}

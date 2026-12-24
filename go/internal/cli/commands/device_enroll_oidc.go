@@ -4,15 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"os"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudenroll"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/enrollflow"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
@@ -46,7 +48,7 @@ func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConn
 	agent := agentpbv2.NewWendyProvisioningServiceClient(conn.Conn)
 	var org string
 	if route == nil || route.staged == "" {
-		org = cachedCloudOrganizationName(auth)
+		org = agentdial.CachedCloudOrganizationName(auth)
 		name, err = enrollmentDeviceName(conn, name, newNameChecker(ctx, auth), org)
 		if err != nil {
 			return nil, "", err
@@ -119,7 +121,7 @@ func runOIDCEnrollDeviceIdentity(ctx context.Context, conn *grpcclient.AgentConn
 // gone with this process, so the reservation cannot be resumed, and a retry
 // under the same name is refused as taken until the asset is removed.
 func reservedEnrollmentError(auth *config.AuthConfig, assetID string, err error) error {
-	return withNextSteps(err, "Remove the reserved asset before enrolling again: wendy cloud device unenroll --device "+shellQuoteArg(reservedAssetSelector(auth, assetID)))
+	return withNextSteps(err, "Remove the reserved asset before enrolling again: wendy cloud device unenroll --device "+agentdial.ShellQuoteArg(reservedAssetSelector(auth, assetID)))
 }
 
 // reservedAssetSelector names the asset together with its Cloud endpoint and

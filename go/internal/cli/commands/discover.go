@@ -22,13 +22,14 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentupgrade"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
 	"github.com/wendylabsinc/wendy/go/internal/shared/env"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -1272,14 +1273,14 @@ func (m discoverModel) tableViewportWidth() int {
 func (m discoverModel) startDeviceUpdateCmd(addr, name, pinKey string) tea.Cmd {
 	ctx := m.ctx
 	if pinKey == "" {
-		pinKey = pinKeyForAddr(addr)
+		pinKey = cliDial.PinKeyForAddr(addr)
 	}
 	return func() tea.Msg {
 		latestVer, _, err := resolveAgentVersionFn(false)
 		if err != nil {
 			return discoverUpdateDoneMsg{deviceName: name, err: fmt.Errorf("resolving agent version: %w", err)}
 		}
-		conn, _, err := connectWithAutoTLSDiagnosticsKeyed(ctx, addr, pinKey)
+		conn, _, err := cliDial.ConnectKeyed(ctx, addr, pinKey)
 		if err != nil {
 			return discoverUpdateDoneMsg{deviceName: name, err: fmt.Errorf("connecting to device: %w", err)}
 		}
@@ -1304,7 +1305,7 @@ func (m discoverModel) startDeviceUpdateCmd(addr, name, pinKey string) tea.Cmd {
 			conn.Close()
 			return discoverUpdateDoneMsg{deviceName: name, err: fmt.Errorf("resolving agent binary: %w", err)}
 		}
-		if err := checkDarwinArtifactVersion(osName, latestVer, actualVer); err != nil {
+		if err := agentupgrade.CheckDarwinArtifactVersion(osName, latestVer, actualVer); err != nil {
 			conn.Close()
 			return discoverUpdateDoneMsg{deviceName: name, err: err}
 		}
@@ -1482,7 +1483,7 @@ func cliBehindAgent(cliVer, agentVer string) bool {
 // an explicit update overwrites it with the release, as `wendy device update`
 // does. An unknown version on either side means "attempt the update".
 func agentAlreadyAtReleaseNote(deviceName, agentVer, releaseVer string) string {
-	if releaseVer == "" || version.IsDev(agentVer) || !agentUpdateVerified(agentVer, releaseVer) {
+	if releaseVer == "" || version.IsDev(agentVer) || !agentupgrade.VersionMatches(agentVer, releaseVer) {
 		return ""
 	}
 	return fmt.Sprintf("%s is already at the latest release (%s).", deviceName, agentVer)

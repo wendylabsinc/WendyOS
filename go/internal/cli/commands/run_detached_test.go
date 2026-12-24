@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
-	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 )
@@ -52,10 +52,10 @@ func detachedStarted() *agentpb.RunContainerLayersResponse {
 
 func isolateDetachedOutput(t *testing.T) {
 	t.Helper()
-	oldJSON, oldStatuses, oldMapping := jsonOutput, vmStatusesFn, vmTCPPortMapping
-	t.Cleanup(func() { jsonOutput, vmStatusesFn, vmTCPPortMapping = oldJSON, oldStatuses, oldMapping })
+	oldJSON, oldStatuses, oldMapping := jsonOutput, cliDial.VMStatuses, vmTCPPortMapping
+	t.Cleanup(func() { jsonOutput, cliDial.VMStatuses, vmTCPPortMapping = oldJSON, oldStatuses, oldMapping })
 	jsonOutput = true
-	vmStatusesFn = func() ([]vm.Status, error) {
+	cliDial.VMStatuses = func() ([]vm.Status, error) {
 		return []vm.Status{
 			{Name: "first", Running: true, State: vm.State{NetMode: vm.NetUser, AgentPort: 51051}},
 			{Name: "second", Running: true, State: vm.State{NetMode: vm.NetUser, AgentPort: 51053}},
@@ -334,9 +334,9 @@ func TestDetachedJSONChunkPushHeartbeatStaysOnStderr(t *testing.T) {
 
 func TestDetachedRunCloudDoesNotReportPrivateLANAddress(t *testing.T) {
 	isolateDetachedOutput(t)
-	oldLookup := osLookupHostFn
-	t.Cleanup(func() { osLookupHostFn = oldLookup })
-	osLookupHostFn = func(context.Context, string) ([]string, error) { return nil, errors.New("no VPN") }
+	oldLookup := cliDial.LookupHost
+	t.Cleanup(func() { cliDial.LookupHost = oldLookup })
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) { return nil, errors.New("no VPN") }
 	conn := &grpcclient.AgentConnection{Host: "cloud-asset", Addr: "cloud-asset:50051", Reconnect: neverReconnect, MeshHost: "device.mesh"}
 	cfg := &appconfig.AppConfig{AppID: "app", Entitlements: []appconfig.Entitlement{{Type: "http", Port: 8080}}}
 	stdout, _ := captureBoth(t, func() {

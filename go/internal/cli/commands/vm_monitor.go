@@ -42,7 +42,7 @@ func connectRunningSimulator(ctx context.Context, device string) (*grpcclient.Ag
 	if err := ctx.Err(); err != nil {
 		return nil, true, err
 	}
-	statuses, err := vmStatusesFn()
+	statuses, err := cliDial.VMStatuses()
 	if err != nil {
 		return nil, true, markSimulatorUnavailable(err)
 	}

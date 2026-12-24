@@ -10,8 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudenroll"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudenroll"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -45,7 +46,7 @@ func takenNameMessage(name, org string) string {
 // takenNameHint points at the likely holder after a reflash: the board's own
 // old Cloud entry.
 func takenNameHint(name string) string {
-	return "If that is this device's old entry, remove it with: wendy cloud device unenroll --device " + shellQuoteArg(name)
+	return "If that is this device's old entry, remove it with: wendy cloud device unenroll --device " + agentdial.ShellQuoteArg(name)
 }
 
 // takenNameRefusal is the taken message plus what to do, for output without a terminal.

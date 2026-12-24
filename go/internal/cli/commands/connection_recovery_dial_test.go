@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/interceptor"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -70,12 +71,12 @@ func TestConnectionRecoveryRetainsTLSRejectionAcrossPorts(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	conn, _, err := dialAgentLadder(ctx, newDialTarget("recovery-test.local", addr))
+	conn, _, err := cliDial.Dial(ctx, cliDial.NewTarget("recovery-test.local", addr))
 	if conn != nil {
 		conn.Close()
 		t.Fatal("TLS rejection must not fall through to plaintext")
 	}
-	if !errors.Is(err, errTLSHandshakeRejected) || certificateRefreshReason(err) == "" {
+	if !errors.Is(err, agentdial.ErrTLSHandshakeRejected) || agentdial.CertificateRefreshReason(err) == "" {
 		t.Fatalf("lost expired-client evidence after the adjacent port refused: %v", err)
 	}
 	if cause := errors.Unwrap(err); cause == nil || !strings.Contains(cause.Error(), "bad certificate") {
@@ -131,12 +132,12 @@ func TestConnectionRecoveryDiagnosesStoredCredentialsBeforeFiltering(t *testing.
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			before := attempts.Load()
-			conn, _, err := dialAgentLadder(ctx, newDialTarget("recovery-test.local", addr))
+			conn, _, err := cliDial.Dial(ctx, cliDial.NewTarget("recovery-test.local", addr))
 			if conn != nil {
 				conn.Close()
 				t.Fatal("certificate verification failure must not fall through to plaintext")
 			}
-			if got := certificateRefreshReason(err) != ""; got != tc.wantRefresh {
+			if got := agentdial.CertificateRefreshReason(err) != ""; got != tc.wantRefresh {
 				t.Errorf("refresh advice = %v, want %v; error: %v", got, tc.wantRefresh, err)
 			}
 			wantAttempts := int32(1)
@@ -146,7 +147,7 @@ func TestConnectionRecoveryDiagnosesStoredCredentialsBeforeFiltering(t *testing.
 			if got := attempts.Load() - before; got != wantAttempts {
 				t.Errorf("TLS attempts = %d, want %d; expired sessions must stay filtered", got, wantAttempts)
 			}
-			var mismatch orgMismatchDeviceError
+			var mismatch agentdial.OrgMismatchDeviceError
 			if got := errors.As(err, &mismatch); got != tc.wantMismatch {
 				t.Errorf("org mismatch = %v, want %v; error: %v", got, tc.wantMismatch, err)
 			}
@@ -220,7 +221,7 @@ func TestConnectionRecoveryRetainsClientAuthRejection(t *testing.T) {
 			if rejections.Load() == 0 {
 				t.Fatal("fixture did not reach the agent's clientAuth check")
 			}
-			if status.Code(err) != codes.Unauthenticated || certificateRefreshReason(err) == "" {
+			if status.Code(err) != codes.Unauthenticated || agentdial.CertificateRefreshReason(err) == "" {
 				t.Fatalf("lost explicit clientAuth rejection: %v", err)
 			}
 			if !strings.Contains(err.Error(), "auth refresh-certs") || strings.Contains(err.Error(), "sync-time") {

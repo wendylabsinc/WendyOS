@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -22,7 +23,7 @@ func TestShellQuoteArg(t *testing.T) {
 		{"$(reboot)", "'$(reboot)'"},
 		{"a'b", `'a'\''b'`}, // embedded single quote
 	} {
-		if got := shellQuoteArg(tc.in); got != tc.want {
+		if got := agentdial.ShellQuoteArg(tc.in); got != tc.want {
 			t.Errorf("shellQuoteArg(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
@@ -32,7 +33,7 @@ func TestShellQuoteArg(t *testing.T) {
 // command must not paste into a shell as anything but a single, inert argument.
 func TestDevicePinRefusalQuotesUntrustedAlias(t *testing.T) {
 	const alias = "evil; rm -rf ~ #"
-	msg := devicePinDiagnostic{hostname: alias, heading: "blocked", details: "x"}.message(false)
+	msg := agentdial.PinDiagnostic{Hostname: alias, Heading: "blocked", Details: "x"}.Message(nil)
 	if want := "wendy device unpin '" + alias + "'\n"; !strings.Contains(msg, want) {
 		t.Errorf("recovery command not shell-quoted, want %q in:\n%s", want, msg)
 	}
@@ -42,6 +43,11 @@ func TestDevicePinRefusalQuotesUntrustedAlias(t *testing.T) {
 }
 
 func TestDevicePinRefusalRecoveryPresentation(t *testing.T) {
+	type observedDeviceIdentity = agentdial.ObservedIdentity
+	const changedIdentityStep = agentdial.ChangedIdentityStep
+	errDeviceIdentityRefused := agentdial.ErrDeviceIdentityRefused
+	blocksUnauthenticatedFallback := agentdial.BlocksUnauthenticatedFallback
+
 	profile := lipgloss.ColorProfile()
 	lipgloss.SetColorProfile(termenv.TrueColor)
 	t.Cleanup(func() { lipgloss.SetColorProfile(profile) })
@@ -75,11 +81,13 @@ func TestDevicePinRefusalRecoveryPresentation(t *testing.T) {
 	if strings.Contains(msg, "\x1b") {
 		t.Fatalf("programmatic error contains terminal styling: %q", msg)
 	}
-	var diagnostic interface{ CLIMessage() string }
+	var diagnostic interface {
+		PinMessage(*agentdial.PinStyle) string
+	}
 	if !errors.As(err, &diagnostic) {
 		t.Fatalf("refusal has no CLI presentation: %v", err)
 	}
-	rendered := diagnostic.CLIMessage()
+	rendered := diagnostic.PinMessage(pinStyle)
 	if got := ansi.Strip(rendered); got != "✗ "+msg {
 		t.Errorf("CLI and programmatic recovery guidance differ:\n%s\n%s", got, msg)
 	}

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	"google.golang.org/grpc/codes"
@@ -39,16 +40,16 @@ func TestCommandErrorClass(t *testing.T) {
 		{"terminated outranks the interrupted build", classifyCommandError(errTerminated, classifyCommandError(errBuildFailed, privateCause)), "terminated"},
 		{"registry auth before setup", classifyCommandError(errBuilderUnavailable, classifyCommandError(errRegistryAuth, privateCause)), "registry_auth"},
 		{"registry unavailable", &registryUnavailableError{host: "secret.local", dialErr: privateCause}, "registry_unavailable"},
-		{"device identity", refuseIdentity("secret.local changed identity"), "device_identity_mismatch"},
-		{"device org", orgMismatchWithCause{mismatch: orgMismatchDeviceError{deviceOrg: 99}, cause: privateCause}, "device_org_mismatch"},
-		{"device TLS", newTLSHandshakeRejectedError(status.Error(codes.Unavailable, "secret.local")), "device_tls_rejected"},
-		{"device timeout", newProvisionedAgentUnauthorizedError(context.DeadlineExceeded), "device_unreachable"},
-		{"device rejected certificate", newProvisionedAgentUnauthorizedError(errors.New("remote error: tls: bad certificate")), "device_tls_rejected"},
-		{"device auth", newProvisionedAgentUnauthorizedError(privateCause), "device_auth_required"},
-		{"agent down", agentNotListeningError{addr: "secret.local", cause: privateCause}, "device_unreachable"},
+		{"device identity", agentdial.RefuseIdentity("secret.local changed identity"), "device_identity_mismatch"},
+		{"device org", agentdial.OrgMismatchWithCause{Mismatch: agentdial.OrgMismatchDeviceError{DeviceOrg: 99}, Cause: privateCause}, "device_org_mismatch"},
+		{"device TLS", agentdial.NewTLSHandshakeRejectedError(status.Error(codes.Unavailable, "secret.local")), "device_tls_rejected"},
+		{"device timeout", agentdial.NewProvisionedAgentUnauthorizedError(context.DeadlineExceeded), "device_unreachable"},
+		{"device rejected certificate", agentdial.NewProvisionedAgentUnauthorizedError(errors.New("remote error: tls: bad certificate")), "device_tls_rejected"},
+		{"device auth", agentdial.NewProvisionedAgentUnauthorizedError(privateCause), "device_auth_required"},
+		{"agent down", agentdial.AgentNotListeningError{Addr: "secret.local", Cause: privateCause}, "device_unreachable"},
 		{"simulator", fmt.Errorf("private VM: %w", errSimulatorUnavailable), "simulator_unavailable"},
-		{"pinned unreachable", &noAuthenticatedEndpointError{msg: "secret.local"}, "device_unreachable"},
-		{"pinned, no login", missingLoginError{refusal: &noAuthenticatedEndpointError{msg: "secret.local"}}, "auth_required"},
+		{"pinned unreachable", &agentdial.NoAuthenticatedEndpointError{Msg: "secret.local"}, "device_unreachable"},
+		{"pinned, no login", agentdial.MissingLoginError{Refusal: &agentdial.NoAuthenticatedEndpointError{Msg: "secret.local"}}, "auth_required"},
 		{"auth required", config.ErrNotLoggedIn, "auth_required"},
 		{"auth ambiguous", config.ErrMultipleSessions, "auth_session_ambiguous"},
 		{"certificate response", cloudCertError{message: "secret.local"}, "auth_certificate_failed"},

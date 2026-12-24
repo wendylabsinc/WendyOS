@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -163,8 +164,8 @@ func TestPollPowerModeAppliedIgnoresStaleReadingsAndErrors(t *testing.T) {
 		mode *agentpb.PowerMode
 		err  error
 	}{
-		{&agentpb.PowerMode{Id: 2, Name: "old"}, nil},                 // still up, before the reboot
-		{nil, &noAuthenticatedEndpointError{msg: "nothing answered"}}, // rebooting
+		{&agentpb.PowerMode{Id: 2, Name: "old"}, nil},                           // still up, before the reboot
+		{nil, &agentdial.NoAuthenticatedEndpointError{Msg: "nothing answered"}}, // rebooting
 		{&agentpb.PowerMode{Id: 0, Name: "MAXN"}, nil},
 	}
 	i := 0

@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
@@ -210,7 +212,7 @@ func (d cloudDiscoveryDevice) serveTunnelForward(ctx context.Context, ln net.Lis
 	dial := func(ctx context.Context) (net.Conn, error) {
 		return d.openTunnel(ctx, brokerConn, auth, remotePort, cloudTCPFlow{})
 	}
-	if d.v2 != nil && remotePort != defaultAgentPort+1 {
+	if d.v2 != nil && remotePort != agentdial.DefaultPort+1 {
 		// A single lazy, authenticated management channel checks support for
 		// this forward. Raw ports can work even when management is unavailable.
 		if agent, err := cliCloudTransport().DialRelay(ctx, auth, d.transportAsset(), ""); err == nil {

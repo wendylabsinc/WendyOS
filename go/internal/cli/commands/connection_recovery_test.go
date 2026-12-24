@@ -8,9 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
 
@@ -36,7 +37,7 @@ func isolateConnectionRecovery(t *testing.T) {
 }
 
 func TestConnectionClockRecoveryOutcomes(t *testing.T) {
-	original := newTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate"))
+	original := agentdial.NewTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate"))
 	refusal := &certs.IdentityMismatchError{WantOrg: 2, WantAsset: "344", GotOrg: 76, GotAsset: "472"}
 	broadcastFailure := errors.New("no active multicast-capable network interfaces")
 	for _, tc := range []struct {
@@ -121,15 +122,15 @@ func TestConnectionRecoveryOnlyRefreshesProvenClientProblems(t *testing.T) {
 		cause       error
 		wantRefresh bool
 	}{
-		{"timeout", newProvisionedAgentUnauthorizedError(errors.New("i/o timeout")), false},
-		{"inferred TLS rejection from timeout", chooseRejectionError(context.Background(), 2, []config.CertificateInfo{expired}, errors.New("i/o timeout")), false},
-		{"generic TLS rejection", newTLSHandshakeRejectedError(bad), false},
-		{"peer claims expiry", newTLSHandshakeRejectedError(errors.New("remote error: tls: expired certificate")), false},
-		{"clientAuth EKU", newTLSHandshakeRejectedError(errors.New("certificate is not valid for client authentication")), true},
-		{"expired local certificate", chooseRejectionError(context.Background(), 2, []config.CertificateInfo{expired}, bad), true},
-		{"expired relevant certificate alongside unrelated valid", chooseRejectionError(context.Background(), 2, []config.CertificateInfo{expired, otherOrg}, bad), true},
-		{"valid alternative", chooseRejectionError(context.Background(), 2, []config.CertificateInfo{expired, valid}, bad), false},
-		{"unknown certificate", chooseRejectionError(context.Background(), 2, []config.CertificateInfo{{OrganizationID: 2, PemCertificate: "invalid"}}, bad), false},
+		{"timeout", agentdial.NewProvisionedAgentUnauthorizedError(errors.New("i/o timeout")), false},
+		{"inferred TLS rejection from timeout", cliDial.ChooseRejectionError(context.Background(), 2, []config.CertificateInfo{expired}, errors.New("i/o timeout")), false},
+		{"generic TLS rejection", agentdial.NewTLSHandshakeRejectedError(bad), false},
+		{"peer claims expiry", agentdial.NewTLSHandshakeRejectedError(errors.New("remote error: tls: expired certificate")), false},
+		{"clientAuth EKU", agentdial.NewTLSHandshakeRejectedError(errors.New("certificate is not valid for client authentication")), true},
+		{"expired local certificate", cliDial.ChooseRejectionError(context.Background(), 2, []config.CertificateInfo{expired}, bad), true},
+		{"expired relevant certificate alongside unrelated valid", cliDial.ChooseRejectionError(context.Background(), 2, []config.CertificateInfo{expired, otherOrg}, bad), true},
+		{"valid alternative", cliDial.ChooseRejectionError(context.Background(), 2, []config.CertificateInfo{expired, valid}, bad), false},
+		{"unknown certificate", cliDial.ChooseRejectionError(context.Background(), 2, []config.CertificateInfo{{OrganizationID: 2, PemCertificate: "invalid"}}, bad), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateConnectionRecovery(t)
@@ -156,7 +157,7 @@ func TestConnectionRecoveryOnlyRefreshesProvenClientProblems(t *testing.T) {
 }
 
 func TestConnectionRecoveryGuardsAndCancellation(t *testing.T) {
-	for _, cause := range []error{errDeviceIdentityRefused, errors.Join(orgMismatchDeviceError{deviceOrg: 76}), context.Canceled} {
+	for _, cause := range []error{agentdial.ErrDeviceIdentityRefused, errors.Join(agentdial.OrgMismatchDeviceError{DeviceOrg: 76}), context.Canceled} {
 		t.Run(cause.Error(), func(t *testing.T) {
 			isolateConnectionRecovery(t)
 			_, err := recoverAgentConnection(context.Background(), "", false, cause, func() (*grpcclient.AgentConnection, error) { t.Fatal("retry after terminal refusal"); return nil, nil })
@@ -172,7 +173,7 @@ func TestConnectionRecoveryGuardsAndCancellation(t *testing.T) {
 		defer cancel()
 		broadcastTimeFn = func(context.Context) error { return nil }
 		waitForTimeProofFn = func(ctx context.Context, d time.Duration) error { cancel(); return wait(ctx, d) }
-		_, err := recoverAgentConnection(ctx, "", false, newTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate")), func() (*grpcclient.AgentConnection, error) { t.Fatal("retry after cancellation"); return nil, nil })
+		_, err := recoverAgentConnection(ctx, "", false, agentdial.NewTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate")), func() (*grpcclient.AgentConnection, error) { t.Fatal("retry after cancellation"); return nil, nil })
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("lost cancellation: %v", err)
 		}
@@ -180,7 +181,7 @@ func TestConnectionRecoveryGuardsAndCancellation(t *testing.T) {
 	for _, mode := range []string{"declined", "noninteractive", "json", "no terminal", "refresh failed", "retry refused"} {
 		t.Run(mode, func(t *testing.T) {
 			isolateConnectionRecovery(t)
-			cause := newTLSHandshakeRejectedError(errors.New("certificate is not valid for client authentication"))
+			cause := agentdial.NewTLSHandshakeRejectedError(errors.New("certificate is not valid for client authentication"))
 			jsonOutput = mode == "json"
 			isInteractiveTerminalFn = func() bool { return mode != "no terminal" }
 			confirmFn = func(string) bool {
@@ -199,11 +200,11 @@ func TestConnectionRecoveryGuardsAndCancellation(t *testing.T) {
 				if mode != "retry refused" {
 					t.Fatal("unexpected retry")
 				}
-				return nil, errDeviceIdentityRefused
+				return nil, agentdial.ErrDeviceIdentityRefused
 			})
 			want := cause
 			if mode == "retry refused" {
-				want = errDeviceIdentityRefused
+				want = agentdial.ErrDeviceIdentityRefused
 			}
 			if !errors.Is(err, want) {
 				t.Fatalf("lost latest failure: %v", err)
@@ -221,22 +222,22 @@ func TestConnectionEntryPointsKeepRecoveryFailure(t *testing.T) {
 				isolateConnectionRecovery(t)
 				setTempConfig(t, &config.Config{})
 				t.Setenv("WENDY_AGENT_SOCKET", "")
-				oldFlag, oldDial, oldDiscover := deviceFlag, dialAgentLadderFn, discoverLANDevices
-				t.Cleanup(func() { deviceFlag, dialAgentLadderFn, discoverLANDevices = oldFlag, oldDial, oldDiscover })
+				oldFlag, oldDial, oldDiscover := deviceFlag, cliDial.DialTarget, discoverLANDevices
+				t.Cleanup(func() { deviceFlag, cliDial.DialTarget, discoverLANDevices = oldFlag, oldDial, oldDiscover })
 				deviceFlag = "192.0.2.1:50051"
 				discoverLANDevices = func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil }
-				cause := newTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate"))
+				cause := agentdial.NewTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate"))
 				actions := 0
 				if recovery == "clock" {
 					broadcastTimeFn = func(context.Context) error { actions++; return nil }
 				} else {
 					expired := config.CertificateInfo{OrganizationID: 2, PemCertificate: certPEM(t, time.Now().Add(-time.Hour))}
-					cause = chooseRejectionError(context.Background(), 2, []config.CertificateInfo{expired}, errors.New("remote error: tls: bad certificate"))
+					cause = cliDial.ChooseRejectionError(context.Background(), 2, []config.CertificateInfo{expired}, errors.New("remote error: tls: bad certificate"))
 					confirmFn = func(string) bool { return true }
 					refreshCurrentCertsFn = func(context.Context) error { actions++; return nil }
 				}
 				calls := 0
-				dialAgentLadderFn = func(_ context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+				cliDial.DialTarget = func(_ context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 					calls++
 					if target.PinKey != "192.0.2.1" || target.Addr != deviceFlag {
 						t.Fatalf("retry changed target: %+v", target)
@@ -244,7 +245,7 @@ func TestConnectionEntryPointsKeepRecoveryFailure(t *testing.T) {
 					if calls == 1 {
 						return nil, nil, cause
 					}
-					return nil, nil, errDeviceIdentityRefused
+					return nil, nil, agentdial.ErrDeviceIdentityRefused
 				}
 				var err error
 				stderr := captureStderr(t, func() {
@@ -258,7 +259,7 @@ func TestConnectionEntryPointsKeepRecoveryFailure(t *testing.T) {
 				if recovery == "clock" {
 					said = "the connection failed for another reason"
 				}
-				if calls != 2 || actions != 1 || !errors.Is(err, errDeviceIdentityRefused) || !strings.Contains(stderr, said) {
+				if calls != 2 || actions != 1 || !errors.Is(err, agentdial.ErrDeviceIdentityRefused) || !strings.Contains(stderr, said) {
 					t.Fatalf("calls=%d actions=%d err=%v", calls, actions, err)
 				}
 				if got := ErrorClass(err); got != "device_identity_mismatch" {
@@ -287,7 +288,7 @@ func TestConnectionRecoveryNeverRefreshesAnotherContextsCert(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	cause := chooseRejectionError(context.Background(), 2, []config.CertificateInfo{current, expired}, errors.New("remote error: tls: bad certificate"))
+	cause := cliDial.ChooseRejectionError(context.Background(), 2, []config.CertificateInfo{current, expired}, errors.New("remote error: tls: bad certificate"))
 	_, err := recoverAgentConnection(context.Background(), "", false, cause, func() (*grpcclient.AgentConnection, error) {
 		t.Fatal("retry without a usable certificate")
 		return nil, nil
@@ -309,7 +310,7 @@ func TestConnectionRecoveryNeverRefreshesAnotherContextsCert(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	cause = chooseRejectionError(context.Background(), 2, []config.CertificateInfo{current, expired}, errors.New("remote error: tls: bad certificate"))
+	cause = cliDial.ChooseRejectionError(context.Background(), 2, []config.CertificateInfo{current, expired}, errors.New("remote error: tls: bad certificate"))
 	if strings.Contains(cause.Error(), "wendy auth use") || !strings.Contains(cause.Error(), "wendy auth refresh-certs") {
 		t.Fatalf("current context holds the cert, want plain refresh advice: %v", cause)
 	}
@@ -335,12 +336,12 @@ func TestConnectionRecoveryNamesTheContextToSwitchTo(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got := switchContextStep(2); !strings.Contains(got, "wendy auth use operator") {
+	if got := agentdial.SwitchContextStep(2); !strings.Contains(got, "wendy auth use operator") {
 		t.Fatalf("want the operator session, got %q", got)
 	}
 
 	all := []config.CertificateInfo{expired(1), expired(2), expired(2)}
-	cause := chooseRejectionError(context.Background(), 0, all, errors.New("remote error: tls: bad certificate"))
+	cause := cliDial.ChooseRejectionError(context.Background(), 0, all, errors.New("remote error: tls: bad certificate"))
 	_, err := recoverAgentConnection(context.Background(), "", false, cause, func() (*grpcclient.AgentConnection, error) {
 		t.Fatal("retry without a refresh")
 		return nil, nil
@@ -361,7 +362,7 @@ func TestConnectionRecoveryNamesTheContextToSwitchTo(t *testing.T) {
 // confirmation.
 func TestClockRecoveryRetriesUntilTheDeviceAcceptsTheProof(t *testing.T) {
 	isolateConnectionRecovery(t)
-	original := newTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate"))
+	original := agentdial.NewTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate"))
 	broadcasts, retries := 0, 0
 	var waits []time.Duration
 	broadcastTimeFn = func(context.Context) error { broadcasts++; return nil }
@@ -416,7 +417,7 @@ func TestClockRecoveryRetriesUntilTheDeviceAcceptsTheProof(t *testing.T) {
 func TestClockRecoveryStopsWhenTheDeviceFailsDifferently(t *testing.T) {
 	for name, next := range map[string]error{
 		"unreachable":      errors.New("dial tcp 10.0.0.9:50052: connect: connection refused"),
-		"identity refused": errDeviceIdentityRefused,
+		"identity refused": agentdial.ErrDeviceIdentityRefused,
 	} {
 		t.Run(name, func(t *testing.T) {
 			isolateConnectionRecovery(t)
@@ -424,7 +425,7 @@ func TestClockRecoveryStopsWhenTheDeviceFailsDifferently(t *testing.T) {
 			broadcastTimeFn = func(context.Context) error { broadcasts++; return nil }
 			var err error
 			stderr := captureStderr(t, func() {
-				_, err = recoverAgentConnection(context.Background(), "", false, newTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate")), func() (*grpcclient.AgentConnection, error) {
+				_, err = recoverAgentConnection(context.Background(), "", false, agentdial.NewTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate")), func() (*grpcclient.AgentConnection, error) {
 					retries++
 					return nil, next
 				})
@@ -458,12 +459,12 @@ func TestClockRecoveryNamesASavedProofAndItsRemedy(t *testing.T) {
 		}
 		return nil
 	}
-	original := newTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate"))
+	original := agentdial.NewTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate"))
 	var err error
 	stderr := captureStderr(t, func() {
 		_, err = recoverAgentConnection(context.Background(), "", false, original, func() (*grpcclient.AgentConnection, error) { return nil, original })
 	})
-	if !errors.Is(err, errTLSHandshakeRejected) {
+	if !errors.Is(err, agentdial.ErrTLSHandshakeRejected) {
 		t.Fatalf("lost the rejection: %v", err)
 	}
 	if want := "time proof saved 3h 0m ago (no time server answered)"; !strings.Contains(stderr, want) {
@@ -493,11 +494,11 @@ func TestPickedDeviceCancelledDuringClockRecoveryDoesNotFallBackToBluetooth(t *t
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	broadcastTimeFn = func(context.Context) error { cancel(); return nil }
-	origLadder := dialAgentLadderFn
-	dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
-		return nil, nil, newTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate"))
+	origLadder := cliDial.DialTarget
+	cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
+		return nil, nil, agentdial.NewTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate"))
 	}
-	t.Cleanup(func() { dialAgentLadderFn = origLadder })
+	t.Cleanup(func() { cliDial.DialTarget = origLadder })
 
 	picked := &models.DiscoveredDevice{
 		DisplayName: lan.DisplayName,
@@ -530,7 +531,7 @@ func TestPickedDeviceGetsClockRecovery(t *testing.T) {
 		Port:        50051,
 		IsMTLS:      true,
 	}
-	rejected := newTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate"))
+	rejected := agentdial.NewTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate"))
 
 	for _, tc := range []struct {
 		name          string
@@ -540,25 +541,25 @@ func TestPickedDeviceGetsClockRecovery(t *testing.T) {
 		{"clock rejection is recovered", rejected, 1},
 		// A pinned device that rejected our certificate at any candidate
 		// ends in the pinned refusal; that is the clock case too.
-		{"pinned certificate rejection is recovered", &noAuthenticatedEndpointError{msg: "pinned, rejected", certSeen: true}, 1},
+		{"pinned certificate rejection is recovered", &agentdial.NoAuthenticatedEndpointError{Msg: "pinned, rejected", CertSeen: true}, 1},
 		// A refusal is never retried with a clock change, or handed to BLE.
-		{"identity refusal is not", errDeviceIdentityRefused, 0},
-		{"pinned device that never answered is not", &noAuthenticatedEndpointError{msg: "pinned, silent"}, 0},
+		{"identity refusal is not", agentdial.ErrDeviceIdentityRefused, 0},
+		{"pinned device that never answered is not", &agentdial.NoAuthenticatedEndpointError{Msg: "pinned, silent"}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clockSkewSyncAttempted = false
 			broadcasts := 0
 			broadcastTimeFn = func(context.Context) error { broadcasts++; return nil }
-			var targets []dialTarget
-			origLadder := dialAgentLadderFn
-			dialAgentLadderFn = func(_ context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+			var targets []agentdial.Target
+			origLadder := cliDial.DialTarget
+			cliDial.DialTarget = func(_ context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 				targets = append(targets, target)
 				if len(targets) == 1 {
 					return nil, nil, tc.first
 				}
 				return &grpcclient.AgentConnection{IsMTLS: true, CertInfo: &config.CertificateInfo{OrganizationID: 7}}, nil, nil
 			}
-			t.Cleanup(func() { dialAgentLadderFn = origLadder })
+			t.Cleanup(func() { cliDial.DialTarget = origLadder })
 
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
@@ -603,10 +604,10 @@ func TestClockRecoverySkipsRejectionsTheCLIAttributesToItsOwnCertificate(t *test
 	expired := config.CertificateInfo{OrganizationID: 2, PemCertificate: certPEM(t, time.Now().Add(-time.Hour))}
 	bad := errors.New("remote error: tls: bad certificate")
 	for name, cause := range map[string]error{
-		"expired local certificate": chooseRejectionError(context.Background(), 2, []config.CertificateInfo{expired}, bad),
-		"clientAuth EKU":            newTLSHandshakeRejectedError(errors.New("certificate is not valid for client authentication")),
+		"expired local certificate": cliDial.ChooseRejectionError(context.Background(), 2, []config.CertificateInfo{expired}, bad),
+		"clientAuth EKU":            agentdial.NewTLSHandshakeRejectedError(errors.New("certificate is not valid for client authentication")),
 	} {
-		if !isCertRefreshableError(cause) {
+		if !agentdial.IsCertRefreshableError(cause) {
 			t.Fatalf("%s: fixture is not a refreshable rejection: %v", name, cause)
 		}
 		t.Run(name+"/named", func(t *testing.T) {
@@ -626,12 +627,12 @@ func TestClockRecoverySkipsRejectionsTheCLIAttributesToItsOwnCertificate(t *test
 			stubNonInteractive(t)
 			broadcasts, dials := 0, 0
 			broadcastTimeFn = func(context.Context) error { broadcasts++; return nil }
-			origLadder := dialAgentLadderFn
-			dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+			origLadder := cliDial.DialTarget
+			cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 				dials++
 				return nil, nil, cause
 			}
-			t.Cleanup(func() { dialAgentLadderFn = origLadder })
+			t.Cleanup(func() { cliDial.DialTarget = origLadder })
 			lan := &models.LANDevice{DisplayName: "Mesh 1", Hostname: "wendyos-mesh-1.local", IPAddress: "10.0.0.9", Port: 50051, IsMTLS: true}
 			picked := &models.DiscoveredDevice{DisplayName: lan.DisplayName, LAN: lan}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -653,10 +654,10 @@ func TestClockRecoverySkipsRejectionsTheCLIAttributesToItsOwnCertificate(t *test
 		isolateConnectionRecovery(t)
 		broadcasts, retries := 0, 0
 		broadcastTimeFn = func(context.Context) error { broadcasts++; return nil }
-		refreshable := chooseRejectionError(context.Background(), 2, []config.CertificateInfo{expired}, bad)
+		refreshable := cliDial.ChooseRejectionError(context.Background(), 2, []config.CertificateInfo{expired}, bad)
 		var err error
 		stderr := captureStderr(t, func() {
-			_, err = recoverAgentConnection(context.Background(), "", true, newTLSHandshakeRejectedError(bad), func() (*grpcclient.AgentConnection, error) {
+			_, err = recoverAgentConnection(context.Background(), "", true, agentdial.NewTLSHandshakeRejectedError(bad), func() (*grpcclient.AgentConnection, error) {
 				retries++
 				return nil, refreshable
 			})
@@ -676,11 +677,11 @@ func TestClockRecoverySkipsRejectionsTheCLIAttributesToItsOwnCertificate(t *test
 func TestClockRecoveryReportsAShortFailure(t *testing.T) {
 	isolateConnectionRecovery(t)
 	broadcastTimeFn = func(context.Context) error { return nil }
-	cause := &noAuthenticatedEndpointError{
-		msg: `device "rpi5-bk.local" is pinned to an enrolled identity and no authenticated endpoint answered at any address it resolves to: ` +
+	cause := &agentdial.NoAuthenticatedEndpointError{
+		Msg: `device "rpi5-bk.local" is pinned to an enrolled identity and no authenticated endpoint answered at any address it resolves to: ` +
 			`169.254.198.132 (port 50051: connection refused; port 50052: rpc error: code = Unavailable desc = connection refused)`,
-		pinKey:   "rpi5-bk.local",
-		certSeen: true,
+		PinKey:   "rpi5-bk.local",
+		CertSeen: true,
 	}
 	var err error
 	stderr := captureStderr(t, func() {
@@ -698,7 +699,7 @@ func TestClockRecoveryReportsAShortFailure(t *testing.T) {
 	if !errors.As(err, &clockErr) {
 		t.Fatalf("err = %T %v, want a clock recovery failure", err, err)
 	}
-	if !errors.Is(err, errNoAuthenticatedEndpoint) || ErrorClass(err) != ErrorClass(cause) {
+	if !errors.Is(err, agentdial.ErrNoAuthenticatedEndpoint) || ErrorClass(err) != ErrorClass(cause) {
 		t.Fatalf("lost the cause: class %q, want %q", ErrorClass(err), ErrorClass(cause))
 	}
 	shown := clockErr.CLIMessage()
