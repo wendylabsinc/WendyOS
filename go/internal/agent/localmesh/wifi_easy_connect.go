@@ -18,8 +18,8 @@ type WiFiEasyConnectEnrollee struct {
 }
 
 // WiFiEasyConnect is an optional in-process boundary on the verified
-// session. Only synthetic tests implement it. No network identifier,
-// bootstrap data, credentials or raw platform output cross the boundary.
+// session. Only synthetic tests supply a platform reservation. No network
+// identifier, bootstrap data, credentials or raw output cross the boundary.
 // Implementations must honor ctx and permit concurrent session checks.
 type WiFiEasyConnect interface {
 	HandoffEasyConnect(ctx context.Context, prompt WiFiProvisioningPrompt) WiFiEasyConnectReceipt

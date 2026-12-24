@@ -1,6 +1,6 @@
 // Package wifionboarding adapts non-secret platform status to the local
-// owner consent policy. It never opens a bus, discovers a device or calls
-// a Wi-Fi configuration API.
+// owner consent policy. It opens no bus or radio and receives no network
+// profile. Only synthetic tests supply a supplicant control endpoint.
 package wifionboarding
 
 import (
