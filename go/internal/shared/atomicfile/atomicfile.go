@@ -55,7 +55,18 @@ var (
 // the device agent runs as root by design when it writes device keys and
 // certificates, and a key file it creates should stay root-owned.
 func Write(path string, data []byte, perm os.FileMode) error {
-	return write(path, data, perm, nil)
+	return write(path, data, perm, nil, replaceFile)
+}
+
+// Create publishes a complete file only if path has no directory entry.
+// It requires hard link support on the destination filesystem.
+func Create(path string, data []byte, perm os.FileMode) error {
+	return write(path, data, perm, nil, func(tmp, path string) error {
+		if err := os.Link(tmp, path); err != nil {
+			return err
+		}
+		return os.Remove(tmp)
+	})
 }
 
 // WritePreservingOwner is Write, except that when the caller is running as
@@ -71,7 +82,7 @@ func Write(path string, data []byte, perm os.FileMode) error {
 // config. This is the write path config.Save and flock.Acquire's lock file
 // need; Write itself must stay owner-agnostic (see above).
 func WritePreservingOwner(path string, data []byte, perm os.FileMode) error {
-	return write(path, data, perm, preserveOwnerHook)
+	return write(path, data, perm, preserveOwnerHook, replaceFile)
 }
 
 // preRenameHook runs against the temp file, just before it is renamed over
@@ -79,7 +90,7 @@ func WritePreservingOwner(path string, data []byte, perm os.FileMode) error {
 // any other failure in write.
 type preRenameHook func(tmpName, path string) error
 
-func write(path string, data []byte, perm os.FileMode, hook preRenameHook) error {
+func write(path string, data []byte, perm os.FileMode, hook preRenameHook, publish func(string, string) error) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".pem-tmp-*")
 	if err != nil {
@@ -117,7 +128,7 @@ func write(path string, data []byte, perm os.FileMode, hook preRenameHook) error
 		}
 	}
 
-	if err := replaceFile(tmpName, path); err != nil {
+	if err := publish(tmpName, path); err != nil {
 		return err
 	}
 	removeOnFail = false

@@ -15,13 +15,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
+	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/modelhub"
 	"github.com/wendylabsinc/wendy/go/macos/backend"
-	"github.com/wendylabsinc/wendy/go/vpn"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
+	"github.com/wendylabsinc/wendy/go/vpn"
 )
 
 const maxRequestBytes = 2 << 20

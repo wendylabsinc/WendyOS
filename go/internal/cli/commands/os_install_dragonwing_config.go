@@ -9,7 +9,7 @@ import (
 	diskfs "github.com/diskfs/go-diskfs"
 	"github.com/diskfs/go-diskfs/disk"
 	"github.com/diskfs/go-diskfs/filesystem"
-	"github.com/wendylabsinc/wendy/go/internal/cli/qdl"
+	"github.com/wendylabsinc/wendy/go/internal/shared/qdl"
 	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
 )
 

@@ -126,7 +126,7 @@ class Owned:
 
 
 def mutant_overlay(output):
-    source=ROOT/'go/internal/cli/vm/spec.go';text=source.read_text()
+    source=ROOT/'go/internal/shared/vm/spec.go';text=source.read_text()
     before='''\tif runtime.GOOS == "windows" {
 \t\tif path, err := FindQEMU(s.Arch, runtime.GOOS); err == nil {
 \t\t\treturn path
@@ -302,7 +302,7 @@ def execute(output):
     try:
         owner=Owned(output,helper.Job(),check)
         evidence['source_revision']=owner.run('source',[git,'rev-parse','HEAD']).strip()
-        evidence['source_hashes']={str(p.relative_to(ROOT)):digest(p) for p in [Path(__file__).resolve(),ROOT/'go/internal/cli/vm/host.go',ROOT/'go/internal/cli/vm/spec.go',ROOT/'go/internal/cli/vm/launch.go',ROOT/'go/internal/cli/commands/vm.go',ROOT/'.github/scripts/test-linklocal-windows.py']}
+        evidence['source_hashes']={str(p.relative_to(ROOT)):digest(p) for p in [Path(__file__).resolve(),ROOT/'go/internal/shared/vm/host.go',ROOT/'go/internal/shared/vm/spec.go',ROOT/'go/internal/shared/vm/launch.go',ROOT/'go/internal/cli/commands/vm.go',ROOT/'.github/scripts/test-linklocal-windows.py']}
         for key,name in (('qemu','qemu-installer.exe'),('guest','guest.wic.zst')):
             owner.run('download-'+key,[sys.executable,__file__,'--download',key,str(output/name)],330)
         extracted=output/'extracted';extracted.mkdir()

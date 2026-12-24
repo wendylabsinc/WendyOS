@@ -5,7 +5,7 @@ package commands
 import (
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/winusb"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/winusb"
 )
 
 func TestFindThorGadgetPinsLocationAndProduct(t *testing.T) {

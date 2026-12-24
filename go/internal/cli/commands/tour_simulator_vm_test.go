@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/vm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 )
 
 func TestEnsureTourVMReusesCompletedVM(t *testing.T) {

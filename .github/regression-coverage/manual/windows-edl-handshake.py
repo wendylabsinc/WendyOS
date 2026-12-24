@@ -78,7 +78,7 @@ def main():
     env = dict(os.environ, WENDY_HW_EDL_BUNDLE=str(args.bundle.resolve()),
                WENDY_HW_EDL_INSTANCE=args.instance, WENDY_HW_EDL_EXPECT_MSM=msm,
                WENDY_HW_EDL_PROGRAMMER_SHA256=expected)
-    command = ["go", "test", "./go/internal/cli/qdl", "-run", "^TestHardwareEDLHandshake$", "-v", "-count=1", "-timeout=120s"]
+    command = ["go", "test", "./go/internal/shared/qdl", "-run", "^TestHardwareEDLHandshake$", "-v", "-count=1", "-timeout=120s"]
     with subprocess.Popen(command, cwd=ROOT, env=env, text=True, encoding="utf-8", errors="replace",
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
         try:

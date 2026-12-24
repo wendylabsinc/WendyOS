@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/cli/jobops"
+	"github.com/wendylabsinc/wendy/go/jobops"
 )
 
 func newJobCmd() *cobra.Command {

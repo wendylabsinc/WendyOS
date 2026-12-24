@@ -5,20 +5,20 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/cli/liteprompt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
+	wendymcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
+	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/litebuild"
+	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
+	"google.golang.org/protobuf/proto"
 	"io"
 	"maps"
 	"net"
 	"os"
 	"time"
-
-	"github.com/wendylabsinc/wendy/go/internal/cli/litebuild"
-	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
-	wendymcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
-	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
-	"github.com/wendylabsinc/wendy/go/internal/cli/vm"
-	"github.com/wendylabsinc/wendy/go/internal/shared/models"
-	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
-	"google.golang.org/protobuf/proto"
 )
 
 const maxLiteFirmwareBytes = 16 << 20
@@ -176,9 +176,9 @@ func liteSimulatorIncompatible(src litebuild.Source, profile string, err error) 
 // of a simulator profile must leave none. A question means that the Wendy
 // Lite version has an attribute that this CLI does not know.
 type liteSimulatorPrompter struct {
-	litebuild.TUIPrompter // for Info
-	src                   litebuild.Source
-	profile               string
+	liteprompt.TUIPrompter // for Info
+	src                    litebuild.Source
+	profile                string
 }
 
 func (p *liteSimulatorPrompter) Select(q litebuild.Question) (int, error) {

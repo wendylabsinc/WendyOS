@@ -21,7 +21,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
-	"github.com/wendylabsinc/wendy/go/internal/cli/vm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"

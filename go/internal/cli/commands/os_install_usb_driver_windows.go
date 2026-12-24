@@ -9,8 +9,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/cli/qdl"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/winusb"
+	"github.com/wendylabsinc/wendy/go/internal/shared/qdl"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/winusb"
 )
 
 // Every recovery family uses the same selected-device/version/ID-coverage
