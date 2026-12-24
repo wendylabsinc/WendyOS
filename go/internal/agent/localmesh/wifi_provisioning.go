@@ -18,14 +18,17 @@ const (
 	eligibleForReview                = "eligible_for_direct_provisioning_review"
 )
 
+func (m Manifest) hasReviewEndpoint() bool {
+	return m.Owner == nil && !m.Withdraw && m.AgentTransport == AgentMTLS && m.AgentPort != 0
+}
+
 func (m Manifest) supportsWiFiReview() bool {
-	return m.Owner == nil && !m.Withdraw && m.AgentTransport == AgentMTLS && m.AgentPort != 0 &&
-		(m.Platform == PlatformWendyOS || m.Platform == PlatformLite)
+	return m.Platform == PlatformWendyOS || m.Platform == PlatformLite
 }
 
 // Only the fixed hint belongs in discovery. Preserve unrelated capabilities.
 func (c *TCPConfig) advertiseWiFiProvisioningReview(m *Manifest) {
-	enabled := c.HasCarrier() && c.WiFiProvisioningReview && m.supportsWiFiReview()
+	enabled := c.HasCarrier() && c.WiFiProvisioningReview && m.hasReviewEndpoint() && m.supportsWiFiReview()
 	i := slices.Index(m.Caps, CapabilityWiFiProvisioningReview)
 	if !enabled && i >= 0 {
 		m.Caps = slices.Delete(slices.Clone(m.Caps), i, i+1)
@@ -50,7 +53,7 @@ func (s NodeSnapshot) wifiReviewPeer(peer meshid.Device, now time.Time) (Manifes
 	}
 	for _, m := range s.Devices {
 		if m.Owner == nil && m.Device == peer.UUID() {
-			return m, m.supportsWiFiReview() && m.AdmittedUntil.After(now)
+			return m, m.hasReviewEndpoint() && m.AdmittedUntil.After(now)
 		}
 	}
 	return Manifest{}, false
@@ -60,7 +63,7 @@ func (s NodeSnapshot) wifiReviewPeer(peer meshid.Device, now time.Time) (Manifes
 // independent local authority even when discovery still shows an old hint.
 func (s NodeSnapshot) WiFiProvisioningAvailable(donor meshid.Device, now time.Time) bool {
 	m, ok := s.wifiReviewPeer(donor, now)
-	return ok && slices.Contains(m.Caps, CapabilityWiFiProvisioningReview)
+	return ok && m.supportsWiFiReview() && slices.Contains(m.Caps, CapabilityWiFiProvisioningReview)
 }
 
 // WiFiProvisioningSession is a trusted local source, never a peer message.
@@ -75,7 +78,9 @@ type WiFiProvisioningSession interface {
 
 // AuthorityCurrentUntil is the earliest expiry of owner policy, operator
 // authorization and positive revocation evidence. Unknown evidence leaves
-// it zero. AuthorizedRecipient comes from that policy, never from discovery.
+// it zero. LocalOwnerAuthorized identifies whether the current local user
+// may give consent. The enrollee and recipient come from trusted local
+// policy and platform observations, never from discovery.
 type WiFiProvisioningEvidence struct {
 	SessionID             uuid.UUID
 	Now                   time.Time
@@ -86,7 +91,8 @@ type WiFiProvisioningEvidence struct {
 	OperatorAuthorized    bool
 	AuthorizedRecipient   meshid.Device
 	AuthorityCurrentUntil time.Time
-	PlatformSupported     bool
+	LocalOwnerAuthorized  bool
+	EasyConnectEnrollee   WiFiEasyConnectEnrollee
 }
 
 // WiFiProvisioningRequest describes one explicit request observed locally on
@@ -100,6 +106,7 @@ type WiFiProvisioningRequest struct {
 // WiFiProvisioningPrompt binds a local user decision to one pending review.
 type WiFiProvisioningPrompt struct {
 	Recipient meshid.Device `json:"-" cbor:"-"`
+	Platform  string        `json:"-" cbor:"-"`
 	id        uuid.UUID
 }
 
@@ -120,15 +127,16 @@ type WiFiProvisioningPolicy struct {
 // WiFiProvisioningReview binds one local prompt to one request and session.
 // The owner must revoke it on withdrawal, even if policy is later restored.
 type WiFiProvisioningReview struct {
-	mu       sync.Mutex
-	ctx      context.Context
-	stop     context.CancelCauseFunc
-	session  WiFiProvisioningSession
-	request  WiFiProvisioningRequest
-	donor    meshid.Device
-	prompt   WiFiProvisioningPrompt
-	until    time.Time
-	decision WiFiProvisioningDecision
+	mu         sync.Mutex
+	ctx        context.Context
+	stop       context.CancelCauseFunc
+	session    WiFiProvisioningSession
+	onboarding WiFiEasyConnect
+	request    WiFiProvisioningRequest
+	donor      meshid.Device
+	prompt     WiFiProvisioningPrompt
+	until      time.Time
+	decision   WiFiProvisioningDecision
 }
 
 var errReviewRevoked = errors.New("provisioning consent revoked")
@@ -143,9 +151,10 @@ func (p *WiFiProvisioningPolicy) Begin(ctx context.Context, session WiFiProvisio
 		return r
 	}
 	e := session.Snapshot()
+	r.onboarding, _ = session.(WiFiEasyConnect)
 	r.donor = e.View.Self
-	r.prompt = WiFiProvisioningPrompt{Recipient: e.AuthorizedRecipient, id: uuid.New()}
-	// A well-formed request consumes its ID even when the operator declines
+	r.prompt = WiFiProvisioningPrompt{Recipient: e.AuthorizedRecipient, Platform: e.EasyConnectEnrollee.Platform, id: uuid.New()}
+	// A well-formed request consumes its ID even when the owner declines
 	// or current authority is missing. Do not let an invalid clock prune IDs.
 	if e.ClockTrusted && !e.Now.IsZero() && req.ID != uuid.Nil && req.SessionID != uuid.Nil &&
 		req.SessionID == e.SessionID && !req.IssuedAt.After(e.Now) && req.IssuedAt.Add(MaxLease).After(e.Now) {
@@ -164,7 +173,8 @@ func (p *WiFiProvisioningPolicy) Begin(ctx context.Context, session WiFiProvisio
 }
 
 // Prompt returns only a current pending prompt. Callers must present the
-// exact recipient to the operator and pass that prompt back to Decide.
+// exact recipient and platform to the local owner, then pass the same
+// prompt back to Decide.
 func (r *WiFiProvisioningReview) Prompt() (WiFiProvisioningPrompt, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -174,18 +184,22 @@ func (r *WiFiProvisioningReview) Prompt() (WiFiProvisioningPrompt, bool) {
 	return r.prompt, true
 }
 
-// Decide records explicit local consent once. Only EligibleFor checks
-// whether a past approval still applies to the intended recipient.
+// Decide records explicit local owner consent once. Approval makes
+// one handoff eligible while the protected session remains current.
 func (r *WiFiProvisioningReview) Decide(prompt WiFiProvisioningPrompt, approved bool) WiFiProvisioningDecision {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.decision.Status == eligibleForReview {
+	switch r.decision.Status {
+	case eligibleForReview:
 		if r.refresh().Status != eligibleForReview {
 			return r.decision
 		}
+		fallthrough
+	case handingOff, handoffSucceeded, handoffFailed:
 		return WiFiProvisioningDecision{At: r.decision.At, Status: "replayed"}
-	}
-	if r.decision.Status != pendingConsent {
+	case pendingConsent:
+		// Only this state can consume a consent prompt.
+	default:
 		return r.decision
 	}
 	if !r.check(r.session.Snapshot()) {
@@ -221,6 +235,7 @@ func (r *WiFiProvisioningReview) EligibleFor(peer meshid.Device) bool {
 func (r *WiFiProvisioningReview) finish(status string) WiFiProvisioningDecision {
 	r.decision.Status = status
 	r.session = nil
+	r.onboarding = nil
 	r.stop(nil)
 	return r.decision
 }
@@ -228,7 +243,7 @@ func (r *WiFiProvisioningReview) finish(status string) WiFiProvisioningDecision 
 // Check both sides of the verifier call. Withdrawals and clock corrections
 // may shorten a review's lifetime but cannot renew it.
 func (r *WiFiProvisioningReview) refresh() WiFiProvisioningDecision {
-	if r.decision.Status != pendingConsent && r.decision.Status != eligibleForReview {
+	if r.decision.Status != pendingConsent && r.decision.Status != eligibleForReview && r.decision.Status != handingOff {
 		return r.decision
 	}
 	if !r.check(r.session.Snapshot()) {
@@ -275,13 +290,22 @@ func (r *WiFiProvisioningReview) check(e WiFiProvisioningEvidence) bool {
 		r.finish("not_eligible")
 	case !now.Before(r.until):
 		r.finish("expired")
-	case !e.OwnerProfileShareable || !e.OperatorAuthorized || !e.PlatformSupported ||
+	case !e.OwnerProfileShareable || !e.OperatorAuthorized || !e.LocalOwnerAuthorized ||
 		e.View.Self != r.donor || e.AuthorizedRecipient != r.prompt.Recipient ||
 		!e.AuthorityCurrentUntil.After(now) || e.View.CapturedAt.Before(req.IssuedAt):
 		r.finish("not_eligible")
 	default:
 		m, ok := e.View.wifiReviewPeer(e.AuthorizedRecipient, now)
 		if !ok {
+			r.finish("not_eligible")
+			return false
+		}
+		if !m.supportsWiFiReview() || r.onboarding == nil || e.EasyConnectEnrollee == (WiFiEasyConnectEnrollee{}) {
+			r.finish("manual_setup")
+			return false
+		}
+		want := WiFiEasyConnectEnrollee{Recipient: r.prompt.Recipient, SessionID: req.SessionID, Platform: m.Platform}
+		if e.EasyConnectEnrollee != want || m.Platform != r.prompt.Platform {
 			r.finish("not_eligible")
 			return false
 		}

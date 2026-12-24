@@ -56,6 +56,7 @@ func TestWiFiProvisioningSyntheticEnrollment(t *testing.T) {
 			f = newProvisioningFixture(t)
 			f.Config = on
 			f.AuthorizedRecipient = recipient.Device
+			f.EasyConnectEnrollee.Platform = platform
 			f.request.IssuedAt = a.node.Snapshot().CapturedAt
 			f.snapshot = func() WiFiProvisioningEvidence {
 				e := f.WiFiProvisioningEvidence
@@ -66,16 +67,35 @@ func TestWiFiProvisioningSyntheticEnrollment(t *testing.T) {
 			f.verify = func(_ context.Context, now time.Time) (Identity, error) {
 				return donor.VerifyTLS(recipient.Certificate.Certificate, now)
 			}
-			r := f.begin(t)
+			var policy WiFiProvisioningPolicy
+			r := policy.Begin(t.Context(), f, f.request)
 			prompt, ok := r.Prompt()
-			if !ok || prompt.Recipient != recipient.Device || r.EligibleFor(recipient.Device) {
+			if !ok || prompt.Recipient != recipient.Device || prompt.Platform != platform || r.EligibleFor(recipient.Device) {
 				t.Fatal("expected explicit consent for enrolled recipient", r.Status())
 			}
 			if d := r.Decide(prompt, true); d.Status != eligibleForReview || !r.EligibleFor(recipient.Device) || r.EligibleFor(donor.Device) {
 				t.Fatal("unexpected recipient binding", d)
 			}
+			calls := 0
+			f.handoff = func(ctx context.Context, p WiFiProvisioningPrompt) WiFiEasyConnectReceipt {
+				calls++
+				if p != prompt || ctx.Err() != nil || r.Status().Status != "handing_off" {
+					t.Fatal("unexpected platform prompt or state")
+				}
+				return WiFiEasyConnectReceipt{Prompt: p, Outcome: EasyConnectAccepted}
+			}
+			if d := r.Handoff(prompt); d.Status != "handoff_succeeded" || calls != 1 || r.EligibleFor(recipient.Device) {
+				t.Fatal("synthetic platform receipt", d)
+			}
+			// A new approval must not survive loss of the protected carrier.
+			f.request.ID = uuid.New()
+			next := policy.Begin(t.Context(), f, f.request)
+			prompt, ok = next.Prompt()
+			if !ok || next.Decide(prompt, true).Status != eligibleForReview {
+				t.Fatal("second request", next.Status())
+			}
 			disconnect()
-			if r.EligibleFor(recipient.Device) {
+			if next.Handoff(prompt).Status != "not_eligible" || calls != 1 {
 				t.Fatal("lost direct connection remained eligible")
 			}
 		})
@@ -164,6 +184,7 @@ type provisioningFixture struct {
 	peer     Identity
 	snapshot func() WiFiProvisioningEvidence
 	verify   func(context.Context, time.Time) (Identity, error)
+	handoff  func(context.Context, WiFiProvisioningPrompt) WiFiEasyConnectReceipt
 }
 
 func (f *provisioningFixture) Snapshot() WiFiProvisioningEvidence {
@@ -177,6 +198,9 @@ func (f *provisioningFixture) VerifySessionPeer(ctx context.Context, now time.Ti
 		return Identity{}, errors.New("no protected session")
 	}
 	return f.verify(ctx, now)
+}
+func (f *provisioningFixture) HandoffEasyConnect(ctx context.Context, p WiFiProvisioningPrompt) WiFiEasyConnectReceipt {
+	return f.handoff(ctx, p)
 }
 func (f *provisioningFixture) begin(t *testing.T) *WiFiProvisioningReview {
 	t.Helper()
@@ -198,12 +222,17 @@ func newProvisioningFixture(t *testing.T) *provisioningFixture {
 			Config:                &TCPConfig{BLE: true, WiFiProvisioningReview: true},
 			View:                  NodeSnapshot{Self: donor, CapturedAt: now, Devices: []Manifest{m}, Links: []PeerLink{{ID: 1, Device: recipient, ForwardingReady: true}}},
 			OwnerProfileShareable: true, OperatorAuthorized: true, AuthorizedRecipient: recipient,
-			AuthorityCurrentUntil: now.Add(time.Minute), PlatformSupported: true,
+			AuthorityCurrentUntil: now.Add(time.Minute), LocalOwnerAuthorized: true,
+			EasyConnectEnrollee: WiFiEasyConnectEnrollee{Recipient: recipient, Platform: PlatformWendyOS, SessionID: sessionID},
 		},
 		request: WiFiProvisioningRequest{ID: uuid.New(), SessionID: sessionID, IssuedAt: now.Add(-time.Second), ExpiresAt: now.Add(time.Minute), RecipientRequested: true},
 		peer:    Identity{Device: recipient, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour)},
 	}
 	f.verify = func(context.Context, time.Time) (Identity, error) { return f.peer, nil }
+	f.handoff = func(context.Context, WiFiProvisioningPrompt) WiFiEasyConnectReceipt {
+		t.Error("unexpected platform handoff")
+		return WiFiEasyConnectReceipt{}
+	}
 	return f
 }
 
@@ -224,7 +253,10 @@ func TestWiFiProvisioningReview(t *testing.T) {
 	}{
 		{"default_disabled", func(f *provisioningFixture) { *f = provisioningFixture{} }, "disabled"},
 		{"wendyos_direct_association_review", func(f *provisioningFixture) {}, eligible},
-		{"supported_wendy_lite_direct_association_review", func(f *provisioningFixture) { f.View.Devices[0].Platform = PlatformLite }, eligible},
+		{"supported_wendy_lite_direct_association_review", func(f *provisioningFixture) {
+			f.View.Devices[0].Platform = PlatformLite
+			f.EasyConnectEnrollee.Platform = PlatformLite
+		}, eligible},
 		{"donor_disabled_or_withdrawn", func(f *provisioningFixture) { f.Config.WiFiProvisioningReview = false }, "disabled"},
 		{"profile_not_owner_approved_or_shareable", func(f *provisioningFixture) { f.OwnerProfileShareable = false }, "not_eligible"},
 		{"operator_not_authorized", func(f *provisioningFixture) { f.OperatorAuthorized = false }, "not_eligible"},
@@ -241,18 +273,18 @@ func TestWiFiProvisioningReview(t *testing.T) {
 		{"untrusted_or_unknown_clock", func(f *provisioningFixture) { f.ClockTrusted = false }, "not_eligible"},
 		{"stale_or_replayed_request", func(f *provisioningFixture) { f.request.ExpiresAt = f.Now }, "expired"},
 		{"authenticated_protected_channel_unavailable", func(f *provisioningFixture) { f.verify = nil }, "not_eligible"},
-		{"unsupported_platform", func(f *provisioningFixture) { f.PlatformSupported = false }, "not_eligible"},
+		{"unsupported_platform", func(f *provisioningFixture) { f.EasyConnectEnrollee = WiFiEasyConnectEnrollee{} }, "manual_setup"},
 		{"factory_wendy_lite_without_trusted_enrollment", func(f *provisioningFixture) {
 			f.View.Devices[0].Platform = PlatformLite
-			f.PlatformSupported = false
+			f.EasyConnectEnrollee = WiFiEasyConnectEnrollee{}
 			f.peer = Identity{}
-		}, "not_eligible"},
+		}, "manual_setup"},
 		{"expired_identity", func(f *provisioningFixture) { f.peer.NotAfter = f.Now }, "not_eligible"},
 		{"future_identity", func(f *provisioningFixture) { f.peer.NotBefore = f.Now.Add(time.Second) }, "not_eligible"},
 		{"stale_authority", func(f *provisioningFixture) { f.AuthorityCurrentUntil = f.Now }, "not_eligible"},
 		{"future_request", func(f *provisioningFixture) { f.request.IssuedAt = f.Now.Add(time.Second) }, "not_eligible"},
 		{"mismatched_session", func(f *provisioningFixture) { f.request.SessionID = uuid.New() }, "not_eligible"},
-		{"unknown_platform", func(f *provisioningFixture) { f.View.Devices[0].Platform = "inert-placeholder" }, "not_eligible"},
+		{"unknown_platform", func(f *provisioningFixture) { f.View.Devices[0].Platform = "inert-placeholder" }, "manual_setup"},
 		{"discovery_only", func(f *provisioningFixture) { f.View.Links = nil }, "not_eligible"},
 		{"verifier_error", func(f *provisioningFixture) {
 			f.verify = func(context.Context, time.Time) (Identity, error) { return f.peer, errors.New("inert-placeholder") }
@@ -362,6 +394,7 @@ func TestWiFiProvisioningAvailability(t *testing.T) {
 		"unadmitted":        func(f *provisioningFixture) { f.View.Devices[0].AdmittedUntil = time.Time{} },
 		"expired":           func(f *provisioningFixture) { f.View.Devices[0].AdmittedUntil = f.Now },
 		"non_native":        func(f *provisioningFixture) { f.View.Devices[0].AgentTransport = "" },
+		"unknown_platform":  func(f *provisioningFixture) { f.View.Devices[0].Platform = "inert-placeholder" },
 		"operator_manifest": func(f *provisioningFixture) { f.View.Devices[0].Owner = &OperatorOwner{} },
 		"indirect":          func(f *provisioningFixture) { f.View.Links = nil },
 		"other_tenant": func(f *provisioningFixture) {
@@ -395,6 +428,10 @@ func TestWiFiProvisioningConsentLifetime(t *testing.T) {
 		{"opt_out", func(f *provisioningFixture, _ *WiFiProvisioningReview) { f.Config.WiFiProvisioningReview = false }, "disabled"},
 		{"lost_owner_approval", func(f *provisioningFixture, _ *WiFiProvisioningReview) { f.OwnerProfileShareable = false }, "not_eligible"},
 		{"lost_operator", func(f *provisioningFixture, _ *WiFiProvisioningReview) { f.OperatorAuthorized = false }, "not_eligible"},
+		{"lost_owner", func(f *provisioningFixture, _ *WiFiProvisioningReview) { f.LocalOwnerAuthorized = false }, "not_eligible"},
+		{"lost_support", func(f *provisioningFixture, _ *WiFiProvisioningReview) {
+			f.EasyConnectEnrollee = WiFiEasyConnectEnrollee{}
+		}, "manual_setup"},
 		{"lost_channel", func(f *provisioningFixture, _ *WiFiProvisioningReview) { f.verify = nil }, "not_eligible"},
 		{"lost_donor", func(f *provisioningFixture, _ *WiFiProvisioningReview) { f.View.Self = meshid.Device{} }, "not_eligible"},
 		{"revocation_unknown", func(f *provisioningFixture, _ *WiFiProvisioningReview) { f.AuthorityCurrentUntil = time.Time{} }, "not_eligible"},
