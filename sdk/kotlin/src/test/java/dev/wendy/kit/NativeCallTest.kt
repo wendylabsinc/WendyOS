@@ -56,7 +56,7 @@ class NativeCallTest {
             nativeTransition<String>(cancel = cancelled::countDown, abandon = { cleanups++ }) {
                 started.countDown()
                 check(cancelled.await(5, TimeUnit.SECONDS))
-                throw CameraException(Failure.INVALID)
+                throw WendyException(Failure.INVALID)
             }
         }
         assertTrue(started.await(5, TimeUnit.SECONDS))

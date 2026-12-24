@@ -12,7 +12,7 @@ class ViewerApiTest {
     @Test fun closedOwnerSuppressesLateSignInAndTransportFailures() {
         val session = MutableStateFlow<AccountState>(AccountState.Closed)
         for (reason in listOf(Failure.SIGN_IN, Failure.DISCONNECTED)) {
-            val late = session.failureFor(AccountState.SignedOut, CameraException(reason))
+            val late = session.failureFor(AccountState.SignedOut, WendyException(reason))
             assertEquals(Failure.CLOSED, late.reason)
             assertEquals(AccountState.Closed, session.value)
         }
@@ -27,7 +27,7 @@ class ViewerApiTest {
 
     // Compile the same entry points the external screen uses, including
     // named arguments and a trailing callback for both source types.
-    private suspend fun consume(account: Account, asset: Asset) {
+    private suspend fun consume(account: WendyClient, asset: Asset) {
         account.connect(asset).use { device ->
             val camera = device.cameras().first()
             device.open(camera).use { stream -> stream.next() }

@@ -15,7 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import dev.wendy.kit.Account
+import dev.wendy.kit.WendyClient
 import dev.wendy.kit.AccountSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -26,7 +26,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
-fun orchardAccount(context: Context): Account? = with(context) {
+fun orchardAccount(context: Context): WendyClient? = with(context) {
     if (getString(R.string.callback_host).isBlank()) return null
     val settings = AccountSettings(
         authBase = getString(R.string.orchard_auth_base),
@@ -37,7 +37,7 @@ fun orchardAccount(context: Context): Account? = with(context) {
         cloudGrpc = getString(R.string.orchard_cloud_grpc),
         relayIssuer = getString(R.string.orchard_relay_issuer),
     )
-    Account.persistent(applicationContext, settings, "orchard")
+    WendyClient.persistent(applicationContext, settings, "orchard")
 }
 
 // Retain the PKCE attempt through rotation. A fresh process never reconstructs
@@ -66,7 +66,7 @@ internal class BrowserSession : ViewModel() {
     var error by mutableStateOf<String?>(null)
     private var work: Job? = null
 
-    fun start(account: Account, host: String, email: String) {
+    fun start(account: WendyClient, host: String, email: String) {
         if (active != null) return
         val attempt = Attempt(host)
         active = attempt
@@ -122,7 +122,7 @@ internal class BrowserSession : ViewModel() {
 }
 
 @Composable
-fun BrowserLogin(account: Account, onError: (String) -> Unit) {
+fun BrowserLogin(account: WendyClient, onError: (String) -> Unit) {
     val host = LocalActivity.current as BrowserHostActivity
     val login = host.login
     var email by remember { mutableStateOf("") }

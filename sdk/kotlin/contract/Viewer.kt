@@ -23,7 +23,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class TestAccount : ViewModel() {
-    val account = Account(AccountSettings(
+    val account = WendyClient(AccountSettings(
         "https://auth.example.invalid", "orchard", "https://pki.example.invalid/identity",
         "https://identity.example.invalid/v1/identity/certificate",
         "https://cloud.example.invalid/api", "api.example.invalid:443", "https://api.example.invalid"
@@ -56,7 +56,11 @@ class Viewer : BrowserHostActivity() {
                 val login = assets.open("test.h264").use { it.readBytes() }
                 verifyReadCancellation(login)
                 Device.connect("fixture", "", login).use { device ->
-                    check(device.apps() == listOf(InstalledApp("sample", "1.0", true)))
+                    val app = device.apps().single()
+                    check(app == InstalledApp("sample", "1.0", true))
+                    device.stopApp(app)
+                    device.startApp(app)
+                    Log.i("Orchard", "PASS shared app and camera connection")
                     val cameras = device.cameras()
                     check(cameras.map { it.id } == listOf("front", "loss", "auth"))
                     device.open(cameras.first()).use { feed ->
@@ -65,7 +69,7 @@ class Viewer : BrowserHostActivity() {
                     }
                 }
             } catch (e: CancellationException) { throw e }
-            catch (e: CameraException) { Log.e("Orchard", e.reason.name) }
+            catch (e: WendyException) { Log.e("Orchard", e.reason.name) }
             catch (e: Exception) { Log.e("Orchard", "Viewer failed", e) }
         }
     }
@@ -111,7 +115,7 @@ class Viewer : BrowserHostActivity() {
         try {
             account.complete(callback)
             error("Unexpected login")
-        } catch (failure: CameraException) {
+        } catch (failure: WendyException) {
             check(failure.reason == Failure.INVALID)
         }
         account.begin("", attempt.redirect)
@@ -134,20 +138,20 @@ class Viewer : BrowserHostActivity() {
             relayIssuer = "https://api.example.invalid",
         )
         withContext(Dispatchers.Main) { verifyCredentialStore(settings) }
-        Account.persistent(this, settings, "contract").use {
+        WendyClient.persistent(this, settings, "contract").use {
             try { it.restore(); error("unexpected credentials") }
-            catch (error: CameraException) { check(error.reason == Failure.SIGN_IN) }
+            catch (error: WendyException) { check(error.reason == Failure.SIGN_IN) }
             try { it.assets(); error("unexpected assets") }
-            catch (error: CameraException) { check(error.reason == Failure.SIGN_IN) }
+            catch (error: WendyException) { check(error.reason == Failure.SIGN_IN) }
             it.signOut()
         }
-        val account = Account(settings)
+        val account = WendyClient(settings)
         account.use {
             check(it.session.value == AccountState.SignedOut)
             it.cancelLogin()
             try {
                 it.connect("asset").use { error("expected sign-in requirement") }
-            } catch (error: CameraException) {
+            } catch (error: WendyException) {
                 check(error.reason == Failure.SIGN_IN)
             }
             it.signOut()
@@ -155,7 +159,7 @@ class Viewer : BrowserHostActivity() {
         check(account.session.value == AccountState.Closed)
         try {
             account.connect("asset").use { error("expected released account") }
-        } catch (error: CameraException) {
+        } catch (error: WendyException) {
             check(error.reason == Failure.CLOSED)
         }
     }
@@ -167,7 +171,7 @@ class Viewer : BrowserHostActivity() {
                     check(first.next().contentEquals(data))
                     check(withTimeoutOrNull(100) { first.next() } == null)
                     try { first.next(); error("expected closed stream") }
-                    catch (e: CameraException) { check(e.reason == Failure.CLOSED) }
+                    catch (e: WendyException) { check(e.reason == Failure.CLOSED) }
                     check(peer.next().contentEquals(data))
                 }
             }
@@ -184,7 +188,7 @@ class Viewer : BrowserHostActivity() {
             device.open(id).use { s ->
                 if (id == "loss") s.next()
                 try { s.next(); error("expected failure") }
-                catch (e: CameraException) { check(e.reason == reason) }
+                catch (e: WendyException) { check(e.reason == reason) }
             }
         }
         check(device.video(device.cameras().first { it.id == "front" }).first().contentEquals(data))
@@ -253,7 +257,7 @@ internal suspend fun verifyCredentialStore(settings: AccountSettings) {
         try {
             operation()
             error("Expected $reason")
-        } catch (error: CameraException) {
+        } catch (error: WendyException) {
             check(error.reason == reason) { "Expected $reason, got ${error.reason}" }
         }
     }
@@ -272,7 +276,7 @@ internal suspend fun verifyCredentialStore(settings: AccountSettings) {
     }
     Log.i("Orchard", "PASS locked browser start for both policies")
     val vault = TestVault()
-    Account(settings, store = vault).use { account ->
+    WendyClient(settings, store = vault).use { account ->
         expect(Failure.SIGN_IN) { account.restore() }
         vault.record = byteArrayOf()
         expect(Failure.STORAGE) { account.restore() }
@@ -286,7 +290,7 @@ internal suspend fun verifyCredentialStore(settings: AccountSettings) {
     }
     check(vault.clears == 0 && vault.record != null)
     vault.locked = false
-    Account(settings, store = vault).use { account ->
+    WendyClient(settings, store = vault).use { account ->
         // Restore and browser login must preserve damage until explicit sign-out.
         expect(Failure.SIGN_IN) { account.restore() }
         expect(Failure.STORAGE) { account.begin("", "https://orchard.example.invalid/auth/callback") }

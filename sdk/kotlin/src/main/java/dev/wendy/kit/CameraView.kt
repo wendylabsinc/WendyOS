@@ -151,7 +151,7 @@ fun CameraView(
                             while (currentCoroutineContext().isActive) player.append(stream.next())
                         }
                     }
-                } catch (error: CameraException) {
+                } catch (error: WendyException) {
                     if (current === lease && isActive) {
                         player.pausePlayback()
                         state.update(current, PlaybackState(PlaybackPhase.FAILED))

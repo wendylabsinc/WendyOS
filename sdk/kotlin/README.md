@@ -57,20 +57,20 @@ Only the debug library includes the local test server.
 
 ## Sign in and select a camera
 
-Import the camera types from `dev.wendy.kit`. Create an account from trusted deployment settings. Keep one owner per user
+Import `dev.wendy.kit.*`. Create an account from trusted deployment settings. Keep one owner per user
 slot, for example in a ViewModel. A persistent account uses Android Keystore
 and stores the encrypted session outside app backups. For an existing app
 vault, implement [CredentialStore](src/main/java/dev/wendy/kit/CredentialStore.kt)
-and use `Account(settings, store = vault)`. Unlock it in the foreground before
+and use `WendyClient(settings, store = vault)`. Unlock it in the foreground before
 calling the SDK because renewal can access storage on a worker thread.
 
 ```kotlin
-val account = Account.persistent(context, settings, slot = "primary")
+val account = WendyClient.persistent(context, settings, slot = "primary")
 val profile = account.restore()
 val assets = account.assets(onlineOnly = true)
 ```
 
-Handle `CameraException` by its `reason`. For `Failure.SIGN_IN`, open the
+Handle `WendyException` by its `reason`. For `Failure.SIGN_IN`, open the
 URL from `account.begin(email, redirect)` in the browser and pass the verified
 HTTPS app link to `account.complete(callback)`. Keep the same account during
 the round trip and cancel the attempt on dismissal. See
@@ -156,7 +156,7 @@ saved credentials. Calling `account.close()` alone preserves the saved login.
 | `AMBIGUOUS` or `MISSING` | Refresh the list and let the user choose a camera. |
 
 Let coroutine cancellation propagate when a screen closes. Catch
-`CameraException` where the screen can offer a recovery action.
+`WendyException` where the screen can offer a recovery action.
 
 ## Apps with an existing Wendy runtime
 
@@ -182,7 +182,14 @@ shows the Maven repository, permissions and launcher configuration.
 Use `dev.wendy:wendy-kit:0.1.0-local` for device services. Add
 `wendy-ui` for Compose, `wendy-vpn` for VPN settings and service registration,
 and `wendy-sites` for 3D scenes. These modules share one native runtime.
-Use `dev.wendy.kit.*` for authentication, discovery, apps, cameras and playback. VPN requires API 29.
+The optional packages are `dev.wendy.ui`, `dev.wendy.vpn` and `dev.wendy.sites`.
+VPN requires API 29.
+
+A `WendyClient` owns one account. Use `client.connect(asset).use { device -> … }`
+to scope a connection. List installed apps with `device.apps()`, pass an app to
+`device.startApp(app)` or `device.stopApp(app)`, and list cameras with
+`device.cameras()`. All four calls use the same device connection. A
+`DiscoveredDevice` is a discovery result, not an open connection.
 
 Register `dev.wendy.kit.WendyApplication` or a subclass. In Compose,
 wrap the activity content once in `WendySession`. Supply your own theme

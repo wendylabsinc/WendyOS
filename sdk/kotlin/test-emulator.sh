@@ -45,7 +45,8 @@ deadline=$((SECONDS+60))
 while (( SECONDS < deadline )); do
     log=$(device logcat -d -v brief -s Orchard AndroidRuntime:E)
     if grep -Eq 'E/Orchard|FATAL EXCEPTION' <<<"$log"; then break; fi
-    if grep -Fq 'PASS locked browser start for both policies' <<<"$log" &&
+    if grep -Fq 'PASS shared app and camera connection' <<<"$log" &&
+        grep -Fq 'PASS locked browser start for both policies' <<<"$log" &&
         grep -Fq 'PASS browser rotation' <<<"$log" &&
         grep -Fq 'PASS account lifecycle, display' <<<"$log"; then
         echo "$log"

@@ -49,7 +49,7 @@ internal suspend fun <T> nativeTransition(
             finished.await().onSuccess { reply ->
                 try {
                     abandon(reply)
-                } catch (error: CameraException) {
+                } catch (error: WendyException) {
                     cancelled.addSuppressed(error)
                 }
             }
@@ -70,7 +70,7 @@ internal object Bridge {
     private external fun next(handle: Long): Any?
 
     private fun failure(code: String?): Nothing {
-        throw CameraException(Failure.entries.firstOrNull { it.code == code } ?: Failure.FAILED)
+        throw WendyException(Failure.entries.firstOrNull { it.code == code } ?: Failure.FAILED)
     }
 
     private fun decode(bytes: ByteArray?): JSONObject {

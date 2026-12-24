@@ -68,7 +68,7 @@ class InventoryTest {
         val inventory = Inventory(backgroundScope, MutableStateFlow(true)) {
             when (++reads) {
                 1 -> try { awaitCancellation() } finally { cancelled++ }
-                2 -> throw CameraException(Failure.DISCONNECTED)
+                2 -> throw WendyException(Failure.DISCONNECTED)
                 else -> emptyList<Camera>()
             }
         }

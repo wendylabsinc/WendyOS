@@ -64,13 +64,13 @@ class Profile internal constructor(row: JSONObject) {
     val principal: String = row.optString("principal")
     /** Identity provider URL that authenticated this user. */
     val issuer: String = row.optString("issuer")
-    /** RFC 3339 access token expiry at capture time. Account operations handle renewal. */
+    /** RFC 3339 access token expiry at capture time. WendyClient operations handle renewal. */
     val expires: String = row.optString("expires")
     /** Display name for [tenant]. */
     val organization: String = row.optString("organization")
 }
 
-/** Current local state of an [Account]. Connectivity is independent of this state. */
+/** Current local state of an [WendyClient]. Connectivity is independent of this state. */
 sealed interface AccountState {
     /** Initial state, also used after logout or when credentials require interactive sign-in. */
     data object SignedOut : AccountState
@@ -85,13 +85,13 @@ sealed interface AccountState {
  * survives browser navigation. Close its devices before changing identity.
  *
  * Suspending operations dispatch native work off the caller thread and throw
- * [CameraException] on service failures. Let coroutine cancellation propagate.
+ * [WendyException] on service failures. Let coroutine cancellation propagate.
  * Cancellation stops pending work but cannot undo a completed server or storage change.
  *
  * A persistent account starts signed out. Try [restore] before presenting a browser.
  *
  * ```kotlin
- * Account.persistent(context, settings, "primary").use { account ->
+ * WendyClient.persistent(context, settings, "primary").use { account ->
  *     account.restore()
  *     val devices = account.assets(onlineOnly = true)
  *     // Present the devices while this account remains open.
@@ -103,9 +103,9 @@ sealed interface AccountState {
  * @param settings Trusted deployment and registered browser client.
  * @param store App-managed storage for one login. Omit for an in-memory session
  * or use [persistent] for Android Keystore storage. Construction reads no login.
- * @throws CameraException with [Failure.INVALID] for invalid deployment settings.
+ * @throws WendyException with [Failure.INVALID] for invalid deployment settings.
  */
-class Account @JvmOverloads constructor(
+class WendyClient @JvmOverloads constructor(
     settings: AccountSettings,
     store: CredentialStore? = null,
 ) : Closeable {
@@ -119,10 +119,10 @@ class Account @JvmOverloads constructor(
          * account open per slot to avoid conflicting credential updates.
          *
          * @throws IllegalArgumentException if [slot] is blank.
-         * @throws CameraException with [Failure.INVALID] for invalid settings.
+         * @throws WendyException with [Failure.INVALID] for invalid settings.
          */
-        fun persistent(context: Context, settings: AccountSettings, slot: String): Account =
-            Account(settings, AndroidCredentialStore(context.applicationContext, settings, slot))
+        fun persistent(context: Context, settings: AccountSettings, slot: String): WendyClient =
+            WendyClient(settings, AndroidCredentialStore(context.applicationContext, settings, slot))
     }
 
     private val access = store as? UnlockStore
@@ -148,8 +148,8 @@ class Account @JvmOverloads constructor(
         Inventory(scope, session.map { it is AccountState.SignedIn }) { assets(onlineOnly) }
 
     private suspend fun request(op: String, args: JSONObject = JSONObject()): JSONObject {
-        if (current.value == AccountState.Closed) throw CameraException(Failure.CLOSED)
-        if (access != null && !access.available(browser = op == "begin")) throw CameraException(Failure.CLOSED)
+        if (current.value == AccountState.Closed) throw WendyException(Failure.CLOSED)
+        if (access != null && !access.available(browser = op == "begin")) throw WendyException(Failure.CLOSED)
         return Bridge.request(op, handle, args)
     }
 
@@ -161,7 +161,7 @@ class Account @JvmOverloads constructor(
      * [complete] or [cancelLogin]. Cancelling before delivery releases the
      * attempt so another login can start. Never log the URL or save it in UI state.
      *
-     * @throws CameraException for an invalid redirect or another pending attempt.
+     * @throws WendyException for an invalid redirect or another pending attempt.
      */
     suspend fun begin(email: String, redirect: String): String = transitions.withLock {
         val args = JSONObject().put("email", email).put("redirect", redirect)
@@ -179,7 +179,7 @@ class Account @JvmOverloads constructor(
      * @return The signed-in profile. Check [Profile.profileWarning] before continuing.
      */
     suspend fun complete(callback: String): Profile = transitions.withLock {
-        val pending = attempt ?: throw CameraException(Failure.INVALID)
+        val pending = attempt ?: throw WendyException(Failure.INVALID)
         current.changeIdentity {
             request("complete", JSONObject().put("attempt", pending).put("callback", callback))
         }.also { attempt = null }
@@ -199,7 +199,7 @@ class Account @JvmOverloads constructor(
 
     /**
      * Restores a saved login and renews credentials if needed.
-     * @throws CameraException with [Failure.SIGN_IN] when the user needs to sign in.
+     * @throws WendyException with [Failure.SIGN_IN] when the user needs to sign in.
      * For [Failure.STORAGE] or [Failure.DISCONNECTED], offer a retry instead.
      */
     suspend fun restore(): Profile = transitions.withLock {
@@ -226,7 +226,7 @@ class Account @JvmOverloads constructor(
      * Refreshes this login if necessary and opens a verified connection to [asset],
      * the [Asset.id] returned by [assets]. The caller owns the returned [Device].
      *
-     * @throws CameraException with [Failure.CLOSED] if the session changed while dialing.
+     * @throws WendyException with [Failure.CLOSED] if the session changed while dialing.
      */
     suspend fun connect(asset: String): Device {
         val handle = authenticated("connectAccount", JSONObject().put("asset", asset)).getLong("handle")
@@ -243,7 +243,7 @@ class Account @JvmOverloads constructor(
     /**
      * Clears the active login, attempts revocation and removes saved credentials.
      * Close devices first. Local state becomes signed out even if removal fails.
-     * @throws CameraException with [Failure.STORAGE] if credentials may remain on disk.
+     * @throws WendyException with [Failure.STORAGE] if credentials may remain on disk.
      */
     suspend fun signOut() {
         transitions.withLock {
@@ -270,25 +270,25 @@ class Account @JvmOverloads constructor(
 // malformed reply leaves the account signed out until identity is known.
 @JvmSynthetic
 internal suspend fun MutableStateFlow<AccountState>.changeIdentity(request: suspend () -> JSONObject): Profile {
-    update { if (it == AccountState.Closed) throw CameraException(Failure.CLOSED) else AccountState.SignedOut }
+    update { if (it == AccountState.Closed) throw WendyException(Failure.CLOSED) else AccountState.SignedOut }
     val profile = Profile(request().getJSONObject("profile"))
-    if (!compareAndSet(AccountState.SignedOut, AccountState.SignedIn(profile))) throw CameraException(Failure.CLOSED)
+    if (!compareAndSet(AccountState.SignedOut, AccountState.SignedIn(profile))) throw WendyException(Failure.CLOSED)
     return profile
 }
 
 @JvmSynthetic
 internal suspend fun MutableStateFlow<AccountState>.authenticated(request: suspend () -> JSONObject): JSONObject {
     val owner = value
-    if (owner == AccountState.SignedOut) throw CameraException(Failure.SIGN_IN)
-    if (owner == AccountState.Closed) throw CameraException(Failure.CLOSED)
+    if (owner == AccountState.SignedOut) throw WendyException(Failure.SIGN_IN)
+    if (owner == AccountState.Closed) throw WendyException(Failure.CLOSED)
     val reply = try {
         request()
-    } catch (error: CameraException) {
+    } catch (error: WendyException) {
         throw failureFor(owner, error)
     }
     if (owner !== value) {
         if (reply.has("handle")) Bridge.close(reply.getLong("handle"))
-        throw CameraException(Failure.CLOSED)
+        throw WendyException(Failure.CLOSED)
     }
     return reply
 }
@@ -298,11 +298,11 @@ internal suspend fun MutableStateFlow<AccountState>.authenticated(request: suspe
 @JvmSynthetic
 internal fun MutableStateFlow<AccountState>.failureFor(
     owner: AccountState,
-    error: CameraException,
-): CameraException {
-    if (owner !== value || owner == AccountState.Closed) return CameraException(Failure.CLOSED)
+    error: WendyException,
+): WendyException {
+    if (owner !== value || owner == AccountState.Closed) return WendyException(Failure.CLOSED)
     if (error.reason == Failure.SIGN_IN && !compareAndSet(owner, AccountState.SignedOut)) {
-        return CameraException(Failure.CLOSED)
+        return WendyException(Failure.CLOSED)
     }
     return error
 }

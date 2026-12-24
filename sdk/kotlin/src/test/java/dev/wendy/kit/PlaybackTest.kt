@@ -26,12 +26,12 @@ class PlaybackTest {
                         Closeable { events += "close ${testScheduler.currentTime}" }
                     } else {
                         delay(20_000)
-                        throw CameraException(Failure.DISCONNECTED)
+                        throw WendyException(Failure.DISCONNECTED)
                     }
                 },
             ) { awaitCancellation() }
         }.exceptionOrNull()
-        assertEquals(Failure.DISCONNECTED, (error as CameraException).reason)
+        assertEquals(Failure.DISCONNECTED, (error as WendyException).reason)
         assertEquals(listOf("start 16000", "close 31000"), events)
         assertEquals(2, attempts)
     }
@@ -139,10 +139,10 @@ class PlaybackTest {
             var attempts = 0
             val error = runCatching {
                 streamWithRecovery({ 0 }, { 0 }, { attempts++ }, reconnectOnStall = true, open = openStream) {
-                    throw CameraException(failure)
+                    throw WendyException(failure)
                 }
             }.exceptionOrNull()
-            assertEquals(failure, (error as CameraException).reason)
+            assertEquals(failure, (error as WendyException).reason)
             assertEquals(1, attempts)
         }
     }
