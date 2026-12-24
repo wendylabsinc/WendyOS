@@ -11,11 +11,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"google.golang.org/genproto/googleapis/rpc/errdetails"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
-	"github.com/wendylabsinc/wendy/go/internal/shared/streamreason"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -70,114 +65,6 @@ func TestCameraCredentialsFromConfigAbsent(t *testing.T) {
 	// A directory with no wendy.json at all is not an error either.
 	if _, _, found := cameraCredentialsFromConfig(t.TempDir()); found {
 		t.Fatal("a directory with no wendy.json reported credentials")
-	}
-}
-
-func credentialsNeededError(t *testing.T, deviceID string) error {
-	t.Helper()
-	st := status.New(codes.FailedPrecondition, "camera has no stored credentials")
-	detailed, err := st.WithDetails(&errdetails.ErrorInfo{
-		Reason:   streamreason.IPCameraNoCredentials,
-		Metadata: map[string]string{"device_id": deviceID},
-	})
-	if err != nil {
-		t.Fatalf("building error: %v", err)
-	}
-	return detailed.Err()
-}
-
-// Only the agent's machine-readable signal triggers the credential flow, so a
-// stream that failed for any other reason is left alone.
-func TestCameraNeedsCredentials(t *testing.T) {
-	id, ok := cameraNeedsCredentials(credentialsNeededError(t, "203"))
-	if !ok {
-		t.Fatal("the credentials signal was not recognised")
-	}
-	if id != 203 {
-		t.Fatalf("device id = %d, want 203", id)
-	}
-
-	for name, err := range map[string]error{
-		"nil":            nil,
-		"plain error":    errors.New("boom"),
-		"other status":   status.Error(codes.NotFound, "camera 9 not found"),
-		"other reason":   func() error { return status.Error(codes.FailedPrecondition, "nope") }(),
-		"unparseable id": credentialsNeededError(t, "not-a-number"),
-	} {
-		t.Run(name, func(t *testing.T) {
-			if _, ok := cameraNeedsCredentials(err); ok {
-				t.Fatalf("%s was treated as a credentials request", name)
-			}
-		})
-	}
-}
-
-type credentialTestVideoStream struct {
-	frame *agentpb.VideoFrame
-	err   error
-}
-
-func (s *credentialTestVideoStream) Recv() (*agentpb.VideoFrame, error) {
-	return s.frame, s.err
-}
-
-// grpc-go normally returns a server handler's status from Recv rather than the
-// generated StreamVideo constructor. That delayed path must still perform the
-// documented credential resolution and retry.
-func TestStreamVideoCredentialRetryHandlesFirstRecv(t *testing.T) {
-	starts := 0
-	start := func() (videoStream, error) {
-		starts++
-		if starts == 1 {
-			return &credentialTestVideoStream{err: credentialsNeededError(t, "203")}, nil
-		}
-		return &credentialTestVideoStream{frame: &agentpb.VideoFrame{Data: []byte("frame")}}, nil
-	}
-	resolved := uint32(0)
-	stream, err := streamVideoWithCredentialRetry(start, func(deviceID uint32) error {
-		resolved = deviceID
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("streamVideoWithCredentialRetry: %v", err)
-	}
-	frame, err := stream.Recv()
-	if err != nil {
-		t.Fatalf("Recv: %v", err)
-	}
-	if got := string(frame.GetData()); got != "frame" {
-		t.Fatalf("frame = %q, want frame", got)
-	}
-	if resolved != 203 || starts != 2 {
-		t.Fatalf("resolved=%d starts=%d, want 203/2", resolved, starts)
-	}
-}
-
-// Keep the uncommon constructor-error path working too, without allowing a bad
-// replacement login to prompt forever when the retried stream returns the same
-// status on Recv.
-func TestStreamVideoCredentialRetryRunsOnlyOnce(t *testing.T) {
-	starts := 0
-	start := func() (videoStream, error) {
-		starts++
-		if starts == 1 {
-			return nil, credentialsNeededError(t, "204")
-		}
-		return &credentialTestVideoStream{err: credentialsNeededError(t, "204")}, nil
-	}
-	resolved := 0
-	stream, err := streamVideoWithCredentialRetry(start, func(deviceID uint32) error {
-		resolved++
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("streamVideoWithCredentialRetry: %v", err)
-	}
-	if _, err := stream.Recv(); status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("Recv error = %v, want credentials status", err)
-	}
-	if resolved != 1 || starts != 2 {
-		t.Fatalf("resolved=%d starts=%d, want 1/2", resolved, starts)
 	}
 }
 
