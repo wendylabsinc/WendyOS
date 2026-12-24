@@ -2,9 +2,9 @@
 import XCTest
 import SwiftUI
 #if os(macOS)
-@testable import WendyDesktop
+@_spi(Sites) @testable import WendyDesktop
 #else
-@testable import WendyMobile
+@_spi(Sites) @testable import WendyMobile
 #endif
 
 final class ThermalCameraTests: XCTestCase {

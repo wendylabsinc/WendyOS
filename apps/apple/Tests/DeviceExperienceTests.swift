@@ -1,6 +1,6 @@
 @_spi(Bridge) import WendyHost
 import XCTest
-@testable import WendyDesktop
+@_spi(Sites) @testable import WendyDesktop
 
 final class DeviceExperienceTests: XCTestCase {
     func testTypedRecoveryDoesNotDependOnDiagnosticWording() {

@@ -1,6 +1,6 @@
 import XCTest
 import WendyHost
-@testable import WendyMobile
+@_spi(Sites) @testable import WendyMobile
 
 final class OSUpdateTests: XCTestCase {
     func testCommitMustBeNewerAndMatchInstalledVersion() throws {
