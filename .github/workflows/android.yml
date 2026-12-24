@@ -1,50 +1,14 @@
 name: Android companion
 on:
   pull_request:
-    # Go dependencies of go/android/bridge for Android, plus native app inputs.
+    # Go dependencies of go/internal/native/android for Android, plus native app inputs.
     # Docs content and Go-only tests do not need an APK build.
     paths:
-      - 'go/android/**'
-      - 'go/camera/**'
-      - 'go/hardware/**'
-      - 'go/sensorlink/**'
-      - 'go/thermal/**'
-      - 'go/macos/backend/**'
-      - 'go/enrollment/**'
-      - 'go/mesh/**'
-      - 'go/meshappstream/**'
-      - 'go/meshhost/**'
-      - 'go/nearbysetup/**'
-      - 'go/vpn/**'
-      - 'go/internal/agent/acmeenroll/**'
-      - 'go/internal/agent/bleprovider/**'
-      - 'go/internal/agent/btradio/**'
-      - 'go/internal/agent/data/**'
-      - 'go/internal/agent/hostnetwork/**'
-      - 'go/internal/agent/interceptor/**'
-      - 'go/internal/agent/localmesh/**'
-      - 'go/internal/agent/mesh/**'
-      - 'go/internal/agent/meshcatalog/**'
-      - 'go/internal/agent/meshsession/**'
-      - 'go/internal/agent/meshsharing/**'
-      - 'go/internal/agent/mtls/**'
-      - 'go/internal/agent/nancontrol/**'
-      - 'go/internal/agent/nanprovider/**'
-      - 'go/internal/agent/netgossip/**'
-      - 'go/internal/agent/netwire/**'
-      - 'go/internal/agent/networkmanager/**'
-      - 'go/internal/agent/sensorlink/**'
-      - 'go/internal/agent/timesync/**'
-      - 'go/internal/agent/udpmessage/**'
-      - 'go/internal/cli/**'
-      - 'go/internal/episodeexport/**'
-      - 'go/internal/shared/**'
-      - 'go/internal/stagefile/**'
-      - 'go/internal/supervisor/**'
-      - 'go/internal/twinrobot/**'
-      - 'go/proto/**'
-      - 'go/simulator/**'
-      - 'go/babel/**'
+      - 'apps/android/**'
+      - 'sdk/kotlin/**'
+      - 'sdk/testdata/**'
+      - 'go/**'
+      - '!go/apps/**'
       - 'go.mod'
       - 'go.sum'
       - '.github/actions/setup-go-ci/**'
@@ -55,50 +19,14 @@ on:
       - '!**/*.mdx'
   push:
     branches: [main]
-    # Go dependencies of go/android/bridge for Android, plus native app inputs.
+    # Go dependencies of go/internal/native/android for Android, plus native app inputs.
     # Docs content and Go-only tests do not need an APK build.
     paths:
-      - 'go/android/**'
-      - 'go/camera/**'
-      - 'go/hardware/**'
-      - 'go/sensorlink/**'
-      - 'go/thermal/**'
-      - 'go/macos/backend/**'
-      - 'go/enrollment/**'
-      - 'go/mesh/**'
-      - 'go/meshappstream/**'
-      - 'go/meshhost/**'
-      - 'go/nearbysetup/**'
-      - 'go/vpn/**'
-      - 'go/internal/agent/acmeenroll/**'
-      - 'go/internal/agent/bleprovider/**'
-      - 'go/internal/agent/btradio/**'
-      - 'go/internal/agent/data/**'
-      - 'go/internal/agent/hostnetwork/**'
-      - 'go/internal/agent/interceptor/**'
-      - 'go/internal/agent/localmesh/**'
-      - 'go/internal/agent/mesh/**'
-      - 'go/internal/agent/meshcatalog/**'
-      - 'go/internal/agent/meshsession/**'
-      - 'go/internal/agent/meshsharing/**'
-      - 'go/internal/agent/mtls/**'
-      - 'go/internal/agent/nancontrol/**'
-      - 'go/internal/agent/nanprovider/**'
-      - 'go/internal/agent/netgossip/**'
-      - 'go/internal/agent/netwire/**'
-      - 'go/internal/agent/networkmanager/**'
-      - 'go/internal/agent/sensorlink/**'
-      - 'go/internal/agent/timesync/**'
-      - 'go/internal/agent/udpmessage/**'
-      - 'go/internal/cli/**'
-      - 'go/internal/episodeexport/**'
-      - 'go/internal/shared/**'
-      - 'go/internal/stagefile/**'
-      - 'go/internal/supervisor/**'
-      - 'go/internal/twinrobot/**'
-      - 'go/proto/**'
-      - 'go/simulator/**'
-      - 'go/babel/**'
+      - 'apps/android/**'
+      - 'sdk/kotlin/**'
+      - 'sdk/testdata/**'
+      - 'go/**'
+      - '!go/apps/**'
       - 'go.mod'
       - 'go.sum'
       - '.github/actions/setup-go-ci/**'
@@ -130,20 +58,20 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;29.0.14206865'
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
       - name: Build both ABIs, test Kotlin and run lint
-        working-directory: go/android
+        working-directory: apps/android
         run: ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
       - name: Verify native 16 KB alignment
         shell: bash
         run: |
           for abi in arm64-v8a x86_64; do
-            "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -l "go/android/app/src/main/jniLibs/$abi/libwendy.so" | awk '/LOAD/ { count++; if ($NF != "0x4000") bad=1 } END { exit(count == 0 || bad) }'
+            "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" -l "apps/android/app/src/main/jniLibs/$abi/libwendy.so" | awk '/LOAD/ { count++; if ($NF != "0x4000") bad=1 } END { exit(count == 0 || bad) }'
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: wendy-android-debug
-          path: go/android/app/build/outputs/apk/debug/app-debug.apk
+          path: apps/android/app/build/outputs/apk/debug/app-debug.apk
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: wendy-android-reports
-          path: go/android/app/build/reports/
+          path: apps/android/app/build/reports/

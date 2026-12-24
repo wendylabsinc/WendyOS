@@ -37,7 +37,7 @@ class NativeAppTests(unittest.TestCase):
         exclusions = set(re.findall(r'-skip-testing:WendyMobileUITests/([\w/]+)', script))
         used = set()
         selected = []
-        for source in (ROOT / 'go/macos/UITests-iOS').glob('*.swift'):
+        for source in (ROOT / 'apps/apple/UITests-iOS').glob('*.swift'):
             text = source.read_text()
             suite = re.search(r'class (\w+): XCTestCase', text)[1]
             methods = re.split(r'\n    func (test\w+)\([^\n]*\{', text)

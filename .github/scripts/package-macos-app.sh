@@ -16,7 +16,7 @@ OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 WORK="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/macos-app-package.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 APP="$WORK/WendyDesktop.app"
-bash "$REPO_ROOT/go/macos/Scripts/sign-macos.sh" "$SOURCE_APP" "$APP" \
+bash "$REPO_ROOT/apps/apple/Scripts/sign-macos.sh" "$SOURCE_APP" "$APP" \
   "$APP_PROVISIONING_PROFILE_PATH" "$NET_PROXY_PROVISIONING_PROFILE_PATH"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$WORK/notarization.zip"
 NOTARY_ARGS=(--keychain-profile "$NOTARY_PROFILE" --keychain "$KEYCHAIN_PATH")
