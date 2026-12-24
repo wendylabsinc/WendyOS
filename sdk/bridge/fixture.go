@@ -21,6 +21,20 @@ type appFixture struct {
 	pb.UnimplementedWendyContainerServiceServer
 }
 
+func (appFixture) StartContainer(req *pb.StartContainerRequest, stream grpc.ServerStreamingServer[pb.RunContainerLayersResponse]) error {
+	if req.GetAppName() != "sample" {
+		return status.Error(codes.NotFound, "unknown app")
+	}
+	return stream.Send(&pb.RunContainerLayersResponse{ResponseType: &pb.RunContainerLayersResponse_Started_{Started: &pb.RunContainerLayersResponse_Started{}}})
+}
+
+func (appFixture) StopContainer(_ context.Context, req *pb.StopContainerRequest) (*pb.StopContainerResponse, error) {
+	if req.GetAppName() != "sample" {
+		return nil, status.Error(codes.NotFound, "unknown app")
+	}
+	return &pb.StopContainerResponse{}, nil
+}
+
 func (appFixture) ListContainers(_ *pb.ListContainersRequest, stream grpc.ServerStreamingServer[pb.ListContainersResponse]) error {
 	return stream.Send(&pb.ListContainersResponse{Container: &pb.AppContainer{AppName: "sample", AppVersion: "1.0", RunningState: pb.AppRunningState_RUNNING}})
 }

@@ -38,6 +38,19 @@ func TestViewerContract(t *testing.T) {
 	check(device, "invalid")
 	a, b := open("front"), open("front")
 	check(a, "")
+	apps := call(context.Background(), request{Op: "apps", Handle: device})
+	if len(apps.Apps) != 1 || apps.Apps[0].ID != "sample" || !apps.Apps[0].Running {
+		t.Fatalf("unexpected inventory: %+v", apps)
+	}
+	for _, op := range []string{"stopApp", "startApp"} {
+		if r := call(context.Background(), request{Op: op, Handle: device, ID: apps.Apps[0].ID}); r.Error != "" {
+			t.Fatalf("%s: %s", op, r.Error)
+		}
+		if r := call(context.Background(), request{Op: op, Handle: device}); r.Error == "" {
+			t.Fatalf("%s accepted an empty id", op)
+		}
+	}
+	check(a, "")
 	check(b, "")
 	call(context.Background(), request{Op: "close", Handle: a})
 	check(a, "closed")

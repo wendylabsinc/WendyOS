@@ -75,7 +75,8 @@ devices throw `WendyClientError.hardwareUnavailable` without a software fallback
 Protect the saved login even when the device holds the signing key.
 
 Present `session.snapshot.assets` in a picker. When switching devices, call `session.disconnect()` first. After selection call
-`try await session.connect(to: asset)` and render the cameras by stable ID.
+`try await session.connect(to: asset)`, then `try await session.refreshCameras()`.
+Render the cameras by stable ID.
 
 ```swift
 if let connection = session.snapshot.connection {
