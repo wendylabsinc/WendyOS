@@ -5387,7 +5387,7 @@
       "required_follow_up": "Candidate for closure after PR merge and successful required execution; verify exact assertions and CI path selection.",
       "evidence": [
         {
-          "test": "go/macos/Tests/LayoutRegressionTests.swift",
+          "test": "apps/apple/Tests/LayoutRegressionTests.swift",
           "job": "native-app-regressions",
           "url": "https://github.com/wendylabsinc/WendyOS/actions/runs/43206058751",
           "result": "Actual ContentView frames remain centered in both axes at two window sizes. Historical pre-fix layout fails the local mutation check."

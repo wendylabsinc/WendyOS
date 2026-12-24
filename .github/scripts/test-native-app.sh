@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-cd "$(dirname "$0")/../../go/macos"
+cd "$(dirname "$0")/../../apps/apple"
 xcodegen generate
 args=(-project WendyDesktop.xcodeproj -configuration Debug -derivedDataPath Build/DerivedData
       -resultBundlePath Build/RegressionResults.xcresult CODE_SIGNING_ALLOWED=NO)

@@ -17,6 +17,7 @@ on:
       - 'go.mod'
       - 'go.sum'
       - 'swift/**'
+      - 'apps/**'
       - '.github/workflows/**'
       - '.github/actions/**'
       - '.github/scripts/**'
