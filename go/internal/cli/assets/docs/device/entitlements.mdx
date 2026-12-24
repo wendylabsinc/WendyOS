@@ -138,6 +138,16 @@ When enabled, this entitlement:
 
 Your image bundles the rest of the Qualcomm AI Runtime. See [NPU access](/docs/hardware/npu) for an example Dockerfile.
 
+### Device Entitlement (driver add-ons)
+
+Use `device` to give the app the devices a driver add-on provides, named by CDI
+name; see the [`device` reference](/docs/reference/app-configuration#device) and
+[devices for apps](/docs/device/managing-drivers#devices-for-apps-cdi).
+
+```json
+{ "type": "device", "cdi": ["hailo.ai/npu=hailo0"] }
+```
+
 ### Display Entitlement
 
 The display entitlement allows your application to present to a locally-attached monitor as a Wayland client. This is essential for applications that draw directly to the screen without a web browser.
@@ -580,6 +590,7 @@ wendy project entitlements add notifications
 wendy project entitlements add bluetooth --mode kernel
 wendy project entitlements add bluetooth --mode bluez
 wendy project entitlements add persist --name mydata --path /data
+wendy project entitlements add device --cdi hailo.ai/npu=hailo0
 ```
 
 ### Remove an Entitlement

@@ -69,6 +69,50 @@ they run as written on any device whose OS version is in the registry.
 an add-on is `stale` — built for a kernel this device no longer runs, or an image that
 cannot be read at all. Either way it is on disk and will not load.
 
+## Devices for apps (CDI)
+
+A driver add-on can declare the devices it provides, so apps can ask for them. It
+uses a [CDI](https://github.com/cncf-tags/container-device-interface) spec in the
+`cdi` object of its `driver.json`, without `cdiVersion` (the packer adds it):
+
+```json
+"cdi": {
+  "kind": "hailo.ai/npu",
+  "devices": [
+    { "name": "hailo0", "containerEdits": { "deviceNodes": [ { "path": "/dev/hailo0" } ] } }
+  ]
+}
+```
+
+An app then names the device in its `wendy.json` with the
+[`device` entitlement](/docs/reference/app-configuration#device).
+
+### What a spec may contain
+
+The packer fails the build on anything else.
+
+- `kind` is `vendor/class`. There is at least one device, and device names are
+  unique. `all` is reserved. Vendor, class and device names start and end with a
+  letter or digit; in between they may use `_`, `.` and `-`, and a device name
+  also `:`.
+- `containerEdits`, per device or for the whole spec, may contain only
+  `deviceNodes` and `env`. Each device has at least one device node.
+- A device node may contain only `path`, `type` and `permissions`. `path` is under
+  `/dev/` and is the same in the app. `type` is `c` (default) or `b`.
+  `permissions` is any of `r`, `w` and `m`; the default is `rwm`.
+- `env` entries are `NAME=value`, and `NAME` may not start with `LD_`, `DYLD_` or
+  `WENDY_`. A variable the image or the app already sets keeps its value.
+
+### When devices are offered
+
+The device offers a spec only while the add-on is active: its hardware is present.
+If two add-ons declare the same `vendor/class`, the first one wins; the other is
+skipped entirely, driver included. Removing the add-on does not stop a running
+app; the next start fails.
+
+`wendy device drivers list` does not show CDI names. The add-on's own
+documentation should name them.
+
 ## An add-on is pinned to one exact kernel
 
 This is the fact everything else follows from. A module built for `6.18.33-v8-16k`

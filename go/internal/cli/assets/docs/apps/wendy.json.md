@@ -463,6 +463,25 @@ The entitlement also sets `FASTRPC_PROCESS_ATTRS`, because the granted nodes onl
 
 Base image requirements: **glibc 2.38 or newer** (bookworm's 2.36 is too old), plus `libyaml-0.so.2` and `libbsd.so.0`, which the injected transport links against and which `debian:trixie-slim` does not ship — on Debian install `libyaml-0-2` and `libbsd0`.
 
+### `device`
+
+Devices that a [driver add-on](/docs/device/managing-drivers#devices-for-apps-cdi) provides, named by CDI name. The app gets only the devices it names.
+
+```json
+{ "type": "device", "cdi": ["hailo.ai/npu=hailo0"] }
+```
+
+| Field | Description |
+|-------|-------------|
+| `cdi` | Required, non-empty list of CDI names, `vendor/class=device`. |
+
+- A named device must be declared by the add-on and present on the device.
+- `vendor/class=all` gives every declared device that is present, and
+  fails if none is.
+- A missing device refuses the deploy; if it goes away later, the next start
+  fails with `device_unavailable`. Check `wendy device drivers list`.
+- Needs a WendyOS image with driver device support; update with `wendy os update`.
+
 ### `camera`
 
 Camera / V4L2 device access.

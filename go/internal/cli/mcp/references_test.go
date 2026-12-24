@@ -34,6 +34,7 @@ var toolReferenceAllowlist = map[string]string{
 	"device_campaign_list":    "native Wendy chat tool from the macOS app backend, named by the wendy-data skill",
 	"job_dir":                 "a {job_dir} step placeholder in the wendy-training skill",
 	"app_id":                  "the Cloud app ID field in wendy.json.md",
+	"device_unavailable":      "an app termination reason (termination_reason in container_list), not a tool",
 }
 
 var (
