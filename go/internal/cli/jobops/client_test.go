@@ -167,11 +167,29 @@ func TestInspectMissingReportFailsInsteadOfReturningHealthy(t *testing.T) {
 	}
 }
 
-func TestComputeStatusMissingNvidiaToolStaysUnknown(t *testing.T) {
+func TestComputeStatusFixtures(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("compute inventory is a Linux host program")
+	}
+	if data, err := exec.CommandContext(t.Context(), "python3", "-B", "compute_test.py").CombinedOutput(); err != nil {
+		t.Fatalf("compute inventory fixtures: %v\n%s", err, data)
+	}
+}
+
+func TestComputeStatusMissingNvidiaToolWithoutGPUStaysUnknown(t *testing.T) {
 	c := connection(t, &host{env: []string{"PATH=" + t.TempDir()}})
 	result, err := jobops.ComputeStatus(context.Background(), c)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The local adapter can still see real AMD sysfs counters with PATH empty.
+	if gpus, _ := result["gpus"].([]any); len(gpus) > 0 {
+		gpu, _ := gpus[0].(map[string]any)
+		name, _ := gpu["name"].(string)
+		if !strings.HasPrefix(name, "AMD card") {
+			t.Fatalf("unexpected GPU without vendor tools: %+v", result)
+		}
+		return
 	}
 	if result["gpu_state"] != "unknown" || result["gpu_process_count"] != nil {
 		t.Fatalf("missing tools reported idle: %+v", result)
