@@ -137,7 +137,7 @@ charge/discharge rate.
 - `host.thermalZones` is omitted when the agent has no readable temperature source.
 - `host.maximumTemperature` is the hottest valid thermal-zone or GPU reading and is omitted when no temperature is available.
 - Go2 IMU and motor temperatures require a device agent with the LowState thermal extension; older agents continue to report host thermal zones only.
-- Each GPU's `tempC` and `powerW` are omitted when the agent doesn't report them.
+- Each GPU's `tempC` and `powerW` are omitted when the agent doesn't report them. On AMD GPUs, memory covers VRAM and power on APUs includes the CPU.
 - `containers[].state` is `running`, `stopped`, or `crash-loop`.
 - `containers[].cpuPercent` is each container's share of the whole machine (0–100 across all cores).
 
