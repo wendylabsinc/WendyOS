@@ -215,9 +215,7 @@ func newBuildCmd() *cobra.Command {
 				if buildErr != nil {
 					return fmt.Errorf("provider build: %w", buildErr)
 				}
-				if target.Provider.Key() == "wendy-lite" {
-					cmd.SetContext(context.WithValue(cmd.Context(), skipOptimizeTipKey{}, true))
-				}
+				noteOptimizeTipProvider(cmd.Context(), target.Provider.Key())
 				cliSuccess("Build completed successfully (%s).", tui.Value(app.ProviderKey))
 				return nil
 			}
