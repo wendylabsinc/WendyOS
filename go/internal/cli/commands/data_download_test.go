@@ -2,6 +2,8 @@ package commands
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,10 +23,10 @@ func TestStagedFilePathAcceptsRelativeRoot(t *testing.T) {
 		rel  string
 	}{
 		{"relative dot-slash root", "./ep2.partial", "events.jsonl"},
-		{"relative dot-slash root nested file", "./ep2.partial", filepath.Join("camera", "0000.mp4")},
+		{"relative dot-slash root nested file", "./ep2.partial", "camera/0000.mp4"},
 		{"bare relative root", "ep2.partial", "events.jsonl"},
 		{"absolute root", abs, "events.jsonl"},
-		{"absolute root nested file", abs, filepath.Join("camera", "0000.mp4")},
+		{"absolute root nested file", abs, "ros2/bag/metadata.yaml"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -54,12 +56,15 @@ func TestStagedFilePathRejectsUnsafePaths(t *testing.T) {
 		rel  string
 	}{
 		{"empty", ""},
+		{"staging directory", "."},
 		{"parent", ".."},
-		{"parent traversal", filepath.Join("..", "escape.jsonl")},
-		{"nested traversal", filepath.Join("camera", "..", "..", "escape.jsonl")},
+		{"parent traversal", "../escape.jsonl"},
+		{"nested traversal", "camera/../../escape.jsonl"},
+		{"interior parent", "camera/../events.jsonl"},
+		{"double separator", "camera//events.jsonl"},
 		{"unclean", "./events.jsonl"},
-		{"trailing traversal", filepath.Join("camera", "..")},
-		{"absolute", string(os.PathSeparator) + filepath.Join("etc", "passwd")},
+		{"trailing traversal", "camera/.."},
+		{"absolute", "/etc/passwd"},
 	}
 	for _, root := range roots {
 		for _, tc := range rels {
@@ -77,6 +82,24 @@ func TestStagedFilePathRejectsUnsafePaths(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The agent looks up the exact slash-separated manifest path, even when the
+// client uses backslashes to store the file on disk.
+func TestDownloadOnePreservesManifestPath(t *testing.T) {
+	const rel = "ros2/bag/metadata.yaml"
+	root := t.TempDir()
+	client := &stubDataClient{}
+	sum := sha256.Sum256(nil) // The stub serves an empty file.
+	if err := downloadOne(t.Context(), client, "ep1", root, rel, 0, hex.EncodeToString(sum[:])); err != nil {
+		t.Fatal(err)
+	}
+	if client.downloadPath != rel {
+		t.Fatalf("requested path = %q, want %q", client.downloadPath, rel)
+	}
+	if _, err := os.Stat(filepath.Join(root, "ros2", "bag", "metadata.yaml")); err != nil {
+		t.Fatal(err)
 	}
 }
 

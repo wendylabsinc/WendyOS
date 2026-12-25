@@ -598,14 +598,17 @@ func newDataDownloadCmd() *cobra.Command {
 // as "./ep2.partial" would otherwise never match a "./ep2.partial/" prefix and
 // every file in the manifest would be refused.
 func stagedFilePath(root, rel string) (string, error) {
-	if rel == "" || filepath.IsAbs(rel) || filepath.Clean(rel) != rel || strings.HasPrefix(rel, "..") {
+	// Manifests use slash-separated paths on every platform. Validate and
+	// localize only for disk access, keeping the original path for the RPC.
+	local, err := filepath.Localize(rel)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
 		return "", errors.New("server returned unsafe file path")
 	}
-	base, e := filepath.Abs(root)
-	if e != nil {
-		return "", e
+	base, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
 	}
-	p := filepath.Join(base, rel)
+	p := filepath.Join(base, local)
 	if !strings.HasPrefix(p, base+string(os.PathSeparator)) {
 		return "", errors.New("server file path escapes destination")
 	}
