@@ -279,6 +279,7 @@ type inferenceSource struct {
 }
 
 func (j *campaignInferenceJob) run(ctx context.Context) error {
+	defer j.owner.service.detections.retire(j.campaign.Name, "")
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if j.owner.factory == nil {
@@ -304,13 +305,14 @@ func (j *campaignInferenceJob) run(ctx context.Context) error {
 	}()
 	presence := map[string]*inferencePresence{}
 	reconcile := func() {
-		ids, _, _, resolveErr := j.owner.service.manager.ResolveCampaignSources(j.campaign)
+		// Inference is independent of the episode's other inputs. A ROS 2
+		// publisher that has not started yet must not stop camera scoring.
+		available := j.owner.service.manager.Sources(ctx)
+		cameras, resolveErr := j.campaign.CameraListings(available)
 		selected := map[string]bool{}
-		if resolveErr == nil {
-			for _, id := range ids {
-				if _, ok := cameraDeviceID(id); ok {
-					selected[id] = true
-				}
+		for _, camera := range cameras {
+			if _, ok := cameraDeviceID(camera.ID); ok {
+				selected[camera.ID] = true
 			}
 		}
 		for id, source := range sources {
@@ -326,7 +328,7 @@ func (j *campaignInferenceJob) run(ctx context.Context) error {
 			delete(sources, id)
 			// Keep presence and cooldown across temporary camera loss.
 		}
-		for _, source := range j.owner.service.manager.Sources(ctx) {
+		for _, source := range available {
 			if source.Kind == "camera" && !source.Healthy {
 				j.sourceState(source.ID, "unavailable: "+source.Detail)
 			}
@@ -389,6 +391,7 @@ func (j *campaignInferenceJob) run(ctx context.Context) error {
 				continue
 			}
 			if result.Type == "source_error" {
+				j.owner.service.detections.retire(j.campaign.Name, result.SourceID)
 				j.sourceState(result.SourceID, result.Error)
 				continue
 			}
@@ -411,7 +414,16 @@ func (j *campaignInferenceJob) run(ctx context.Context) error {
 				attributes["detections"] = classes
 				attributes["task"] = "image-classification"
 			} else {
-				addPicture(attributes, detections, result.Width, result.Height)
+				boxes := addPicture(attributes, detections, result.Width, result.Height)
+				// Publish every scored frame, including empty frames. The event
+				// edge and notification cooldown below do not describe motion.
+				// Disconnect may have invalidated this generation during
+				// validation. Serialize publication with its removal.
+				j.mu.Lock()
+				if g, ok := j.generations[result.SourceID]; ok && g == result.Generation && ctx.Err() == nil {
+					j.owner.service.detections.publish(j.campaign, result, boxes, time.Now())
+				}
+				j.mu.Unlock()
 			}
 			j.predictionProvenance(attributes, result)
 			record := data.ApplicationRecord{Version: 1, Type: "prediction", Model: j.campaign.Inference.Model, Attributes: attributes}
@@ -471,6 +483,7 @@ func (j *campaignInferenceJob) stream(ctx context.Context, session inference.Ses
 			subscription.Close()
 			j.mu.Lock()
 			delete(j.generations, sourceID)
+			j.owner.service.detections.retire(j.campaign.Name, sourceID)
 			j.mu.Unlock()
 			// An end marker tears down the decoder and its queued frames before reuse.
 			_ = session.Send(inference.Input{SourceID: sourceID, Generation: generation, End: true})

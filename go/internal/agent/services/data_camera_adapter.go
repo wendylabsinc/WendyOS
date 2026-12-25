@@ -126,6 +126,9 @@ func (a *cameraDataAdapter) Start(ctx context.Context, session data.CaptureSessi
 		if !ok {
 			continue
 		}
+		if source.Capture.DetectionsOnly() {
+			continue
+		}
 		// A campaign that armed this camera for pre-roll flushes its standby ring
 		// into the opening frames and continues live on the same subscription.
 		if pre := armed[source.ID]; pre != nil {

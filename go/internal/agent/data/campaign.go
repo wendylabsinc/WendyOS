@@ -69,7 +69,7 @@ type SourceCapture struct {
 	// MaxResolution caps camera capture as WxH, for example 1280x720 (camera sources only).
 	MaxResolution string `json:"max_resolution,omitempty" yaml:"max_resolution,omitempty"`
 	// Store is what the episode keeps of a source's continuous recording. Of a
-	// camera: video (default), frames, or both (not snapshot mode). Of a sensor
+	// camera: video (default), frames, both, or detections. Of a sensor
 	// (a ros2 source): data (default, its readings as they are), picture (a
 	// video rendered from them, instead), or both.
 	Store string `json:"store,omitempty" yaml:"store,omitempty"`
@@ -81,9 +81,10 @@ type SourceCapture struct {
 }
 
 const (
-	CaptureStoreVideo  = "video"
-	CaptureStoreFrames = "frames"
-	CaptureStoreBoth   = "both"
+	CaptureStoreDetections = "detections"
+	CaptureStoreVideo      = "video"
+	CaptureStoreFrames     = "frames"
+	CaptureStoreBoth       = "both"
 )
 
 // What a sensor source's episode keeps: its readings as they are, a picture
@@ -93,7 +94,7 @@ const (
 	CaptureStorePicture = "picture"
 )
 
-var validCaptureStores = []string{CaptureStoreVideo, CaptureStoreFrames, CaptureStoreBoth}
+var validCaptureStores = []string{CaptureStoreVideo, CaptureStoreFrames, CaptureStoreBoth, CaptureStoreDetections}
 
 var validSensorCaptureStores = []string{CaptureStoreData, CaptureStorePicture, CaptureStoreBoth}
 
@@ -108,8 +109,14 @@ func (sc *SourceCapture) StoresPicture() bool {
 	return sc != nil && (sc.Store == CaptureStorePicture || sc.Store == CaptureStoreBoth)
 }
 
+// DetectionsOnly keeps the model's predictions in application records.
+// The camera supplies inference, never the episode recorder.
+func (sc *SourceCapture) DetectionsOnly() bool {
+	return sc != nil && sc.Store == CaptureStoreDetections
+}
+
 func (sc *SourceCapture) StoresVideo() bool {
-	return sc == nil || sc.Store != CaptureStoreFrames
+	return sc == nil || (sc.Store != CaptureStoreFrames && !sc.DetectionsOnly())
 }
 
 func (sc *SourceCapture) StoresFrames() bool {
@@ -565,6 +572,9 @@ func (c Campaign) validate() error {
 		if kinds != 1 {
 			return fmt.Errorf("sources[%d] must select exactly one of camera, audio, ros2, or telemetry", i)
 		}
+		if source.Camera != "" && source.Capture.DetectionsOnly() && (!c.Inference.IsEnabled() || c.Inference.Task == "image-classification") {
+			return fmt.Errorf("sources[%d].capture: store: detections requires enabled object detection", i)
+		}
 		if err := validateSourceCapture(source); err != nil {
 			return fmt.Errorf("sources[%d].capture: %w", i, err)
 		}
@@ -797,7 +807,7 @@ func (m *Manager) DeployCampaign(contents []byte) (Campaign, error) {
 		campaign.Warnings = append(campaign.Warnings, "pre-roll and explicit camera stream parameters are mutually exclusive in this release; a buffered camera arms a standby subscription that asserts no stream parameters, so both the pre-roll and the live tail record at the producer's running parameters and the explicit max_resolution or rate is reported as requested but not achieved in the episode manifest: "+strings.Join(conflicts, ", "))
 	}
 	if repeated := repeatedCameraSelectors(campaign); len(repeated) > 0 {
-		campaign.Warnings = append(campaign.Warnings, "these cameras are listed more than once; a camera is recorded once per episode and only its last capture block applies, so list each camera once and use store: both to keep video and frames: "+strings.Join(repeated, ", "))
+		campaign.Warnings = append(campaign.Warnings, "these cameras are listed more than once. The last capture block applies unless any matching selector specifies store: detections, which excludes camera footage. List each camera once and use store: both to keep video and frames: "+strings.Join(repeated, ", "))
 	}
 	if campaign.Retention.LocalQuota != "" {
 		campaign.Warnings = append(campaign.Warnings, "retention.local_quota is recorded with the plan, but this release enforces only the device-wide storage quota")
@@ -912,7 +922,11 @@ func (m *Manager) ResolveCampaignSources(campaign Campaign) ([]string, []string,
 // entries so the caller can record them in the manifest, where the episode says
 // plainly which source was absent and why.
 func (m *Manager) ResolveCampaignSourcesDegrading(campaign Campaign) ([]string, []string, map[string]*SourceCapture, []Source, error) {
-	return m.resolveCampaignSources(campaign, true)
+	ids, topics, captures, unresolved, err := m.resolveCampaignSources(campaign, true)
+	// This is the episode selection. Keep the cameras in the separate list
+	// the inference job resolves, but never start a recording for them.
+	ids = slices.DeleteFunc(ids, func(id string) bool { return captures[id].DetectionsOnly() })
+	return ids, topics, captures, unresolved, err
 }
 
 // ROS2AbsentDetail explains a ROS 2 source entry that names a selector nothing
@@ -992,15 +1006,33 @@ func (m *Manager) resolveCampaignSources(campaign Campaign, degradeROS2 bool) ([
 // all. An unresolvable camera selector is still an error, because that one names
 // the source arming is about.
 func (m *Manager) ResolveCampaignCameraSources(campaign Campaign) ([]Source, error) {
+	if !slices.ContainsFunc(campaign.Sources, func(s CampaignSource) bool {
+		return s.Camera != "" && !s.Capture.DetectionsOnly()
+	}) {
+		return nil, nil
+	}
+	cameras, err := campaign.CameraListings(m.Sources(context.Background()))
+	if err != nil {
+		return nil, err
+	}
+	// A wildcard must not arm a recording for a camera that a second
+	// selector explicitly limits to detections (or vice versa).
+	detectionsOnly := make(map[string]bool)
+	for _, camera := range cameras {
+		if camera.Capture.DetectionsOnly() {
+			detectionsOnly[camera.ID] = true
+		}
+	}
+	return slices.DeleteFunc(cameras, func(s Source) bool { return detectionsOnly[s.ID] }), nil
+}
+
+// CameraListings resolves only the camera selectors against one inventory.
+// Inference needs every selected camera, even one that stores no footage.
+func (c Campaign) CameraListings(all []Source) ([]Source, error) {
 	var cameras []Source
-	var all []Source
-	loaded := false
-	for _, requested := range campaign.Sources {
+	for _, requested := range c.Sources {
 		if requested.Camera == "" {
 			continue
-		}
-		if !loaded {
-			all, loaded = m.Sources(context.Background()), true
 		}
 		named, err := camerasNamedBy(all, requested.Camera)
 		if err != nil {
@@ -1033,12 +1065,13 @@ func camerasNamedBy(all []Source, selector string) ([]string, error) {
 	return cameras, nil
 }
 
-// recordWith is the rule for a camera a plan lists more than once: a trigger
+// Detections-only takes precedence over any overlapping media selection.
+// Otherwise, for a camera a plan lists more than once, a trigger
 // hands its capture the block of the last listing that has one. A camera
 // armed for pre-roll goes on recording by the listing it was armed with
 // instead, so with a buffer that listing decides, not this block.
 func recordWith(captures map[string]*SourceCapture, camera string, capture *SourceCapture) {
-	if capture != nil {
+	if capture != nil && !captures[camera].DetectionsOnly() {
 		captures[camera] = capture
 	}
 }
@@ -1650,6 +1683,9 @@ func validateSourceCapture(source CampaignSource) error {
 		if !slices.Contains(validCaptureStores, capture.Store) {
 			return fmt.Errorf("store must be one of %s", strings.Join(validCaptureStores, ", "))
 		}
+	}
+	if capture.DetectionsOnly() && (mode != "continuous" || capture.Preset != "" || capture.MaxResolution != "" || capture.Rate != 0) {
+		return errors.New("store: detections requires continuous capture without video settings; set the model rate with inference.rate")
 	}
 	if capture.Preset != "" {
 		if source.Camera == "" {
