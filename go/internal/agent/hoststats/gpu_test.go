@@ -179,7 +179,7 @@ func TestSampleGPUFallsBackToTegrastatsForOrin(t *testing.T) {
 	writeExecutable("tegrastats", "printf '%s\\n' 'RAM 1/2MB GR3D_FREQ 20% GPU@48C' 'RAM 1/2MB GR3D_FREQ 80% GPU@50C'\n")
 	t.Setenv("PATH", binDir)
 
-	got := SampleGPU(context.Background())
+	got := sampleGPUs(context.Background(), t.TempDir())
 	if len(got) != 1 {
 		t.Fatalf("got %d gpus, want 1", len(got))
 	}
