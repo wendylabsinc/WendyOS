@@ -16,6 +16,20 @@ loses its own access. The donor must advertise an enabled uplink and support
 operator lease protocol `wendy-mesh-internet/2`. See [Network behavior](#network-behavior)
 for routing, DNS and failover limits.
 
+## Wendy Net VPN for macOS
+
+On Apple Silicon Macs running macOS 26 or later, install the standalone menu
+bar app with `brew install --cask wendylabsinc/tap/wendy-net-vpn`. Open
+`WendyNetVPN`, choose or sign in to a Wendy Cloud account, and turn on
+**Wendy Net**. Approve the network extension and VPN configuration when macOS asks.
+
+The [macOS release workflow](../../.github/workflows/macos-app.yml) publishes
+the app from `vpn-vX.Y.Z` tags and opens its Homebrew tap PR. Configure the
+Developer ID profiles `WENDY_VPN_MAC_PROVISIONING_PROFILE` for `dev.wendy.vpn`
+and `WENDY_VPN_NETWORK_PROVISIONING_PROFILE` for `dev.wendy.vpn.network`. Both
+profiles need the packet-tunnel system extension capability, and the app
+profile also needs the System Extension capability.
+
 ## Build and open
 
 Requirements:
@@ -566,7 +580,7 @@ The main destinations are Devices, Sites, and Activity. Organization management 
 ## Network behavior
 
 - The extension installs a `/32` route for each discovered device address in `10.99.0.0/16`, plus the DNS resolver `100.64.0.53`.
-- Split DNS applies only to `mesh.wendy.dev` and `cloud.wendy.dev`. Names are `device-<device-id>.mesh.wendy.dev` or `device-<device-id>.cloud.wendy.dev`. The VPN popover lists mesh devices without selection controls.
+- Split DNS resolves `<device-name>.wendy.internal` and the UUID-based names under `mesh.wendy.dev` and `cloud.wendy.dev`. Use a UUID-based name when a device name is ambiguous.
 - The address is a deterministic hash of the full selector. Unlike the older companion's numeric mapping, this supports UUID devices and cloud endpoint/organization identity. Hash collisions are allocated in selector order so all discovered devices can be included. Conflicting DNS names are rejected.
 - DNS supports UDP and TCP. A queries for available devices receive their address, AAAA queries receive no data, and unknown device names receive NXDOMAIN. Public names in the matched zones, including the cloud dashboard apex, are refused by this resolver. macOS 26 DNS failover lets them use the system resolver. Other zones are not selected by the split-DNS settings.
 - TCP flows terminate in gVisor, then pass through an authenticated loopback relay to the existing mesh or cloud port dialer. Automatic device routes use the authenticated mesh directory. The internal relay also supports explicit cloud routes for existing callers.
@@ -575,7 +589,7 @@ The main destinations are Devices, Sites, and Activity. Organization management 
 - On macOS, a fresh random relay credential travels in the ephemeral VPN start options and is not saved in the VPN profile. The macOS extension never receives the cloud access token or operator private key. On iOS, the extension reads the app profile from the provisioned App Group container and owns its broker and relay.
 - The relay accepts only selected addresses, valid ports, and its current credential. It limits concurrent flows. Stopping the VPN closes active relay connections. A heartbeat removes the tunnel if the app exits or crashes.
 - For selected device addresses, UDP application traffic, ICMP types other than echo requests, IPv6 application routing, and automatic mesh/cloud failover are not implemented. TCP half-close is retained when the underlying CLI transport supports it; the existing cloud byte-pipe transport closes the connection when half-closed.
-- The VPN includes all devices in the authenticated mesh directory, without device or gateway selection. New devices are picked up automatically. Keep the macOS app open while the VPN runs. The iOS extension owns its transport independently of the app.
+- The macOS VPN includes devices from the authenticated mesh directory and online WendyOS devices in the selected Cloud account. Keep the macOS app open while the VPN runs. The iOS extension owns its transport independently of the app.
 - USB gadget links join automatically through the device's scoped IPv6 endpoint, `[fe80::5741:1%interface]:43024`, using the same authenticated mesh protocol. This requires an agent with USB mesh support, Ethernet mesh participation enabled on the device, and the mesh kernel prerequisites. The USB donor must have an independent internet connection and internet sharing enabled. Device-side USB listeners bind only the well-known gadget address on `usbN`; they do not depend on DHCP or mDNS.
 
 - Normal internet stays on the normal connection. Every five seconds the extension checks authenticated TLS reachability to independent Cloudflare and Google endpoints over the provider's underlying network, using literal IPv4 and IPv6 addresses to avoid the VPN DNS resolver. Two consecutive failures enable mesh internet backup; two consecutive successes restore normal internet. One blocked probe endpoint does not trigger failover if another works.

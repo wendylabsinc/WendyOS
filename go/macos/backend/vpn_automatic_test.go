@@ -9,12 +9,13 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/meshsharing"
+	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/macos/vpn"
 )
 
 func TestAutomaticVPNRoutesAllDevicesAndRecoversInternet(t *testing.T) {
-	a, controller, err := newAutomaticVPN()
+	a, controller, err := newAutomaticVPN(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +79,7 @@ func TestAutomaticVPNRoutesAllDevicesAndRecoversInternet(t *testing.T) {
 }
 
 func TestAutomaticVPNWithoutUplinkKeepsDeviceRoutes(t *testing.T) {
-	a, _, err := newAutomaticVPN()
+	a, _, err := newAutomaticVPN(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +98,7 @@ func TestAutomaticVPNWithoutUplinkKeepsDeviceRoutes(t *testing.T) {
 }
 
 func TestAutomaticVPNAllowsSlowBluetoothLease(t *testing.T) {
-	a, controller, err := newAutomaticVPN()
+	a, controller, err := newAutomaticVPN(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,5 +123,39 @@ func TestAutomaticVPNAllowsSlowBluetoothLease(t *testing.T) {
 	cfg, err := vpn.Refresh(ctx, controller, false)
 	if err != nil || cfg.Internet == nil {
 		t.Fatalf("slow Bluetooth handshake was discarded: %+v %v", cfg, err)
+	}
+}
+
+func TestAutomaticVPNIncludesCloudDevicesWithEmptyMeshDirectory(t *testing.T) {
+	const selector = "cloud://api.example.org:443/org/12/asset/42"
+	var cloudErr error
+	calls := 0
+	a, _, err := newAutomaticVPN(func(context.Context) ([]commands.DesktopDevice, error) {
+		calls++
+		return []commands.DesktopDevice{
+			{Selector: selector, Name: "thor"},
+			{Selector: "cloud://api.example.org:443/org/12/asset/43", Name: "lite", Lite: true},
+		}, cloudErr
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	directory := sessionbroker.OperatorDirectory{State: "ready"}
+	a.discover = func(context.Context) (sessionbroker.OperatorDirectory, error) { return directory, nil }
+	first, err := a.refresh(context.Background(), true)
+	if err != nil || len(first.Routes) != 1 || first.Routes[0].Selector != selector {
+		t.Fatalf("cloud-only refresh routes = %+v, error = %v", first.Routes, err)
+	}
+	directory.Devices = []sessionbroker.OperatorTargetInfo{{Selector: "mesh:local", Name: "local"}}
+	mixed, err := a.refresh(context.Background(), true)
+	if err != nil || len(mixed.Routes) != 2 || calls != 1 {
+		t.Fatalf("mixed refresh routes = %+v, cloud calls = %d, error = %v", mixed.Routes, calls, err)
+	}
+	cloudErr = errors.New("Cloud inventory unavailable")
+	a.nextCloudRefresh = time.Time{}
+	meshOnly, err := a.refresh(context.Background(), true)
+	if err != nil || len(meshOnly.Routes) != 1 || meshOnly.Routes[0].Selector != "mesh:local" {
+		t.Fatalf("mesh-only refresh routes = %+v, error = %v", meshOnly.Routes, err)
 	}
 }

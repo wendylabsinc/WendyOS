@@ -15,7 +15,7 @@ import datetime, json, os, pathlib, plistlib, shutil, sys, zipfile
 name = pathlib.Path(sys.argv[0]).name
 args = sys.argv[1:]
 if name == 'security':
-    bundle = 'dev.wendy.desktop'
+    bundle = os.environ.get('MOCK_APP_BUNDLE', 'dev.wendy.desktop')
     if args[-1].endswith('network.profile'):
         bundle += '.network'
     sys.stdout.buffer.write(plistlib.dumps({
@@ -25,7 +25,7 @@ if name == 'security':
             'com.apple.application-identifier': 'TESTTEAM.' + bundle,
             'com.apple.developer.networking.networkextension': ['packet-tunnel-provider-systemextension'],
             'com.apple.developer.system-extension.install': True,
-            'com.apple.developer.aps-environment': 'production',
+            **({'com.apple.developer.aps-environment': 'production'} if bundle == 'dev.wendy.desktop' else {}),
         },
     }))
 elif name == 'ditto':
@@ -89,10 +89,10 @@ class PackageTests(unittest.TestCase):
         self.env.pop('WENDY_BUILD_NUMBER', None)
         self.output = self.work / 'release'
 
-    def package(self, **env):
+    def package(self, *args, **env):
         return subprocess.run(
             ['bash', str(ROOT / '.github/scripts/package-macos-app.sh'),
-             str(self.source), str(self.output), '1.2.3'],
+             str(self.source), str(self.output), '1.2.3', *args],
             env={**self.env, **env}, capture_output=True, text=True,
         )
 
@@ -107,6 +107,27 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(checksum, [hashlib.sha256(archive.read_bytes()).hexdigest(), archive.name])
         self.assertFalse((self.source / 'ticket').exists())
         self.assertEqual(list(self.work.glob('macos-app-package.*')), [])
+
+    def test_vpn_archive_uses_standalone_bundle_and_profiles(self):
+        extensions = self.source / 'Contents/Library/SystemExtensions'
+        (extensions / 'dev.wendy.desktop.network.systemextension').rename(
+            extensions / 'dev.wendy.vpn.network.systemextension'
+        )
+        self.assertNotEqual(self.package('vpn').returncode, 0)
+        self.output = self.work / 'vpn-release'
+        result = self.package('vpn', MOCK_APP_BUNDLE='dev.wendy.vpn')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        archive = self.output / 'wendy-net-vpn-macos-arm64-1.2.3.zip'
+        with zipfile.ZipFile(archive) as contents:
+            self.assertIn('WendyNetVPN.app/Contents/embedded.provisionprofile', contents.namelist())
+            self.assertIn(
+                'WendyNetVPN.app/Contents/Library/SystemExtensions/dev.wendy.vpn.network.systemextension/Contents/embedded.provisionprofile',
+                contents.namelist(),
+            )
+        self.assertEqual(
+            archive.with_suffix('.zip.sha256').read_text().split(),
+            [hashlib.sha256(archive.read_bytes()).hexdigest(), archive.name],
+        )
 
     def test_failed_checks_never_produce_a_release_archive(self):
         cases = [

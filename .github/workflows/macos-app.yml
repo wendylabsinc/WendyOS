@@ -3,7 +3,7 @@ run-name: macOS app · ${{ github.ref_name }}
 
 on:
   push:
-    tags: ['macos-v*']
+    tags: ['macos-v*', 'vpn-v*']
   workflow_dispatch:
 
 permissions:
@@ -21,14 +21,17 @@ jobs:
       tag: ${{ steps.release.outputs.tag }}
       version: ${{ steps.release.outputs.version }}
       sha: ${{ steps.release.outputs.sha }}
+      product: ${{ steps.release.outputs.product }}
+      scheme: ${{ steps.release.outputs.scheme }}
+      archive: ${{ steps.release.outputs.archive }}
     steps:
       - name: Validate release tag
         env:
           TAG: ${{ github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
         run: |
-          if [[ "$REF_TYPE" != tag || ! "$TAG" =~ ^macos-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo '::error::Run this workflow from a macos-vX.Y.Z tag'
+          if [[ "$REF_TYPE" != tag || ! "$TAG" =~ ^(macos|vpn)-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo '::error::Run this workflow from a macos-vX.Y.Z or vpn-vX.Y.Z tag'
             exit 1
           fi
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -42,14 +45,28 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
+          VERSION="${TAG#*-v}"
+          if [[ "$TAG" == vpn-v* ]]; then
+            PRODUCT=vpn
+            SCHEME=WendyNetVPN
+            ARCHIVE="wendy-net-vpn-macos-arm64-$VERSION.zip"
+          else
+            PRODUCT=desktop
+            SCHEME=WendyDesktop
+            ARCHIVE="wendy-macos-arm64-$VERSION.zip"
+          fi
           {
             echo "tag=$TAG"
-            echo "version=${TAG#macos-v}"
+            echo "version=$VERSION"
+            echo "product=$PRODUCT"
+            echo "scheme=$SCHEME"
+            echo "archive=$ARCHIVE"
             echo "sha=$(git rev-parse HEAD)"
           } >> "$GITHUB_OUTPUT"
 
   linux-bundles:
     needs: release-info
+    if: needs.release-info.outputs.product == 'desktop'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:
@@ -85,6 +102,7 @@ jobs:
 
   build-sign-notarize:
     needs: [release-info, linux-bundles]
+    if: ${{ !cancelled() && needs.release-info.result == 'success' && (needs.linux-bundles.result == 'success' || needs.release-info.outputs.product == 'vpn') }}
     runs-on: macos-26
     timeout-minutes: 90
     env:
@@ -100,11 +118,17 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Install native build tools
+        env:
+          PRODUCT: ${{ needs.release-info.outputs.product }}
         run: |
           test "$(uname -m)" = arm64
-          brew install xcodegen pkg-config libusb cmake ninja
+          brew install xcodegen pkg-config libusb
+          if [[ "$PRODUCT" == desktop ]]; then
+            brew install cmake ninja
+          fi
           xcodebuild -version
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: needs.release-info.outputs.product == 'desktop'
         with:
           pattern: macos-app-twin-*
           merge-multiple: true
@@ -113,10 +137,11 @@ jobs:
         working-directory: go/macos
         env:
           VERSION: ${{ needs.release-info.outputs.version }}
+          SCHEME: ${{ needs.release-info.outputs.scheme }}
         run: |
           xcodegen generate
-          xcodebuild -project WendyDesktop.xcodeproj -scheme WendyDesktop \
-            -configuration Release -destination 'platform=macOS,arch=arm64' \
+          xcodebuild -project WendyDesktop.xcodeproj -scheme "$SCHEME" \
+            -configuration Release -destination 'generic/platform=macOS' \
             -derivedDataPath Build/ReleaseDerivedData \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO \
             MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" build
@@ -125,16 +150,30 @@ jobs:
         env:
           DEVELOPER_ID_CERTIFICATE: ${{ secrets.DEVELOPER_ID_CERTIFICATE }}
           DEVELOPER_ID_KEY: ${{ secrets.DEVELOPER_ID_KEY }}
-          # Reuse the signing setup, but supply the desktop bundle profiles.
-          WENDY_AGENT_MAC_PROVISIONING_PROFILE: ${{ secrets.WENDY_DESKTOP_MAC_PROVISIONING_PROFILE }}
-          WENDY_AGENT_MAC_NET_PROXY_PROVISIONING_PROFILE: ${{ secrets.WENDY_DESKTOP_NETWORK_PROVISIONING_PROFILE }}
+          PRODUCT: ${{ needs.release-info.outputs.product }}
+          DESKTOP_PROFILE: ${{ secrets.WENDY_DESKTOP_MAC_PROVISIONING_PROFILE }}
+          DESKTOP_NETWORK_PROFILE: ${{ secrets.WENDY_DESKTOP_NETWORK_PROVISIONING_PROFILE }}
+          VPN_PROFILE: ${{ secrets.WENDY_VPN_MAC_PROVISIONING_PROFILE }}
+          VPN_NETWORK_PROFILE: ${{ secrets.WENDY_VPN_NETWORK_PROVISIONING_PROFILE }}
           NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
           NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
           NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
-        run: bash swift/Scripts/SetupSigningCI.sh
+        run: |
+          if [[ "$PRODUCT" == vpn ]]; then
+            : "${VPN_PROFILE:?Missing WENDY_VPN_MAC_PROVISIONING_PROFILE}"
+            : "${VPN_NETWORK_PROFILE:?Missing WENDY_VPN_NETWORK_PROVISIONING_PROFILE}"
+            export WENDY_AGENT_MAC_PROVISIONING_PROFILE="$VPN_PROFILE"
+            export WENDY_AGENT_MAC_NET_PROXY_PROVISIONING_PROFILE="$VPN_NETWORK_PROFILE"
+          else
+            export WENDY_AGENT_MAC_PROVISIONING_PROFILE="$DESKTOP_PROFILE"
+            export WENDY_AGENT_MAC_NET_PROXY_PROVISIONING_PROFILE="$DESKTOP_NETWORK_PROFILE"
+          fi
+          bash swift/Scripts/SetupSigningCI.sh
       - name: Sign, notarize and package
         env:
           VERSION: ${{ needs.release-info.outputs.version }}
+          PRODUCT: ${{ needs.release-info.outputs.product }}
+          SCHEME: ${{ needs.release-info.outputs.scheme }}
           WENDY_SIGNING_IDENTITY: ${{ steps.signing.outputs.signing_identity }}
           KEYCHAIN_PATH: ${{ steps.signing.outputs.keychain_path }}
           NOTARY_PROFILE: ${{ steps.signing.outputs.notary_profile }}
@@ -142,8 +181,8 @@ jobs:
           NET_PROXY_PROVISIONING_PROFILE_PATH: ${{ steps.signing.outputs.net_proxy_provisioning_profile_path }}
         run: |
           bash .github/scripts/package-macos-app.sh \
-            go/macos/Build/ReleaseDerivedData/Build/Products/Release/WendyDesktop.app \
-            "$RUNNER_TEMP/macos-app-release" "$VERSION"
+            "go/macos/Build/ReleaseDerivedData/Build/Products/Release/$SCHEME.app" \
+            "$RUNNER_TEMP/macos-app-release" "$VERSION" "$PRODUCT"
       - name: Upload notarized release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -179,24 +218,125 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+    outputs:
+      sha256: ${{ steps.release.outputs.sha256 }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: macos-app-release
           path: release
       - name: Publish GitHub release
+        id: release
         working-directory: release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.release-info.outputs.tag }}
           VERSION: ${{ needs.release-info.outputs.version }}
+          PRODUCT: ${{ needs.release-info.outputs.product }}
+          ARCHIVE: ${{ needs.release-info.outputs.archive }}
+          SCHEME: ${{ needs.release-info.outputs.scheme }}
           SOURCE_SHA: ${{ needs.release-info.outputs.sha }}
         run: |
-          sha256sum --check "wendy-macos-arm64-${VERSION}.zip.sha256"
+          TITLE="Wendy for macOS"
+          if [[ "$PRODUCT" == vpn ]]; then
+            TITLE="Wendy Net VPN"
+          fi
+          sha256sum --check "$ARCHIVE.sha256"
+          read -r SHA256 _ < "$ARCHIVE.sha256"
           # Keep an incomplete upload private. Existing releases are never overwritten.
-          gh release create "$TAG" "wendy-macos-arm64-${VERSION}.zip" \
-            "wendy-macos-arm64-${VERSION}.zip.sha256" --verify-tag --draft \
-            --title "Wendy for macOS $VERSION" \
-            --notes "Developer ID signed and notarized Wendy desktop app for Apple Silicon, macOS 26 or later. Extract the ZIP and move WendyDesktop.app to /Applications. Built from commit $SOURCE_SHA."
+          gh release create "$TAG" "$ARCHIVE" "$ARCHIVE.sha256" --verify-tag --draft \
+            --title "$TITLE $VERSION" \
+            --notes "Developer ID signed and notarized $TITLE for Apple Silicon, macOS 26 or later. Extract the ZIP and move $SCHEME.app to /Applications. Built from commit $SOURCE_SHA."
           gh release edit "$TAG" --draft=false --latest=false
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+
+  homebrew:
+    needs: [release-info, publish]
+    if: needs.release-info.outputs.product == 'vpn'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Create GitHub App token for the tap
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        with:
+          app-id: ${{ vars.CLI_PUBLISHER_APP_ID }}
+          private-key: ${{ secrets.CLI_PUBLISHER_APP_PRIVATE_KEY }}
+          owner: wendylabsinc
+          repositories: homebrew-tap
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: wendylabsinc/homebrew-tap
+          ref: main
+          token: ${{ steps.app-token.outputs.token }}
+      - name: Open cask update PR
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: wendylabsinc/homebrew-tap
+          SOURCE_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.release-info.outputs.version }}
+          SHA256: ${{ needs.publish.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$SHA256" =~ ^[a-f0-9]{64}$ ]]
+          CASK="Casks/wendy-net-vpn.rb"
+          BRANCH="ci/bump-wendy-net-vpn-${VERSION}"
+
+          if [[ -f "$CASK" ]]; then
+            CURRENT_VERSION="$(sed -nE 's/^  version "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "$CASK")"
+            [[ -n "$CURRENT_VERSION" ]]
+            if [[ "$VERSION" != "$CURRENT_VERSION" ]] &&
+                [[ "$(printf '%s\n' "$VERSION" "$CURRENT_VERSION" | sort -V | tail -n 1)" == "$CURRENT_VERSION" ]]; then
+              echo "The tap already has newer Wendy Net VPN $CURRENT_VERSION."
+              exit 0
+            fi
+          fi
+
+          mkdir -p Casks
+          cat > "$CASK" <<EOF
+          cask "wendy-net-vpn" do
+            version "${VERSION}"
+            sha256 "${SHA256}"
+
+            url "https://github.com/${SOURCE_REPO}/releases/download/vpn-v#{version}/wendy-net-vpn-macos-arm64-#{version}.zip"
+            name "Wendy Net VPN"
+            desc "Menu bar VPN for Wendy Net"
+            homepage "https://github.com/${SOURCE_REPO}"
+
+            depends_on arch: :arm64, macos: :tahoe
+
+            app "WendyNetVPN.app"
+
+            caveats <<~EOS
+              Open WendyNetVPN and turn on Wendy Net from the menu bar.
+              Approve the network extension and VPN configuration when macOS asks.
+            EOS
+          end
+          EOF
+
+          git add "$CASK"
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+
+          EXISTING_BRANCH="$(git ls-remote --heads origin "refs/heads/$BRANCH")"
+          if [[ -n "$EXISTING_BRANCH" ]]; then
+            git fetch --no-tags origin "refs/heads/$BRANCH"
+            git diff --exit-code FETCH_HEAD -- "$CASK"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "wendy-net-vpn: update to $VERSION"
+            git push origin "HEAD:refs/heads/$BRANCH"
+          fi
+
+          EXISTING_PR="$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[].number')"
+          if [[ -z "$EXISTING_PR" ]]; then
+            gh pr create --head "$BRANCH" --base main --title "wendy-net-vpn: update to $VERSION" --body-file - <<EOF
+          Installs the signed and notarized [Wendy Net VPN $VERSION](https://github.com/${SOURCE_REPO}/releases/tag/vpn-v${VERSION}) menu bar app and its VPN extension.
+          EOF
+          fi
