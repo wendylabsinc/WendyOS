@@ -16,6 +16,20 @@ loses its own access. The donor must advertise an enabled uplink and support
 operator lease protocol `wendy-mesh-internet/2`. See [Network behavior](#network-behavior)
 for routing, DNS and failover limits.
 
+## Wendy Net VPN for macOS
+
+On Apple Silicon Macs running macOS 26 or later, install the standalone menu
+bar app with `brew install --cask wendylabsinc/tap/wendy-net-vpn`. Open
+`WendyNetVPN`, choose or sign in to a Wendy Cloud account, and turn on
+**Wendy Net**. Approve the network extension and VPN configuration when macOS asks.
+
+The [macOS release workflow](../../.github/workflows/macos-app.yml) publishes
+the app from `vpn-vX.Y.Z` tags and opens its Homebrew tap PR. Configure the
+Developer ID profiles `WENDY_VPN_MAC_PROVISIONING_PROFILE` for `dev.wendy.vpn`
+and `WENDY_VPN_NETWORK_PROVISIONING_PROFILE` for `dev.wendy.vpn.network`. Both
+profiles need the packet-tunnel system extension capability, and the app
+profile also needs the System Extension capability.
+
 ## Build and open
 
 Requirements:
@@ -90,9 +104,7 @@ supplies the app version; the workflow run number supplies the app and extension
 build number.
 The workflow publishes `wendy-macos-arm64-X.Y.Z.zip` and its `.sha256` checksum
 as a GitHub release. It does not change the repository's latest release.
-The ZIP contains `WendyDesktop.app`, ready to move into `/Applications`. Once
-the release's Homebrew tap PR merges, install the same app and its VPN extension
-with `brew install --cask wendylabsinc/tap/wendy-desktop`.
+The ZIP contains `WendyDesktop.app`, ready to move into `/Applications`.
 
 Existing releases are never overwritten. If uploading or publishing fails after
 the draft is created, inspect and remove that incomplete draft before rerunning.

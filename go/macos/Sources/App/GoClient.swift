@@ -1,38 +1,5 @@
 import Foundation
 
-// Explicit values match internal/shared/failure. Unknown future values are safe.
-enum FailureCode: Int32, Sendable {
-    case unknown = 0, authenticationRequired = 1, credentialsExpired = 2
-    case accountMismatch = 3, accessDenied = 4, identityMismatch = 5
-    case secureConnectionRejected = 6, networkUnavailable = 7, localNetworkDenied = 8
-    case agentUpdateRequired = 9, storageFull = 10, portInUse = 11, serviceBusy = 12, cancelled = 13
-}
-enum FailureRemedy: Int32, Sendable {
-    case none = 0, retry = 1, signIn = 2, chooseAccount = 3, openNetworkSettings = 4
-    case checkClock = 5, updateAgent = 6, reviewIdentity = 7, freeStorage = 8, choosePort = 9, wait = 10
-}
-struct WendyError: LocalizedError, Sendable, Equatable, ExpressibleByStringLiteral {
-    let message: String
-    var canForgetIdentity = false
-    var code: FailureCode = .unknown
-    var remedy: FailureRemedy = .none
-    var errorDescription: String? { message }
-
-    init(message: String, canForgetIdentity: Bool = false, code: FailureCode = .unknown, remedy: FailureRemedy = .none) {
-        self.message = message; self.canForgetIdentity = canForgetIdentity
-        self.code = code; self.remedy = remedy
-    }
-    init(_ error: Error) {
-        self = error as? WendyError ?? WendyError(message: error.localizedDescription)
-    }
-    init(stringLiteral value: String) { self.init(message: value) }
-    init(message: String, code: Int32, remedy: Int32, canForgetIdentity: Bool = false) {
-        self.init(message: message, canForgetIdentity: canForgetIdentity,
-                  code: FailureCode(rawValue: code) ?? .unknown,
-                  remedy: FailureRemedy(rawValue: remedy) ?? .none)
-    }
-}
-
 // C calls stay off the UI thread. Every operation has a concrete signature;
 // returned allocations are copied to Swift values before their typed destructor.
 final class GoClient: Sendable {
@@ -212,7 +179,7 @@ final class GoClient: Sendable {
             let strings = CStringStorage()
             defer { withExtendedLifetime(strings) {} }
             var inputs = routes.map { WDRouteInput(selector: strings.add($0.selector), name: strings.add($0.name)) }
-            return try inputs.withUnsafeMutableBufferPointer { try Self.readVPN(WDStartVPN($0.baseAddress, $0.count, strings.add(gateway))) }
+            return try inputs.withUnsafeMutableBufferPointer { try VPNHostConfiguration.read(WDStartVPN($0.baseAddress, $0.count, strings.add(gateway))) }
         }
     }
     func stopVPN() async throws { try await perform(unlessCancelled: false) { try Self.finish(WDStopVPN()) } }
@@ -281,18 +248,6 @@ final class GoClient: Sendable {
         return UnsafeBufferPointer(start: pointer.pointee.items, count: pointer.pointee.count).map {
             Camera(id: $0.id, name: string($0.name), path: optionalString($0.path), thermal: $0.thermal != 0, stableID: string($0.stable_id), rosTopic: optionalString($0.topic), isROS2: $0.ros2 != 0)
         }
-    }
-    private static func readVPN(_ pointer: UnsafeMutablePointer<WDVPNResult>?) throws -> VPNConfiguration {
-        guard let pointer else { throw WendyError(message: "Missing VPN result.") }
-        defer { WDVPNFree(pointer) }
-        try check(pointer.pointee.status)
-        let config = pointer.pointee.config
-        return VPNConfiguration(endpoint: string(config.endpoint), token: string(config.token),
-                                routes: UnsafeBufferPointer(start: config.routes, count: config.route_count).map {
-            VPNRoute(selector: string($0.selector), name: string($0.name), address: string($0.address), host: string($0.host))
-        }, internet: string(config.internet_address4).isEmpty ? nil : VPNInternetConfiguration(
-            address4: string(config.internet_address4), address6: string(config.internet_address6), mtu: Int(config.internet_mtu)),
-           bootstrapDirectory: string(config.bootstrap_directory), gateway: string(config.gateway))
     }
     static func readEvents(_ pointer: UnsafeMutablePointer<WDEvents>?) throws -> [BridgeEvent] {
         guard let pointer else { throw WendyError(message: "Missing events result.") }
