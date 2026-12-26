@@ -442,7 +442,7 @@ func (b *Backend) StartVPN(routes []vpn.Route, gateway ...string) (vpn.Config, e
 	defer cancel()
 	b.stopVPN()
 	if len(gateway) > 0 && gateway[0] == "auto" {
-		automatic, cfg, err := newAutomaticVPN()
+		automatic, cfg, err := newAutomaticVPN(commands.DesktopCloud)
 		b.automaticVPN = automatic
 		return cfg, err
 	}
