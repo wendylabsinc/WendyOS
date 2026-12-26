@@ -90,7 +90,9 @@ supplies the app version; the workflow run number supplies the app and extension
 build number.
 The workflow publishes `wendy-macos-arm64-X.Y.Z.zip` and its `.sha256` checksum
 as a GitHub release. It does not change the repository's latest release.
-The ZIP contains `WendyDesktop.app`, ready to move into `/Applications`.
+The ZIP contains `WendyDesktop.app`, ready to move into `/Applications`. Once
+the release's Homebrew tap PR merges, install the same app and its VPN extension
+with `brew install --cask wendylabsinc/tap/wendy-desktop`.
 
 Existing releases are never overwritten. If uploading or publishing fails after
 the draft is created, inspect and remove that incomplete draft before rerunning.

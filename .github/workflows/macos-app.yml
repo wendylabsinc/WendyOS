@@ -179,12 +179,15 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+    outputs:
+      sha256: ${{ steps.release.outputs.sha256 }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: macos-app-release
           path: release
       - name: Publish GitHub release
+        id: release
         working-directory: release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -193,10 +196,101 @@ jobs:
           VERSION: ${{ needs.release-info.outputs.version }}
           SOURCE_SHA: ${{ needs.release-info.outputs.sha }}
         run: |
-          sha256sum --check "wendy-macos-arm64-${VERSION}.zip.sha256"
+          ARCHIVE="wendy-macos-arm64-${VERSION}.zip"
+          sha256sum --check "$ARCHIVE.sha256"
+          read -r SHA256 _ < "$ARCHIVE.sha256"
           # Keep an incomplete upload private. Existing releases are never overwritten.
-          gh release create "$TAG" "wendy-macos-arm64-${VERSION}.zip" \
-            "wendy-macos-arm64-${VERSION}.zip.sha256" --verify-tag --draft \
+          gh release create "$TAG" "$ARCHIVE" "$ARCHIVE.sha256" --verify-tag --draft \
             --title "Wendy for macOS $VERSION" \
             --notes "Developer ID signed and notarized Wendy desktop app for Apple Silicon, macOS 26 or later. Extract the ZIP and move WendyDesktop.app to /Applications. Built from commit $SOURCE_SHA."
           gh release edit "$TAG" --draft=false --latest=false
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+
+  homebrew:
+    needs: [release-info, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Create GitHub App token for the tap
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
+        with:
+          app-id: ${{ vars.CLI_PUBLISHER_APP_ID }}
+          private-key: ${{ secrets.CLI_PUBLISHER_APP_PRIVATE_KEY }}
+          owner: wendylabsinc
+          repositories: homebrew-tap
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: wendylabsinc/homebrew-tap
+          ref: main
+          token: ${{ steps.app-token.outputs.token }}
+      - name: Open cask update PR
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GH_REPO: wendylabsinc/homebrew-tap
+          SOURCE_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.release-info.outputs.version }}
+          SHA256: ${{ needs.publish.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$SHA256" =~ ^[a-f0-9]{64}$ ]]
+          CASK="Casks/wendy-desktop.rb"
+          BRANCH="ci/bump-wendy-desktop-${VERSION}"
+
+          if [[ -f "$CASK" ]]; then
+            CURRENT_VERSION="$(sed -nE 's/^  version "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "$CASK")"
+            [[ -n "$CURRENT_VERSION" ]]
+            if [[ "$VERSION" != "$CURRENT_VERSION" ]] &&
+                [[ "$(printf '%s\n' "$VERSION" "$CURRENT_VERSION" | sort -V | tail -n 1)" == "$CURRENT_VERSION" ]]; then
+              echo "The tap already has newer Wendy Desktop $CURRENT_VERSION."
+              exit 0
+            fi
+          fi
+
+          mkdir -p Casks
+          cat > "$CASK" <<EOF
+          cask "wendy-desktop" do
+            version "${VERSION}"
+            sha256 "${SHA256}"
+
+            url "https://github.com/${SOURCE_REPO}/releases/download/macos-v#{version}/wendy-macos-arm64-#{version}.zip"
+            name "Wendy Desktop"
+            desc "Manage Wendy devices and connect to Wendy Net"
+            homepage "https://github.com/${SOURCE_REPO}"
+
+            depends_on arch: :arm64, macos: :tahoe
+
+            app "WendyDesktop.app"
+
+            caveats <<~EOS
+              Open Wendy Desktop and turn on VPN to connect to Wendy Net.
+              Approve the network extension and VPN configuration when macOS asks.
+            EOS
+          end
+          EOF
+
+          git add "$CASK"
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+
+          EXISTING_BRANCH="$(git ls-remote --heads origin "refs/heads/$BRANCH")"
+          if [[ -n "$EXISTING_BRANCH" ]]; then
+            git fetch --no-tags origin "refs/heads/$BRANCH"
+            git diff --exit-code FETCH_HEAD -- "$CASK"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "wendy-desktop: update to $VERSION"
+            git push origin "HEAD:refs/heads/$BRANCH"
+          fi
+
+          EXISTING_PR="$(gh pr list --head "$BRANCH" --base main --state open --json number --jq '.[].number')"
+          if [[ -z "$EXISTING_PR" ]]; then
+            gh pr create --head "$BRANCH" --base main --title "wendy-desktop: update to $VERSION" --body-file - <<EOF
+          Installs the signed and notarized [Wendy Desktop $VERSION](https://github.com/${SOURCE_REPO}/releases/tag/macos-v${VERSION}) app with its Wendy Net VPN extension.
+          EOF
+          fi
