@@ -2436,7 +2436,7 @@
 		88CA9D52C6BE5DFFECAE5989 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = Resources/Network.entitlements;
+				CODE_SIGN_ENTITLEMENTS = Resources/VPNNetwork.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
 				INFOPLIST_FILE = Sources/Extension/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -2774,7 +2774,7 @@
 		EDA2D7CB12AE4E0E266D3851 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = Resources/Network.entitlements;
+				CODE_SIGN_ENTITLEMENTS = Resources/VPNNetwork.entitlements;
 				COMBINE_HIDPI_IMAGES = YES;
 				INFOPLIST_FILE = Sources/Extension/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
