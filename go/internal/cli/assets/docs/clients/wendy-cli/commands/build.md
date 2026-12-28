@@ -12,6 +12,7 @@ The build command is mainly used to verify your app can build/compile.
 | `--stagefile-backend` | `dockerfile` | Stagefile compiler backend: `dockerfile` or experimental direct `llb`. |
 | `--gpu-arch` | from the device | GPU architecture a Stagefile `cuda:` stage targets; taken from the device when one is selected. |
 | `--debug` | `false` | Build compiled languages unoptimized instead of the release default — see below. |
+| `--verbose` | `false` | Show the full build output of ESP-IDF projects. |
 | `--service <name>` | all services | Build only the named service and its dependencies (multi-service projects) — see [Multi-service manifests](#multi-service-manifests). |
 | `--max-concurrency <n>` | `0` | Multi-service: max service images to build at once (0 = default limit of 4). |
 

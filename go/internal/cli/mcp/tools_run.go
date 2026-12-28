@@ -190,6 +190,10 @@ func (s *mcpServer) handleRun(ctx context.Context, req mcpgo.CallToolRequest) (*
 		if target.BrokerURL != "" {
 			args = append(args, "--broker-url", target.BrokerURL)
 		}
+	} else {
+		// The build log and the progress messages come from the build output.
+		// wendy cloud run has no such flag.
+		args = append(args, "--verbose")
 	}
 	for _, name := range []string{"build_type", "product"} {
 		if value := stringParam(req, name); value != "" {

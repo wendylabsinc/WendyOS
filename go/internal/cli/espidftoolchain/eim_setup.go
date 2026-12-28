@@ -146,15 +146,19 @@ func lockEIMTools(ctx context.Context) (string, *flock.Flock, error) {
 	return toolsDir, lock, nil
 }
 
-// eimProvisionOutput renders the provisioning stage and streams its subprocesses.
-type eimProvisionOutput interface {
-	StartStep(string)
+// CommandOutput renders the stages of a build and runs its commands, whose
+// output it receives. Text written to it is part of that output.
+type CommandOutput interface {
+	io.Writer
+	StartStep(heading string)
 	Run(context.Context, *exec.Cmd) error
+	// ClearProgress makes room for output that does not go through it.
+	ClearProgress()
 }
 
 // The caller holds the EIM tools lock throughout provisioning and verification.
 func provisionEIMToolchain(ctx context.Context, toolchain EIMToolchain, eimVersion, toolsDir string, broken *BrokenEIMToolchainError, out io.Writer) error {
-	progress, _ := out.(eimProvisionOutput)
+	progress, _ := out.(CommandOutput)
 	if progress != nil {
 		progress.StartStep("Installing ESP-IDF toolchain...")
 	}
@@ -279,7 +283,7 @@ func verifyRegisteredEIMToolchain(ctx context.Context, toolchain EIMToolchain, e
 		return nil
 	}
 	fmt.Fprintf(out, "Testing ESP-IDF %s with hello_world for %s...\n", toolchain.Version, toolchain.Target)
-	progress, _ := out.(eimProvisionOutput)
+	progress, _ := out.(CommandOutput)
 	if err := smokeTestEIMToolchain(ctx, toolchain, installation.path, progress); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -429,7 +433,7 @@ func sameFile(a, b string) bool {
 	return err == nil && os.SameFile(first, second)
 }
 
-func smokeTestEIMToolchain(ctx context.Context, toolchain EIMToolchain, checkout string, progress eimProvisionOutput) error {
+func smokeTestEIMToolchain(ctx context.Context, toolchain EIMToolchain, checkout string, progress CommandOutput) error {
 	dir, err := os.MkdirTemp("", "wendy-idf-hello-world-")
 	if err != nil {
 		return err

@@ -10,22 +10,52 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/buildlog"
 	"github.com/wendylabsinc/wendy/go/internal/cli/espidftoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/cli/litebuild"
+	"github.com/wendylabsinc/wendy/go/internal/cli/processoutput"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
+	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 )
+
+// buildLiteApp runs the build of an ESP-IDF app and shows it as the Wendy
+// Lite build of wendy install: one line of progress, or everything when
+// verbose is set, and the errors and the path of the full log when it fails.
+// No log is reported or kept when there is no build to look into: no command
+// ran, the user said no to a project change, or a newer change replaced the
+// build of a watch session.
+func buildLiteApp(ctx context.Context, verbose, watch bool, build func(out *processoutput.Capture) (*providers.BuiltApp, error)) (_ *providers.BuiltApp, retErr error) {
+	warn := func(err error) { fmt.Fprintln(os.Stderr, tui.WarningMessage(err.Error())) }
+	file, err := buildlog.Create(warn)
+	if err != nil {
+		return nil, fmt.Errorf("creating Wendy Lite build log: %w", err)
+	}
+	capture := processoutput.New(os.Stdout, os.Stderr, file, verbose, tui.Dim)
+	defer func() {
+		if !capture.Started() || errors.Is(retErr, ErrUserCancelled) || watch && ctx.Err() != nil {
+			if err := errors.Join(capture.Finish(false), buildlog.Finish(file, true, warn)); err != nil {
+				warn(fmt.Errorf("Wendy Lite build log: %w", err))
+			}
+			return
+		}
+		retErr = finishLiteBuildLog(ctx, os.Stdout, os.Stderr, capture, file, retErr)
+	}()
+	// Keep preparation out of the log so early checks don't mark it as started.
+	fmt.Println("Preparing native app build...")
+	return build(capture)
+}
 
 // liteBuildRepair returns the repair that offers to fix what a failed
 // build reports, or nil when err is not one that a repair fixes. kind names
-// the repair, so that providerBuild runs each one at most once. A repair
+// the repair, so that buildWithLiteRepairs runs each one at most once. A repair
 // reports whether the build should run again; a user who says no to a
-// project change gets ErrUserCancelled.
+// project change gets ErrUserCancelled. out is the output of the build.
 //
 // The repairs follow the order of the checks of an ESP-IDF build for Wendy
 // Lite: EIM, sdkconfig.defaults.wendy, the SDKCONFIG_DEFAULTS of
 // CMakeLists.txt, the wendy_core version, the ESP-IDF build cache, then the
 // wendy_core component.
-func liteBuildRepair(err error, projectPath string, assumeYes bool) (kind string, repair func(context.Context) (bool, error)) {
+func liteBuildRepair(err error, projectPath string, out io.Writer, assumeYes bool) (kind string, repair func(context.Context) (bool, error)) {
 	var appDefaults *providers.LiteAppDefaultsError
 	var defaultsList *providers.MissingSdkconfigDefaultsListError
 	var coreVersion *providers.WendyCoreVersionError
@@ -40,7 +70,7 @@ func liteBuildRepair(err error, projectPath string, assumeYes bool) (kind string
 		}
 	case errors.As(err, &broken):
 		return "ESP-IDF reinstall", func(ctx context.Context) (bool, error) {
-			return offerEIMReinstall(ctx, os.Stdout, broken, isInteractiveTerminal())
+			return offerEIMReinstall(ctx, out, broken, isInteractiveTerminal())
 		}
 	case errors.As(err, &appDefaults):
 		return "app defaults", func(ctx context.Context) (bool, error) {
@@ -56,7 +86,7 @@ func liteBuildRepair(err error, projectPath string, assumeYes bool) (kind string
 		}
 	case errors.As(err, &idfChanged):
 		return "ESP-IDF build cache", func(ctx context.Context) (bool, error) {
-			reason := fmt.Sprintf("The build folder was configured with ESP-IDF %s, but the Wendy Lite build of the device uses ESP-IDF %s.", idfChanged.Configured, idfChanged.Version)
+			reason := fmt.Sprintf("Your native app’s build folder was configured with ESP-IDF %s, but your device uses ESP-IDF %s.", idfChanged.Configured, idfChanged.Version)
 			return true, cleanBuildForIDF(ctx, projectPath, idfChanged.Toolchain, reason, assumeYes)
 		}
 	case errors.As(err, &pythonChanged):
@@ -241,14 +271,15 @@ func setupWendyCoreVersion(projectPath string, e *providers.WendyCoreVersionErro
 // cleanBuildForIDF offers to reset the build folder with the active toolchain.
 func cleanBuildForIDF(ctx context.Context, projectPath string, toolchain *espidftoolchain.ProjectToolchain, reason string, assumeYes bool) error {
 	cliLogln("%s", reason)
-	cliLogln("Wendy will clean it with idf.py fullclean. The build then configures the project again.")
-	if !assumeYes && !confirmFn("Clean the build folder with idf.py fullclean now?") {
+	cliLogln("Wendy will clean your native app’s build folder with idf.py fullclean.")
+	cliLogln("The next build will reconfigure the app.")
+	if !assumeYes && !confirmFn("Clean your native app’s build folder now?") {
 		return ErrUserCancelled
 	}
 	if err := toolchain.Run(ctx, projectPath, "fullclean"); err != nil {
 		return fmt.Errorf("idf.py fullclean: %w", err)
 	}
-	cliLogln("Build folder cleaned.")
+	cliLogln("Native app build folder cleaned.")
 	return nil
 }
 

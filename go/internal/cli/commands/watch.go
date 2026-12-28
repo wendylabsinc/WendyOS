@@ -30,7 +30,6 @@ import (
 func newWatchCmd() *cobra.Command {
 	var opts runOptions
 	var debounceMS int
-	var verbose bool
 
 	cmd := &cobra.Command{
 		Use:   "watch",
@@ -44,7 +43,7 @@ func newWatchCmd() *cobra.Command {
 				return err
 			}
 			// Keep the loop quiet: hide build output unless a build fails.
-			opts.quietBuild = !verbose
+			opts.quietBuild = !opts.verbose
 			return watchCommand(cmd.Context(), opts, time.Duration(debounceMS)*time.Millisecond)
 		},
 	}
@@ -63,7 +62,7 @@ func newWatchCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.restartUnlessStopped, "restart-unless-stopped", false, "Restart the container unless manually stopped")
 	cmd.Flags().BoolVar(&opts.restartOnFailure, "restart-on-failure", false, "Restart the container on failure")
 	cmd.Flags().IntVar(&debounceMS, "debounce", 400, "Quiet period in milliseconds after the last change before redeploying")
-	cmd.Flags().BoolVar(&verbose, "verbose", false, "Always show build output (default: hidden unless the build fails)")
+	cmd.Flags().BoolVar(&opts.verbose, "verbose", false, "Always show build output (default: hidden unless the build fails)")
 
 	return cmd
 }

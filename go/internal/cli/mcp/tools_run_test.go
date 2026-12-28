@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -53,6 +54,10 @@ func TestRunPreservesTargetAndReportsReadinessSeparately(t *testing.T) {
 			joined := strings.Join(actual, " ")
 			if !strings.Contains(joined, "--device "+tc.wantTarget) || !strings.Contains(joined, "--detach") {
 				t.Fatalf("wrong target/flags: %v", actual)
+			}
+			// wendy cloud run has no --verbose.
+			if slices.Contains(actual, "--verbose") != (tc.prefix[0] == "run") {
+				t.Fatalf("wrong build output flag: %v", actual)
 			}
 			if tc.name == "cloud session" && (!strings.Contains(joined, "--cloud-grpc org.example:443") || !strings.Contains(joined, "--broker-url relay.example:443")) {
 				t.Fatalf("lost cloud scope: %v", actual)

@@ -38,7 +38,7 @@ Runs your app on a Wendy-enabled device:
 | `--chunking <mode>` | Controls the content-based chunking (CBC) chunk-diff deploy path: `auto` (default), `force`, or `off`. See [Deploy path: `--chunking`](#deploy-path---chunking). |
 | `--watch` | Watch the project directory and redeploy on every change, streaming the app's logs between deploys. Runs non-interactive. See [Watch mode](#watch-mode). |
 | `--debounce <ms>` | Watch mode only: quiet period in milliseconds after the last change before redeploying (default `400`). |
-| `--verbose` | Watch mode only: always show build output. By default build output is hidden unless a build fails. |
+| `--verbose` | Show the full build output of ESP-IDF projects and, in watch mode, of every project. Without it, these builds show their output only when they fail. |
 
 ## Exit status
 

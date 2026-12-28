@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/espidftoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
@@ -181,6 +182,13 @@ type TypedBuilder interface {
 // When dockerfile is empty, the provider uses its default build-file resolution.
 type DockerfileBuilder interface {
 	BuildWithDockerfile(ctx context.Context, device models.ExternalDevice, projectPath, product, buildType, dockerfile string, debug bool) (*BuiltApp, error)
+}
+
+// ESPIDFBuilder is optionally implemented by providers that build ESP-IDF
+// projects. BuildESPIDF is Build for such a project, with its commands run
+// through out.
+type ESPIDFBuilder interface {
+	BuildESPIDF(ctx context.Context, device models.ExternalDevice, projectPath, product string, out espidftoolchain.CommandOutput) (*BuiltApp, error)
 }
 
 // ContainerManager is optionally implemented by providers that support
