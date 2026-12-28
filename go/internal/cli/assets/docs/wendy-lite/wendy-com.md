@@ -16,12 +16,47 @@ Each frame has an 8-byte header. Management frames carry a protobuf body. USB me
 |------|-----|----|-----------|
 |0|`magic`|`uint8_t`|Fixed sync byte `0xA5`, used to detect framing errors|
 |1|`version`|`uint8_t`|Protocol version, currently always `2`|
-|2|`category`|`uint8_t`|Management uses `0`. On a native USB link with mesh support, `1` carries the Wendy Net stream on channel 0.|
+|2|`category`|`uint8_t`|Management uses `0`; USB mesh uses `1`; native app forwarding uses `2`. Extensions use channel 0.|
 |3|`channel`|`uint8_t`|Sub-channel within the link — see [WendyCom via Cloud](#wendycom-via-cloud)|
 |4–5|`reserved`|`uint16_t`|Unused, set to `0` on send|
 |6–7|`body_size`|`uint16_t`|Length of the body that follows, in network byte order|
 
 ## WendyCom over TLS
+
+### Native app forwarding (category 2)
+
+Version 1 uses the existing authenticated WendyCom connection, including the
+Cloud `wendycom` service grant. It requires a completed handshake, channel 0 and
+FULL permission; sensor-only peers cannot forward. Only explicitly registered
+native app TCP ports are admitted, always to IPv4 loopback. No Cloud grant or
+TLS format changes are needed. Management (category 0) and USB mesh (category 1)
+retain their existing framing.
+
+Requests are `[operation:u8, flow:u8, arguments...]`. Replies echo operation and
+flow, then a status byte and optional data. All multi-byte fields are big-endian.
+The host sends one extension request at a time and drains its reply before
+sending another; other WendyCom categories can interleave. Unknown categories
+on older firmware are drained: a bounded probe must fail before forwarding.
+
+| Operation | Request arguments | Successful reply data |
+| --- | --- | --- |
+| 0 PROBE | version byte `1`, flow `0` | version byte `1` |
+| 1 OPEN | TCP port, u16 | empty; AGAIN means connect is pending |
+| 2 READY | empty | empty; AGAIN means connect is pending |
+| 3 READ | empty | 1–1024 bytes; AGAIN means no data yet |
+| 4 WRITE | 1–1024 bytes | u16 number accepted; caller retains the remainder |
+| 5 SHUTDOWN | empty | empty; half-close the app socket's write side |
+| 6 CLOSE | empty | empty; idempotent |
+
+Status bytes: `0` OK, `1` AGAIN, `2` EOF, `3` DENIED, `4` BUSY,
+`5` FAILED, `6` INVALID. Replies are at most 1027 bytes. EOF applies only to
+reading; SHUTDOWN preserves the response direction. Firmware admits four flows
+total, using IDs 0–3 scoped to their WendyCom link. Closing a link or unregistering
+a port closes its sockets. A transport timeout ends the session rather than
+associating a late reply with a new request. Polling uses bounded chunks and
+nonblocking sockets; it is intended for app pages/data, not bulk transport.
+
+### Device TLS listener
 
 The device listens on TCP port 5054 and advertises itself via mDNS as `_wendy-lite._tcp`. Every connection is TLS-encrypted. The device operates in one of two modes depending on whether it has been enrolled in Wendy Cloud:
 
