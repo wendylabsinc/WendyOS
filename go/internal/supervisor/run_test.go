@@ -244,6 +244,53 @@ func TestRunRejectsATrialThatMissesItsDeadlineAndRestoresTheSnapshot(t *testing.
 	}
 }
 
+func TestRunMixedClockSourceProducesWrongTrialOutcome(t *testing.T) {
+	const jump = time.Hour
+	t.Run("uptime decides the trial deadline", func(t *testing.T) {
+		h := newHarness(t)
+		h.sup.cfg.TrialDeadline = time.Minute
+		h.sup.deps.Uptime = func() time.Duration {
+			// runChild publishes the PID after starting the process and before
+			// reading uptime to arm the trial timer.
+			if status := h.status(); status.Role == RoleTrial && status.PID > 0 {
+				return jump
+			}
+			return 0
+		}
+		sum := dropInInbox(t, h.store, "clock-jump", Incoming{Explicit: true})
+		started := time.Now()
+		h.start()
+		h.eventually("trial rejected after the uptime jump", func() bool {
+			return h.state().IsRejected(sum, "build-1")
+		})
+		if got := h.state().Rejected[0].Reason; !strings.HasPrefix(got, "did not pass its checks within ") {
+			t.Fatalf("rejection reason = %q", got)
+		}
+		if elapsed := time.Since(started); elapsed >= h.sup.cfg.TrialDeadline {
+			t.Fatalf("trial took %s of wall time, expected less than %s", elapsed, h.sup.cfg.TrialDeadline)
+		}
+	})
+
+	t.Run("process exit records wall time", func(t *testing.T) {
+		h := newHarness(t)
+		t.Setenv(childBehaviorEnv(h.sup.cfg.ImageAgent), "clean")
+		var uptime time.Duration
+		h.sup.deps.Uptime = func() time.Duration {
+			if h.status().PID > 0 {
+				uptime = jump
+			}
+			return uptime
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		res := h.sup.runChild(ctx, Decision{Role: RoleImage}, nil)
+		if uptime != jump || res.startErr != nil || res.exit.Stopped || res.exit.Code != 0 ||
+			res.exit.Ran <= 0 || res.exit.Ran >= h.sup.cfg.TrialDeadline {
+			t.Fatalf("uptime = %s, exit = %+v, start error = %v", uptime, res.exit, res.startErr)
+		}
+	})
+}
+
 func TestRunRequiresTheRemoteConfirmWhenAsked(t *testing.T) {
 	h := newHarness(t)
 	h.sup.deps.RemoteSeen = func(int, string) bool { return false }
@@ -461,7 +508,7 @@ func TestRunKillsWhatTheAgentLeftBehind(t *testing.T) {
 		orphan, _ = strconv.Atoi(string(data))
 		return orphan > 0
 	})
-	h.eventually("the helper is gone", func() bool { return processAlive(orphan) != nil })
+	h.eventually("the helper is gone", func() bool { return !running(orphan) })
 }
 
 func TestRunKillsWhatTheAgentLeftOutsideItsGroup(t *testing.T) {
