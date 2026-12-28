@@ -217,7 +217,7 @@ This incremental build took 1m4s. A quick scan found 2 build-config issue(s):
 Apply 2 safe fix(es) now? (takes effect on your next build) [Y/n]
 ```
 
-The fixes take effect on your **next** build; the build that just completed is unchanged. This nudge is purely interactive and is a **no-op in CI / non-interactive shells**. A separate one-line tip pointing at `wendy project optimize` is throttled to at most once per day per project.
+The fixes take effect on your **next** build; the build that just completed is unchanged. This nudge is purely interactive and is a **no-op in CI / non-interactive shells**. A separate `wendy project optimize` tip appears at most once per day per project after `wendy build` or `wendy run`. Both commands skip this tip for Wendy Lite targets.
 
 ## Platform support for Swift projects
 
