@@ -179,11 +179,31 @@ func ParseTegrastatsWindow(output string) []GPUStat {
 	return []GPUStat{combined}
 }
 
-// SampleGPU returns GPU metrics, preferring complete nvidia-smi data (discrete
-// GPUs and newer Jetsons) and falling back to a short tegrastats window when
-// nvidia-smi reports utilization as unavailable. Returns nil when neither tool
-// is available — callers treat that as "no GPU panel", not an error.
+// SampleGPU returns NVIDIA and AMD metrics, where host drivers expose them.
 func SampleGPU(ctx context.Context) []GPUStat {
+	return sampleGPUs(ctx, "/sys/class/drm")
+}
+
+func sampleGPUs(ctx context.Context, drm string) []GPUStat {
+	gpus := sampleNVIDIA(ctx)
+	amd := sampleAMD(ctx, drm)
+	// Preserve NVIDIA's indices. Mixed hosts can use the same ordinal in
+	// nvidia-smi and DRM, so assign colliding AMD cards unused indices.
+	used := make(map[uint32]bool, len(gpus)+len(amd))
+	for _, gpu := range gpus {
+		used[gpu.Index] = true
+	}
+	for i := range amd {
+		for used[amd[i].Index] {
+			amd[i].Index++
+		}
+		used[amd[i].Index] = true
+	}
+	return append(gpus, amd...)
+}
+
+// sampleNVIDIA prefers nvidia-smi and falls back to tegrastats on Jetson.
+func sampleNVIDIA(ctx context.Context) []GPUStat {
 	var nvidiaFallback []GPUStat
 	if path, err := exec.LookPath("nvidia-smi"); err == nil {
 		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
