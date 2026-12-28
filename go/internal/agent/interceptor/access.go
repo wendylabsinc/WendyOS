@@ -3,6 +3,7 @@ package interceptor
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
@@ -179,16 +180,78 @@ func (a *ClosedAuthorizer) Stream() grpc.StreamServerInterceptor {
 		if err != nil {
 			return err
 		}
-		return handler(srv, &callerStream{ServerStream: ss, ctx: ctx})
+		// Check again at every change of the keys: a stream ends when its
+		// key is removed or lowered, or keyless apps are switched off.
+		return runUntilAccessEnds(srv, ss, ctx, handler, func(done <-chan struct{}) error {
+			for {
+				changed := a.Keys.Changed()
+				if _, err := a.authorize(ss.Context(), info.FullMethod); err != nil {
+					return err
+				}
+				select {
+				case <-done:
+					return nil
+				case <-changed:
+				}
+			}
+		})
 	}
+}
+
+// runUntilAccessEnds runs a stream handler while watch waits for the caller's
+// access to end. When watch returns an error the handler's context is
+// cancelled, no further message passes either way, and the client gets that
+// error. watch returns nil once done is closed.
+func runUntilAccessEnds(srv any, ss grpc.ServerStream, ctx context.Context, handler grpc.StreamHandler, watch func(done <-chan struct{}) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s := &callerStream{ServerStream: ss, ctx: ctx}
+	go func() {
+		if err := watch(ctx.Done()); err != nil {
+			s.mu.Lock()
+			s.ended = err
+			s.mu.Unlock()
+			cancel()
+		}
+	}()
+	err := handler(srv, s)
+	if ended := s.accessEnded(); ended != nil {
+		return ended
+	}
+	return err
 }
 
 type callerStream struct {
 	grpc.ServerStream
-	ctx context.Context
+	ctx   context.Context
+	mu    sync.Mutex
+	ended error
 }
 
 func (s *callerStream) Context() context.Context { return s.ctx }
+
+func (s *callerStream) accessEnded() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ended
+}
+
+func (s *callerStream) SendMsg(m any) error {
+	if err := s.accessEnded(); err != nil {
+		return err
+	}
+	return s.ServerStream.SendMsg(m)
+}
+
+func (s *callerStream) RecvMsg(m any) error {
+	if err := s.accessEnded(); err != nil {
+		return err
+	}
+	if err := s.ServerStream.RecvMsg(m); err != nil {
+		return err
+	}
+	return s.accessEnded()
+}
 
 // Unmapped lists the methods srv serves that have no role. A Closed agent
 // refuses to start with any: the call would be denied to everyone, so it is a

@@ -15,6 +15,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
+	"syscall"
 
 	"github.com/creack/pty"
 	"github.com/wendylabsinc/wendy/go/internal/shared/oomscore"
@@ -62,14 +64,15 @@ func (Spawner) Run(ctx context.Context, command []string, stdin io.Reader, stdou
 		return 0, fmt.Errorf("starting host pty for %q: %w", argv[0], err)
 	}
 
-	// Apply resizes until the channel closes or the session ends. sessionDone
-	// stops the goroutine as soon as the child exits — we cannot wait for the
-	// caller to close resize, because the caller closes it only after receiving
-	// the exit code that Run returns here (that would deadlock). resizeStopped
-	// closes once the goroutine has fully unwound and is guaranteed to touch
-	// ptmx no more, so ptmx.Close below never races pty.Setsize on the pty fd
-	// (pty.Setsize reads ptmx.Fd() without the poll.FD refcount that Close takes).
-	sessionDone := make(chan struct{})
+	// Apply resizes until the channel closes or the session ends. stop ends
+	// the goroutine as soon as the child exits or ctx ends — we cannot wait for
+	// the caller to close resize, because the caller closes it only after
+	// receiving the exit code that Run returns here (that would deadlock).
+	// resizeStopped closes once the goroutine has fully unwound and is
+	// guaranteed to touch ptmx no more, so ptmx.Close never races pty.Setsize on
+	// the pty fd (pty.Setsize reads ptmx.Fd() without the poll.FD refcount that
+	// Close takes).
+	stop := make(chan struct{})
 	resizeStopped := make(chan struct{})
 	go func() {
 		defer close(resizeStopped)
@@ -80,22 +83,42 @@ func (Spawner) Run(ctx context.Context, command []string, stdin io.Reader, stdou
 					return
 				}
 				_ = pty.Setsize(ptmx, &pty.Winsize{Rows: uint16(sz[0]), Cols: uint16(sz[1])})
-			case <-sessionDone:
+			case <-stop:
 				return
 			}
+		}
+	}()
+	var closeOnce sync.Once
+	closePTY := func() {
+		closeOnce.Do(func() {
+			close(stop)
+			<-resizeStopped
+			_ = ptmx.Close()
+		})
+	}
+
+	// When ctx ends (the caller's access ended, or the client left), kill the
+	// shell's process group, which pty.Start made a new session, and close the
+	// PTY: a background job still holding the PTY would otherwise keep the
+	// output copy below blocked and run on as root.
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			closePTY()
+		case <-stop:
 		}
 	}()
 
 	// stdin -> PTY master. Returns when the handler closes the stdin reader.
 	go func() { _, _ = io.Copy(ptmx, stdin) }()
 
-	// PTY master -> stdout. Returns when the child exits and the master EOFs.
+	// PTY master -> stdout. Returns when the child exits and the master EOFs,
+	// or when ctx ends and the master is closed.
 	_, _ = io.Copy(stdout, ptmx)
 
 	waitErr := cmd.Wait()
-	close(sessionDone)
-	<-resizeStopped
-	_ = ptmx.Close()
+	closePTY()
 
 	return exitCode(waitErr), nil
 }

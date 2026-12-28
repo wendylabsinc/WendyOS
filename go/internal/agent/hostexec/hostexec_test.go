@@ -4,10 +4,12 @@ package hostexec
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -61,4 +63,48 @@ func TestRun_EchoesAndReturnsExit(t *testing.T) {
 	if !strings.Contains(out.String(), "hello") {
 		t.Fatalf("stdout = %q; want to contain hello", out.String())
 	}
+}
+
+// When ctx ends, Run returns even though a background job that ignores the
+// hangup still holds the PTY, and that job is killed.
+func TestRun_CancelEndsBackgroundJobs(t *testing.T) {
+	stdinR, _ := io.Pipe()
+	defer stdinR.Close()
+	outR, outW := io.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = New().Run(ctx, []string{"/bin/sh", "-c", "trap '' HUP; sleep 60 & echo $!; wait"}, stdinR, outW, nil)
+	}()
+	var pid int
+	if _, err := fmt.Fscan(outR, &pid); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, outR) }()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after ctx ended while a background job held the PTY")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for syscall.Kill(pid, 0) == nil && !isZombie(pid) {
+		if time.Now().After(deadline) {
+			t.Fatalf("background job %d still runs after ctx ended", pid)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// isZombie reports a process that has exited but is not yet reaped; off Linux
+// it reports false.
+func isZombie(pid int) bool {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	_, rest, _ := strings.Cut(string(b), ") ")
+	return strings.HasPrefix(rest, "Z")
 }
