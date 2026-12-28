@@ -529,31 +529,37 @@ final class MobileTests: XCTestCase {
         let large = Camera(id: 0, name: "Front", liteInput: 0, litePreferred: true)
         let small = Camera(id: 2, name: "VGA", liteInput: 0)
         let rear = Camera(id: 8, name: "Rear", liteInput: 1, litePreferred: true)
-        var channels = [small, large, rear]
+        var channels: [Camera] = []
         let model = AppModel(loadDeviceApps: { [] }, loadDeviceCameras: { channels },
                              connectDevice: { _, _, _ in DeviceConnection(session: 1, lite: true) })
         await model.connect(board)
-        XCTAssertEqual(model.cameraFeeds.map(\.camera), channels)
-        XCTAssertEqual(model.cameraWallFeeds.map(\.camera), [large, rear])
-        let first = try XCTUnwrap(model.cameraWallFeeds.first)
-        let alternate = try XCTUnwrap(model.cameraFeeds.first)
-        let sibling = try XCTUnwrap(model.cameraWallFeeds.last)
-        let wall = Task { await model.showCameraWall(limit: 0) }
-        defer { wall.cancel(); model.hideCameraWall() }
-        await Task.yield()
-        await model.selectCameraMode(alternate, replacing: first)
-        XCTAssertEqual(model.cameraWallFeeds.map(\.camera), [small, rear])
-        model.pauseCamera(alternate)
-        channels = [large, small, rear]
-        await model.refreshDetails()
-        XCTAssertEqual(model.cameraWallFeeds.map(\.camera), [small, rear])
-        XCTAssertTrue(alternate.manuallyPaused)
-        channels = [large, rear]
-        await model.refreshDetails()
-        XCTAssertEqual(model.cameraWallFeeds.map(\.camera), [large, rear])
-        XCTAssertTrue(model.cameraWallFeeds.last === sibling)
-        await model.selectCameraMode(alternate, replacing: first)
-        XCTAssertEqual(model.cameraWallFeeds.map(\.camera), [large, rear])
+        channels = [small, large, rear]
+        let listed = expectation(description: "Wall loaded the Lite modes")
+        let observation = model.$cameraFeeds.first { !$0.isEmpty }.sink { _ in listed.fulfill() }
+        defer { observation.cancel(); model.hideCameraWall() }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { await model.showCameraWall(limit: 0) }
+            defer { group.cancelAll() }
+            await fulfillment(of: [listed], timeout: 6)
+            XCTAssertEqual(model.cameraFeeds.map(\.camera), channels)
+            XCTAssertEqual(model.cameraWallFeeds.map(\.camera), [large, rear])
+            let first = try XCTUnwrap(model.cameraWallFeeds.first)
+            let alternate = try XCTUnwrap(model.cameraFeeds.first)
+            let sibling = try XCTUnwrap(model.cameraWallFeeds.last)
+            await model.selectCameraMode(alternate, replacing: first)
+            XCTAssertEqual(model.cameraWallFeeds.map(\.camera), [small, rear])
+            model.pauseCamera(alternate)
+            channels = [large, small, rear]
+            await model.refreshDetails()
+            XCTAssertEqual(model.cameraWallFeeds.map(\.camera), [small, rear])
+            XCTAssertTrue(alternate.manuallyPaused)
+            channels = [large, rear]
+            await model.refreshDetails()
+            XCTAssertEqual(model.cameraWallFeeds.map(\.camera), [large, rear])
+            XCTAssertTrue(model.cameraWallFeeds.last === sibling)
+            await model.selectCameraMode(alternate, replacing: first)
+            XCTAssertEqual(model.cameraWallFeeds.map(\.camera), [large, rear])
+        }
     }
 
     @MainActor
