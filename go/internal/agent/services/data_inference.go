@@ -571,6 +571,9 @@ func notificationDetections(detections []inference.Detection) []data.Notificatio
 }
 
 func (j *campaignInferenceJob) enqueueNotification(request DetectionNotification) {
+	if j.campaign.Notify != nil {
+		request.UserIDs = append([]string(nil), j.campaign.Notify.UserIDs...)
+	}
 	if err := j.owner.service.manager.RecordNotification(request); err != nil {
 		j.notificationError(fmt.Errorf("persist notification: %w", err))
 		return

@@ -645,6 +645,8 @@ func TestAgentInferenceEventNotificationWithoutModelOrUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	campaign.Inference = nil
+	campaign.Notify.UserIDs = []string{"11111111-2222-4333-8444-555555555555"}
+	campaign.Notify.Webhook = ""
 	campaign.Upload.When = "manual"
 	campaign.Capture.Triggers[0].Event = "record_requested"
 	raw, err := yaml.Marshal(campaign)
@@ -673,14 +675,14 @@ func TestAgentInferenceEventNotificationWithoutModelOrUpload(t *testing.T) {
 	}
 	// No matching capture trigger: this named event still sends its notification.
 	service.observeApplicationRecord("test-app", data.ApplicationRecord{Version: 1, Type: "event", Name: "person_detected"})
-	if request := receiveInference(t, sender.requests); request.Event != "person_detected" {
+	if request := receiveInference(t, sender.requests); request.Event != "person_detected" || len(request.UserIDs) != 1 || request.UserIDs[0] != campaign.Notify.UserIDs[0] {
 		t.Fatalf("wrong event: %+v", request)
 	}
 	if len(manager.ActiveEpisodeKeys()) != 0 {
 		t.Fatal("notification created an episode")
 	}
 	retained, _, _, err := manager.Notifications("", "", "", true)
-	if err != nil || len(retained) != 1 || retained[0].Event != "person_detected" || retained[0].OccurredAt == "" {
+	if err != nil || len(retained) != 1 || retained[0].Event != "person_detected" || retained[0].OccurredAt == "" || len(retained[0].UserIDs) != 1 || retained[0].UserIDs[0] != campaign.Notify.UserIDs[0] {
 		t.Fatalf("named event notification was not durably retained: %v %v", retained, err)
 	}
 }
