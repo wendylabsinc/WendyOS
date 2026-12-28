@@ -47,6 +47,7 @@ final class AppModel: ObservableObject {
     var appsInitialLoading: Bool { selectedDeviceReady && appsReadSession != session }
     var camerasInitialLoading: Bool { selectedDeviceReady && camerasReadSession != session }
 
+    private static let refreshSeconds = 15
     private var cameraRevision: UInt64 = 0
     private var publishedCameraRevision: UInt64 = 0
     private var cameraErrorRevision: UInt64 = 0
@@ -456,7 +457,7 @@ final class AppModel: ObservableObject {
         var lastDiscovery = Date.distantPast
         while !Task.isCancelled && initialized && experienceObserver == observer {
             let retrying = detailError.map(ConnectionRecovery.canRetry) == true
-            let delay = retrying ? min(10, pow(2, Double(min(failures + 1, 4)))) : 15
+            let delay = retrying ? min(10, pow(2, Double(min(failures + 1, 4)))) : Double(Self.refreshSeconds)
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             guard !Task.isCancelled, experienceObserver == observer else { return }
             guard setupSessions == 0 else { continue }
@@ -741,17 +742,20 @@ final class AppModel: ObservableObject {
         cameraRecoveryGeneration &+= 1
         let generation = cameraRecoveryGeneration
         let wallSession = session
-        var checkedLiteInventory = false
+        let retryInterval = Duration.seconds(2)
+        // A Lite camera can appear several seconds after the other sensors.
+        // Keep checking during the first normal refresh interval, including
+        // time spent waiting on slow reads. A genuinely empty wall then
+        // returns to the regular poll.
+        let discoveryDeadline = ContinuousClock.now + .seconds(Self.refreshSeconds)
         await playCameras()
         // The camera wall's view task owns retries and cancels on dismissal.
         while !Task.isCancelled {
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            do { try await Task.sleep(for: retryInterval) } catch { return }
             guard cameraWallVisible, cameraRecoveryGeneration == generation else { return }
             if session == wallSession && isMobileLite && camerasInitialLoading && liteCameraRequest == nil {
-                // The connection's read may have been cancelled before dispatch.
-                // Allow two visible checks, stopping on a camera or an error.
-                await refreshCameras(for: wallSession, confirmingLiteInventory: checkedLiteInventory)
-                checkedLiteInventory = true
+                let lastCheck = ContinuousClock.now + retryInterval >= discoveryDeadline
+                await refreshCameras(for: wallSession, confirmingLiteInventory: lastCheck)
                 continue
             }
             let expectedSession = session

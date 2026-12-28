@@ -524,13 +524,39 @@ final class MobileTests: XCTestCase {
     }
 
     @MainActor
-    func testLiteWallConfirmsEmptyAndChecksAgainOnReopening() async {
-        let device = Device(id: "lite", name: "Board", selector: "lite", transport: .lan, address: "")
-        let camera = Camera(id: 0, name: "Front")
+    func testLiteWallRecoversWhenCameraAppearsAfterBothEarlyChecks() async {
+        let board = Device(id: "late", name: "Board", selector: "lite", transport: .cloud, address: "")
+        let camera = Camera(id: 3, name: "Front")
         var reads = 0
         let model = AppModel(loadDeviceApps: { [] }, loadDeviceCameras: {
             reads += 1
             return reads <= 3 ? [] : [camera]
+        }, connectDevice: { _, _, _ in DeviceConnection(session: 1, lite: true) })
+        await model.connect(board)
+        let published = expectation(description: "First published list contains the camera")
+        let observation = model.$cameraFeeds.dropFirst().first().sink { feeds in
+            XCTAssertEqual(feeds.map(\.camera), [camera])
+            published.fulfill()
+        }
+        defer { observation.cancel(); model.hideCameraWall() }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await model.showCameraWall(limit: 0) }
+            await fulfillment(of: [published], timeout: 10)
+            group.cancelAll()
+        }
+        XCTAssertEqual(reads, 4)
+        XCTAssertFalse(model.camerasInitialLoading)
+    }
+
+    @MainActor
+    func testLiteWallConfirmsEmptyAndChecksAgainOnReopening() async {
+        let device = Device(id: "lite", name: "Board", selector: "lite", transport: .lan, address: "")
+        let camera = Camera(id: 0, name: "Front")
+        var reads = 0
+        var attached = false
+        let model = AppModel(loadDeviceApps: { [] }, loadDeviceCameras: {
+            reads += 1
+            return attached ? [camera] : []
         }, connectDevice: { _, _, _ in DeviceConnection(session: 1, lite: true) })
         await model.connect(device)
         XCTAssertTrue(model.camerasInitialLoading)
@@ -539,17 +565,18 @@ final class MobileTests: XCTestCase {
         defer { observation.cancel(); model.hideCameraWall() }
         await withTaskGroup(of: Void.self) { group in
             group.addTask { await model.showCameraWall(limit: 0) }
-            await fulfillment(of: [settled], timeout: 7)
+            await fulfillment(of: [settled], timeout: 20)
             group.cancelAll()
         }
         XCTAssertFalse(model.camerasInitialLoading)
         XCTAssertTrue(model.cameraFeeds.isEmpty)
         XCTAssertNil(model.camerasError)
-        XCTAssertEqual(reads, 3)
-
+        XCTAssertTrue((2...9).contains(reads))
+        let readsBeforeReopening = reads
         model.hideCameraWall()
+        attached = true
         await model.connect(device)
-        XCTAssertEqual(reads, 3)
+        XCTAssertEqual(reads, readsBeforeReopening)
         let discovered = expectation(description: "Reopening checks the cached empty list")
         let reopened = model.$cameraFeeds.first { !$0.isEmpty }.sink { _ in discovered.fulfill() }
         defer { reopened.cancel() }
@@ -560,7 +587,7 @@ final class MobileTests: XCTestCase {
         }
         XCTAssertEqual(model.cameraFeeds.map(\.camera), [camera])
         XCTAssertFalse(model.camerasInitialLoading)
-        XCTAssertEqual(reads, 4)
+        XCTAssertEqual(reads, readsBeforeReopening + 1)
     }
 
     @MainActor
