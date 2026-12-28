@@ -245,10 +245,10 @@ func simulatorPickerColumns() []tui.PickerColumn {
 // still offers one row, so a fresh machine has something to select rather than
 // an empty tab that explains nothing.
 func simulatorRows(statuses []vm.Status) []tui.PickerItem {
-	return simulatorRowsWithRobots(statuses, nil)
+	return simulatorRowsWithRobots(statuses, nil, unspecifiedDevicePicker)
 }
 
-func simulatorRowsWithRobots(statuses []vm.Status, robots map[string]simulatorRobotInfo) []tui.PickerItem {
+func simulatorRowsWithRobots(statuses []vm.Status, robots map[string]simulatorRobotInfo, purpose devicePickerPurpose) []tui.PickerItem {
 	if len(statuses) == 0 {
 		return []tui.PickerItem{{
 			Name: "Simulator",
@@ -264,6 +264,10 @@ func simulatorRowsWithRobots(statuses []vm.Status, robots map[string]simulatorRo
 	}
 	items := make([]tui.PickerItem, 0, len(statuses))
 	for _, st := range statuses {
+		// Lite simulators only expose a network connection.
+		if purpose == enrollmentPicker && vm.IsLiteProfile(st.Meta.Profile) {
+			continue
+		}
 		choice := &simulatorChoice{Name: st.Name, Address: vmAddress(st)}
 		robot := robots[st.Name]
 		choice.RobotKind, choice.RobotState = robot.Kind, robot.State
@@ -293,7 +297,8 @@ func (m simulatorPickerModel) Update(msg tea.Msg) (simulatorPickerModel, tea.Cmd
 			}
 			// Set, not add: a VM removed elsewhere has to disappear rather
 			// than linger as a row that cannot be selected.
-			updated, cmd := m.picker.Update(tui.PickerSetMsg{Items: simulatorRowsWithRobots(msg.vms, msg.robots)})
+			rows := simulatorRowsWithRobots(msg.vms, msg.robots, devicePickerPurposeFromContext(m.ctx))
+			updated, cmd := m.picker.Update(tui.PickerSetMsg{Items: rows})
 			m.picker = updated.(tui.PickerModel)
 			// The store read is the scan, and it just finished: without this the
 			// banner claims it is still looking.

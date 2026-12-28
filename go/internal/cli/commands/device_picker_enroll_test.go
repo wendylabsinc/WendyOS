@@ -8,11 +8,146 @@ import (
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/cli/vm"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
+
+func TestLiteEnrollmentPickerChoosesUSB(t *testing.T) {
+	isolateEnrollmentTrustIntegration(t)
+	auth := fakeAuth(t)
+	setTempConfig(t, &config.Config{Auth: []config.AuthConfig{*auth}})
+	oldAuth, oldFresh := pickAuthSessionFn, ensureFreshCertificateFn
+	oldPick, oldConnect := pickTargetDeviceFn, connectLiteEnrollmentFn
+	t.Cleanup(func() {
+		pickAuthSessionFn, ensureFreshCertificateFn = oldAuth, oldFresh
+		pickTargetDeviceFn, connectLiteEnrollmentFn = oldPick, oldConnect
+	})
+	pickAuthSessionFn = func(*config.Config) (*config.AuthConfig, error) { return auth, nil }
+	ensureFreshCertificateFn = func(context.Context, *config.AuthConfig) error { return nil }
+
+	const port = "/dev/cu.usbmodem2101"
+	usb := models.ExternalDevice{ID: "wendy-lite:" + port, DisplayName: "desk", ProviderKey: "wendy-lite",
+		ConnectionInfo: map[string]string{"type": "USB", "serialPort": port, "deviceId": "a1b2c3d4e5f6"}}
+	// A stale LAN advertisement can still carry the previous enrollment UUID
+	// after the board has gone back to reporting its hardware ID over USB.
+	lan := models.ExternalDevice{ID: "wendy-lite:desk.local", DisplayName: "desk", ProviderKey: "wendy-lite",
+		ConnectionInfo: map[string]string{"type": "LAN", "ip": "192.0.2.10", "deviceId": liteUnenrollDeviceID}}
+	provider := &providers.MicroWendyProvider{}
+	pickTargetDeviceFn = func(ctx context.Context, _ map[string]bool, _, suppressUpdate, disableEnroll bool) (*SelectedDevice, error) {
+		local := tui.NewPicker()
+		local.MergeItem = mergePickerItem
+		m := newDevicePickerModel(ctx, local, auth, 0, disableEnroll, devicePickerLocalTab)
+		m, _ = m.updateLocal(tea.WindowSizeMsg{Width: 100, Height: 20})
+		m, _ = m.updateLocal(tui.PickerAddMsg{Items: []tui.PickerItem{externalProviderPickerItem(provider, &lan)}})
+		if view := m.View(); strings.Contains(view, "desk") || !strings.Contains(view, "USB") {
+			t.Fatalf("LAN arrived first, expected USB guidance without a selectable LAN row:\n%s", view)
+		}
+		m, _ = m.updateLocal(tui.PickerAddMsg{Items: []tui.PickerItem{
+			externalProviderPickerItem(provider, &usb), externalProviderPickerItem(provider, &lan),
+		}})
+		if view := m.View(); strings.Count(view, "desk") != 1 || !strings.Contains(view, port) || strings.Contains(view, "192.0.2.10") {
+			t.Fatalf("expected one USB row:\n%s", view)
+		}
+		m, _ = m.updateLocal(tea.KeyMsg{Type: tea.KeyEnter})
+		return connectLocalPickerChoice(ctx, m.selectedLocal(), suppressUpdate)
+	}
+	stop := errors.New("stop at USB connection")
+	connectLiteEnrollmentFn = func(_ context.Context, got models.ExternalDevice) (liteEnrollmentDevice, error) {
+		if !reflect.DeepEqual(got, usb) {
+			t.Fatalf("connected to %+v, want selected USB board %+v", got, usb)
+		}
+		return nil, stop
+	}
+	for _, cmd := range []*cobra.Command{newDeviceEnrollCmd(), newCloudEnrollDeviceCmd()} {
+		cmd.SetContext(t.Context())
+		if err := cmd.RunE(cmd, nil); !errors.Is(err, stop) {
+			t.Fatalf("%s: expected USB connection, got %v", cmd.Name(), err)
+		}
+	}
+}
+
+func TestLiteEnrollmentPickerDistinguishesUSBPorts(t *testing.T) {
+	ctx := withDevicePickerPurpose(t.Context(), enrollmentPicker)
+	local := tui.NewPicker()
+	local.MergeItem = mergePickerItem
+	m := newDevicePickerModel(ctx, local, nil, 0, true, devicePickerLocalTab)
+	m, _ = m.updateLocal(tea.WindowSizeMsg{Width: 100, Height: 20})
+	for _, port := range []string{"/dev/ttyACM0", "/dev/ttyACM1"} {
+		board := &models.ExternalDevice{ID: "wendy-lite:" + port, DisplayName: "desk", ProviderKey: "wendy-lite",
+			ConnectionInfo: map[string]string{"type": "USB", "serialPort": port, "deviceId": "id-" + port}}
+		m, _ = m.updateLocal(tui.PickerAddMsg{Items: []tui.PickerItem{externalProviderPickerItem(&providers.MicroWendyProvider{}, board)}})
+	}
+	if view := m.View(); !strings.Contains(view, "/dev/ttyACM0") || !strings.Contains(view, "/dev/ttyACM1") {
+		t.Fatalf("same-name USB boards need distinguishable rows:\n%s", view)
+	}
+	m, _ = m.updateLocal(tea.KeyMsg{Type: tea.KeyDown})
+	m, _ = m.updateLocal(tea.KeyMsg{Type: tea.KeyEnter})
+	got, err := connectLocalPickerChoice(ctx, m.selectedLocal(), false)
+	if err != nil || got.External == nil || got.External.ConnectionInfo["serialPort"] != "/dev/ttyACM1" {
+		t.Fatalf("selected the wrong USB port: %+v, %v", got, err)
+	}
+}
+
+func TestLiteSimulatorIsNotAnEmptyStoreDuringEnrollment(t *testing.T) {
+	m := newSimulatorPickerModel(withDevicePickerPurpose(t.Context(), enrollmentPicker))
+	m, _ = m.Update(simulatorVMsMsg{vms: []vm.Status{
+		{Name: defaultSimulatorVMName, Meta: vm.Meta{Profile: vm.ProfileWendyLiteNative}},
+	}})
+	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.selected() != nil || m.createRequested() {
+		t.Fatal("filtering Lite simulators offered to select or create an existing VM")
+	}
+}
+
+func TestLiteNetworkRowsHiddenOnlyDuringEnrollment(t *testing.T) {
+	ble := models.ExternalDevice{ID: "wendy-lite:ble", DisplayName: "lite-ble", ProviderKey: "wendy-lite",
+		ConnectionInfo: map[string]string{"type": "BLE", "deviceId": "ble"}}
+	nearby := tui.PickerAddMsg{Items: []tui.PickerItem{
+		externalProviderPickerItem(&providers.MicroWendyProvider{}, &ble),
+		meshPickerItem(&models.MeshDevice{Name: "lite-mesh", Platform: "Lite"}),
+		lanPickerItem(models.LANDevice{DisplayName: "lite-lan", WendyLite: true}, true, tui.ProbeOK),
+		lanPickerItem(models.LANDevice{DisplayName: "agent-lan", Hostname: "agent.local"}, true, tui.ProbeOK),
+	}}
+	lite, agent := liteCloudAsset(), &cloudpbv2.Asset{Name: "agent-cloud", Id: "agent"}
+	cloud := cloudScanMsg{devices: []cloudDiscoveryDevice{
+		{cloudAssetMetadata: lite, v2: lite, key: lite.GetId()},
+		{cloudAssetMetadata: agent, v2: agent, key: agent.GetId()},
+	}}
+	sim := simulatorVMsMsg{vms: []vm.Status{
+		{Name: "lite-sim", Meta: vm.Meta{Profile: vm.ProfileWendyLite}},
+		stoppedVM("agent-sim", ""),
+	}}
+	for _, purpose := range []devicePickerPurpose{enrollmentPicker, unspecifiedDevicePicker} {
+		ctx := withDevicePickerPurpose(t.Context(), purpose)
+		m := newDevicePickerModel(ctx, tui.NewPicker(), pickerAuth(7), 0, true, devicePickerLocalTab)
+		m, _ = m.updateLocal(nearby)
+		m, _ = m.updateSimulator(sim)
+		m, _ = m.updateCloud(cloud)
+		for _, tab := range deviceTabOrder() {
+			m.active = tab
+			view := m.View()
+			if !strings.Contains(view, "agent-") {
+				t.Fatalf("missing WendyOS device on tab %d:\n%s", tab, view)
+			}
+			for _, name := range map[devicePickerTab][]string{
+				devicePickerLocalTab:     {"lite-ble", "lite-lan", "lite-mesh"},
+				devicePickerCloudTab:     {lite.GetName()},
+				devicePickerSimulatorTab: {"lite-sim"},
+			}[tab] {
+				if strings.Contains(view, name) != (purpose != enrollmentPicker) {
+					t.Fatalf("wrong visibility for %q with picker purpose %d:\n%s", name, purpose, view)
+				}
+			}
+		}
+	}
+}
 
 func restorePickerEnrollmentFunctions(t *testing.T) {
 	t.Helper()

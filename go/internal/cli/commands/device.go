@@ -752,7 +752,8 @@ func newDeviceEnrollCmd() *cobra.Command {
 			}
 
 			return runWithEnrollmentTarget(ctx, func() (*SelectedDevice, error) {
-				return resolveTarget(ctx, SuppressProvisioningHint(), SuppressPickerEnroll(), func(c *resolveConfig) {
+				pickerCtx := withDevicePickerPurpose(ctx, enrollmentPicker)
+				return resolveTarget(pickerCtx, SuppressProvisioningHint(), SuppressPickerEnroll(), func(c *resolveConfig) {
 					c.enrollmentTrustRecovery = true
 				})
 			}, func(target *SelectedDevice) error {
