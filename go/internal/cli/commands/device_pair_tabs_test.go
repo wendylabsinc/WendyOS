@@ -195,6 +195,32 @@ func TestDevicePairBluetoothActionsStayInTheirTab(t *testing.T) {
 	}
 }
 
+func TestDevicePairQueuedConnectOnBackgroundScan(t *testing.T) {
+	bt := &pairTestBluetooth{}
+	m := newDevicePairModel(bt, pairTestHandler(&pairTestClient{}), nil)
+	batch := m.Init()().(tea.BatchMsg)
+	m, done := pairUpdate(m, batch[0]())
+	m, immediate := pairUpdate(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if immediate != nil {
+		t.Fatal("Enter should wait for Bluetooth discovery to finish")
+	}
+	m, _ = pairUpdate(m, tea.KeyMsg{Type: tea.KeyTab})
+	finished := done()
+	// Quit can race with the background scan's final message.
+	quitting, _ := pairUpdate(m, tea.KeyMsg{Type: tea.KeyEsc})
+	if _, cmd := pairUpdate(quitting, finished); cmd != nil {
+		t.Fatal("scan started a connection after quitting")
+	}
+	m, connect := pairUpdate(m, finished)
+	if connect == nil {
+		t.Fatal("switching tabs lost the queued connection")
+	}
+	m, _ = pairUpdate(m, connect())
+	if bt.paired != "AA:BB" || m.active != pairSensorLinkTab || !strings.Contains(m.bluetooth.View(), "Connected to AA:BB") {
+		t.Fatal("queued connection did not complete in the Bluetooth tab")
+	}
+}
+
 func TestDevicePairSensorActionsAndOfflineForget(t *testing.T) {
 	client := &pairTestClient{pairings: []*agentpbv2.SensorPairing{{SourceAssetId: 99, Name: "Offline sensor"}}}
 	h := pairTestHandler(client)

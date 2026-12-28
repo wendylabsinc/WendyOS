@@ -49,9 +49,8 @@ type Handler interface {
 	Forget(address string) tea.Cmd
 }
 
-// ScanResultMsg carries a batch of discovered peripherals. The agent currently
-// sends the whole list in a single message, but the model upserts by address so
-// an incremental stream would work without changes.
+// ScanResultMsg carries a batch of discovered peripherals. Discovery can
+// continue after the first results arrive.
 type ScanResultMsg struct {
 	Peripherals []Peripheral
 }
@@ -96,6 +95,9 @@ type Model struct {
 	flashMessage string
 	flashIsError bool
 	flashToken   int
+
+	// Reserve one connection by address while discovery continues.
+	queuedConnect *Peripheral
 
 	// scanSeen records the addresses observed during the in-flight scan so a
 	// successful ScanDoneMsg can prune devices that have disappeared.
@@ -236,6 +238,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case ScanDoneMsg:
 		m.scanning = false
+		queued := m.queuedConnect
+		m.queuedConnect = nil
 		if msg.Err != nil {
 			// Keep the previously-known peripherals on a failed scan.
 			m.scanSeen = map[string]bool{}
@@ -246,7 +250,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.scanSeen = map[string]bool{}
 		Sort(m.peripherals)
 		m.refreshRows()
-		return m, nil
+		if queued == nil {
+			return m, nil
+		}
+		// The cursor and the row's position can both change during discovery.
+		for _, p := range m.peripherals {
+			if p.Address == queued.Address {
+				return m.dispatchConnect(p)
+			}
+		}
+		return m, m.setFlash(fmt.Sprintf("Could not find %s. Connection canceled.", displayName(*queued)), true)
 
 	case OpResultMsg:
 		m.busy = false
@@ -284,36 +297,27 @@ func (m Model) updateBrowsing(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "q", "ctrl+c", "esc":
+		m.queuedConnect = nil
 		m.result.Action = ActionQuit
 		m.done = true
 		return m, tea.Quit
 
+	case "c":
+		if m.queuedConnect != nil {
+			m.queuedConnect = nil
+			return m, m.setFlash("Connection canceled.", false)
+		}
+		return m, nil
+
 	case "enter":
-		if m.busy {
-			return m, nil
-		}
-		if m.scanning && m.handler != nil {
-			// Connecting while discovery is running can fail at the HCI level
-			// (paging during an active inquiry), so hold connects until the
-			// ~8s scan window closes. Handler-less picker mode is exempt: it
-			// never receives a ScanDoneMsg, and its connect happens after the
-			// TUI exits anyway.
-			return m, m.setFlash("Scan in progress — wait for it to finish, then connect.", true)
-		}
-		p, ok := m.selected()
+		p, ok := m.actionTarget()
 		if !ok {
 			return m, nil
-		}
-		if p.Connected {
-			return m, m.setFlash(fmt.Sprintf("Already connected to %s.", displayName(p)), false)
 		}
 		return m.dispatchConnect(p)
 
 	case "d":
-		if m.busy {
-			return m, nil
-		}
-		p, ok := m.selected()
+		p, ok := m.actionTarget()
 		if !ok {
 			return m, nil
 		}
@@ -323,10 +327,7 @@ func (m Model) updateBrowsing(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.dispatchDisconnect(p)
 
 	case "f":
-		if m.busy {
-			return m, nil
-		}
-		p, ok := m.selected()
+		p, ok := m.actionTarget()
 		if !ok {
 			return m, nil
 		}
@@ -358,11 +359,28 @@ func (m Model) selected() (Peripheral, bool) {
 	return m.visible[idx], true
 }
 
+func (m Model) actionTarget() (Peripheral, bool) {
+	if m.busy || m.queuedConnect != nil {
+		return Peripheral{}, false
+	}
+	return m.selected()
+}
+
 func (m Model) dispatchConnect(p Peripheral) (tea.Model, tea.Cmd) {
+	if p.Connected {
+		return m, m.setFlash(fmt.Sprintf("Already connected to %s.", displayName(p)), false)
+	}
 	if m.handler == nil {
 		m.result = Result{Action: ActionConnect, Address: p.Address, Name: p.Name}
 		m.done = true
 		return m, tea.Quit
+	}
+	if m.scanning {
+		// Paging can fail during an active inquiry. Wait for the scan stream
+		// to close before asking the agent to connect.
+		m.queuedConnect = &p
+		m.setFlashText(fmt.Sprintf("Queued connection to %s.", displayName(p)), false)
+		return m, nil
 	}
 	m.busy = true
 	m.setFlashText(fmt.Sprintf("Connecting to %s...", displayName(p)), false)
@@ -558,7 +576,9 @@ func (m Model) View() string {
 	sb.WriteString(m.viewLine(footerStyle.Render(visibility)) + "\n")
 
 	hint := "↑/↓ move · enter connect · d disconnect · f forget · r rescan · q quit"
-	if m.table.CanScroll() {
+	if m.queuedConnect != nil {
+		hint = "c cancel connection · q quit"
+	} else if m.table.CanScroll() {
 		hint = "↑/↓ move · ←/→ scroll · enter connect · d disconnect · f forget · r rescan · q quit"
 	}
 	sb.WriteString(m.viewLine(footerStyle.Render(hint)) + "\n")

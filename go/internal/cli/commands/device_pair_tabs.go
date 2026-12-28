@@ -113,6 +113,10 @@ func (m devicePairModel) updateTab(tab pairTab, msg tea.Msg) (devicePairModel, t
 }
 
 func (m devicePairModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	// A scan finishing while tea.Quit is in flight must not start a queued connection.
+	if m.done {
+		return m, nil
+	}
 	// Init starts the initial tab before the first message arrives.
 	m.started[m.active] = true
 	switch msg := msg.(type) {
