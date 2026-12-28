@@ -28,6 +28,31 @@ packages:
   SwiftTerm:
     url: https://github.com/migueldeicaza/SwiftTerm.git
     exactVersion: 1.18.0
+targetTemplates:
+  MacPacketTunnel:
+    type: system-extension
+    platform: macOS
+    sources:
+      - path: Sources/Shared/VPNConfiguration.swift
+      - path: Sources/Extension
+        excludes: [Info.plist]
+    dependencies:
+      - sdk: NetworkExtension.framework
+    settings:
+      base:
+        PRODUCT_NAME: "$(PRODUCT_BUNDLE_IDENTIFIER)"
+        PRODUCT_MODULE_NAME: WendyNetwork
+        INFOPLIST_FILE: Sources/Extension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Resources/Network.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Shared/VPNBridge.h
+        OTHER_LDFLAGS: ["$(inherited)", "-lwendyvpn"]
+    preBuildScripts:
+      - script: python3 "$SRCROOT/Scripts/check-concurrency.py"
+        name: Check structured concurrency
+        basedOnDependencyAnalysis: false
+      - path: Scripts/build-go.sh
+        name: Build Go libraries
+        basedOnDependencyAnalysis: false
 targets:
   WendyDesktop:
     type: application
@@ -103,31 +128,60 @@ targets:
         name: Embed CLI worker
         basedOnDependencyAnalysis: false
   WendyNetwork:
-    type: system-extension
-    platform: macOS
+    templates: [MacPacketTunnel]
     productName: dev.wendy.desktop.network
-    sources:
-      - path: Sources/Shared/VPNConfiguration.swift
-      - path: Sources/Extension
-        excludes: [Info.plist]
-    dependencies:
-      - sdk: NetworkExtension.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.wendy.desktop.network
-        PRODUCT_NAME: "$(PRODUCT_BUNDLE_IDENTIFIER)"
-        PRODUCT_MODULE_NAME: WendyNetwork
-        INFOPLIST_FILE: Sources/Extension/Info.plist
-        CODE_SIGN_ENTITLEMENTS: Resources/Network.entitlements
-        SWIFT_OBJC_BRIDGING_HEADER: Sources/Shared/VPNBridge.h
-        OTHER_LDFLAGS: ["$(inherited)", "-lwendyvpn"]
+  WendyNetVPN:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/NetVPN
+      - path: Sources/App/AsyncCallback.swift
+      - path: Sources/App/BlockingWork.swift
+      - path: Sources/App/VPNController.swift
+      - path: Sources/App/VPNConnectionLifecycle.swift
+      - path: Sources/App/VPNHostConfiguration.swift
+      - path: Sources/App/WendyError.swift
+      - path: Sources/Shared/VPNConfiguration.swift
+    dependencies:
+      - target: WendyNetVPNNetwork
+        embed: true
+        codeSign: true
+      - sdk: NetworkExtension.framework
+      - sdk: SystemExtensions.framework
+      - sdk: Security.framework
+      - sdk: CoreBluetooth.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.wendy.vpn
+        PRODUCT_NAME: WendyNetVPN
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Wendy Net VPN
+        INFOPLIST_KEY_LSUIElement: YES
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Wendy Net discovers and connects to nearby Wendy devices.
+        INFOPLIST_KEY_NSBluetoothAlwaysUsageDescription: Wendy Net uses Bluetooth to connect to nearby Wendy devices.
+        INFOPLIST_KEY_NSSystemExtensionUsageDescription: Wendy Net routes selected device connections over mesh and cloud.
+        INFOPLIST_KEY_NSBonjourServices: ["_wendy._tcp", "_wendyos._tcp", "_wendy-mesh._udp"]
+        CODE_SIGN_ENTITLEMENTS: Resources/VPNApp.entitlements
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Shared/Bridge.h
+        OTHER_LDFLAGS: ["$(inherited)", "-lwendydesktop", "$(SRCROOT)/Build/libusb-1.0.dylib"]
     preBuildScripts:
-      - script: python3 "$SRCROOT/Scripts/check-concurrency.py"
-        name: Check structured concurrency
-        basedOnDependencyAnalysis: false
       - path: Scripts/build-go.sh
-        name: Build Go libraries
+        name: Build Go libraries and bundled CLI
         basedOnDependencyAnalysis: false
+    postBuildScripts:
+      - path: Scripts/embed-cli.sh
+        name: Embed CLI worker
+        basedOnDependencyAnalysis: false
+  WendyNetVPNNetwork:
+    templates: [MacPacketTunnel]
+    productName: dev.wendy.vpn.network
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.wendy.vpn.network
+        CODE_SIGN_ENTITLEMENTS: Resources/VPNNetwork.entitlements
   WendyDesktopTests:
     type: bundle.unit-test
     platform: macOS
@@ -305,6 +359,10 @@ targets:
         TEST_TARGET_NAME: WendyMobile
         ARCHS: arm64
 schemes:
+  WendyNetVPN:
+    build:
+      targets:
+        WendyNetVPN: all
   WendyDesktop:
     build:
       targets:

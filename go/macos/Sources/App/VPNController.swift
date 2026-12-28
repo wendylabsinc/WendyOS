@@ -6,7 +6,8 @@ import Security
 
 @MainActor
 final class VPNController: NSObject, ObservableObject, OSSystemExtensionRequestDelegate {
-    static let extensionID = "dev.wendy.desktop.network"
+    private let extensionID: String
+    private let profileName: String
     @Published var status = "Off"
     @Published var active = false
     @Published var enabled = false
@@ -18,7 +19,9 @@ final class VPNController: NSObject, ObservableObject, OSSystemExtensionRequestD
     private var activation: AsyncCallback<Void>?
     private var activationRequest: OSSystemExtensionRequest?
 
-    override init() {
+    init(extensionID: String = "dev.wendy.desktop.network", profileName: String = "Wendy devices") {
+        self.extensionID = extensionID
+        self.profileName = profileName
         super.init()
         var code: SecCode?
         var info: CFDictionary?
@@ -46,18 +49,24 @@ final class VPNController: NSObject, ObservableObject, OSSystemExtensionRequestD
             changes.continuation.finish()
         }
         do {
-            manager = try await Self.loadManager()
+            let installed = try await loadManager()
             try Task.checkCancellation()
-            refreshStatus()
             // A previous process's ephemeral relay credential is never reused.
-            if manager?.connection.status == .connected { try await stop() }
+            if !changing, manager == nil {
+                manager = installed
+                refreshStatus()
+                if installed?.connection.status == .connected { try await stop() }
+            }
         } catch {
             if Task.isCancelled { return }
             connectionError = error.localizedDescription
         }
         for await change in changes.stream {
             if change == .NEVPNConfigurationChange && !changing {
-                do { manager = try await Self.loadManager() }
+                do {
+                    let installed = try await loadManager()
+                    if !changing { manager = installed }
+                }
                 catch { connectionError = error.localizedDescription }
             }
             refreshStatus()
@@ -81,7 +90,7 @@ final class VPNController: NSObject, ObservableObject, OSSystemExtensionRequestD
         do {
             try Task.checkCancellation()
             let completion = AsyncCallback<Void>()
-            let request = OSSystemExtensionRequest.activationRequest(forExtensionWithIdentifier: Self.extensionID, queue: .main)
+            let request = OSSystemExtensionRequest.activationRequest(forExtensionWithIdentifier: extensionID, queue: .main)
             activation = completion
             activationRequest = request
             defer { activation = nil; activationRequest = nil }
@@ -89,14 +98,14 @@ final class VPNController: NSObject, ObservableObject, OSSystemExtensionRequestD
             OSSystemExtensionManager.shared.submitRequest(request)
             try await completion.value()
             try Task.checkCancellation()
-            let manager = try await Self.loadManager() ?? NETunnelProviderManager()
+            let manager = try await loadManager() ?? NETunnelProviderManager()
             let proto = NETunnelProviderProtocol()
-            proto.providerBundleIdentifier = Self.extensionID
+            proto.providerBundleIdentifier = extensionID
             proto.serverAddress = "127.0.0.1"
             proto.disconnectOnSleep = true
             // Only non-secret metadata is saved to the system VPN profile.
             manager.protocolConfiguration = proto
-            manager.localizedDescription = "Wendy devices"
+            manager.localizedDescription = profileName
             manager.isEnabled = true
             manager.isOnDemandEnabled = false
             try await manager.saveToPreferences()
@@ -113,7 +122,7 @@ final class VPNController: NSObject, ObservableObject, OSSystemExtensionRequestD
     }
 
     func stop() async throws {
-        if manager == nil { manager = try await Self.loadManager() }
+        if manager == nil { manager = try await loadManager() }
         guard let manager else { return }
         manager.connection.stopVPNTunnel()
         for _ in 0..<100 {
@@ -127,9 +136,9 @@ final class VPNController: NSObject, ObservableObject, OSSystemExtensionRequestD
         refreshStatus()
     }
 
-    private static func loadManager() async throws -> NETunnelProviderManager? {
+    private func loadManager() async throws -> NETunnelProviderManager? {
         try await NETunnelProviderManager.loadAllFromPreferences().first {
-            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == extensionID
+            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == self.extensionID
         }
     }
 
@@ -169,6 +178,7 @@ final class VPNController: NSObject, ObservableObject, OSSystemExtensionRequestD
         let requestID = ObjectIdentifier(request)
         MainActor.assumeIsolated {
             guard activationRequest.map(ObjectIdentifier.init) == requestID else { return }
+            setupIssue = nil
             activation?.finish(.failure(error))
         }
     }

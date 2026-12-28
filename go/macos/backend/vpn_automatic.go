@@ -15,21 +15,28 @@ import (
 // The control listener lives for the entire VPN session. Data relays can be
 // replaced without losing the extension's ability to recover after donor loss.
 type automaticVPN struct {
-	mu       sync.Mutex
-	control  *vpn.Relay
-	relay    *vpn.Relay
-	probes   *vpnProbes
-	internet *vpn.Internet
-	cfg      vpn.Config
-	routes   []vpn.Route
-	gateway  string
-	retry    map[string]time.Time
-	discover func(context.Context) (sessionbroker.OperatorDirectory, error)
-	open     func(context.Context, string) (*vpn.Internet, error)
+	mu               sync.Mutex
+	control          *vpn.Relay
+	relay            *vpn.Relay
+	probes           *vpnProbes
+	internet         *vpn.Internet
+	cfg              vpn.Config
+	routes           []vpn.Route
+	meshRoutes       []vpn.Route
+	cloudRoutes      []vpn.Route
+	nextCloudRefresh time.Time
+	gateway          string
+	retry            map[string]time.Time
+	discover         func(context.Context) (sessionbroker.OperatorDirectory, error)
+	discoverCloud    func(context.Context) ([]commands.DesktopDevice, error)
+	open             func(context.Context, string) (*vpn.Internet, error)
 }
 
-func newAutomaticVPN() (*automaticVPN, vpn.Config, error) {
-	a := &automaticVPN{discover: sessionbroker.ReadOperatorDirectoryAutomatic, open: openVPNInternet, retry: map[string]time.Time{}}
+func newAutomaticVPN(discoverCloud func(context.Context) ([]commands.DesktopDevice, error)) (*automaticVPN, vpn.Config, error) {
+	a := &automaticVPN{
+		discover: sessionbroker.ReadOperatorDirectoryAutomatic, discoverCloud: discoverCloud,
+		open: openVPNInternet, retry: map[string]time.Time{},
+	}
 	control, cfg, err := vpn.NewRelay(nil, nil, nil)
 	if err != nil {
 		return nil, vpn.Config{}, err
@@ -46,17 +53,22 @@ func (a *automaticVPN) refresh(ctx context.Context, online bool) (vpn.Config, er
 	scan, cancel := context.WithTimeout(ctx, 4*time.Second)
 	directory, err := a.discover(scan)
 	cancel()
-	routes := a.routes
 	var candidates []sessionbroker.OperatorTargetInfo
 	if err == nil && directory.State == "ready" {
-		routes = []vpn.Route{}
+		a.meshRoutes = make([]vpn.Route, 0, len(directory.Devices))
 		for _, device := range directory.Devices {
-			routes = append(routes, vpn.Route{Selector: device.Selector, Name: device.Name})
+			a.meshRoutes = append(a.meshRoutes, vpn.Route{Selector: device.Selector, Name: device.Name})
 			if device.InternetSharing {
 				candidates = append(candidates, device)
 			}
 		}
 	}
+	if online && a.discoverCloud != nil && !time.Now().Before(a.nextCloudRefresh) {
+		a.refreshCloud(ctx)
+	}
+	routes := make([]vpn.Route, 0, len(a.meshRoutes)+len(a.cloudRoutes))
+	routes = append(routes, a.meshRoutes...)
+	routes = append(routes, a.cloudRoutes...)
 	sort.Slice(routes, func(i, j int) bool { return routes[i].Selector < routes[j].Selector })
 	sort.Slice(candidates, func(i, j int) bool {
 		if candidates[i].Metric != candidates[j].Metric {
@@ -122,6 +134,24 @@ func (a *automaticVPN) refresh(ctx context.Context, online bool) (vpn.Config, er
 	}
 	a.relay, a.probes, a.routes, a.cfg = relay, probes, append([]vpn.Route{}, routes...), cfg
 	return cfg, nil
+}
+
+func (a *automaticVPN) refreshCloud(ctx context.Context) {
+	scan, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	devices, err := a.discoverCloud(scan)
+	if err != nil {
+		a.cloudRoutes = nil
+		a.nextCloudRefresh = time.Now().Add(5 * time.Second)
+		return
+	}
+	a.cloudRoutes = make([]vpn.Route, 0, len(devices))
+	for _, device := range devices {
+		if !device.Lite {
+			a.cloudRoutes = append(a.cloudRoutes, vpn.Route{Selector: device.Selector, Name: device.Name})
+		}
+	}
+	a.nextCloudRefresh = time.Now().Add(30 * time.Second)
 }
 
 func (a *automaticVPN) closeData() {

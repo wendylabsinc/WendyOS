@@ -23,6 +23,8 @@ func TestPlatformDNSFallback(t *testing.T) {
 		{"device-missing.mesh.wendy.dev", dns.ClassINET, false, false, dns.RcodeNameError},
 		{"device-missing.cloud.wendy.dev", dns.ClassINET, false, false, dns.RcodeNameError},
 		{"nested.private.mesh.wendy.dev", dns.ClassINET, false, false, dns.RcodeRefused},
+		{"missing.wendy.internal", dns.ClassINET, false, false, dns.RcodeNameError},
+		{"missing.wendy.internal", dns.ClassCHAOS, false, false, dns.RcodeRefused},
 	} {
 		t.Run(tt.name+dns.ClassToString[tt.class]+string(rune('0'+tt.code)), func(t *testing.T) {
 			called := false

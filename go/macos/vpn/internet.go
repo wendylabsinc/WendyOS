@@ -45,15 +45,18 @@ func (e *Engine) answerDNS(wire []byte) ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
 	defer cancel()
+	var query dns.Msg
+	if err := query.Unpack(wire); err != nil {
+		return nil, err
+	}
+	if len(query.Question) != 1 || query.Question[0].Qclass != dns.ClassINET {
+		return answer, nil
+	}
+	name := strings.ToLower(dns.Fqdn(query.Question[0].Name))
+	if isPrivateDNSName(name) {
+		return answer, nil
+	}
 	if e.cfg.Internet == nil {
-		var query dns.Msg
-		if err := query.Unpack(wire); err != nil {
-			return nil, err
-		}
-		if len(query.Question) != 1 || query.Question[0].Qclass != dns.ClassINET {
-			return answer, nil
-		}
-		name := strings.ToLower(dns.Fqdn(query.Question[0].Name))
 		if strings.HasSuffix(name, ".mesh.wendy.dev.") || strings.HasSuffix(name, ".cloud.wendy.dev.") {
 			return answer, nil
 		}
@@ -71,10 +74,6 @@ func (e *Engine) answerDNS(wire []byte) ([]byte, error) {
 		return local.Pack()
 	}
 	defer conn.Close()
-	var query dns.Msg
-	if err = query.Unpack(wire); err != nil {
-		return nil, err
-	}
 	response, _, err := (&dns.Client{Net: "tcp", Timeout: 10 * time.Second}).ExchangeWithConnContext(ctx, &query, &dns.Conn{Conn: conn})
 	if err != nil {
 		local.Rcode = dns.RcodeServerFailure
