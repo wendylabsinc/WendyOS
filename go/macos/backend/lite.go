@@ -65,7 +65,7 @@ func (b *Backend) liteCameras(modes map[uint32]LiteCameraMode) ([]*pb.VideoDevic
 		return nil, err
 	}
 	preferred := make(map[uint32]*sensorlinkpb.SensorDescriptor)
-	var result []*pb.VideoDevice
+	result := make([]*pb.VideoDevice, 0, len(manifest.GetSensors()))
 	for _, channel := range manifest.GetSensors() {
 		if channel.GetVideo() == nil {
 			continue

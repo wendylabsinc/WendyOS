@@ -666,18 +666,37 @@ final class AppModel: ObservableObject {
             }
             publishedCameraRevision = revision
             cameras = result
-            let previous = Dictionary(uniqueKeysWithValues: cameraFeeds.map { ($0.camera.id, $0) })
-            for feed in cameraFeeds where !cameras.contains(feed.camera) {
-                pauseCamera(feed, manually: false)
-            }
-            cameraFeeds = cameras.map { camera in
-                if let feed = previous[camera.id], feed.camera == camera { return feed }
+            let previousWall = liteRead ? cameraWallFeeds : []
+            var previous = Dictionary(uniqueKeysWithValues: cameraFeeds.map { ($0.camera.id, $0) })
+            let updated = cameras.map { camera in
+                if let feed = previous[camera.id], feed.reuse(for: camera) {
+                    previous.removeValue(forKey: camera.id)
+                    return feed
+                }
                 return CameraFeed(camera: camera)
             }
+            for removed in previous.values { pauseCamera(removed, manually: false) }
+            cameraFeeds = updated
             applyCameraOrder()
-            if !selectedLiteModes.isEmpty {
-                let current = Set(cameraFeeds.map(\.id))
-                selectedLiteModes = selectedLiteModes.filter { current.contains($0.value) }
+            if liteRead {
+                // Keep a live or deliberately selected mode when the preferred
+                // channel changes. A real user pause belongs to the input.
+                let current = Set(updated.map(\.id))
+                var choices: [UInt32: UUID] = [:]
+                var paused: Set<UInt32> = []
+                for feed in previousWall {
+                    guard let input = feed.camera.liteInput else { continue }
+                    if feed.manuallyPaused { paused.insert(input) }
+                    if current.contains(feed.id), feed.running || feed.manuallyPaused || selectedLiteModes[input] == feed.id {
+                        choices[input] = feed.id
+                    }
+                }
+                selectedLiteModes = choices
+                for feed in cameraWallFeeds {
+                    if let input = feed.camera.liteInput, paused.contains(input), !feed.manuallyPaused {
+                        pauseCamera(feed)
+                    }
+                }
             }
             // A cancelled refresh publishes no warning of its own.
             if !liteRead || revision > cameraErrorRevision { camerasError = nil }
@@ -759,6 +778,7 @@ final class AppModel: ObservableObject {
               !previous.running, cameraWallFeeds.contains(where: { $0 === previous }),
               cameraFeeds.contains(where: { $0 === next }) else { return }
         selectedLiteModes[input] = next.id
+        previous.allowAutoplay()
         next.allowAutoplay()
         await playCameras()
     }
@@ -829,7 +849,7 @@ final class AppModel: ObservableObject {
     /// dismissal cleanup cannot stop the newer owner's camera subscription.
     func playOwnedCamera(_ feed: CameraFeed, inline: Bool = false) async -> UInt64 {
         guard connected != nil, (cameraWallVisible || inline),
-              cameraFeeds.contains(where: { $0 === feed }) else { return 0 }
+              (inline ? cameraFeeds : cameraWallFeeds).contains(where: { $0 === feed }) else { return 0 }
         cameraStream &+= 1
         let stream = cameraStream
         feed.start(stream: stream)

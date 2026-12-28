@@ -553,9 +553,21 @@ final class MobileTests: XCTestCase {
             await model.refreshDetails()
             XCTAssertEqual(model.cameraWallFeeds.map(\.camera), [small, rear])
             XCTAssertTrue(alternate.manuallyPaused)
+            var promoted = small
+            promoted.litePreferred = true
+            channels = [promoted, rear]
+            await model.refreshDetails()
+            XCTAssertTrue(model.cameraWallFeeds.first === alternate)
+            XCTAssertTrue(alternate.manuallyPaused)
+            channels = [large, small, rear]
+            await model.refreshDetails()
+            XCTAssertTrue(model.cameraWallFeeds.first === alternate)
+            XCTAssertTrue(alternate.manuallyPaused)
+            alternate.allowAutoplay()
             channels = [large, rear]
             await model.refreshDetails()
             XCTAssertEqual(model.cameraWallFeeds.map(\.camera), [large, rear])
+            XCTAssertFalse(model.cameraWallFeeds.first?.manuallyPaused ?? true)
             XCTAssertTrue(model.cameraWallFeeds.last === sibling)
             await model.selectCameraMode(alternate, replacing: first)
             XCTAssertEqual(model.cameraWallFeeds.map(\.camera), [large, rear])
@@ -563,9 +575,17 @@ final class MobileTests: XCTestCase {
     }
 
     @MainActor
-    func testLiteWallRetriesTemporaryBusyWithBackoffOnly() {
+    func testLiteWallRetriesTemporaryBusyWithBackoffOnly() throws {
         let busy = WendyError(message: "device busy", code: .serviceBusy, remedy: .wait)
         let feed = CameraFeed(camera: Camera(id: 0, name: "Front", liteInput: 0, litePreferred: true))
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).image { _ in }
+        let bytes = try XCTUnwrap(image.jpegData(compressionQuality: 0.8))
+        for stream: UInt64 in 10...12 {
+            feed.start(stream: stream)
+            feed.receive(BridgeEvent(session: 1, stream: stream, payload: .jpeg(bytes)))
+            XCTAssertNotNil(feed.jpeg)
+            feed.pause()
+        }
         for attempt in 1...3 {
             feed.start(stream: UInt64(attempt))
             feed.fail(busy, stream: UInt64(attempt))

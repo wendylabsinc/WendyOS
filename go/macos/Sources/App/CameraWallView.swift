@@ -4,7 +4,7 @@ import ImageIO
 @MainActor
 final class CameraFeed: ObservableObject, Identifiable {
     let id = UUID()
-    let camera: Camera
+    private(set) var camera: Camera
     let decoder = H264AnnexBDecoder()
     @Published private(set) var jpeg: CGImage?
     @Published private(set) var thermalFrame: ThermalCameraFrame?
@@ -63,6 +63,15 @@ final class CameraFeed: ObservableObject, Identifiable {
 
 
     init(camera: Camera) { self.camera = camera }
+
+    // A preference change does not replace the channel or its active stream.
+    func reuse(for updated: Camera) -> Bool {
+        var channel = camera
+        channel.litePreferred = updated.litePreferred
+        guard channel == updated else { return false }
+        camera = updated
+        return true
+    }
 
     func start(stream: UInt64) {
         manuallyPaused = false
@@ -139,6 +148,7 @@ final class CameraFeed: ObservableObject, Identifiable {
                   let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
                 fail("The camera sent an invalid JPEG frame.", stream: event.stream); return
             }
+            if camera.liteInput != nil { startAttempts = 0 }
             jpeg = image
             jpegReceivedAt = Date()
             jpegSequence &+= 1
@@ -148,6 +158,7 @@ final class CameraFeed: ObservableObject, Identifiable {
             jpeg = nil
             jpegReceivedAt = nil
             lastVideoReceivedAt = Date()
+            if camera.liteInput != nil { startAttempts = 0 }
             decoder.feed(bytes)
             if !receivedVideo { receivedVideo = true }
         }
