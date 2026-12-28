@@ -280,8 +280,8 @@ See `security/VERIFICATION.md` for verification steps.
 - **Severity:** MEDIUM
 - **Status:** 📋 Planned (WDY-1096, Phase 3)
 - **Component:** Agent RPC handlers
-- **Description:** There is no structured audit log for privileged operations (RunContainer, UpdateOS, UpdateAgent, WiFi credential changes). If an incident occurs, it may be impossible to determine which authenticated principal performed a given action.
-- **Existing mitigations:** Logs are written to stdout/journald; debug logs via `WENDY_DEBUG`.
+- **Description:** A privileged user can modify or remove local audit records, making it difficult to establish who performed an operation.
+- **Existing mitigations:** The Go agent records the RPC method, caller identity when available, status and duration in [access logs and traces](../go/internal/cli/assets/docs/clients/wendy-cli/commands/device/telemetry-stream.md#agent-access).
 - **Recommended controls:**
   - Emit a structured, tamper-evident audit event for every state-changing RPC, including: timestamp, RPC name, caller certificate CN, parameters (sanitised), and outcome (WDY-1096).
   - Forward audit events to a remote log sink that the device cannot modify.

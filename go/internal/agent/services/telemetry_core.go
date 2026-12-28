@@ -11,6 +11,7 @@ import (
 	"go.uber.org/zap/zapcore"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
+	"go.opentelemetry.io/otel/trace"
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
@@ -100,7 +101,20 @@ func (c *TelemetryCore) Write(entry zapcore.Entry, fields []zapcore.Field) error
 			Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: entry.LoggerName}},
 		})
 	}
+	var traceID, spanID []byte
 	for _, f := range allFields {
+		// Keep printable IDs for CLI log readers, but only promote typed IDs
+		// from the agent to OTLP's native correlation fields.
+		switch id := f.Interface.(type) {
+		case trace.TraceID:
+			if f.Key == "trace_id" && id.IsValid() {
+				traceID = id[:]
+			}
+		case trace.SpanID:
+			if f.Key == "span_id" && id.IsValid() {
+				spanID = id[:]
+			}
+		}
 		if kv := fieldToKeyValue(f); kv != nil {
 			attrs = append(attrs, kv)
 		}
@@ -117,6 +131,11 @@ func (c *TelemetryCore) Write(entry zapcore.Entry, fields []zapcore.Field) error
 			Value: &commonpb.AnyValue_StringValue{StringValue: entry.Message},
 		},
 		Attributes: attrs,
+	}
+	if traceID != nil && spanID != nil {
+		record.TraceId = traceID
+		record.SpanId = spanID
+		record.Flags = uint32(trace.FlagsSampled)
 	}
 
 	c.broadcaster.PublishLogs(&collogspb.ExportLogsServiceRequest{

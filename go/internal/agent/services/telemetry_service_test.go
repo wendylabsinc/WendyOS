@@ -724,10 +724,10 @@ func firstLogBody(req *collogspb.ExportLogsServiceRequest) string {
 
 // newTelemetryTestConn serves the given registration over bufconn and returns
 // a client connection to it.
-func newTelemetryTestConn(t *testing.T, register func(*grpc.Server)) *grpc.ClientConn {
+func newTelemetryTestConn(t *testing.T, register func(*grpc.Server), opts ...grpc.ServerOption) *grpc.ClientConn {
 	t.Helper()
 	lis := bufconn.Listen(1024 * 1024)
-	srv := grpc.NewServer()
+	srv := grpc.NewServer(opts...)
 	register(srv)
 	go srv.Serve(lis) //nolint:errcheck
 	t.Cleanup(srv.Stop)
