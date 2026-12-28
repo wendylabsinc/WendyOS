@@ -15,6 +15,7 @@ import (
 
 type fakeDesktopLite struct {
 	liteConnection
+	manifest     *sensorlinkpb.SensorManifest
 	mu           sync.Mutex
 	done         chan struct{}
 	once         sync.Once
@@ -37,6 +38,9 @@ func (f *fakeDesktopLite) GetDeviceInfo(time.Duration) (*liteclient.DeviceInfo, 
 	return &liteclient.DeviceInfo{OS: "wendy-lite", OSVersion: "1.2.3", Target: "esp32s3", CPUArchitecture: "xtensa"}, f.infoErr
 }
 func (f *fakeDesktopLite) GetSensorManifest(time.Duration) (*sensorlinkpb.SensorManifest, error) {
+	if f.manifest != nil {
+		return f.manifest, nil
+	}
 	return &sensorlinkpb.SensorManifest{Sensors: []*sensorlinkpb.SensorDescriptor{{ChannelId: 0, Name: "ESP camera", Format: &sensorlinkpb.SensorDescriptor_Video{Video: &sensorlinkpb.VideoFormat{Codec: sensorlinkpb.VideoFormat_MJPEG}}}}}, nil
 }
 func (f *fakeDesktopLite) AddSensorDataListener(fn func(*sensorlinkpb.SensorData)) func() {
@@ -86,6 +90,61 @@ func nextLiteEvent(t *testing.T, b *Backend) Event {
 		return Event{}
 	}
 }
+func TestLiteWallPlaysOneModePerInput(t *testing.T) {
+	mode := func(input, id, width uint32, codec sensorlinkpb.VideoFormat_Codec) *sensorlinkpb.SensorDescriptor {
+		return &sensorlinkpb.SensorDescriptor{ChannelId: id, InputId: input,
+			Format: &sensorlinkpb.SensorDescriptor_Video{Video: &sensorlinkpb.VideoFormat{Codec: codec, Width: width, Height: 480}}}
+	}
+	small := mode(0, 3, 640, sensorlinkpb.VideoFormat_MJPEG)
+	large := mode(0, 7, 1280, sensorlinkpb.VideoFormat_MJPEG)
+	other := mode(8, 0, 640, sensorlinkpb.VideoFormat_H264)
+	tie := mode(8, 5, 640, sensorlinkpb.VideoFormat_MJPEG)
+	unsupported := mode(0, 1, 2560, sensorlinkpb.VideoFormat_CODEC_UNSPECIFIED)
+	sensor := &sensorlinkpb.SensorDescriptor{ChannelId: 9}
+	b := New()
+	defer b.Shutdown()
+	f := newFakeDesktopLite()
+	session := connectFakeLite(t, b, f)
+	for _, channels := range [][]*sensorlinkpb.SensorDescriptor{
+		{sensor, unsupported, tie, small, other, large},
+		{large, other, small, tie, unsupported},
+	} {
+		f.manifest = &sensorlinkpb.SensorManifest{Sensors: channels}
+		rows, err := b.Cameras()
+		if err != nil || len(rows) != 2 || rows[0].Id != 7 || rows[1].Id != 0 {
+			t.Fatalf("want independent inputs with their preferred modes, got %v, %v", rows, err)
+		}
+	}
+	if err := b.StartCamera(7, 10, session); err != nil {
+		t.Fatal(err)
+	}
+	if event := nextLiteEvent(t, b); event.Kind != EventJPEG || event.Stream != 10 {
+		t.Fatalf("first mode = %#v", event)
+	}
+	// A refresh can replace a mode before the view's asynchronous stop arrives.
+	f.manifest = &sensorlinkpb.SensorManifest{Sensors: []*sensorlinkpb.SensorDescriptor{small}}
+	if err := b.StartCamera(3, 11, session); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case id := <-f.unsubscribed:
+		if id != 7 {
+			t.Fatalf("unsubscribed channel %d", id)
+		}
+	default:
+		t.Fatal("previous mode still owns the input")
+	}
+	if err := b.StopCamera(7, 10, session); err != nil {
+		t.Fatal(err)
+	}
+	if event := nextLiteEvent(t, b); event.Kind != EventJPEG || event.Stream != 11 {
+		t.Fatalf("replacement mode = %#v", event)
+	}
+	if _, ok := b.videoStops[3]; !ok || len(b.videoStops) != 1 {
+		t.Fatal("late stop affected the replacement")
+	}
+}
+
 func TestLiteDesktopSessionCameraConsoleAndWiFi(t *testing.T) {
 	b := New()
 	defer b.Shutdown()

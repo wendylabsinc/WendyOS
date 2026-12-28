@@ -143,9 +143,10 @@ func (b *Backend) Poll() []Event {
 }
 
 type cameraSubscription struct {
-	stream uint64
-	stop   context.CancelFunc
-	done   <-chan struct{}
+	liteInput uint32
+	stream    uint64
+	stop      context.CancelFunc
+	done      <-chan struct{}
 }
 
 func (b *Backend) stopCameras() {

@@ -134,13 +134,30 @@ type liteCameraOptions struct {
 	nonInteractive     bool
 }
 
+// PreferLiteCameraMode applies the same default to a single input in the
+// CLI and the camera wall. Only a playable mode can replace the current one.
+func PreferLiteCameraMode(candidate, current *sensorlinkpb.SensorDescriptor) bool {
+	playable := func(v *sensorlinkpb.VideoFormat) bool {
+		return v.GetCodec() == sensorlinkpb.VideoFormat_MJPEG || v.GetCodec() == sensorlinkpb.VideoFormat_H264
+	}
+	v, old := candidate.GetVideo(), current.GetVideo()
+	if !playable(v) {
+		return false
+	}
+	if !playable(old) {
+		return true
+	}
+	pixels := uint64(v.GetWidth()) * uint64(v.GetHeight())
+	oldPixels := uint64(old.GetWidth()) * uint64(old.GetHeight())
+	return pixels > oldPixels || (pixels == oldPixels && candidate.GetChannelId() < current.GetChannelId())
+}
+
 func selectLiteCamera(manifest *sensorlinkpb.SensorManifest, opts liteCameraOptions, picker cameraPicker) (*sensorlinkpb.SensorDescriptor, error) {
 	var candidates []*agentpb.VideoDevice
 	channels := make(map[uint32]*sensorlinkpb.SensorDescriptor)
 	var inputID uint32
 	singleInput := true
 	var preferred *sensorlinkpb.SensorDescriptor
-	var preferredPixels uint64
 	for _, ch := range liteVideoChannels(manifest) {
 		v := ch.GetVideo()
 		if opts.idSet && ch.GetChannelId() != opts.id {
@@ -155,12 +172,8 @@ func selectLiteCamera(manifest *sensorlinkpb.SensorManifest, opts liteCameraOpti
 			inputID = ch.GetInputId()
 		}
 		singleInput = singleInput && ch.GetInputId() == inputID
-		if v.GetCodec() == sensorlinkpb.VideoFormat_MJPEG || v.GetCodec() == sensorlinkpb.VideoFormat_H264 {
-			pixels := uint64(v.GetWidth()) * uint64(v.GetHeight())
-			if preferred == nil || pixels > preferredPixels ||
-				(pixels == preferredPixels && ch.GetChannelId() < preferred.GetChannelId()) {
-				preferred, preferredPixels = ch, pixels
-			}
+		if PreferLiteCameraMode(ch, preferred) {
+			preferred = ch
 		}
 		channels[ch.GetChannelId()] = ch
 		candidates = append(candidates, &agentpb.VideoDevice{
