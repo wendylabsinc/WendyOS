@@ -46,6 +46,18 @@ final class AppModel: ObservableObject {
     @Published private var camerasReadSession: UInt64?
     var appsInitialLoading: Bool { selectedDeviceReady && appsReadSession != session }
     var camerasInitialLoading: Bool { selectedDeviceReady && camerasReadSession != session }
+
+    private var cameraRevision: UInt64 = 0
+    private var publishedCameraRevision: UInt64 = 0
+    private var cameraErrorRevision: UInt64 = 0
+    private var liteCameraRequest: UInt64?
+    private var isMobileLite: Bool {
+        #if os(iOS)
+        connectedLite
+        #else
+        false
+        #endif
+    }
     @Published var cameras: [Camera] = []
     @Published var logs: [LogEntry] = []
     @Published var cameraFeeds: [CameraFeed] = []
@@ -614,10 +626,31 @@ final class AppModel: ObservableObject {
                 appsReadSession = capturedSession
             }
         }
+        await refreshCameras(for: capturedSession)
+    }
+
+    private func refreshCameras(for capturedSession: UInt64, confirmingLiteInventory: Bool = false) async {
         guard session == capturedSession, selectedDeviceReady, !Task.isCancelled else { return }
+        cameraRevision &+= 1
+        let revision = cameraRevision
+        let liteRead = isMobileLite
+        if liteRead { liteCameraRequest = revision }
+        defer {
+            if liteCameraRequest == revision { liteCameraRequest = nil }
+        }
         do {
             let result = try await loadDeviceCameras()
             guard session == capturedSession, selectedDeviceReady, !Task.isCancelled else { return }
+            let superseded = liteRead && revision != cameraRevision
+            // A newer request may fail or be cancelled. Keep the newest
+            // successful inventory, including removal of an existing camera.
+            if superseded && revision <= publishedCameraRevision { return }
+            if liteRead && camerasInitialLoading && result.isEmpty && (!confirmingLiteInventory || superseded) {
+                // Early Lite manifests can omit video. Confirm an empty
+                // first list on the visible wall's delayed check.
+                return
+            }
+            publishedCameraRevision = revision
             cameras = result
             let previous = Dictionary(uniqueKeysWithValues: cameraFeeds.map { ($0.camera.id, $0) })
             for feed in cameraFeeds where !cameras.contains(feed.camera) {
@@ -628,11 +661,17 @@ final class AppModel: ObservableObject {
                 return CameraFeed(camera: camera)
             }
             applyCameraOrder()
-            camerasError = nil
+            // A cancelled refresh publishes no warning of its own.
+            if !liteRead || revision > cameraErrorRevision { camerasError = nil }
             camerasReadSession = capturedSession
             if cameraWallVisible { await playCameras() }
+        } catch {
+            guard session == capturedSession, selectedDeviceReady, !Task.isCancelled else { return }
+            if liteRead && revision != cameraRevision { return }
+            cameraErrorRevision = revision
+            camerasErrorFailure = WendyError(error)
+            camerasReadSession = capturedSession
         }
-        catch { if session == capturedSession && selectedDeviceReady && !Task.isCancelled { camerasErrorFailure = WendyError(error); camerasReadSession = capturedSession } }
     }
 
     func moveCamera(_ source: String, before target: String) {
@@ -692,15 +731,29 @@ final class AppModel: ObservableObject {
         cameraWallVisible = true
         cameraPreviewLimit = limit
         if opening {
+            // Reopening the same Lite device reuses its connection. An empty
+            // list from the previous visit still needs a fresh check.
+            if isMobileLite && cameras.isEmpty && camerasErrorFailure == nil && camerasReadSession == session {
+                camerasReadSession = nil
+            }
             for feed in cameraFeeds.prefix(limit ?? cameraFeeds.count) { feed.allowAutoplay() }
         }
         cameraRecoveryGeneration &+= 1
         let generation = cameraRecoveryGeneration
+        let wallSession = session
+        var checkedLiteInventory = false
         await playCameras()
         // The camera wall's view task owns retries and cancels on dismissal.
         while !Task.isCancelled {
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
             guard cameraWallVisible, cameraRecoveryGeneration == generation else { return }
+            if session == wallSession && isMobileLite && camerasInitialLoading && liteCameraRequest == nil {
+                // The connection's read may have been cancelled before dispatch.
+                // Allow two visible checks, stopping on a camera or an error.
+                await refreshCameras(for: wallSession, confirmingLiteInventory: checkedLiteInventory)
+                checkedLiteInventory = true
+                continue
+            }
             let expectedSession = session
             for feed in cameraFeeds.prefix(cameraPreviewLimit ?? cameraFeeds.count) where feed.shouldAutoStart(at: Date()) {
                 guard cameraWallVisible, cameraRecoveryGeneration == generation,

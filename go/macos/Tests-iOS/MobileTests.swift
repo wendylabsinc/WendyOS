@@ -2,6 +2,7 @@ import XCTest
 import ARKit
 import RoomPlan
 import AVFoundation
+import Combine
 import SwiftUI
 
 @testable import WendyMobile
@@ -453,6 +454,231 @@ final class MobileTests: XCTestCase {
         let sources = RecordingSources(model: model)
         XCTAssertEqual(sources.targets.count, 1)
         XCTAssertEqual(sources.targets.first?.routes.map(\.selector), [cloud.selector, lan.selector])
+    }
+
+    @MainActor
+    func testLiteWallChecksAgainAfterEarlyEmptyRefresh() async {
+        let device = Device(id: "lite", name: "Board", selector: "lite", transport: .lan, address: "")
+        let camera = Camera(id: 0, name: "Front")
+        var reads = 0
+        let model = AppModel(loadDeviceApps: { XCTFail("Lite does not list apps"); return [] }, loadDeviceCameras: {
+            reads += 1
+            return reads <= 2 ? [] : [camera]
+        }, connectDevice: { _, _, _ in DeviceConnection(session: 1, lite: true) })
+        await model.connect(device)
+        XCTAssertTrue(model.camerasInitialLoading)
+        // The app-wide poll can fall immediately after connecting.
+        await model.refreshDetails()
+        XCTAssertTrue(model.camerasInitialLoading)
+        XCTAssertTrue(model.cameraFeeds.isEmpty)
+        XCTAssertEqual(reads, 2)
+
+        let discovered = expectation(description: "Wall discovers the camera without another device poll")
+        let observation = model.$cameraFeeds.first { !$0.isEmpty }.sink { _ in discovered.fulfill() }
+        defer { observation.cancel(); model.hideCameraWall() }
+        await withTaskGroup(of: Void.self) { group in
+            // Exercise the real wall task without opening a hardware stream.
+            group.addTask { await model.showCameraWall(limit: 0) }
+            await fulfillment(of: [discovered], timeout: 5)
+            group.cancelAll()
+        }
+        XCTAssertEqual(model.cameraFeeds.map(\.camera), [camera])
+        XCTAssertFalse(model.camerasInitialLoading)
+        XCTAssertEqual(reads, 3)
+    }
+
+    @MainActor
+    func testCancelledLiteDiscoveryStillConfirmsFirstEmptyRead() async {
+        let device = Device(id: "lite", name: "Board", selector: "lite", transport: .lan, address: "")
+        let camera = Camera(id: 0, name: "Front")
+        let queued = expectation(description: "Initial read queued")
+        let pending = AsyncCallback<[Camera]>()
+        var attempts = 0
+        let model = AppModel(loadDeviceApps: { [] }, loadDeviceCameras: {
+            attempts += 1
+            if attempts == 1 {
+                queued.fulfill()
+                return try await pending.value()
+            }
+            return attempts == 2 ? [] : [camera]
+        }, connectDevice: { _, _, _ in DeviceConnection(session: 1, lite: true) })
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await model.connect(device) }
+            await fulfillment(of: [queued], timeout: 2)
+            group.cancelAll()
+        }
+        await model.connect(device)
+        XCTAssertEqual(attempts, 1)
+        XCTAssertTrue(model.camerasInitialLoading)
+        let discovered = expectation(description: "First completed empty read gets a follow-up")
+        let observation = model.$cameraFeeds.first { !$0.isEmpty }.sink { _ in discovered.fulfill() }
+        defer { observation.cancel(); model.hideCameraWall() }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await model.showCameraWall(limit: 0) }
+            await fulfillment(of: [discovered], timeout: 7)
+            group.cancelAll()
+        }
+        XCTAssertEqual(model.cameraFeeds.map(\.camera), [camera])
+        XCTAssertEqual(attempts, 3)
+        XCTAssertNil(model.camerasError)
+    }
+
+    @MainActor
+    func testLiteWallConfirmsEmptyAndChecksAgainOnReopening() async {
+        let device = Device(id: "lite", name: "Board", selector: "lite", transport: .lan, address: "")
+        let camera = Camera(id: 0, name: "Front")
+        var reads = 0
+        let model = AppModel(loadDeviceApps: { [] }, loadDeviceCameras: {
+            reads += 1
+            return reads <= 3 ? [] : [camera]
+        }, connectDevice: { _, _, _ in DeviceConnection(session: 1, lite: true) })
+        await model.connect(device)
+        XCTAssertTrue(model.camerasInitialLoading)
+        let settled = expectation(description: "Empty inventory confirmed")
+        let observation = model.$cameraFeeds.dropFirst().first().sink { _ in settled.fulfill() }
+        defer { observation.cancel(); model.hideCameraWall() }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await model.showCameraWall(limit: 0) }
+            await fulfillment(of: [settled], timeout: 7)
+            group.cancelAll()
+        }
+        XCTAssertFalse(model.camerasInitialLoading)
+        XCTAssertTrue(model.cameraFeeds.isEmpty)
+        XCTAssertNil(model.camerasError)
+        XCTAssertEqual(reads, 3)
+
+        model.hideCameraWall()
+        await model.connect(device)
+        XCTAssertEqual(reads, 3)
+        let discovered = expectation(description: "Reopening checks the cached empty list")
+        let reopened = model.$cameraFeeds.first { !$0.isEmpty }.sink { _ in discovered.fulfill() }
+        defer { reopened.cancel() }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await model.showCameraWall(limit: 0) }
+            await fulfillment(of: [discovered], timeout: 7)
+            group.cancelAll()
+        }
+        XCTAssertEqual(model.cameraFeeds.map(\.camera), [camera])
+        XCTAssertFalse(model.camerasInitialLoading)
+        XCTAssertEqual(reads, 4)
+    }
+
+    @MainActor
+    func testOverlappingLitePollPublishesRemovalUnlessANewerListArrives() async {
+        let device = Device(id: "lite", name: "Board", selector: "lite", transport: .lan, address: "")
+        let camera = Camera(id: 0, name: "Front")
+        for refreshFails in [false, true] {
+            let started = expectation(description: "Poll started before reopening")
+            let pending = AsyncCallback<[Camera]>()
+            var reads = 0
+            let model = AppModel(loadDeviceApps: { [] }, loadDeviceCameras: {
+                reads += 1
+                if reads == 1 { return [camera] }
+                if reads == 2 { return refreshFails ? [camera] : [] }
+                if reads == 3 {
+                    started.fulfill()
+                    return try await pending.value()
+                }
+                if refreshFails { throw WendyError(message: "Manifest unavailable") }
+                return [camera]
+            }, connectDevice: { _, _, _ in DeviceConnection(session: 1, lite: true) })
+            await model.connect(device)
+            await model.refreshDetails()
+            XCTAssertFalse(model.camerasInitialLoading)
+            XCTAssertEqual(model.cameraFeeds.map(\.camera), refreshFails ? [camera] : [])
+            async let poll: Void = model.refreshDetails()
+            await fulfillment(of: [started], timeout: 2)
+            await model.connect(device)
+            if reads == 3 { await model.refreshDetails() }
+            XCTAssertEqual(model.cameraFeeds.map(\.camera), [camera])
+            pending.finish(.success([]))
+            await poll
+            XCTAssertEqual(model.cameraFeeds.map(\.camera), refreshFails ? [] : [camera])
+            XCTAssertEqual(model.camerasError, refreshFails ? "Manifest unavailable" : nil)
+        }
+    }
+
+    @MainActor
+    func testLiteWallCannotOverwriteANewerCameraRefresh() async {
+        let device = Device(id: "lite", name: "Board", selector: "lite", transport: .lan, address: "")
+        let camera = Camera(id: 0, name: "Front")
+        let started = expectation(description: "Confirmation pending")
+        let pending = AsyncCallback<[Camera]>()
+        var reads = 0
+        let model = AppModel(loadDeviceApps: { [] }, loadDeviceCameras: {
+            reads += 1
+            if reads == 1 { return [] }
+            if reads == 2 {
+                started.fulfill()
+                return try await pending.value()
+            }
+            return [camera]
+        }, connectDevice: { _, _, _ in DeviceConnection(session: 1, lite: true) })
+        await model.connect(device)
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await model.showCameraWall(limit: 0) }
+            await fulfillment(of: [started], timeout: 5)
+            guard reads == 2 else { group.cancelAll(); return }
+            await model.refreshDetails()
+            XCTAssertEqual(model.cameraFeeds.map(\.camera), [camera])
+            pending.finish(.success([]))
+            // Let the older read return without cancelling its task.
+            model.hideCameraWall()
+        }
+        XCTAssertEqual(model.cameraFeeds.map(\.camera), [camera])
+        XCTAssertFalse(model.camerasInitialLoading)
+        XCTAssertEqual(reads, 3)
+    }
+
+    @MainActor
+    func testFailedRefreshPreservesNewestUsableLiteCameraList() async {
+        let device = Device(id: "lite", name: "Board", selector: "lite", transport: .lan, address: "")
+        let front = Camera(id: 0, name: "Front")
+        let rear = Camera(id: 1, name: "Rear")
+        let started = expectation(description: "Initial inventory pending")
+        let refreshing = expectation(description: "Second inventory pending")
+        let first = AsyncCallback<[Camera]>()
+        let second = AsyncCallback<[Camera]>()
+        var reads = 0
+        let model = AppModel(loadDeviceApps: { [] }, loadDeviceCameras: {
+            reads += 1
+            if reads == 1 {
+                started.fulfill()
+                return try await first.value()
+            }
+            if reads == 2 {
+                refreshing.fulfill()
+                return try await second.value()
+            }
+            throw WendyError(message: "Manifest unavailable")
+        }, connectDevice: { _, _, _ in DeviceConnection(session: 1, lite: true) })
+        async let connection: Void = model.connect(device)
+        await fulfillment(of: [started], timeout: 2)
+        async let refresh: Void = model.refreshDetails()
+        await fulfillment(of: [refreshing], timeout: 2)
+        if reads == 2 { await model.refreshDetails() }
+        first.finish(.success([front]))
+        await connection
+        XCTAssertEqual(model.cameraFeeds.map(\.camera), [front])
+        second.finish(.success([front, rear]))
+        await refresh
+        XCTAssertEqual(model.cameraFeeds.map(\.camera), [front, rear])
+        XCTAssertEqual(model.camerasError, "Manifest unavailable")
+        XCTAssertFalse(model.camerasInitialLoading)
+    }
+
+    @MainActor
+    func testNonLiteEmptyListAndLiteErrorsAreImmediatelyFinal() async {
+        let device = Device(id: "board", name: "Board", selector: "board", transport: .lan, address: "")
+        for lite in [false, true] {
+            let model = AppModel(loadDeviceApps: { [] }, loadDeviceCameras: {
+                if lite { throw WendyError(message: "Manifest unavailable") }
+                return []
+            }, connectDevice: { _, _, _ in DeviceConnection(session: 1, lite: lite) })
+            await model.connect(device)
+            XCTAssertFalse(model.camerasInitialLoading)
+            XCTAssertEqual(model.camerasError, lite ? "Manifest unavailable" : nil)
+        }
     }
 
     @MainActor
