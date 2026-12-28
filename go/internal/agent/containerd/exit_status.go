@@ -13,6 +13,8 @@ import (
 	"github.com/containerd/errdefs"
 	"github.com/containerd/typeurl/v2"
 	"go.uber.org/zap"
+
+	"github.com/wendylabsinc/wendy/go/internal/agent/services"
 )
 
 // Termination reasons recorded in labelKeyExitReason. Short, stable, and
@@ -102,6 +104,38 @@ func taskOOMKilled(ctx context.Context, task containerd.Task) bool {
 		return false
 	}
 	return m.GetMemoryEvents().GetOomKill() > 0
+}
+
+// recordTaskExit handles a real wait result from either a new task or one
+// reattached at boot. An old IO drain cannot release the replacement task's
+// camera shares, overwrite its exit labels or attribute a crash to it.
+func (c *Client) recordTaskExit(name string, owner *taskOutputOwner, task containerd.Task, code uint32, at time.Time) {
+	var crash *services.ContainerCrash
+	c.withTaskOutputOwner(name, owner, func() {
+		if owner != nil && owner.cameraShared {
+			c.releaseCameraShares(name)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		reason := classifyExit(code, taskOOMKilled(ctx, task))
+		c.recordContainerExit(ctx, name, int32(code), reason, at)
+		if owner == nil || code == 0 || c.reportCrash == nil || c.hostShutdown.Load() {
+			return
+		}
+		c.outputMu.Lock()
+		stop := owner.stopRequested
+		c.outputMu.Unlock()
+		// A stop while the last lines are draining must not hide an exit
+		// that actually preceded the stop.
+		if !stop.IsZero() && (at.IsZero() || !at.Before(stop)) {
+			return
+		}
+		crash = &services.ContainerCrash{Name: name, Version: owner.version, Code: code, Reason: reason, ExitedAt: at}
+	})
+	// Disk buffering must not hold the container lifecycle lock.
+	if crash != nil {
+		c.reportCrash(*crash)
+	}
 }
 
 // recordContainerExit persists why containerID's last run ended, as container

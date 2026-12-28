@@ -76,6 +76,43 @@ func (m *ContainerLogManager) RegisterApp(appName, version string) {
 	m.mu.Unlock()
 }
 
+// ContainerCrash describes a confirmed abnormal task exit. Only include
+// lifecycle metadata. The app's output already travels as separate records.
+type ContainerCrash struct {
+	Name, Version string
+	ExitedAt      time.Time
+	Code          uint32
+	Reason        string
+}
+
+// PublishCrash uses the resource of the exiting run, even if it ended before
+// its first metrics sample or has already been replaced with a new version.
+func (m *ContainerLogManager) PublishCrash(crash ContainerCrash) {
+	const eventName = "wendy.app.crash"
+	now := time.Now()
+	if crash.ExitedAt.IsZero() {
+		crash.ExitedAt = now
+	}
+	message := fmt.Sprintf("Application exited with code %d", crash.Code)
+	if crash.Reason == "oom_killed" {
+		message = fmt.Sprintf("Application killed by out-of-memory handler (exit code %d)", crash.Code)
+	}
+	m.publishContainerRecords(containerResource(crash.Name, crash.Version), []*logspb.LogRecord{{
+		TimeUnixNano:         uint64(crash.ExitedAt.UnixNano()),
+		ObservedTimeUnixNano: uint64(now.UnixNano()),
+		EventName:            eventName,
+		SeverityNumber:       logspb.SeverityNumber_SEVERITY_NUMBER_FATAL,
+		SeverityText:         "FATAL",
+		Body:                 &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: message}},
+		Attributes: []*commonpb.KeyValue{
+			// Older collectors index attributes but omit the OTLP event_name.
+			stringKV("event.name", eventName),
+			stringKV("wendy.app.exit.reason", crash.Reason),
+			{Key: "process.exit.code", Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_IntValue{IntValue: int64(crash.Code)}}},
+		},
+	}})
+}
+
 func (m *ContainerLogManager) Subscribe(appName string) (string, <-chan ContainerOutput) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -176,6 +213,10 @@ func (m *ContainerLogManager) publishToTelemetry(appName string, output Containe
 		resource = containerResource(appName, "")
 	}
 
+	m.publishContainerRecords(resource, records)
+}
+
+func (m *ContainerLogManager) publishContainerRecords(resource *resourcepb.Resource, records []*logspb.LogRecord) {
 	m.broadcaster.PublishLogs(&collogspb.ExportLogsServiceRequest{
 		ResourceLogs: []*logspb.ResourceLogs{
 			{

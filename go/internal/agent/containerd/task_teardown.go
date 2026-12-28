@@ -40,6 +40,17 @@ type teardownTask interface {
 	Delete(ctx context.Context, opts ...containerd.ProcessDeleteOpts) (*containerd.ExitStatus, error)
 }
 
+// rememberTaskStop marks only the run being torn down. The lifecycle lock
+// keeps its exit watcher behind stop/replace, even if pipe draining finishes
+// much later. A failed stop of a still-running app must not mask a later crash.
+func (c *Client) rememberTaskStop(name string, requested time.Time) {
+	c.outputMu.Lock()
+	defer c.outputMu.Unlock()
+	if owner := c.outputOwners[name]; owner != nil && owner.stopRequested.IsZero() {
+		owner.stopRequested = requested
+	}
+}
+
 // terminateReplacedTask gives a NAN app time to cancel its publish and NDP
 // handles before replacing its container. Those handles live in the host
 // supplicant and survive an abrupt app SIGKILL. FastRPC NPU apps use their
@@ -82,6 +93,7 @@ func (c *Client) terminateNPUTask(ctx context.Context, task teardownTask, contai
 	}
 	// Signal only the owner. Its child may have default signal dispositions
 	// and must stay alive long enough to process the owner's cleanup protocol.
+	requested := time.Now()
 	if err := task.Kill(ctx, syscall.SIGTERM); err != nil && !taskGone(err) {
 		return fmt.Errorf("signalling NPU task %q: %w", containerID, err)
 	}
@@ -95,6 +107,7 @@ func (c *Client) terminateNPUTask(ctx context.Context, task teardownTask, contai
 		if _, _, err := exit.Result(); err != nil {
 			return fmt.Errorf("cannot confirm NPU task %q exit; refusing forced teardown: %w", containerID, err)
 		}
+		c.rememberTaskStop(containerID, requested)
 	case <-timer.C:
 		return fmt.Errorf("NPU task %q did not exit within %s; refusing SIGKILL and replacement", containerID, npuStopGracePeriod)
 	case <-ctx.Done():
@@ -152,13 +165,15 @@ func (c *Client) terminateTask(ctx context.Context, task teardownTask, container
 			zap.Error(waitErr))
 	}
 
+	requested := time.Now()
 	c.signalTaskGroup(ctx, task, containerID, sig)
 
-	exited := false
+	var exited, confirmed bool
 	if waitErr == nil {
 		select {
-		case <-waitCh:
-			exited = true
+		case exit, ok := <-waitCh:
+			_, _, err := exit.Result()
+			exited, confirmed = true, ok && err == nil
 		case <-time.After(grace):
 		case <-ctx.Done():
 			return ctx.Err()
@@ -172,13 +187,17 @@ func (c *Client) terminateTask(ctx context.Context, task teardownTask, container
 		c.signalTaskGroup(ctx, task, containerID, syscall.SIGKILL)
 		if waitErr == nil {
 			select {
-			case <-waitCh:
-				exited = true
+			case exit, ok := <-waitCh:
+				_, _, err := exit.Result()
+				exited, confirmed = true, ok && err == nil
 			case <-time.After(killWait):
 			case <-ctx.Done():
 				return ctx.Err()
 			}
 		}
+	}
+	if confirmed {
+		c.rememberTaskStop(containerID, requested)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -207,6 +226,9 @@ func (c *Client) terminateTask(ctx context.Context, task teardownTask, container
 	})
 	if delErr != nil && !errdefs.IsNotFound(delErr) {
 		return fmt.Errorf("deleting task for %q: %w", containerID, delErr)
+	}
+	if !confirmed {
+		c.rememberTaskStop(containerID, requested)
 	}
 	return nil
 }

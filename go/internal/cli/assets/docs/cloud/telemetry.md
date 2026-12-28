@@ -1,8 +1,13 @@
 Wendy devices produce their structured logs, metrics and tracing through [OpenTelemetry](https://opentelemetry.io/).
 
-These logs are received by a local on-device collector, which forwards the stream to other targets. One of those targets is the Wendy Cloud.
+The on-device collector stores telemetry locally and forwards it to the
+[configured OTLP collector](../wendyos/services/README.md#wendy-data-storage).
 
-The OTel spec is a standard wire protocol, also based on gRPC, that we can implement and codegen. Wendy Cloud then collects the OTel data, and "processes" it. Any queries over structured logs, visualisation and forwarding of data happens on these streams.
+When an app container exits unexpectedly with a nonzero code, look for a
+FATAL `wendy.app.crash` log with `process.exit.code` and `wendy.app.exit.reason`
+(`crashed` or `oom_killed`). Apps can send FATAL OTLP logs with
+`exception.type`, `exception.message` and `exception.stacktrace` (up to 16 KiB
+on export). Remove sensitive values before logging.
 
 ## Environment variables injected into app containers
 

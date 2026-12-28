@@ -268,6 +268,7 @@ type Client struct {
 	// tests construct a bare *Client) — suppressRestarts no-ops in that case,
 	// same nil-tolerant treatment as meshDNS above.
 	restartMonitor restartSuppressor
+	reportCrash    func(services.ContainerCrash)
 
 	// appMemoryBudget configures the shared app cgroup; nil means no budget
 	// work. appMemoryBudgetLogged is the state last logged.
@@ -297,6 +298,12 @@ func (c *Client) SetMeshMDNSManager(manager meshMDNSService) {
 // Client is exposed to concurrent callers, mirroring SetMeshDNS.
 func (c *Client) SetRestartSuppressor(s restartSuppressor) {
 	c.restartMonitor = s
+}
+
+// SetCrashReporter installs the agent's telemetry sink at startup. Observe
+// exits independently of attached log readers and container restart policies.
+func (c *Client) SetCrashReporter(report func(services.ContainerCrash)) {
+	c.reportCrash = report
 }
 
 // suppressRestarts pauses the restart monitor for containerName for the
@@ -3363,6 +3370,7 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	outputCh := make(chan services.ContainerOutput, 64)
 	outputOwner := c.trackTaskOutput(appName, task.Pid())
 	// Set before streamOutput, its only reader, starts.
+	outputOwner.version = containerLabels[labelKeyAppVersion]
 	outputOwner.cameraShared = sharesCamera(containerLabels)
 	outputOwner.secretMount = secretDir
 	secretsStarted = true
@@ -4723,19 +4731,7 @@ func (c *Client) streamOutput(
 	wg.Wait()
 
 	if taskExited {
-		c.withTaskOutputOwner(appName, outputOwner, func() {
-			// The task ended on its own (or was stopped): let go of its mount
-			// namespace now, not on the next start's path, where closing a
-			// dead container's last reference costs milliseconds. Run only
-			// while this run is current, under the container's lifecycle lock,
-			// so a replacement run's cover is never let go of.
-			if outputOwner != nil && outputOwner.cameraShared {
-				c.releaseCameraShares(appName)
-			}
-			recCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			c.recordContainerExit(recCtx, appName, int32(code), classifyExit(code, taskOOMKilled(recCtx, task)), exitedAt)
-		})
+		c.recordTaskExit(appName, outputOwner, task, code, exitedAt)
 	}
 	outputCh <- c.taskOutputDone(appName, outputOwner)
 }
