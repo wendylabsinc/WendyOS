@@ -1,0 +1,9 @@
+{
+  "appId": "dev.wendy.examples.capabilities",
+  "version": "1.0.0",
+  "platform": "linux",
+  "entitlements": [
+    { "type": "network", "mode": "host" },
+    { "type": "mcp", "port": 18766 }
+  ]
+}
