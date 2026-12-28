@@ -687,7 +687,8 @@ final class AppModel: ObservableObject {
                 for feed in previousWall {
                     guard let input = feed.camera.liteInput else { continue }
                     if feed.manuallyPaused { paused.insert(input) }
-                    if current.contains(feed.id), feed.running || feed.manuallyPaused || selectedLiteModes[input] == feed.id {
+                    // Even a decoder failure may still own a subscription.
+                    if current.contains(feed.id), feed.stream != 0 || feed.manuallyPaused || selectedLiteModes[input] == feed.id {
                         choices[input] = feed.id
                     }
                 }
@@ -770,16 +771,17 @@ final class AppModel: ObservableObject {
               cameraFeeds.contains(where: { $0 === next }) else { return }
         let generation = cameraRecoveryGeneration
         let stream = previous.stream
-        previous.pause(manually: true)
+        // Publish the choice before suspension so an intervening refresh can
+        // fall back if it disappears. Switching is not a user pause.
+        selectedLiteModes[input] = next.id
+        previous.pause()
+        previous.allowAutoplay()
+        next.allowAutoplay()
         if stream != 0 {
             try? await client.stopCamera(id: previous.camera.id, stream: stream, session: session)
         }
         guard !Task.isCancelled, cameraWallVisible, generation == cameraRecoveryGeneration,
-              !previous.running, cameraWallFeeds.contains(where: { $0 === previous }),
-              cameraFeeds.contains(where: { $0 === next }) else { return }
-        selectedLiteModes[input] = next.id
-        previous.allowAutoplay()
-        next.allowAutoplay()
+              selectedLiteModes[input] == next.id else { return }
         await playCameras()
     }
 
