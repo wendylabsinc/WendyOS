@@ -143,10 +143,9 @@ func (b *Backend) Poll() []Event {
 }
 
 type cameraSubscription struct {
-	liteInput uint32
-	stream    uint64
-	stop      context.CancelFunc
-	done      <-chan struct{}
+	stream uint64
+	stop   context.CancelFunc
+	done   <-chan struct{}
 }
 
 func (b *Backend) stopCameras() {
@@ -550,10 +549,16 @@ func listDesktopApps(ctx context.Context, conn *grpcclient.AgentConnection) ([]*
 	}
 }
 func (b *Backend) Cameras() ([]*pb.VideoDevice, error) {
+	return b.CamerasWithLiteModes(nil)
+}
+
+// CamerasWithLiteModes keeps every selectable channel. When requested, attach
+// input membership to the same snapshot so a wall can autoplay one mode per input.
+func (b *Backend) CamerasWithLiteModes(modes map[uint32]LiteCameraMode) ([]*pb.VideoDevice, error) {
 	ctx, done := b.begin()
 	defer done()
 	if b.lite != nil {
-		return b.liteCameras()
+		return b.liteCameras(modes)
 	}
 	conn, err := b.connection(0)
 	if err != nil {

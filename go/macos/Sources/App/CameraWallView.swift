@@ -43,7 +43,16 @@ final class CameraFeed: ObservableObject, Identifiable {
 
     func shouldAutoStart(at now: Date) -> Bool {
         guard !manuallyPaused else { return false }
-        if let failure, !ConnectionRecovery.canRetry(failure) { return false }
+        if let failure, !ConnectionRecovery.canRetry(failure) {
+            // A Lite stop can be acknowledged before the last JPEG drains.
+            // Use the wall's existing backoff and keep the error visible.
+            #if os(iOS)
+            guard camera.liteInput != nil, failure.code == .serviceBusy,
+                  failure.remedy == .wait, startAttempts <= 2 else { return false }
+            #else
+            return false
+            #endif
+        }
         if running {
             return now.timeIntervalSince(lastVideoReceivedAt ?? startedAt) >= 15
         }

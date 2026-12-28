@@ -62,6 +62,18 @@ final class AppModel: ObservableObject {
     @Published var cameras: [Camera] = []
     @Published var logs: [LogEntry] = []
     @Published var cameraFeeds: [CameraFeed] = []
+    @Published private var selectedLiteModes: [UInt32: UUID] = [:]
+
+    // The viewfinder can select any channel. Only the mobile wall autoplays
+    // them together, and SensorLink permits one active mode per physical input.
+    var cameraWallFeeds: [CameraFeed] {
+        guard isMobileLite else { return cameraFeeds }
+        return cameraFeeds.filter { feed in
+            guard let input = feed.camera.liteInput else { return true }
+            if let selected = selectedLiteModes[input] { return feed.id == selected }
+            return feed.camera.litePreferred
+        }
+    }
     @Published var logApp = ""
     @Published var connectingDevice: Device?
     @Published var failedConnection: Device?
@@ -366,6 +378,7 @@ final class AppModel: ObservableObject {
             let newSession = connection.session
             connectedLite = connection.lite
             cameraFeeds.forEach { $0.pause() }
+            selectedLiteModes.removeAll()
             cameraFeeds = []; cameras = []; apps = []; logs = []
             appsReadSession = nil; camerasReadSession = nil
             deviceChat.stop()
@@ -662,6 +675,10 @@ final class AppModel: ObservableObject {
                 return CameraFeed(camera: camera)
             }
             applyCameraOrder()
+            if !selectedLiteModes.isEmpty {
+                let current = Set(cameraFeeds.map(\.id))
+                selectedLiteModes = selectedLiteModes.filter { current.contains($0.value) }
+            }
             // A cancelled refresh publishes no warning of its own.
             if !liteRead || revision > cameraErrorRevision { camerasError = nil }
             camerasReadSession = capturedSession
@@ -727,6 +744,25 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func selectCameraMode(_ next: CameraFeed, replacing previous: CameraFeed) async {
+        guard isMobileLite, cameraWallVisible, let input = previous.camera.liteInput,
+              next !== previous, next.camera.liteInput == input,
+              cameraWallFeeds.contains(where: { $0 === previous }),
+              cameraFeeds.contains(where: { $0 === next }) else { return }
+        let generation = cameraRecoveryGeneration
+        let stream = previous.stream
+        previous.pause(manually: true)
+        if stream != 0 {
+            try? await client.stopCamera(id: previous.camera.id, stream: stream, session: session)
+        }
+        guard !Task.isCancelled, cameraWallVisible, generation == cameraRecoveryGeneration,
+              !previous.running, cameraWallFeeds.contains(where: { $0 === previous }),
+              cameraFeeds.contains(where: { $0 === next }) else { return }
+        selectedLiteModes[input] = next.id
+        next.allowAutoplay()
+        await playCameras()
+    }
+
     func showCameraWall(limit: Int? = nil) async {
         let opening = !cameraWallVisible
         cameraWallVisible = true
@@ -737,7 +773,7 @@ final class AppModel: ObservableObject {
             if isMobileLite && cameras.isEmpty && camerasErrorFailure == nil && camerasReadSession == session {
                 camerasReadSession = nil
             }
-            for feed in cameraFeeds.prefix(limit ?? cameraFeeds.count) { feed.allowAutoplay() }
+            for feed in cameraWallFeeds.prefix(limit ?? cameraFeeds.count) { feed.allowAutoplay() }
         }
         cameraRecoveryGeneration &+= 1
         let generation = cameraRecoveryGeneration
@@ -751,15 +787,17 @@ final class AppModel: ObservableObject {
         await playCameras()
         // The camera wall's view task owns retries and cancels on dismissal.
         while !Task.isCancelled {
-            do { try await Task.sleep(for: retryInterval) } catch { return }
+            let remaining = ContinuousClock.now.duration(to: discoveryDeadline)
+            let delay = isMobileLite && camerasInitialLoading && remaining > .zero ? min(remaining, retryInterval) : retryInterval
+            do { try await Task.sleep(for: delay) } catch { return }
             guard cameraWallVisible, cameraRecoveryGeneration == generation else { return }
             if session == wallSession && isMobileLite && camerasInitialLoading && liteCameraRequest == nil {
-                let lastCheck = ContinuousClock.now + retryInterval >= discoveryDeadline
+                let lastCheck = ContinuousClock.now >= discoveryDeadline
                 await refreshCameras(for: wallSession, confirmingLiteInventory: lastCheck)
                 continue
             }
             let expectedSession = session
-            for feed in cameraFeeds.prefix(cameraPreviewLimit ?? cameraFeeds.count) where feed.shouldAutoStart(at: Date()) {
+            for feed in cameraWallFeeds.prefix(cameraPreviewLimit ?? cameraFeeds.count) where feed.shouldAutoStart(at: Date()) {
                 guard cameraWallVisible, cameraRecoveryGeneration == generation,
                       session == expectedSession, !Task.isCancelled else { return }
                 await playCamera(feed)
@@ -777,7 +815,7 @@ final class AppModel: ObservableObject {
         cameraBatch &+= 1
         let batch = cameraBatch
         let currentSession = session
-        for feed in cameraFeeds.prefix(cameraPreviewLimit ?? cameraFeeds.count) {
+        for feed in cameraWallFeeds.prefix(cameraPreviewLimit ?? cameraFeeds.count) {
             guard cameraWallVisible, cameraBatch == batch, session == currentSession, !Task.isCancelled else { return }
             if !feed.running && !feed.manuallyPaused { await playCamera(feed) }
         }

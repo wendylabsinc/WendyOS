@@ -10,6 +10,12 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func TestLiteCameraBusyResult(t *testing.T) {
+	if err := resultToError(pb.WendyComResult_WENDY_COM_RESULT_BUSY); err != ErrBusy || err.Error() != "device busy" {
+		t.Fatalf("BUSY result = %v", err)
+	}
+}
+
 func TestWendyComNetGetSetPreservesTypedTwoBLESettings(t *testing.T) {
 	client, peer := connectedOverPipe(t)
 	wire := newDirectLink(peer)

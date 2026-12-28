@@ -441,6 +441,9 @@ func (c *WendyLiteClient) Ping() error {
 // connected peer.
 var ErrBadState = errors.New("bad state")
 
+// ErrBusy is the device's BUSY result, including a camera still releasing a frame.
+var ErrBusy = errors.New("device busy")
+
 // ClockPing is one answered ping command, for relating the device's clock to
 // this end's.
 type ClockPing struct {
@@ -1099,7 +1102,7 @@ func resultToError(result wendypb.WendyComResult) error {
 	case wendypb.WendyComResult_WENDY_COM_RESULT_BAD_STATE:
 		return ErrBadState
 	case wendypb.WendyComResult_WENDY_COM_RESULT_BUSY:
-		return errors.New("device busy")
+		return ErrBusy
 	case wendypb.WendyComResult_WENDY_COM_RESULT_BAD_APP_TYPE:
 		return errors.New("bad app type")
 	case wendypb.WendyComResult_WENDY_COM_RESULT_BAD_APP_SIZE:

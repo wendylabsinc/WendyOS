@@ -10,6 +10,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/liteclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 	"github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
@@ -53,30 +54,36 @@ func (b *Backend) IsLite(session uint64) bool {
 	return session == b.session && b.lite != nil
 }
 
-func (b *Backend) liteCameras() ([]*pb.VideoDevice, error) {
+type LiteCameraMode struct {
+	Input     uint32
+	Preferred bool
+}
+
+func (b *Backend) liteCameras(modes map[uint32]LiteCameraMode) ([]*pb.VideoDevice, error) {
 	manifest, err := b.lite.GetSensorManifest(3 * time.Second)
 	if err != nil {
 		return nil, err
 	}
-	// SensorLink permits only one active mode per input, including input 0.
-	// Keep input order and expose an unsupported-only input so playback can
-	// report the codec error rather than suggesting no camera is attached.
-	var modes []*sensorlinkpb.SensorDescriptor
-	byInput := make(map[uint32]int)
+	preferred := make(map[uint32]*sensorlinkpb.SensorDescriptor)
+	var result []*pb.VideoDevice
 	for _, channel := range manifest.GetSensors() {
 		if channel.GetVideo() == nil {
 			continue
 		}
-		if i, ok := byInput[channel.GetInputId()]; !ok {
-			byInput[channel.GetInputId()] = len(modes)
-			modes = append(modes, channel)
-		} else if commands.PreferLiteCameraMode(channel, modes[i]) {
-			modes[i] = channel
+		id, input := channel.GetChannelId(), channel.GetInputId()
+		result = append(result, &pb.VideoDevice{Id: id, Name: channel.GetName(), Path: fmt.Sprintf("SensorLink channel %d", id)})
+		if modes == nil {
+			continue
+		}
+		modes[id] = LiteCameraMode{Input: input}
+		// Both input zero and channel zero are valid. Keep one visible error
+		// for an input that has no supported codecs.
+		if current := preferred[input]; current == nil || commands.PreferLiteCameraMode(channel, current) {
+			preferred[input] = channel
 		}
 	}
-	result := make([]*pb.VideoDevice, 0, len(modes))
-	for _, channel := range modes {
-		result = append(result, &pb.VideoDevice{Id: channel.GetChannelId(), Name: channel.GetName(), Path: fmt.Sprintf("SensorLink channel %d", channel.GetChannelId())})
+	for input, channel := range preferred {
+		modes[channel.GetChannelId()] = LiteCameraMode{Input: input, Preferred: true}
 	}
 	return result, nil
 }
@@ -97,29 +104,28 @@ func (b *Backend) startLiteCamera(camera uint32, streamID uint64) error {
 	if selected == nil {
 		return errors.New("SensorLink camera was not found")
 	}
-	// A refresh can switch modes before the view's old stop arrives.
-	// Wait for the previous owner to release the input before subscribing.
-	for id, previous := range b.videoStops {
-		if id != camera && previous.liteInput != selected.GetInputId() {
-			continue
-		}
+	// Cancel and wait for the previous subscription to release this channel
+	// before subscribing again, so its cleanup cannot unsubscribe the new stream.
+	if previous, ok := b.videoStops[camera]; ok {
 		previous.stop()
 		if previous.done != nil {
 			<-previous.done
 		}
-		delete(b.videoStops, id)
 	}
 	ctx, cancel := context.WithCancel(b.life)
 	stream, err := commands.DesktopSubscribeLiteCamera(ctx, b.lite, selected)
 	if err != nil {
 		cancel()
+		if errors.Is(err, liteclient.ErrBusy) {
+			return failure.Wrap(err, failure.ServiceBusy, failure.Wait)
+		}
 		return err
 	}
 	if b.videoStops == nil {
 		b.videoStops = make(map[uint32]cameraSubscription)
 	}
 	finished := make(chan struct{})
-	b.videoStops[camera] = cameraSubscription{liteInput: selected.GetInputId(), stream: streamID, stop: cancel, done: finished}
+	b.videoStops[camera] = cameraSubscription{stream: streamID, stop: cancel, done: finished}
 	kind := EventVideo
 	if selected.GetVideo().GetCodec() == sensorlinkpb.VideoFormat_MJPEG {
 		kind = EventJPEG

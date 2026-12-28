@@ -524,6 +524,55 @@ final class MobileTests: XCTestCase {
     }
 
     @MainActor
+    func testLiteWallSelectsOneChannelPerInputAndKeepsExplicitChoice() async throws {
+        let board = Device(id: "modes", name: "Board", selector: "lite", transport: .lan, address: "")
+        let large = Camera(id: 0, name: "Front", liteInput: 0, litePreferred: true)
+        let small = Camera(id: 2, name: "VGA", liteInput: 0)
+        let rear = Camera(id: 8, name: "Rear", liteInput: 1, litePreferred: true)
+        var channels = [small, large, rear]
+        let model = AppModel(loadDeviceApps: { [] }, loadDeviceCameras: { channels },
+                             connectDevice: { _, _, _ in DeviceConnection(session: 1, lite: true) })
+        await model.connect(board)
+        XCTAssertEqual(model.cameraFeeds.map(\.camera), channels)
+        XCTAssertEqual(model.cameraWallFeeds.map(\.camera), [large, rear])
+        let first = try XCTUnwrap(model.cameraWallFeeds.first)
+        let alternate = try XCTUnwrap(model.cameraFeeds.first)
+        let sibling = try XCTUnwrap(model.cameraWallFeeds.last)
+        let wall = Task { await model.showCameraWall(limit: 0) }
+        defer { wall.cancel(); model.hideCameraWall() }
+        await Task.yield()
+        await model.selectCameraMode(alternate, replacing: first)
+        XCTAssertEqual(model.cameraWallFeeds.map(\.camera), [small, rear])
+        model.pauseCamera(alternate)
+        channels = [large, small, rear]
+        await model.refreshDetails()
+        XCTAssertEqual(model.cameraWallFeeds.map(\.camera), [small, rear])
+        XCTAssertTrue(alternate.manuallyPaused)
+        channels = [large, rear]
+        await model.refreshDetails()
+        XCTAssertEqual(model.cameraWallFeeds.map(\.camera), [large, rear])
+        XCTAssertTrue(model.cameraWallFeeds.last === sibling)
+        await model.selectCameraMode(alternate, replacing: first)
+        XCTAssertEqual(model.cameraWallFeeds.map(\.camera), [large, rear])
+    }
+
+    @MainActor
+    func testLiteWallRetriesTemporaryBusyWithBackoffOnly() {
+        let busy = WendyError(message: "device busy", code: .serviceBusy, remedy: .wait)
+        let feed = CameraFeed(camera: Camera(id: 0, name: "Front", liteInput: 0, litePreferred: true))
+        for attempt in 1...3 {
+            feed.start(stream: UInt64(attempt))
+            feed.fail(busy, stream: UInt64(attempt))
+            XCTAssertFalse(feed.shouldAutoStart(at: Date()))
+            XCTAssertEqual(feed.shouldAutoStart(at: Date().addingTimeInterval(10)), attempt <= 2)
+        }
+        let other = CameraFeed(camera: Camera(id: 1, name: "Other"))
+        other.start(stream: 1)
+        other.fail(busy, stream: 1)
+        XCTAssertFalse(other.shouldAutoStart(at: Date().addingTimeInterval(10)))
+    }
+
+    @MainActor
     func testLiteWallRecoversWhenCameraAppearsAfterBothEarlyChecks() async {
         let board = Device(id: "late", name: "Board", selector: "lite", transport: .cloud, address: "")
         let camera = Camera(id: 3, name: "Front")
@@ -560,6 +609,7 @@ final class MobileTests: XCTestCase {
         }, connectDevice: { _, _, _ in DeviceConnection(session: 1, lite: true) })
         await model.connect(device)
         XCTAssertTrue(model.camerasInitialLoading)
+        let opened = ContinuousClock.now
         let settled = expectation(description: "Empty inventory confirmed")
         let observation = model.$cameraFeeds.dropFirst().first().sink { _ in settled.fulfill() }
         defer { observation.cancel(); model.hideCameraWall() }
@@ -571,6 +621,7 @@ final class MobileTests: XCTestCase {
         XCTAssertFalse(model.camerasInitialLoading)
         XCTAssertTrue(model.cameraFeeds.isEmpty)
         XCTAssertNil(model.camerasError)
+        XCTAssertGreaterThanOrEqual(opened.duration(to: .now), .seconds(15))
         XCTAssertTrue((2...9).contains(reads))
         let readsBeforeReopening = reads
         model.hideCameraWall()

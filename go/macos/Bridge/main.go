@@ -175,7 +175,18 @@ func cameras(items []*pb.VideoDevice, err error) *C.WDCamerasResult {
 }
 
 //export WDCameras
-func WDCameras() *C.WDCamerasResult { return cameras(desktop.Cameras()) }
+func WDCameras() *C.WDCamerasResult {
+	modes := make(map[uint32]backend.LiteCameraMode)
+	result := cameras(desktop.CamerasWithLiteModes(modes))
+	items := unsafe.Slice(result.items, result.count)
+	for i := range items {
+		item := &items[i]
+		if mode, ok := modes[uint32(item.id)]; ok {
+			item.lite, item.lite_input, item.lite_preferred = 1, C.uint32_t(mode.Input), boolInt(mode.Preferred)
+		}
+	}
+	return result
+}
 
 //export WDStartVPN
 func WDStartVPN(input *C.WDRouteInput, count C.size_t, gateway *C.char) *C.WDVPNResult {
