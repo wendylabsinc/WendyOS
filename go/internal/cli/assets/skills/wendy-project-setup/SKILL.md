@@ -60,7 +60,7 @@ Useful `wendy init` flags:
 - `--app-id`: application ID written to `wendy.json`.
 - `--here`: scaffold into the current directory instead of creating a subdirectory — use when you've already created/entered the project directory.
 - `--target`: `wendyos` (writes `"platform": "linux"` to wendy.json), `wendy-lite`, or `darwin` (native macOS for Wendy Agent for Mac). Omit for default `wendyos` behavior.
-- `--language`: `python`, `swift`, `rust`, `node`, or `cpp`.
+- `--language`: `python` or `swift`; `rust`, `node`, and `cpp` only with a `--template` that offers them.
 - `--template`: template name; a bare `--template` opens a picker, so avoid bare usage in agent workflows.
 - `--branch`: templates repo branch.
 - `--var KEY=VALUE`: repeatable template variable override.

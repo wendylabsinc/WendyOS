@@ -2102,3 +2102,21 @@ func TestValidateTemplateDestination_AcceptsNewAndEmptyDirectories(t *testing.T)
 		t.Fatal(err)
 	}
 }
+
+// WDY-4630 B12: a blank project is written in Swift or Python only; the other
+// languages exist only as templates. The flag help and the refusal say so.
+func TestInitLanguageHelpAndRefusalNameTheTemplateOnlyLanguages(t *testing.T) {
+	usage := newInitCmd().Flags().Lookup("language").Usage
+	if !strings.Contains(usage, "--template") {
+		t.Errorf("--language help lists template-only languages without saying so: %q", usage)
+	}
+	for _, language := range []string{langRust, langNode, langCpp, langMojo} {
+		_, err := resolveInitLanguage(targetWendyOS, initOptions{language: language, languageSet: true})
+		if err == nil || !strings.Contains(err.Error(), "--template") {
+			t.Errorf("--language %s without a template: err = %v, want a pointer to --template", language, err)
+		}
+	}
+	if _, err := resolveInitLanguage(targetWendyOS, initOptions{language: "cobol", languageSet: true}); err == nil || strings.Contains(err.Error(), "--template") {
+		t.Errorf("an unknown language must not be sent to templates: %v", err)
+	}
+}
