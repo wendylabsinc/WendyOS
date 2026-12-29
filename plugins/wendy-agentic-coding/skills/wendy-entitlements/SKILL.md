@@ -18,7 +18,7 @@ Ask what the app actually touches, then choose the smallest entitlement set:
 
 - Server, WebRTC, callbacks, debugger, or LAN-visible API: `network`.
 - NVIDIA/Jetson inference or CUDA: `gpu`.
-- Present to a locally-attached monitor as a Wayland client: `display`.
+- Draw on a locally-attached monitor: `display`.
 - Microphone, speaker, ALSA, PipeWire, PulseAudio compatibility: `audio`.
 - V4L2 cameras or USB webcams: `camera`.
 - Model cache, database, user uploads, generated files, or persistent app state: `persist`.
@@ -47,7 +47,7 @@ capabilities and installed CLI validation:
 | `network` | none | `mode`, `internet`, `ports`, `publish`, `browse` | Use `virtual` for an isolated app, with `internet: true` for outbound access, or `host` for LAN listeners. `ports`, `publish` and `browse` set what is reachable and discoverable. |
 | `http` | `port` | none | Declares the app's HTTP port for clients and VM forwarding; the app must listen on that port. It does not start a server or establish readiness. |
 | `gpu` | none | none | Jetson: adds NVIDIA device nodes, env vars, CDI wiring. Raspberry Pi: exposes `/dev/vcio` for board telemetry. Adreno/Mali: DRM render node only. |
-| `display` | none | none | Grants `/dev/dri` (GPU render nodes) and the WendyOS compositor's Wayland socket; allows the container to present to a locally-attached monitor as a Wayland client. Requires a display-enabled WendyOS image; on headless images the socket is absent so nothing renders. On Jetson, GPU graphics userspace is injected from the host via CDI. At most one per app. |
+| `display` | none | none | Grants `/dev/dri` (GPU render nodes), so the container can draw on a locally-attached monitor. The image brings its own compositor, such as `cage` or Weston. On Jetson, GPU graphics userspace is injected from the host via CDI. At most one per app. |
 | `audio` | none | none | Adds audio group, mounts `/dev/snd`, allows sound devices, and mounts PipeWire/Pulse sockets when present. |
 | `camera` | none | `mode`, `allowlist`, `format`, `stamp`, `preset`, `size` | V4L2 cameras, shared with other apps unless `"mode": "direct"` (exact) gives the real device. An `allowlist` entry names a camera by stable id (the one to write), device path or name. See [camera](references/camera.md). |
 | `video` | none | `mode`, `allowlist`, `format`, `stamp`, `preset`, `size` | Deprecated compatibility alias for `camera`; prefer `camera` in new configs. |

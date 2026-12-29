@@ -137,7 +137,7 @@ An app gets one node per camera, at the camera's own device path. An entry's `al
 
 ### Display Entitlement
 
-Present to a locally-attached monitor as a Wayland client (GPU-accelerated).
+Draw on a locally-attached monitor with the GPU. The image brings its own compositor, such as `cage` or Weston.
 
 ```json
 { "type": "display" }
@@ -146,16 +146,14 @@ Present to a locally-attached monitor as a Wayland client (GPU-accelerated).
 When enabled:
 - `/dev/dri` (GPU render nodes); cgroup access is `rw`, no `mknod`
 - Membership in the `video` and `render` groups
-- The WendyOS compositor's Wayland socket, exposed via `WAYLAND_DISPLAY` / `XDG_RUNTIME_DIR`
 
 On NVIDIA Jetson the GL/EGL userspace is injected from the host through CDI; on Raspberry Pi the app's own mesa works against the vc4 kernel driver.
 
 | Constraint | |
 |------------|--|
 | At most one `display` per app | enforced at validation |
-| Display-enabled image | the Wayland socket is present only on display-enabled WendyOS images |
 
-> **Security:** apps **without** `display` never receive `/dev/dri` — the default GPU/display sandbox is unchanged.
+> **Security:** only apps with `display` or `gpu` can open `/dev/dri` devices. `gpu` gives the render nodes and, on NVIDIA Jetson, also the screen's card nodes, which NVIDIA's Wayland support needs.
 
 ### Video Entitlement
 
@@ -207,7 +205,7 @@ Allows communication with Bluetooth devices.
 
 ### Display Entitlement
 
-Present to a locally-attached monitor as a Wayland client (GPU-accelerated).
+Draw on a locally-attached monitor with the GPU. The image brings its own compositor, such as `cage` or Weston.
 
 ```json
 { "type": "display" }
@@ -216,16 +214,14 @@ Present to a locally-attached monitor as a Wayland client (GPU-accelerated).
 The container receives:
 - `/dev/dri` (GPU render nodes); cgroup access is `rw`, no `mknod`.
 - Membership in the `video` group, plus the `render` group when the host has one.
-- The WendyOS compositor's Wayland socket, exposed via `WAYLAND_DISPLAY` / `XDG_RUNTIME_DIR`.
 
 On NVIDIA Jetson the GL/EGL userspace is injected from the host through the same CDI path as `gpu`; on Raspberry Pi the app's own mesa works against the vc4 kernel driver.
 
 | Constraint | |
 |------------|--|
 | At most one `display` per app | enforced at validation |
-| Display-enabled image | the Wayland socket is present only on display-enabled WendyOS images; on a headless image the entitlement is accepted but nothing renders |
 
-> **Security:** apps **without** `display` never receive `/dev/dri` — the default GPU/display sandbox is unchanged.
+> **Security:** only apps with `display` or `gpu` can open `/dev/dri` devices. `gpu` gives the render nodes and, on NVIDIA Jetson, also the screen's card nodes, which NVIDIA's Wayland support needs.
 
 ### Notifications Entitlement
 
