@@ -2390,9 +2390,14 @@ func (c *Client) applyNvidiaCDISpec(spec *localoci.Spec, cdiSpec *cdi.CDISpecifi
 var addMissingAcceleratorAccess = localoci.AddMissingAcceleratorAccess
 
 // refreshAcceleratorAccessForStart re-resolves every host device number pinned
-// in a GPU-, NPU- or camera-entitled container's stored spec, adds the
-// accelerator access the host grants now and the spec lacks, persists the spec
-// when either changed it, and refuses the start when a pinned device is gone.
+// in a GPU-, NPU-, camera- or display-entitled container's stored spec, adds
+// the accelerator access the host grants now and the spec lacks, persists the
+// spec when either changed it, and refuses the start when a pinned device is
+// gone.
+//
+// A display-only app pins NVIDIA's device nodes on a Jetson (see
+// needsNvidiaCDI). They are best-effort at creation and here: when a pin
+// cannot be re-resolved or saved, the app starts with the stored spec.
 //
 // A camera app pins the misc-major nodes its stack uses (/dev/nvmap on a
 // Jetson), whose minors are assigned at boot. One made before those were pinned
@@ -2411,7 +2416,8 @@ func (c *Client) refreshAcceleratorAccessForStart(ctx context.Context, container
 	appCfg := &appconfig.AppConfig{Entitlements: parseEntitlementsFromAnnotations(labels)}
 	gpu, npu := appCfg.HasEntitlement(appconfig.EntitlementGPU), appCfg.HasEntitlement(appconfig.EntitlementNPU)
 	camera := appCfg.HasEntitlement(appconfig.EntitlementCamera) || appCfg.HasEntitlement(appconfig.EntitlementVideo)
-	if !gpu && !npu && !camera {
+	required := gpu || npu || camera
+	if !required && !appCfg.HasEntitlement(appconfig.EntitlementDisplay) {
 		return nil
 	}
 
@@ -2443,6 +2449,12 @@ func (c *Client) refreshAcceleratorAccessForStart(ctx context.Context, container
 
 	refresh := localoci.RefreshHostDeviceNumbers(&spec)
 
+	if !required && (len(refresh.Errors) > 0 || len(refresh.Missing) > 0) {
+		c.logger.Warn("Could not re-resolve a display app's host device numbers; starting with the stored spec",
+			zap.String("app_name", appName), zap.Strings("missing", refresh.Missing), zap.Error(errors.Join(refresh.Errors...)))
+		return nil
+	}
+
 	// Do not persist a mixed generation when any required source is unresolved.
 
 	if len(refresh.Errors) > 0 {
@@ -2473,7 +2485,7 @@ func (c *Client) refreshAcceleratorAccessForStart(ctx context.Context, container
 		return nil
 	}
 	if perr := c.persistRefreshedSpec(ctx, container, info, &spec, appName, addedAccess); perr != nil {
-		if narrowed || refresh.Changed() {
+		if narrowed || (required && refresh.Changed()) {
 			return fmt.Errorf("persisting required device repair for %s: %w", appName, perr)
 		}
 		c.logger.Warn("Could not persist refreshed accelerator access; starting with the stored spec",
@@ -2787,8 +2799,9 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	// writes an exact pair records the path it came from), so this covers both
 	// the GPU's own device entries and the bind-mounted, cgroup-only pins that
 	// AMD compute, i2c and serial use. Which containers are refreshed is still
-	// gated on a GPU or NPU entitlement here, and those also gain the
-	// accelerator access the host offers now and their spec lacks.
+	// gated on a GPU, NPU, camera or display entitlement here, and GPU and NPU
+	// ones also gain the accelerator access the host offers now and their spec
+	// lacks.
 	if devErr := c.refreshAcceleratorAccessForStart(ctx, container, appName, containerLabels); devErr != nil {
 		// Preflight: the app declared hardware this host no longer has. Starting
 		// anyway produces a container that runs, fails inside the vendor runtime,

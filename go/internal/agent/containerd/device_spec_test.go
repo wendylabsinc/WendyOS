@@ -100,6 +100,9 @@ func TestDeviceRefresh_PersistenceThroughContainerdClient(t *testing.T) {
 		{"NPU repair", true, false, "npu"},
 		{"NPU required repair write fails", true, true, "npu"},
 		{"NPU optional annotation write fails", false, true, "npu"},
+		{"display repair", true, false, "display"},
+		{"display repair write fails", true, true, "display"},
+		{"display optional annotation write fails", false, true, "display"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			major, minor, err := localoci.ResolveDeviceNode(os.DevNull, "c", true)
@@ -132,7 +135,8 @@ func TestDeviceRefresh_PersistenceThroughContainerdClient(t *testing.T) {
 			}
 			client := &Client{client: remote, logger: zap.NewNop()}
 			err = client.refreshAcceleratorAccessForStart(context.Background(), ctr, "app", map[string]string{"sh.wendy/entitlement." + tc.label: ""})
-			if tc.stale && tc.writeFails {
+			// A display-only app starts with its stored spec when the repair cannot be saved.
+			if tc.stale && tc.writeFails && tc.label != "display" {
 				if !errors.Is(err, writeErr) || classifyStartError(err) != exitReasonStartFailed {
 					t.Fatalf("required repair failure hidden: %v", err)
 				}
@@ -200,7 +204,7 @@ func TestDeviceRefresh_UnresolvedSourceLeavesStoredSpecIntact(t *testing.T) {
 	for _, tc := range []struct {
 		entitlement string
 		invalid     bool
-	}{{"gpu", false}, {"gpu", true}, {"npu", false}, {"npu", true}} {
+	}{{"gpu", false}, {"gpu", true}, {"npu", false}, {"npu", true}, {"display", false}, {"display", true}} {
 		t.Run(fmt.Sprintf("%s/invalid=%t", tc.entitlement, tc.invalid), func(t *testing.T) {
 			source := filepath.Join(t.TempDir(), "device")
 			if tc.invalid {
@@ -228,10 +232,14 @@ func TestDeviceRefresh_UnresolvedSourceLeavesStoredSpecIntact(t *testing.T) {
 			}
 			client := &Client{client: remote, logger: zap.NewNop()}
 			err = client.refreshAcceleratorAccessForStart(context.Background(), ctr, "app", map[string]string{"sh.wendy/entitlement." + tc.entitlement: ""})
-			if err == nil {
+			// A display-only app's device nodes are best-effort: it starts.
+			if tc.entitlement == "display" {
+				if err != nil {
+					t.Fatalf("display app refused: %v", err)
+				}
+			} else if err == nil {
 				t.Fatal("unresolved device accepted")
-			}
-			if !tc.invalid && !errors.Is(err, ErrDeviceUnavailable) {
+			} else if !tc.invalid && !errors.Is(err, ErrDeviceUnavailable) {
 				t.Fatalf("missing device classification: %v", err)
 			}
 			if len(store.masks) != 0 || !bytes.Equal(store.record.Spec.GetValue(), raw) {
@@ -444,6 +452,27 @@ func TestAcceleratorAccessRefresh_GrantWriteFailureStillStarts(t *testing.T) {
 	}
 	if !bytes.Equal(store.record.Spec.GetValue(), raw) {
 		t.Fatal("stored spec changed despite the failed write")
+	}
+}
+
+// Display next to an entitlement that needs its devices changes nothing: a
+// missing device still refuses the start.
+func TestDeviceRefresh_DisplayDoesNotRelaxRequiredDevices(t *testing.T) {
+	withoutHostAccelerators(t)
+	for _, entitlement := range []string{"gpu", "npu", "camera", "video"} {
+		t.Run(entitlement, func(t *testing.T) {
+			spec := localoci.DefaultSpec("/rootfs", nil)
+			spec.Linux.Devices = []localoci.LinuxDevice{{Path: filepath.Join(t.TempDir(), "gone"), Type: "c", Major: 226, Minor: 128}}
+			raw, err := json.Marshal(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, ctr, _ := loadDeviceSpecContainer(t, raw)
+			labels := map[string]string{"sh.wendy/entitlement." + entitlement: "", "sh.wendy/entitlement.display": ""}
+			if err := client.refreshAcceleratorAccessForStart(context.Background(), ctr, "app", labels); !errors.Is(err, ErrDeviceUnavailable) {
+				t.Fatalf("missing device accepted: %v", err)
+			}
+		})
 	}
 }
 
