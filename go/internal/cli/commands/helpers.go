@@ -1173,8 +1173,10 @@ func connectToAgent(ctx context.Context, opts ...resolveOption) (*grpcclient.Age
 		conn, err = connectToAgentInner(ctx, opts...)
 	}
 	if err != nil {
-		if cloudConn, cloudErr, attempted := connectUnresolvedCloudName(ctx, deviceFlag, err, opts...); attempted {
-			conn, err = cloudConn, cloudErr
+		if target, cloudErr, attempted := connectUnresolvedCloudName(ctx, deviceFlag, err, opts...); attempted {
+			if err = cloudErr; err == nil {
+				conn, err = selectedAgent(target)
+			}
 		}
 	}
 	if err == nil {
@@ -3610,11 +3612,8 @@ func resolveTarget(ctx context.Context, opts ...resolveOption) (*SelectedDevice,
 			if localMissDefersToCloud(ctx, device, err) {
 				err = &cloudNameResolutionError{known.err}
 			}
-		} else if conn, cloudErr, attempted := connectUnresolvedCloudName(ctx, device, err, opts...); attempted {
-			err = cloudErr
-			if err == nil {
-				sel = &SelectedDevice{Agent: conn}
-			}
+		} else if target, cloudErr, attempted := connectUnresolvedCloudName(ctx, device, err, opts...); attempted {
+			sel, err = target, cloudErr
 		}
 	}
 	if err != nil {
@@ -3672,11 +3671,7 @@ func resolveTargetInner(ctx context.Context, opts ...resolveOption) (*SelectedDe
 		if cfg.device != "" {
 			deviceName = cfg.device
 		}
-		conn, err := connectToCloudAgent(ctx, cloudCfg.CloudGRPC, deviceName, cloudCfg.BrokerURL)
-		if err != nil {
-			return nil, err
-		}
-		return &SelectedDevice{Agent: conn}, nil
+		return connectToCloudTarget(ctx, cloudCfg.CloudGRPC, deviceName, cloudCfg.BrokerURL)
 	}
 
 	device := cfg.device

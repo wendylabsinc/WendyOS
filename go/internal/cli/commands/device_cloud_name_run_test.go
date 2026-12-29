@@ -76,14 +76,14 @@ func TestRunCloudNameFailureDoesNotRetryThroughUnpinnedSession(t *testing.T) {
 				return nil
 			}
 			cloudCalls, fallbackCalls, updateCalls := 0, 0, 0
-			connectCloudLookupFn = func(_ context.Context, auth *config.AuthConfig, name, _ string, expected *certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
+			connectCloudLookupFn = func(_ context.Context, auth *config.AuthConfig, name, _ string, expected *certs.WendyIdentity) (*SelectedDevice, error) {
 				cloudCalls++
 				if auth.CloudGRPC != pin.CloudGRPC || cloudAuthOrgID(auth) != int32(pin.OrgID) || name != "42" || expected == nil || expected.EntityID != "42" {
 					t.Fatalf("Cloud lookup escaped pin: auth=%s org=%d selector=%q expected=%+v", auth.CloudGRPC, cloudAuthOrgID(auth), name, expected)
 				}
 				return nil, tc.want
 			}
-			cloudFallbackConnectFn = func(context.Context, *config.Config, string) (*grpcclient.AgentConnection, error) {
+			cloudFallbackConnectFn = func(context.Context, *config.Config, string) (*SelectedDevice, error) {
 				fallbackCalls++
 				return nil, errors.New("unpinned Cloud fallback must not run")
 			}
@@ -148,7 +148,7 @@ func TestRunFinalCloudFallbackUsesPinnedSession(t *testing.T) {
 	}
 	ensureFreshCertificateFn = func(context.Context, *config.AuthConfig) error { return nil }
 	calls := 0
-	connectCloudLookupFn = func(_ context.Context, auth *config.AuthConfig, selector, _ string, expected *certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
+	connectCloudLookupFn = func(_ context.Context, auth *config.AuthConfig, selector, _ string, expected *certs.WendyIdentity) (*SelectedDevice, error) {
 		calls++
 		if auth.Name != "pinned" || selector != pin.AssetID || expected == nil || expected.EntityID != pin.AssetID || expected.OrgID != int32(pin.OrgID) {
 			t.Fatalf("Cloud lookup = session %q, selector %q, expected %+v; want the pinned session and asset", auth.Name, selector, expected)

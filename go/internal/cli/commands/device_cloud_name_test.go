@@ -38,12 +38,12 @@ func TestKnownCloudNameSkipsProviderAndDNSDiscovery(t *testing.T) {
 	}
 	want := &grpcclient.AgentConnection{}
 	calls := 0
-	connectCloudLookupFn = func(_ context.Context, auth *config.AuthConfig, name, _ string, expected *certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
+	connectCloudLookupFn = func(_ context.Context, auth *config.AuthConfig, name, _ string, expected *certs.WendyIdentity) (*SelectedDevice, error) {
 		calls++
 		if auth.CloudGRPC != "cloud.test:443" || name != "42" || expected == nil || expected.OrgID != 7 || expected.EntityID != "42" {
 			t.Fatal("Cloud shortcut lost the pinned device or session")
 		}
-		return want, nil
+		return &SelectedDevice{Agent: want}, nil
 	}
 	selected, err := resolveTarget(context.Background(), SelectDevice("known-camera"), SuppressUpdateCheck())
 	if err != nil || selected == nil || selected.Agent != want || calls != 1 {
@@ -103,7 +103,7 @@ func TestKnownCloudNameFailureFallsBackToLocalPath(t *testing.T) {
 	stubKnownCloudNameLocalPath(t)
 	offline := commandErrorf(errDeviceOffline, "device is enrolled but offline")
 	calls := 0
-	connectCloudLookupFn = func(context.Context, *config.AuthConfig, string, string, *certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
+	connectCloudLookupFn = func(context.Context, *config.AuthConfig, string, string, *certs.WendyIdentity) (*SelectedDevice, error) {
 		calls++
 		return nil, offline
 	}
@@ -130,7 +130,7 @@ func TestKnownCloudNameFailureReportsCloudErrorAfterLocalMiss(t *testing.T) {
 	} {
 		*lookups = 0
 		calls := 0
-		connectCloudLookupFn = func(context.Context, *config.AuthConfig, string, string, *certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
+		connectCloudLookupFn = func(context.Context, *config.AuthConfig, string, string, *certs.WendyIdentity) (*SelectedDevice, error) {
 			calls++
 			return nil, want
 		}
@@ -149,7 +149,7 @@ func TestKnownCloudNameRefusalSkipsLocalPath(t *testing.T) {
 		return nil
 	}
 	for _, want := range []error{refuseIdentity("saved device identity changed"), context.Canceled} {
-		connectCloudLookupFn = func(context.Context, *config.AuthConfig, string, string, *certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
+		connectCloudLookupFn = func(context.Context, *config.AuthConfig, string, string, *certs.WendyIdentity) (*SelectedDevice, error) {
 			return nil, want
 		}
 		if _, err := resolveTarget(context.Background(), knownCloudNameOptions...); !errors.Is(err, want) || *lookups != 0 {
@@ -192,7 +192,7 @@ func stubUnresolvedCloudPinSideEffects(t *testing.T) {
 		connectCloudLookupFn, ensureFreshCertificateFn, checkAndOfferUpdateFn = oldCloud, oldFresh, oldUpdate
 	})
 	ensureFreshCertificateFn = func(context.Context, *config.AuthConfig) error { return nil }
-	connectCloudLookupFn = func(context.Context, *config.AuthConfig, string, string, *certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
+	connectCloudLookupFn = func(context.Context, *config.AuthConfig, string, string, *certs.WendyIdentity) (*SelectedDevice, error) {
 		t.Fatal("refused Cloud session reached device discovery or connection")
 		return nil, nil
 	}
@@ -272,7 +272,7 @@ func TestUnresolvedCloudNameSelectsPinnedSessionBeforeCurrentContext(t *testing.
 				return nil
 			}
 			want := &grpcclient.AgentConnection{Host: "ci-mesh-2", IsMTLS: true}
-			connectCloudLookupFn = func(_ context.Context, selected *config.AuthConfig, name, _ string, expected *certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
+			connectCloudLookupFn = func(_ context.Context, selected *config.AuthConfig, name, _ string, expected *certs.WendyIdentity) (*SelectedDevice, error) {
 				connected = true
 				if !prepared || selected.Name != matching.Name || selected.CloudGRPC != matching.CloudGRPC ||
 					selected.Certificates[0].OrganizationID != matching.Certificates[0].OrganizationID ||
@@ -286,11 +286,11 @@ func TestUnresolvedCloudNameSelectsPinnedSessionBeforeCurrentContext(t *testing.
 				} else if expected == nil || *expected != *tc.expected {
 					t.Fatalf("expected identity = %+v, want %+v", expected, tc.expected)
 				}
-				return want, nil
+				return &SelectedDevice{Agent: want}, nil
 			}
-			conn, err, attempted := connectUnresolvedCloudName(context.Background(), "ci-mesh-2", unresolvedCloudNameError(), SuppressUpdateCheck())
-			if err != nil || conn != want || !attempted || !connected {
-				t.Fatalf("connection = %p, %v, attempted=%v, connected=%v; want saved device", conn, err, attempted, connected)
+			target, err, attempted := connectUnresolvedCloudName(context.Background(), "ci-mesh-2", unresolvedCloudNameError(), SuppressUpdateCheck())
+			if err != nil || target == nil || target.Agent != want || !attempted || !connected {
+				t.Fatalf("target = %+v, %v, attempted=%v, connected=%v; want saved device", target, err, attempted, connected)
 			}
 		})
 	}
@@ -387,15 +387,15 @@ func TestUnresolvedCloudNameMatchesTenantPinOnAnyEndpoint(t *testing.T) {
 		DevicePins: map[string]config.DevicePin{"ci-mesh-2": pin},
 	})
 	want := &grpcclient.AgentConnection{Host: "ci-mesh-2", IsMTLS: true}
-	connectCloudLookupFn = func(_ context.Context, selected *config.AuthConfig, name, _ string, expected *certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
+	connectCloudLookupFn = func(_ context.Context, selected *config.AuthConfig, name, _ string, expected *certs.WendyIdentity) (*SelectedDevice, error) {
 		if selected.Name != staging.Name || name != device || expected == nil || expected.Principal != pin.Principal {
 			t.Fatalf("Cloud lookup = session %q, selector %q, expected %+v; want the staging tenant's session and pinned device", selected.Name, name, expected)
 		}
-		return want, nil
+		return &SelectedDevice{Agent: want}, nil
 	}
-	conn, err, attempted := connectUnresolvedCloudName(context.Background(), "ci-mesh-2", unresolvedCloudNameError(), SuppressUpdateCheck())
-	if conn != want || err != nil || !attempted {
-		t.Fatalf("connection = %p, %v, attempted=%v; want the pinned tenant device", conn, err, attempted)
+	target, err, attempted := connectUnresolvedCloudName(context.Background(), "ci-mesh-2", unresolvedCloudNameError(), SuppressUpdateCheck())
+	if err != nil || target == nil || target.Agent != want || !attempted {
+		t.Fatalf("target = %+v, %v, attempted=%v; want the pinned tenant device", target, err, attempted)
 	}
 }
 
@@ -470,12 +470,12 @@ func TestNamedCloudDeviceResolvesThroughBothAgentEntryPoints(t *testing.T) {
 			findDeviceByIDFn = func(context.Context, string) *SelectedDevice { return nil }
 			want := &grpcclient.AgentConnection{Host: "ci-mesh-2", IsMTLS: true}
 			calls := 0
-			connectCloudLookupFn = func(_ context.Context, _ *config.AuthConfig, name, _ string, expected *certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
+			connectCloudLookupFn = func(_ context.Context, _ *config.AuthConfig, name, _ string, expected *certs.WendyIdentity) (*SelectedDevice, error) {
 				calls++
 				if name != deviceFlag || expected != nil {
 					t.Fatalf("cloud selection = %q, %+v; want the explicitly named device", name, expected)
 				}
-				return want, nil
+				return &SelectedDevice{Agent: want}, nil
 			}
 			opts := []resolveOption{SuppressUpdateCheck(), SuppressProvisioningHint(), DisableSessionBroker(), NonInteractive(), ExcludeProviders("local")}
 			var got *grpcclient.AgentConnection
@@ -510,7 +510,7 @@ func TestUnresolvedCloudNamePreservesPinnedIdentityAndCloudErrors(t *testing.T) 
 		commandErrorf(errDeviceOffline, "device is enrolled but offline"),
 		refuseIdentity("saved device identity changed"),
 	} {
-		connectCloudLookupFn = func(_ context.Context, _ *config.AuthConfig, name, _ string, expected *certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
+		connectCloudLookupFn = func(_ context.Context, _ *config.AuthConfig, name, _ string, expected *certs.WendyIdentity) (*SelectedDevice, error) {
 			if name != "42" || expected == nil || expected.EntityID != "42" || expected.OrgID != 7 {
 				t.Fatalf("cloud selection = %q, %+v; want pinned asset 42 in org 7", name, expected)
 			}
@@ -528,7 +528,7 @@ func TestUnresolvedCloudNameNeverReinterpretsEndpointsOrRefusals(t *testing.T) {
 	t.Setenv(runNoCloudFallbackEnv, "")
 	old := connectCloudLookupFn
 	t.Cleanup(func() { connectCloudLookupFn = old })
-	connectCloudLookupFn = func(context.Context, *config.AuthConfig, string, string, *certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
+	connectCloudLookupFn = func(context.Context, *config.AuthConfig, string, string, *certs.WendyIdentity) (*SelectedDevice, error) {
 		t.Fatal("Cloud must not replace the requested endpoint or bypass a refusal")
 		return nil, nil
 	}
