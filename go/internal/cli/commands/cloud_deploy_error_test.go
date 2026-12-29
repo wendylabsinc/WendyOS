@@ -23,8 +23,13 @@ func TestCloudUploadFailureMessageAndClassification(t *testing.T) {
 		if strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "attempt") || strings.Contains(err.Error(), "5000") || strings.Contains(err.Error(), "isn't available") || len(err.Error()) > 400 {
 			t.Fatalf("verbose/internal message: %q", err)
 		}
-		if ErrorClass(err) != "device_unreachable" || ExecutionErrorClass(err) != "device_unreachable" {
-			t.Fatalf("classes = %q/%q", ErrorClass(err), ExecutionErrorClass(err))
+		// Only a failed reconnect says anything about reaching the device.
+		class := "transfer_failed"
+		if reconnect != nil {
+			class = "device_unreachable"
+		}
+		if ErrorClass(err) != class || ExecutionErrorClass(err) != class {
+			t.Fatalf("reconnect=%v: classes = %q/%q, want %q", reconnect, ErrorClass(err), ExecutionErrorClass(err), class)
 		}
 		if !errors.Is(err, upload) || (reconnect != nil && !errors.Is(err, reconnect)) {
 			t.Fatalf("lost causes: %v", err)

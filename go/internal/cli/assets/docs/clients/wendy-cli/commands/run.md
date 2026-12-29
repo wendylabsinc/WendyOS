@@ -516,9 +516,10 @@ that failed deployment. The CLI reports the device (or its Cloud ID if unnamed)
 and bytes sent across resume attempts against the largest upload plan. Check
 that the device is online with `wendy cloud discover`, then retry. A single-service
 upload gets up to three attempts and skips chunks already staged on the device.
-An unrecovered connection loss during upload, a failed upload reconnect (including
-its deadline), or a disconnect while waiting for the app's start acknowledgement
-is `device_unreachable`: exit status 5, with `retryable: true` in JSON mode.
+A failed upload reconnect (including its deadline) or a disconnect while waiting
+for the app's start acknowledgement is `device_unreachable`: exit status 5. Any
+other unrecovered connection loss during upload is `transfer_failed`: exit status
+1. Both have `retryable: true` in JSON mode.
 
 In `auto` mode, an old Agent missing the required chunk RPCs still takes the
 existing authorized registry route. Image preparation refusals and other

@@ -85,7 +85,7 @@ func TestComposeCloudV2DoesNotFallBackToTheRegistry(t *testing.T) {
 				t.Fatalf("raw cause exposed: %v", err)
 			}
 			if tc.drop {
-				if ExecutionErrorClass(err) != "device_unreachable" || !strings.Contains(err.Error(), cloudRegistryFallbackNote) || !strings.Contains(err.Error(), cloudRegistryRetryHint) {
+				if ExecutionErrorClass(err) != "transfer_failed" || !strings.Contains(err.Error(), cloudRegistryFallbackNote) || !strings.Contains(err.Error(), cloudRegistryRetryHint) {
 					t.Fatalf("drop message/class: %v", err)
 				}
 			} else {
