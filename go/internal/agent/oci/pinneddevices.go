@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 )
@@ -43,14 +44,15 @@ type DeviceRefresh struct {
 	// Updated describes each device whose pinned pair no longer matched the
 	// host and was rewritten, as "path (old -> new)".
 	Updated []string
-	// Removed names legacy synthetic devices dropped during platform migration.
+	// Removed names legacy synthetic devices dropped during platform migration,
+	// and screen nodes the host no longer has.
 	Removed []string
 	// RulesChanged reports a repair to device access rules.
 	RulesChanged bool
 	// Missing names the pinned devices that no longer exist on the host at all.
 	// Their numbers are left alone: there is nothing to re-resolve them to, and
 	// a device that is genuinely gone is a different problem from one that
-	// moved.
+	// moved. An absent screen node is in Removed instead.
 	Missing []string
 	// Errors retains non-absence failures such as permissions and wrong types.
 	Errors []error
@@ -196,6 +198,7 @@ func refreshHostDeviceNumbers(spec *Spec) DeviceRefresh {
 	}
 
 	out.Removed = removeLegacyNVIDIAFallback(spec)
+	out.Removed = append(out.Removed, removeAbsentScreenNodes(spec)...)
 
 	// The record is the only way to reach a cgroup-only pin, but device entries
 	// carry their own path, so union the two rather than trusting the record to
@@ -376,6 +379,48 @@ func reconcileDeviceRules(spec *Spec, original, resolved, recorded []PinnedDevic
 	}
 	spec.Linux.Resources.Devices = rules
 	return true, nil
+}
+
+// screenNodeRe matches the device nodes of a screen: DRM cards and framebuffers.
+var screenNodeRe = regexp.MustCompile(`^/dev/(dri/card|fb)[0-9]+$`)
+
+// removeAbsentScreenNodes drops the screen nodes the host no longer has, with
+// their pins and rules. They follow the screen, not the accelerator: a
+// framebuffer exists only while a screen is connected, and a screen connected
+// at boot renumbers the cards. The nodes the host has now are in its CDI spec.
+func removeAbsentScreenNodes(spec *Spec) []string {
+	pins := unionWithDeviceList(decodePinnedDevices(spec), spec)
+	absent := make(map[string]bool)
+	gone, inUse := make(map[devicePair]bool), make(map[devicePair]bool)
+	for _, pin := range pins {
+		if !pin.Static && screenNodeRe.MatchString(pin.sourcePath()) {
+			if _, _, err := resolvePinnedDevice(pin); errors.Is(err, os.ErrNotExist) {
+				absent[pin.Path] = true
+				gone[pairFor(pin)] = true
+				continue
+			}
+		}
+		inUse[pairFor(pin)] = true
+	}
+	if len(absent) == 0 {
+		return nil
+	}
+
+	spec.Linux.Devices = slices.DeleteFunc(spec.Linux.Devices, func(d LinuxDevice) bool { return absent[d.Path] })
+	if spec.Linux.Resources != nil {
+		// A rule goes only when no device that stays has the same numbers.
+		spec.Linux.Resources.Devices = slices.DeleteFunc(spec.Linux.Resources.Devices, func(rule LinuxDeviceCgroup) bool {
+			if rule.Major == nil || rule.Minor == nil {
+				return false
+			}
+			pair := devicePair{rule.Type, *rule.Major, *rule.Minor}
+			return gone[pair] && !inUse[pair]
+		})
+	}
+	kept := slices.DeleteFunc(decodePinnedDevices(spec), func(pin PinnedDevice) bool { return absent[pin.Path] })
+	delete(spec.Annotations, pinnedDevicesAnnotation)
+	encodePinnedDevices(spec, kept)
+	return slices.Sorted(maps.Keys(absent))
 }
 
 // Older agents added five synthetic NVIDIA entries wherever no NVIDIA node was
