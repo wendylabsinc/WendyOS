@@ -223,6 +223,8 @@ confirm() {
     return 0
   fi
   local answer terminal_sequence=$'\033''\[[0-?]*[ -/]*[@-~]'
+  # Byte ranges: a collating locale reorders or rejects them.
+  local LC_ALL=C
   while true; do
     printf "%s [y/N] " "$1"
     if ! read -r answer </dev/tty || [[ -z "$answer" ]]; then
