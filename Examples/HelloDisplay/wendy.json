@@ -1,0 +1,10 @@
+{
+    "appId": "sh.wendy.examples.hellodisplay",
+    "platform": "linux",
+    "version": "1.0.0",
+    "entitlements": [
+        {
+            "type": "display"
+        }
+    ]
+}

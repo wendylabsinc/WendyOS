@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>HelloDisplay</title>
+<style>
+  body { margin: 0; overflow: hidden; background: #0b0f14; color: #fff; font: 4vh sans-serif; }
+  .card { position: absolute; width: 22vw; height: 22vh; border-radius: 2vw; opacity: .85;
+          background: linear-gradient(135deg, #3af, #a3f); box-shadow: 0 2vh 6vh rgba(0, 0, 0, .6);
+          animation: move 3s ease-in-out infinite alternate; }
+  @keyframes move { from { transform: translate(0, 0) rotate(0) scale(1); }
+                    to { transform: translate(70vw, 50vh) rotate(180deg) scale(1.4); } }
+  #status { position: absolute; left: 4vw; bottom: 6vh; text-shadow: 0 0 2vh #000; }
+  #fps { font-size: 18vh; font-weight: bold; }
+</style>
+<div id="cards"></div>
+<div id="status"><div id="fps">0 fps</div><div id="driver"></div></div>
+<script>
+// Moving cards with shadows, so the frame rate means something.
+const cards = document.getElementById('cards');
+for (let i = 0; i < 24; i++) {
+  const card = document.createElement('div');
+  card.className = 'card';
+  card.style.left = (i % 6) * 4 + 'vw';
+  card.style.top = (i % 4) * 8 + 'vh';
+  card.style.animationDelay = -i * 0.13 + 's';
+  cards.appendChild(card);
+}
+
+// With no GPU driver Chromium offers no WebGL and draws the page on the CPU.
+const gl = document.createElement('canvas').getContext('webgl');
+const driver = gl
+  ? gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info').UNMASKED_RENDERER_WEBGL)
+  : 'no GPU driver: drawn on the CPU';
+document.getElementById('driver').textContent = driver;
+
+let frames = 0;
+requestAnimationFrame(function frame() {
+  frames++;
+  requestAnimationFrame(frame);
+});
+
+// start.sh copies lines that start with "HelloDisplay: " to the app log.
+let seconds = 0;
+setInterval(() => {
+  document.getElementById('fps').textContent = frames + ' fps';
+  if (++seconds === 5 || seconds % 60 === 0) console.log('HelloDisplay: ' + frames + ' fps, ' + driver);
+  frames = 0;
+}, 1000);
+</script>
