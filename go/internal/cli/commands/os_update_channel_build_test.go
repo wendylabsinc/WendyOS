@@ -199,8 +199,8 @@ func TestDeviceUpdateChecksTheBuildWithTheOutcome(t *testing.T) {
 	t.Cleanup(func() { maybeCheckOSUpdateFn = osStep })
 	var stepErr error
 	maybeCheckOSUpdateFn = func(ctx context.Context, v *agentpb.GetAgentVersionResponse, c *grpcclient.AgentConnection,
-		nightly, yes bool, url string, pr int, reapplyBinary bool) (osUpdateOutcome, error) {
-		outcome, err := osStep(ctx, v, c, nightly, yes, url, pr, reapplyBinary)
+		nightly, yes bool, url string, pr int, reapplyBinary, noDrivers bool) (osUpdateOutcome, error) {
+		outcome, err := osStep(ctx, v, c, nightly, yes, url, pr, reapplyBinary, noDrivers)
 		stepErr = err
 		return outcome, err
 	}

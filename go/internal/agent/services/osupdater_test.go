@@ -22,7 +22,7 @@ type fakeUpdater struct {
 func (f fakeUpdater) name() string    { return f.nameVal }
 func (f fakeUpdater) detect() bool    { return f.detectVal }
 func (f fakeUpdater) available() bool { return f.availableVal }
-func (f fakeUpdater) install(context.Context, string, func(string, int32)) error {
+func (f fakeUpdater) install(context.Context, string, driverGate, func(string, int32)) error {
 	return nil
 }
 func (f fakeUpdater) commit() oshealth.UpdaterResult   { return oshealth.UpdaterResult{} }

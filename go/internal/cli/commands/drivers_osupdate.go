@@ -155,7 +155,7 @@ func warnDriverAddonsBeforeUpdate(ctx context.Context, conn *grpcclient.AgentCon
 		default:
 			// --no-drivers: the operator has already accepted this, so it is
 			// reported but never blocks.
-			cliLogln("  %s: rebuild published for kernel %s — reinstall after the update", name, targetKernel)
+			cliLogln("  %s: rebuild published for kernel %s — not staged before the update", name, targetKernel)
 		}
 	}
 	return pf
@@ -350,8 +350,9 @@ func countAddons(n int) string {
 }
 
 // confirmDriverPreflight turns the pre-flight verdict into a decision. The tool
-// cannot tell a critical NIC driver from a webcam, so it asks rather than guessing.
-func confirmDriverPreflight(pf driverPreflight) error {
+// cannot tell a critical NIC driver from a webcam, so it asks rather than
+// guessing, and fails when it cannot ask.
+func confirmDriverPreflight(pf driverPreflight, canAsk bool) error {
 	cliLogln("")
 	if pf.unreadable != "" {
 		cliLogln("%s", tui.WarningMessage("The device's driver add-ons could not be read, so this update may remove one."))
@@ -362,7 +363,7 @@ func confirmDriverPreflight(pf driverPreflight) error {
 		}
 	}
 
-	if !isInteractiveTerminal() {
+	if !canAsk {
 		return fmt.Errorf("aborted: the device would update without %s (re-run with --no-drivers to update anyway)",
 			driverPreflightSubject(pf))
 	}
