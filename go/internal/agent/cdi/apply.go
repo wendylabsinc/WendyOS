@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/oci"
@@ -78,6 +79,19 @@ func editsFor(cdiSpec *CDISpecification, deviceName string) (*CDIContainerEdits,
 		edits.Hooks = append(edits.Hooks, part.Hooks...)
 	}
 	return &edits, nil
+}
+
+// DropScreenNodes removes the screen's device nodes (oci.IsScreenNode) from
+// the spec. An app without the display entitlement gets the accelerator, not
+// the screen.
+func (s *CDISpecification) DropScreenNodes() {
+	isScreen := func(n CDIDeviceNode) bool { return oci.IsScreenNode(n.Path) || oci.IsScreenNode(n.HostPath) }
+	if s.ContainerEdits != nil {
+		s.ContainerEdits.DeviceNodes = slices.DeleteFunc(s.ContainerEdits.DeviceNodes, isScreen)
+	}
+	for i := range s.Devices {
+		s.Devices[i].ContainerEdits.DeviceNodes = slices.DeleteFunc(s.Devices[i].ContainerEdits.DeviceNodes, isScreen)
+	}
 }
 
 func applyContainerEdits(spec *oci.Spec, edits *CDIContainerEdits) error {

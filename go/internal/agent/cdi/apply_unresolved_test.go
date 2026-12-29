@@ -200,3 +200,24 @@ func TestApplyCDIDevice_SymlinkSurvivesRefresh(t *testing.T) {
 		t.Fatalf("valid mapping rejected: %+v", result)
 	}
 }
+
+// DropScreenNodes removes the screen's nodes from the list's shared edits and
+// from each device's, and leaves the rest.
+func TestDropScreenNodes(t *testing.T) {
+	nodes := func() []CDIDeviceNode {
+		return []CDIDeviceNode{
+			{Path: "/dev/dri/card0"}, {Path: "/dev/dri/renderD128"}, {Path: "/dev/fb0"},
+			{Path: "/dev/nvidia0"}, {Path: "/dev/screen", HostPath: "/dev/dri/card1"},
+		}
+	}
+	cdiSpec := &CDISpecification{
+		ContainerEdits: &CDIContainerEdits{DeviceNodes: nodes()},
+		Devices:        []CDIDevice{{Name: "all", ContainerEdits: CDIContainerEdits{DeviceNodes: nodes()}}},
+	}
+	cdiSpec.DropScreenNodes()
+	for _, got := range [][]CDIDeviceNode{cdiSpec.ContainerEdits.DeviceNodes, cdiSpec.Devices[0].ContainerEdits.DeviceNodes} {
+		if len(got) != 2 || got[0].Path != "/dev/dri/renderD128" || got[1].Path != "/dev/nvidia0" {
+			t.Errorf("nodes left: %+v", got)
+		}
+	}
+}

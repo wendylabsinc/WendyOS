@@ -1646,7 +1646,7 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 	// Apply the NVIDIA CDI spec before entitlements so that entitlements can
 	// override CDI-injected env vars (e.g. NVIDIA_VISIBLE_DEVICES=void → =all).
 	if needsNvidiaCDI(appCfg) {
-		if cdiErr := c.applyNvidiaCDI(spec); cdiErr != nil {
+		if cdiErr := c.applyNvidiaCDI(spec, appCfg); cdiErr != nil {
 			// A CDI spec that names devices this host cannot resolve is a
 			// broken hand-off, not an absent one: give a gpu-entitled app that
 			// container and it starts cleanly, then dies at its first CUDA
@@ -2329,7 +2329,11 @@ func (c *Client) createContainer(ctx context.Context, req *agentpb.CreateContain
 // on a Jetson the EGL/GLES userspace a display app needs arrives through this
 // same injection. A warning naming a GPU would send someone debugging a
 // display-only app looking for an entitlement it never declared.
-func (c *Client) applyNvidiaCDI(spec *localoci.Spec) error {
+//
+// Without the display entitlement the screen's device nodes are left out: a
+// gpu app gets the accelerator only.
+func (c *Client) applyNvidiaCDI(spec *localoci.Spec, appCfg *appconfig.AppConfig) error {
+	display := appCfg.HasEntitlement(appconfig.EntitlementDisplay)
 	cdiSpec, specPath, err := loadNvidiaCDISpec()
 	if err != nil {
 		// No nvidia-ctk-generated CDI spec. On Tegra/L4T this is expected when the
@@ -2337,7 +2341,7 @@ func (c *Client) applyNvidiaCDI(spec *localoci.Spec) error {
 		// (JetPack 5 / r35, toolkit ≤1.11). Fall back to the NVIDIA Container
 		// Runtime CSV-mode file lists, which still ship on those images and list
 		// the real libcuda.so.1 plus the Tegra iGPU device nodes (WDY-1716).
-		if applied, csvErr := cdi.ApplyL4TCSV(spec); csvErr != nil {
+		if applied, csvErr := cdi.ApplyL4TCSV(spec, display); csvErr != nil {
 			c.logger.Warn("L4T CSV fallback failed; NVIDIA driver mounts may be incomplete", zap.Error(csvErr))
 		} else if applied > 0 {
 			c.logger.Info("Applied L4T CSV NVIDIA driver provisioning (no CDI spec; nvidia-ctk predates CDI)",
@@ -2349,6 +2353,9 @@ func (c *Client) applyNvidiaCDI(spec *localoci.Spec) error {
 		return fmt.Errorf("no NVIDIA CDI spec and no usable L4T CSV files: %w", err)
 	}
 
+	if !display {
+		cdiSpec.DropScreenNodes()
+	}
 	return c.applyNvidiaCDISpec(spec, cdiSpec, specPath)
 }
 

@@ -63,9 +63,9 @@ type l4tCSVEntry struct {
 //
 // Missing sources are skipped (never fatal) so a stale CSV entry cannot stop a
 // container from starting. Entries whose destination is already present in the
-// spec are skipped to avoid duplicates. Returns the number of mounts + device
-// nodes applied.
-func ApplyL4TCSV(spec *oci.Spec) (int, error) {
+// spec are skipped to avoid duplicates. The screen's device nodes are applied
+// only when display is set. Returns the number of mounts + device nodes applied.
+func ApplyL4TCSV(spec *oci.Spec, display bool) (int, error) {
 	entries, err := loadL4TCSVEntries(l4tCSVDir)
 	if err != nil {
 		return 0, err
@@ -113,7 +113,7 @@ func ApplyL4TCSV(spec *oci.Spec) (int, error) {
 			})
 			applied++
 		case csvDev:
-			if existingDevs[e.path] {
+			if existingDevs[e.path] || (!display && oci.IsScreenNode(e.path)) {
 				continue
 			}
 			major, minor, err := statDevice(e.path)

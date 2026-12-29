@@ -354,3 +354,57 @@ func TestCDIRefresh_ReportsADeviceThatStaysMissingWithoutRewriting(t *testing.T)
 		t.Errorf("want the missing device reported again, got %v", logs.All())
 	}
 }
+
+// Only the display entitlement gets the screen's device nodes: at creation,
+// and when a start adds the list's nodes to a stored container.
+func TestNvidiaCDI_ScreenNodesNeedTheDisplayEntitlement(t *testing.T) {
+	stubNVIDIAGPU(t, true)
+	currentNvidiaCDI(t)
+	node := func(path string, minor int) cdi.CDIDeviceNode {
+		major := 226
+		return cdi.CDIDeviceNode{Path: path, Major: &major, Minor: &minor}
+	}
+	loadNvidiaCDISpec = func() (*cdi.CDISpecification, string, error) {
+		return &cdi.CDISpecification{Devices: []cdi.CDIDevice{{Name: "all", ContainerEdits: cdi.CDIContainerEdits{
+			DeviceNodes: []cdi.CDIDeviceNode{node("/dev/dri/card0", 0), node("/dev/dri/renderD128", 128), node("/dev/fb0", 0)},
+		}}}}, "/etc/cdi/nvidia.yaml", nil
+	}
+	paths := func(spec *localoci.Spec) []string {
+		var got []string
+		for _, d := range spec.Linux.Devices {
+			got = append(got, d.Path)
+		}
+		return got
+	}
+	for name, tc := range map[string]struct {
+		labels map[string]string
+		want   []string
+	}{
+		"gpu": {gpuLabels, []string{"/dev/dri/renderD128"}},
+		"gpu and display": {map[string]string{"sh.wendy/entitlement.gpu": "", "sh.wendy/entitlement.display": ""},
+			[]string{"/dev/dri/card0", "/dev/dri/renderD128", "/dev/fb0"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			created := localoci.DefaultSpec("/rootfs", nil)
+			client := &Client{logger: zap.NewNop()}
+			appCfg := &appconfig.AppConfig{Entitlements: parseEntitlementsFromAnnotations(tc.labels)}
+			if err := client.applyNvidiaCDI(created, appCfg); err != nil {
+				t.Fatal(err)
+			}
+			if got := paths(created); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("new container: devices %v, want %v", got, tc.want)
+			}
+
+			store := &deviceSpecStore{record: containers.Container{ID: "app", Spec: &anypb.Any{TypeUrl: "test-spec", Value: storedGPUSpec(t)}}}
+			client, ctr := storedContainer(t, store, zap.NewNop())
+			client.refreshNvidiaCDIForStart(context.Background(), ctr, "app", tc.labels)
+			var stored localoci.Spec
+			if err := json.Unmarshal(store.record.Spec.GetValue(), &stored); err != nil {
+				t.Fatal(err)
+			}
+			if got := paths(&stored); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("stored container: devices %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

@@ -66,6 +66,10 @@ func (c *Client) refreshNvidiaCDIForStart(ctx context.Context, container contain
 		}
 		return
 	}
+	// As at creation: only the display entitlement gets the screen's nodes.
+	if !appCfg.HasEntitlement(appconfig.EntitlementDisplay) {
+		cdiSpec.DropScreenNodes()
+	}
 	device, ok := nvidiaCDIDeviceName(cdiSpec)
 	if !ok {
 		return

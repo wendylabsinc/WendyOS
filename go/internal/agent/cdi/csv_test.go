@@ -91,7 +91,7 @@ func TestApplyL4TCSV_MountsLibsAndDevices(t *testing.T) {
 	t.Cleanup(func() { statDevice = orig })
 
 	spec := newSpec()
-	applied, err := ApplyL4TCSV(spec)
+	applied, err := ApplyL4TCSV(spec, true)
 	if err != nil {
 		t.Fatalf("ApplyL4TCSV: %v", err)
 	}
@@ -137,7 +137,7 @@ func TestApplyL4TCSV_NoFiles(t *testing.T) {
 	t.Cleanup(func() { l4tCSVDir = orig })
 
 	spec := newSpec()
-	applied, err := ApplyL4TCSV(spec)
+	applied, err := ApplyL4TCSV(spec, true)
 	if err != nil {
 		t.Fatalf("ApplyL4TCSV: %v", err)
 	}
@@ -158,7 +158,7 @@ func TestApplyL4TCSV_SkipsDuplicateOfExistingSpecEntry(t *testing.T) {
 	// Pre-seed the same destination (e.g. another entitlement already mounted it).
 	spec.Mounts = append(spec.Mounts, oci.Mount{Destination: libFile, Source: "/other"})
 
-	applied, err := ApplyL4TCSV(spec)
+	applied, err := ApplyL4TCSV(spec, true)
 	if err != nil {
 		t.Fatalf("ApplyL4TCSV: %v", err)
 	}
@@ -173,5 +173,23 @@ func TestApplyL4TCSV_SkipsDuplicateOfExistingSpecEntry(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("duplicate mount destination created: %d entries", count)
+	}
+}
+
+// The screen's device nodes are for the display entitlement only.
+func TestApplyL4TCSV_ScreenNodesNeedDisplay(t *testing.T) {
+	useCSVDir(t, "dev, /dev/dri/card0\ndev, /dev/fb0\ndev, /dev/dri/renderD128\n")
+	orig := statDevice
+	statDevice = func(string) (int64, int64, error) { return 226, 0, nil }
+	t.Cleanup(func() { statDevice = orig })
+
+	for display, want := range map[bool]int{false: 1, true: 3} {
+		spec := newSpec()
+		if applied, err := ApplyL4TCSV(spec, display); err != nil || applied != want {
+			t.Errorf("display=%t: applied %d devices (%v), want %d", display, applied, err, want)
+		}
+		if !display && (len(spec.Linux.Devices) != 1 || spec.Linux.Devices[0].Path != "/dev/dri/renderD128") {
+			t.Errorf("display=false kept %+v", spec.Linux.Devices)
+		}
 	}
 }

@@ -381,8 +381,11 @@ func reconcileDeviceRules(spec *Spec, original, resolved, recorded []PinnedDevic
 	return true, nil
 }
 
-// screenNodeRe matches the device nodes of a screen: DRM cards and framebuffers.
 var screenNodeRe = regexp.MustCompile(`^/dev/(dri/card|fb)[0-9]+$`)
+
+// IsScreenNode reports whether path is a device node of a screen: a DRM card
+// or a framebuffer.
+func IsScreenNode(path string) bool { return screenNodeRe.MatchString(path) }
 
 // removeAbsentScreenNodes drops the screen nodes the host no longer has, with
 // their pins and rules. They follow the screen, not the accelerator: a
@@ -393,7 +396,7 @@ func removeAbsentScreenNodes(spec *Spec) []string {
 	absent := make(map[string]bool)
 	gone, inUse := make(map[devicePair]bool), make(map[devicePair]bool)
 	for _, pin := range pins {
-		if !pin.Static && screenNodeRe.MatchString(pin.sourcePath()) {
+		if !pin.Static && IsScreenNode(pin.sourcePath()) {
 			if _, _, err := resolvePinnedDevice(pin); errors.Is(err, os.ErrNotExist) {
 				absent[pin.Path] = true
 				gone[pairFor(pin)] = true
