@@ -39,11 +39,7 @@ func (s *DeviceInfoService) GetDeviceInfo(_ context.Context, _ *agentpbv2.GetDev
 		Featureset:      detectFeatureset(),
 	}
 
-	if v, ok := wendyOSVersion(); ok {
-		resp.OsVersion = &v
-	} else if _, distroVer := detectDistro(); distroVer != "" {
-		resp.OsVersion = &distroVer
-	}
+	resp.OsVersion = reportedOSVersion()
 
 	if data, err := os.ReadFile("/etc/wendyos/device-type"); err == nil {
 		v := strings.TrimSpace(string(data))
@@ -117,10 +113,7 @@ func fillHardwareIdentity(resp *agentpbv2.GetDeviceInfoResponse) {
 	if b.SerialNumber != "" {
 		resp.SerialNumber = &b.SerialNumber
 	}
-	if data, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil {
-		v := strings.TrimSpace(string(data))
-		resp.KernelVersion = &v
-	}
+	resp.KernelVersion = kernelVersion()
 	if data, err := os.ReadFile("/proc/uptime"); err == nil {
 		// "12345.67 98765.43": seconds up, then seconds idle.
 		secs, _, _ := strings.Cut(string(data), " ")
@@ -129,9 +122,7 @@ func fillHardwareIdentity(resp *agentpbv2.GetDeviceInfoResponse) {
 			resp.UptimeSeconds = &v
 		}
 	}
-	if v := detectL4TVersion(); v != "" {
-		resp.L4TVersion = &v
-	}
+	resp.L4TVersion = reportedL4TVersion()
 	ifaces := listNetworkInterfaces()
 	for _, iface := range ifaces {
 		resp.IpAddresses = append(resp.IpAddresses, iface.GetIpAddresses()...)

@@ -46,6 +46,10 @@ type Agent struct {
 	MTLSPort     int
 	OnRegistered func() // the device is reachable through the relay again
 	OnLost       func() // the relay stayed down after a registration; the device is not reachable
+	// Hardware reads what the device reports about itself, for Cloud's inventory.
+	// It runs before every lease request, so it must return quickly. Cloud keeps
+	// its stored value for each field left unset.
+	Hardware func() *pb.DeviceHardware
 	// ApplicationDial reaches only the dedicated end-to-end authenticated app
 	// admission protocol. An absent callback refuses ApplicationService; it
 	// must never fall through to an administrative or arbitrary local socket.
@@ -288,6 +292,22 @@ func (e *presenceBrokerError) Error() string {
 }
 func (e *presenceBrokerError) Unwrap() error { return e.err }
 
+// hardwareReport returns the report for the next lease request, or nil when
+// there is none. Cloud drops a report it cannot use and still issues the lease;
+// one that cannot be encoded would fail the request here instead, and take the
+// device offline over text that is only displayed.
+func (a *Agent) hardwareReport() *pb.DeviceHardware {
+	if a.Hardware == nil {
+		return nil
+	}
+	hw := a.Hardware()
+	if _, err := proto.Marshal(hw); err != nil {
+		a.Logger.Warn("leaving the hardware report out of the Cloud presence request", zap.Error(err))
+		return nil
+	}
+	return hw
+}
+
 // requestLease reads immutable agent keys and verifies Cloud's response. Only
 // the presence loop may remember, archive or apply the returned lease.
 func (a *Agent) requestLease(ctx context.Context) (*pb.IssuePresenceLeaseResponse, claims, error) {
@@ -304,7 +324,7 @@ func (a *Agent) requestLease(ctx context.Context) (*pb.IssuePresenceLeaseRespons
 		return nil, claims{}, err
 	}
 	defer conn.Close()
-	l, err := pb.NewTunnelAuthorizationServiceClient(conn).IssuePresenceLease(ctx, &pb.IssuePresenceLeaseRequest{AgentSigningPublicKeySpkiDer: publicDER(a.signing), AgentKeyAgreementPublicKeySpkiDer: publicDER(a.encryption), CorrelationId: uuid.NewString()})
+	l, err := pb.NewTunnelAuthorizationServiceClient(conn).IssuePresenceLease(ctx, &pb.IssuePresenceLeaseRequest{AgentSigningPublicKeySpkiDer: publicDER(a.signing), AgentKeyAgreementPublicKeySpkiDer: publicDER(a.encryption), CorrelationId: uuid.NewString(), Hardware: a.hardwareReport()})
 	if err != nil {
 		return nil, claims{}, &presenceLeaseRequestError{fmt.Errorf("requesting presence lease from %s (%s): %w", a.Endpoint, pb.TunnelAuthorizationService_IssuePresenceLease_FullMethodName, err)}
 	}
