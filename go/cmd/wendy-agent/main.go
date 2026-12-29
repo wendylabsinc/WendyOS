@@ -942,6 +942,7 @@ func main() {
 				client := &cloudrelay.Agent{Endpoint: endpoint, Verifier: &cloudrelay.Verifier{Issuer: issuer},
 					StateDir: filepath.Join(configPath, "cloud-relay"), Credentials: provisioningSvc.ProvisioningCerts,
 					Logger: logger, MTLSPort: mtlsPortNum, OnRegistered: cloudReachedMark(logger), OnLost: cloudLostMark(logger),
+					Hardware: services.PresenceHardware,
 					ApplicationDial: func(ctx context.Context) (net.Conn, error) {
 						applicationRelayMu.RLock()
 						listener := applicationRelayListener
