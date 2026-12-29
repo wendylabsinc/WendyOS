@@ -62,6 +62,9 @@ type Detection struct {
 }
 
 type Result struct {
+	// ReceivedAt includes time spent in the session queue when determining
+	// freshness. It belongs to the agent, never the model process.
+	ReceivedAt     time.Time   `json:"-"`
 	DroppedResults uint64      `json:"dropped_results,omitempty"`
 	Type           string      `json:"type"`
 	SourceID       string      `json:"source_id"`
@@ -379,6 +382,7 @@ func startWorker(ctx context.Context, argv []string, dir string, env []string, c
 				}
 				continue
 			}
+			result.ReceivedAt = time.Now()
 			result.DroppedResults = dropped
 			select {
 			case session.results <- result:

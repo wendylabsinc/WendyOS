@@ -23,7 +23,7 @@ type predictionDetection struct {
 // its width and height in pixels, and each detection's box normalised against
 // it as box_norm, next to the pixel box. A picture of unknown size adds
 // neither, and the detections keep only their pixel boxes.
-func addPicture(attributes map[string]any, detections []inference.Detection, width, height int) {
+func addPicture(attributes map[string]any, detections []inference.Detection, width, height int) []predictionDetection {
 	recorded := make([]predictionDetection, 0, len(detections))
 	for _, d := range detections {
 		p := predictionDetection{Label: d.Label, Score: d.Score, Box: d.Box}
@@ -36,6 +36,7 @@ func addPicture(attributes map[string]any, detections []inference.Detection, wid
 	if width > 0 && height > 0 {
 		attributes["width"], attributes["height"] = width, height
 	}
+	return recorded
 }
 
 // normalisedBox clamps a corner box in pixels of a width by height picture to

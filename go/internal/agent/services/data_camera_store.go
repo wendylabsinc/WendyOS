@@ -163,15 +163,18 @@ func (s *VideoService) whyPresetNotApplied(devID uint32, capture *data.SourceCap
 // asksForEncodedVideo reports whether a recording or a pre-roll ring of a
 // camera source with this capture block subscribes to its encoded video.
 func asksForEncodedVideo(capture *data.SourceCapture) bool {
+	if capture.DetectionsOnly() {
+		return false
+	}
 	primary, _ := subscriptionKindsFor(capture)
 	return primary == encodedFrames
 }
 
 // armsStandbyRing reports whether Arm would keep a pre-roll ring for the
-// listing: it keeps none for a snapshot source. A ring also takes a buffer
+// listing: it skips snapshots and detections-only sources. A ring also takes a buffer
 // and a camera Arm can join, which only Arm finds out.
 func armsStandbyRing(source data.Source) bool {
-	return source.Capture == nil || source.Capture.EffectiveMode() != captureModeSnapshot
+	return !source.Capture.DetectionsOnly() && source.Capture.EffectiveMode() != captureModeSnapshot
 }
 
 // DeployWarnings names each camera of the campaign present now whose video
@@ -196,10 +199,10 @@ func (a *cameraDataAdapter) DeployWarnings(ctx context.Context, campaign data.Ca
 	}
 	asksForFramesAlone := map[string]bool{}
 	for _, listing := range listed {
-		if campaign.BufferDuration() > 0 && armsStandbyRing(listing) {
+		if campaign.BufferDuration() > 0 && !readAs[listing.ID].DetectionsOnly() && armsStandbyRing(listing) {
 			readAs[listing.ID] = listing.Capture
 		}
-		if !listing.Capture.StoresVideo() {
+		if listing.Capture.StoresFrames() && !listing.Capture.StoresVideo() {
 			asksForFramesAlone[listing.ID] = true
 		}
 	}
