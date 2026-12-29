@@ -552,7 +552,7 @@
           },
           "required": ["type"],
           "additionalProperties": false,
-          "description": "Present to a locally-attached monitor as a Wayland client: GPU render nodes (/dev/dri) plus the WendyOS compositor's Wayland socket. At most one per app; requires a display-enabled WendyOS image."
+          "description": "Draw on a locally-attached monitor: GPU render nodes (/dev/dri). The image brings its own compositor. At most one per app."
         },
         {
           "properties": {

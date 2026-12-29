@@ -140,7 +140,7 @@ Your image bundles the rest of the Qualcomm AI Runtime. See [NPU access](/docs/h
 
 ### Display Entitlement
 
-The display entitlement allows your application to present to a locally-attached monitor as a Wayland client. This is essential for applications that draw directly to the screen without a web browser.
+The display entitlement allows your application to draw on a locally-attached monitor. Your image brings its own compositor, such as `cage` or Weston; see the [HelloDisplay example](https://github.com/wendylabsinc/WendyOS/tree/main/Examples/HelloDisplay).
 
 ```json
 {
@@ -152,20 +152,15 @@ When enabled, this entitlement:
 
 - Grants access to `/dev/dri` (GPU render nodes) with `rw` cgroup access (no `mknod`)
 - Adds membership in the `video` and `render` groups
-- Mounts the WendyOS compositor's Wayland socket and sets `WAYLAND_DISPLAY` / `XDG_RUNTIME_DIR`
 
 On NVIDIA Jetson, the GL/EGL userspace is injected from the host through CDI. On Raspberry Pi, the app's own mesa works against the vc4 kernel driver.
-
-<Callout type="info">
-  **Display-enabled image required**: The Wayland socket is present only on display-enabled WendyOS images. On headless images, the entitlement is accepted but nothing renders.
-</Callout>
 
 | Constraint | |
 |------------|--|
 | At most one `display` per app | enforced at validation |
 
 <Callout type="warning">
-  **Security boundary**: Apps **without** `display` never receive `/dev/dri` — the default GPU/display sandbox is unchanged.
+  **Security boundary**: Only apps with `display` or `gpu` can open `/dev/dri` devices. `gpu` gives the render nodes and, on NVIDIA Jetson, also the screen's card nodes, which NVIDIA's Wayland support needs.
 </Callout>
 
 ### Camera Entitlement
