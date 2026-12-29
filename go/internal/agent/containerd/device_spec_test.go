@@ -476,6 +476,37 @@ func TestDeviceRefresh_DisplayDoesNotRelaxRequiredDevices(t *testing.T) {
 	}
 }
 
+// A screen node the host no longer has is dropped from the stored spec, and
+// the app starts.
+func TestDeviceRefresh_AbsentScreenNodeDoesNotRefuseStart(t *testing.T) {
+	withoutHostAccelerators(t)
+	major, minor, err := localoci.ResolveDeviceNode(os.DevNull, "c", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := localoci.DefaultSpec("/rootfs", nil)
+	spec.Linux.Devices = []localoci.LinuxDevice{
+		{Path: os.DevNull, Type: "c", Major: major, Minor: minor},
+		{Path: "/dev/dri/card9999", Type: "c", Major: 226, Minor: 9999},
+		{Path: "/dev/fb9999", Type: "c", Major: 29, Minor: 9999},
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, ctr, store := loadDeviceSpecContainer(t, raw)
+	if err := client.refreshAcceleratorAccessForStart(context.Background(), ctr, "app", map[string]string{"sh.wendy/entitlement.gpu": ""}); err != nil {
+		t.Fatalf("absent screen nodes refused the start: %v", err)
+	}
+	var persisted localoci.Spec
+	if err := json.Unmarshal(store.record.Spec.GetValue(), &persisted); err != nil {
+		t.Fatal(err)
+	}
+	if len(persisted.Linux.Devices) != 1 || persisted.Linux.Devices[0].Path != os.DevNull {
+		t.Fatalf("stored devices after the start: %+v", persisted.Linux.Devices)
+	}
+}
+
 // A missing pinned device still refuses the start before anything is added.
 func TestAcceleratorAccessRefresh_MissingDeviceRefusedBeforeGrant(t *testing.T) {
 	called := false

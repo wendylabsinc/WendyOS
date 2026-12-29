@@ -2393,7 +2393,7 @@ var addMissingAcceleratorAccess = localoci.AddMissingAcceleratorAccess
 // in a GPU-, NPU-, camera- or display-entitled container's stored spec, adds
 // the accelerator access the host grants now and the spec lacks, persists the
 // spec when either changed it, and refuses the start when a pinned device is
-// gone.
+// gone. A screen node that is gone is dropped from the spec instead.
 //
 // A display-only app pins NVIDIA's device nodes on a Jetson (see
 // needsNvidiaCDI). They are best-effort at creation and here: when a pin
@@ -2495,7 +2495,7 @@ func (c *Client) refreshAcceleratorAccessForStart(ctx context.Context, container
 	if refresh.Changed() {
 		c.logger.Info("Re-resolved stale host device numbers before start",
 			zap.String("app_name", appName), zap.Strings("devices", refresh.Updated),
-			zap.Strings("removed_legacy_devices", refresh.Removed))
+			zap.Strings("removed_devices", refresh.Removed))
 	}
 	if addedAccess {
 		c.logger.Info("Granted accelerator access the container lacked",
