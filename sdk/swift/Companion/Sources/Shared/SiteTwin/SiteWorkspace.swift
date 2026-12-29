@@ -157,7 +157,7 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
 
     private var current: StoredSite? { sites.first { $0.id == selectedSite } }
 
-    public var body: some View {
+    private var siteContent: some View {
         VStack(spacing: 0) {
             if loading {
                 ProgressView("Loading Digital Twin…").frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -233,22 +233,28 @@ public struct SiteWorkspace<Preview: View, Controls: View>: View {
             setupPreviewID = nil; selectedCamera = nil; placingCamera = nil; pendingCamera = nil
             cameraToAdd = nil
         }
-        .sheet(isPresented: $choosingCamera, onDismiss: {
-            guard let pending = cameraToAdd else { return }
-            cameraToAdd = nil
-            actions.submit {
-                let camera = pending.camera
-                guard onGateway(camera), current?.id == pending.siteID,
-                      await edit({ $0.cameras.append(camera) }), let current,
-                      current.id == pending.siteID, onGateway(camera) else { return }
-                selectedCamera = camera.id
-                camerasExpanded = false
-                if cameraMetadata(camera)?.pose(in: current.site, now: Date()) == nil,
-                   automaticAlignment == nil || current.visualMapURL == nil {
-                    beginAlignment(camera)
-                }
+    }
+
+    private func finishCameraSelection() {
+        guard let pending = cameraToAdd else { return }
+        cameraToAdd = nil
+        actions.submit {
+            let camera = pending.camera
+            guard onGateway(camera), current?.id == pending.siteID,
+                  await edit({ $0.cameras.append(camera) }), let current,
+                  current.id == pending.siteID, onGateway(camera) else { return }
+            selectedCamera = camera.id
+            camerasExpanded = false
+            if cameraMetadata(camera)?.pose(in: current.site, now: Date()) == nil,
+               automaticAlignment == nil || current.visualMapURL == nil {
+                beginAlignment(camera)
             }
-        }) {
+        }
+    }
+
+    public var body: some View {
+        siteContent
+        .sheet(isPresented: $choosingCamera, onDismiss: finishCameraSelection) {
             SiteCameraPicker(feeds: availableFeeds, preview: preview) { feed in
                 guard let current else { return }
                 cameraToAdd = (SiteCamera(gatewayID: gatewayID, sourceID: feed.id, name: feed.name), current.id)
