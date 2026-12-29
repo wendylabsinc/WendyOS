@@ -776,6 +776,6 @@ func TestCloudResumeFailureReportsProgressAcrossAttempts(t *testing.T) {
 	}
 	// Both reconnects reached the device, so it is the upload that failed.
 	if class := ExecutionErrorClass(err); class != "transfer_failed" {
-		t.Fatalf("class=%q after two successful reconnects, want transfer_failed", class)
+		t.Fatalf("ExecutionErrorClass = %q, want %q", class, "transfer_failed")
 	}
 }
