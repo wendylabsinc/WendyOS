@@ -11,7 +11,6 @@ import (
 	"golang.org/x/term"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
-	"github.com/wendylabsinc/wendy/go/internal/shared/streamreason"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -43,81 +42,6 @@ func cameraCredentialsFromConfig(dir string) (user, password string, found bool)
 		return ent.User, ent.Password, true
 	}
 	return "", "", false
-}
-
-// cameraNeedsCredentials reports the device ID a failed request wants a login for.
-// It is the agent's machine-readable signal, so a stream that failed for any other
-// reason is left alone.
-func cameraNeedsCredentials(err error) (uint32, bool) {
-	info := streamreason.Info(err)
-	if info == nil || info.GetReason() != streamreason.IPCameraNoCredentials {
-		return 0, false
-	}
-	id, parseErr := parseCameraID(info.GetMetadata()["device_id"])
-	if parseErr != nil {
-		return 0, false
-	}
-	return id, true
-}
-
-// streamVideoWithCredentialRetry starts a camera stream and resolves a missing
-// network-camera login exactly once, whether gRPC reports it while constructing
-// the server stream or on the first Recv call. grpc-go normally uses the latter
-// path for server-handler status errors.
-func streamVideoWithCredentialRetry(
-	start func() (videoStream, error),
-	resolve func(deviceID uint32) error,
-) (videoStream, error) {
-	stream, err := start()
-	attempted := false
-	if deviceID, ok := cameraNeedsCredentials(err); ok {
-		attempted = true
-		if err := resolve(deviceID); err != nil {
-			return nil, err
-		}
-		stream, err = start()
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &cameraCredentialRetryStream{
-		stream:    stream,
-		start:     start,
-		resolve:   resolve,
-		attempted: attempted,
-	}, nil
-}
-
-// cameraCredentialRetryStream intercepts the first receive-side credentials
-// error. Once a retry has been attempted, every result passes through unchanged
-// so a bad login cannot trigger an infinite prompt loop.
-type cameraCredentialRetryStream struct {
-	stream    videoStream
-	start     func() (videoStream, error)
-	resolve   func(deviceID uint32) error
-	attempted bool
-}
-
-func (s *cameraCredentialRetryStream) Recv() (*agentpb.VideoFrame, error) {
-	frame, err := s.stream.Recv()
-	if s.attempted {
-		return frame, err
-	}
-	deviceID, ok := cameraNeedsCredentials(err)
-	if !ok {
-		return frame, err
-	}
-
-	s.attempted = true
-	if err := s.resolve(deviceID); err != nil {
-		return nil, err
-	}
-	next, err := s.start()
-	if err != nil {
-		return nil, err
-	}
-	s.stream = next
-	return s.stream.Recv()
 }
 
 // errNoCameraCredentials is returned when neither wendy.json nor a terminal can

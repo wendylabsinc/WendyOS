@@ -3,8 +3,11 @@ package backend
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"sync"
 
+	"github.com/wendylabsinc/wendy/go/camera"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -98,16 +101,14 @@ func (b *Backend) PreviewPlay(id uint64, stableID string) error {
 	if err := p.ctx.Err(); err != nil {
 		return err
 	}
-	var camera *pb.VideoDevice
-	for _, row := range p.backend.cameraDevices {
-		if stableID != "" && row.GetStableId() == stableID {
-			if camera != nil {
-				return errors.New("camera identity is ambiguous; refresh sensors")
-			}
-			camera = row
-		}
+	if stableID == "" {
+		return errors.New("this sensor is no longer connected to the device")
 	}
-	if camera == nil {
+	device, err := camera.Select(slices.Collect(maps.Values(p.backend.cameraDevices)), stableID)
+	if errors.Is(err, camera.ErrAmbiguous) {
+		return errors.New("camera identity is ambiguous; refresh sensors")
+	}
+	if err != nil {
 		return errors.New("this sensor is no longer connected to the device")
 	}
 	// Every stream of this preview uses the handle id, so it plays one sensor
@@ -115,7 +116,7 @@ func (b *Backend) PreviewPlay(id uint64, stableID string) error {
 	p.backend.mu.Lock()
 	p.backend.stopCameras()
 	p.backend.mu.Unlock()
-	return p.backend.StartCamera(camera.GetId(), id, p.backend.session, stableID)
+	return p.backend.StartCamera(device.GetId(), id, p.backend.session, stableID)
 }
 func (b *Backend) PreviewPoll(id uint64) []Event {
 	p := b.preview(id)
