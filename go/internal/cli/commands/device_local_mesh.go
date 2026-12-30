@@ -208,13 +208,22 @@ func newDeviceLocalMeshCmd() *cobra.Command {
 }
 
 func newDeviceLocalMeshTopologyCmd() *cobra.Command {
-	var observation, localCLI bool
+	var observation, localCLI, full, watch bool
 	cmd := &cobra.Command{
 		Use:   "topology",
-		Short: "Show nearby mesh connections and known routes",
-		Long:  "Show the selected WendyOS or Wendy Lite device's view of the mesh, or this computer's running Wendy Net router with --local-cli. Each router has its own view; a listed route does not guarantee the destination is currently reachable. Use --json for complete details.",
+		Short: "Show local routes or the full mesh graph",
+		Long:  "Show the selected WendyOS or Wendy Lite device's view of the mesh, or this computer's running Wendy Net router with --local-cli. Each router has its own view; a listed route does not guarantee the destination is currently reachable. Use --full through any participating device to see the entire component. Add --watch for live updates and --json for complete details.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if watch && !full {
+				return fmt.Errorf("--watch requires --full")
+			}
+			if full {
+				if localCLI || observation {
+					return fmt.Errorf("--full cannot be combined with --local-cli or --observation")
+				}
+				return runFullMeshTopology(cmd, watch)
+			}
 			if observation && !jsonOutput {
 				return fmt.Errorf("--observation requires --json")
 			}
@@ -242,6 +251,8 @@ func newDeviceLocalMeshTopologyCmd() *cobra.Command {
 			return printLocalMeshTopology(cmd, topology, reporter)
 		},
 	}
+	cmd.Flags().BoolVar(&full, "full", false, "Read the full mesh graph through the selected device")
+	cmd.Flags().BoolVar(&watch, "watch", false, "Follow changes with --full (one graph per line with --json)")
 	cmd.Flags().BoolVar(&localCLI, "local-cli", false, "Read this computer's running Wendy Net router without starting or enabling it")
 	cmd.Flags().BoolVar(&observation, "observation", false, "With --json, include whether topology is supported, available and authorized")
 	return cmd
@@ -277,17 +288,24 @@ type topologyReporter struct {
 	fallback string
 }
 
-func readLocalMeshReporter(parent context.Context) (*pb.LocalMeshTopology, topologyReporter, error) {
+func topologySelection(parent context.Context) (bool, []resolveOption) {
 	_, cloudCommand := cloudDeviceConfigFromContext(parent)
 	pick := deviceFlag == "" && !cloudCommand && os.Getenv("WENDY_AGENT_SOCKET") == "" && !jsonOutput && isInteractiveTerminal()
+	options := []resolveOption{ReadOnlyMonitoring()}
+	if pick {
+		// Use the shared picker's enrollment action when the user requests it.
+		options = append(options, func(cfg *resolveConfig) { cfg.disablePickerEnroll = false })
+	}
+	return pick, options
+}
+
+func readLocalMeshReporter(parent context.Context) (*pb.LocalMeshTopology, topologyReporter, error) {
+	pick, options := topologySelection(parent)
 	ctx := parent
 	var cancel context.CancelFunc
-	options := []resolveOption{ReadOnlyMonitoring()}
 	if pick {
 		// Start the connection timeout after selection so the user has time to choose.
 		ctx = context.WithValue(parent, monitoringPickerTimeoutKey{}, localMeshTopologyTimeout)
-		// Use the shared picker's enrollment action when the user requests it.
-		options = append(options, func(cfg *resolveConfig) { cfg.disablePickerEnroll = false })
 	} else {
 		ctx, cancel = context.WithTimeout(parent, localMeshTopologyTimeout)
 		defer cancel()
