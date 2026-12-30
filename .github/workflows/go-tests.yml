@@ -1935,6 +1935,12 @@ jobs:
         run: shellcheck packaging/linux/fpm/wendy-agent-*.sh .github/scripts/agent-package-scripts_test.sh
       - name: resolver + deferral tests
         run: bash .github/scripts/install-scripts_test.sh
+      # A desktop locale collates bracket ranges; the runner's C.UTF-8 does not.
+      - name: resolver + deferral tests (en_US.UTF-8)
+        run: |
+          sudo locale-gen en_US.UTF-8
+          locale -a | grep -qix 'en_US.utf8'
+          LC_ALL=en_US.UTF-8 bash .github/scripts/install-scripts_test.sh
       - name: agent access choice tests
         run: bash .github/scripts/agent-network-access_test.sh
       - name: Test package discovery identity
