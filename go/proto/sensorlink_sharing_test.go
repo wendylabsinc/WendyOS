@@ -82,6 +82,7 @@ func TestWendyComSharedImportsResolve(t *testing.T) {
 	for _, path := range []string{
 		"wendylite/v1/sensorlink.proto",
 		"wendy/mesh/roles/v1/leadership.proto",
+		"wendy/mesh/topology/v1/topology.proto",
 	} {
 		found := false
 		for i := 0; i < imports.Len(); i++ {
