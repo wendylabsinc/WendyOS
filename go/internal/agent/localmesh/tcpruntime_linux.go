@@ -116,6 +116,10 @@ func runTCPConfigWithNode(parent context.Context, configDir string, id TCPIdenti
 	}
 	nodeDone := make(chan error, 1)
 	go func() { nodeDone <- node.Run(); cancel() }()
+	var stopRoles func()
+	if id.StartRoles != nil {
+		stopRoles = id.StartRoles(parent, node)
+	}
 	policy := NewConnectionPolicy(credentials.Device, true, cfg.Limits.Effective("tcp"))
 	policy.SetSnapshot(node.Snapshot)
 	policy.SetCarrierCost(256)
@@ -238,6 +242,9 @@ func runTCPConfigWithNode(parent context.Context, configDir string, id TCPIdenti
 		}
 	case err = <-tlsDone:
 		tlsStopped = true
+	}
+	if stopRoles != nil {
+		stopRoles()
 	}
 	if observe != nil {
 		observe(nil, nil)

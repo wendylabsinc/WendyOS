@@ -3,9 +3,10 @@ package localmesh
 import (
 	"context"
 	"errors"
-	"github.com/wendylabsinc/wendy/go/internal/agent/netwire"
 	"maps"
 	"regexp"
+
+	"github.com/wendylabsinc/wendy/go/internal/agent/netwire"
 )
 
 // RoleSet contains local offers. A nonzero value identifies the ready run.

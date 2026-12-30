@@ -398,6 +398,12 @@ protoc \
     --go-grpc_opt=module="$SYSTEM_PKG" \
     ${SYSTEM_PROTOS[@]}
 
+# The agent and WendyCom envelopes share the mesh descriptors.
+protoc --proto_path="$SHARED_GRPC_API_CONTRACTS_DIR" \
+    --go_out="$GEN_DIR" --go_opt=module="$MODULE/go/proto/gen" \
+    --go-grpc_out="$GEN_DIR" --go-grpc_opt=module="$MODULE/go/proto/gen" \
+    "${SHARED_GRPC_API_CONTRACTS_MESH_PROTOS[@]}"
+
 echo "Generating Wendy Lite protos..."
 generate_lite_protos "$GEN_DIR"
 

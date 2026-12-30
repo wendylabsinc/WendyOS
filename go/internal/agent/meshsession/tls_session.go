@@ -151,6 +151,56 @@ func dialTLSWithDialer(ctx context.Context, credentials *localmesh.Credentials, 
 	if credentials == nil || port == 0 || !address.IsValid() || address.Port() == 0 {
 		return nil, errors.New("invalid TLS app dial")
 	}
+	return dialTLSChannel(ctx, credentials, peer, address, dial, func(secure *tls.Conn) error {
+		var hello [8]byte
+		copy(hello[:4], "WAS1")
+		binary.BigEndian.PutUint16(hello[4:], port)
+		helloSize := 6
+		if datagrams != nil {
+			copy(hello[:4], "WAU3")
+			binary.BigEndian.PutUint16(hello[6:], *datagrams)
+			helloSize = len(hello)
+		}
+		if n, e := secure.Write(hello[:helloSize]); e != nil || n != helloSize {
+			if e == nil {
+				e = io.ErrShortWrite
+			}
+			return e
+		}
+		var ack [8]byte
+		ackSize := 1
+		if datagrams != nil {
+			ackSize = len(ack)
+		}
+		if _, err := io.ReadFull(secure, ack[:ackSize]); err != nil {
+			return err
+		}
+		status := ack[0]
+		if datagrams != nil {
+			selected := binary.BigEndian.Uint16(ack[6:])
+			if string(ack[:4]) != "WUA3" || ack[5] != 3 || selected == 0 || selected > *datagrams {
+				return ErrUDPUnsupported
+			}
+			*datagrams, status = selected, ack[4]
+		}
+		if status != 1 {
+			if datagrams != nil {
+				if status == 3 {
+					return udpmessage.ErrCapacity
+				}
+				if status != 0 {
+					return ErrUDPUnsupported
+				}
+			}
+			return ErrDenied
+		}
+		return nil
+	})
+}
+
+// dialTLSChannel keeps pinned TLS authentication, cancellation, record limits
+// and credential lifetime checks identical for every app endpoint preface.
+func dialTLSChannel(ctx context.Context, credentials *localmesh.Credentials, peer meshid.Device, address netip.AddrPort, dial func(context.Context, string, string) (net.Conn, error), open func(*tls.Conn) error) (*tlsAppConn, error) {
 	config, err := credentials.PeerTLS(peer)
 	if err != nil {
 		return nil, err
@@ -193,51 +243,9 @@ func dialTLSWithDialer(ctx context.Context, credentials *localmesh.Credentials, 
 	conn.mu.Lock()
 	conn.expiry = time.AfterFunc(max(lifetime.delay(lifetime.deadline), 0), conn.checkExpiry)
 	conn.mu.Unlock()
-	var hello [8]byte
-	copy(hello[:4], "WAS1")
-	binary.BigEndian.PutUint16(hello[4:], port)
-	helloSize := 6
-	if datagrams != nil {
-		copy(hello[:4], "WAU3")
-		binary.BigEndian.PutUint16(hello[6:], *datagrams)
-		helloSize = len(hello)
-	}
-	if n, e := secure.Write(hello[:helloSize]); e != nil || n != helloSize {
-		conn.Close()
-		if e == nil {
-			e = io.ErrShortWrite
-		}
-		return nil, e
-	}
-	var ack [8]byte
-	ackSize := 1
-	if datagrams != nil {
-		ackSize = len(ack)
-	}
-	if _, err = io.ReadFull(secure, ack[:ackSize]); err != nil {
+	if err := open(secure); err != nil {
 		conn.Close()
 		return nil, err
-	}
-	status := ack[0]
-	if datagrams != nil {
-		selected := binary.BigEndian.Uint16(ack[6:])
-		if string(ack[:4]) != "WUA3" || ack[5] != 3 || selected == 0 || selected > *datagrams {
-			conn.Close()
-			return nil, ErrUDPUnsupported
-		}
-		*datagrams, status = selected, ack[4]
-	}
-	if status != 1 {
-		conn.Close()
-		if datagrams != nil {
-			if status == 3 {
-				return nil, udpmessage.ErrCapacity
-			}
-			if status != 0 {
-				return nil, ErrUDPUnsupported
-			}
-		}
-		return nil, ErrDenied
 	}
 	if bounded.Err() != nil {
 		conn.Close()
@@ -496,6 +504,10 @@ func (s *Server) serveTLS(parent context.Context, secure *tls.Conn, lifetime *se
 	port := binary.BigEndian.Uint16(hello[4:])
 	if string(hello[:4]) == "WAU3" {
 		s.serveTLSDatagrams(session, records, port)
+		return
+	}
+	if string(hello[:4]) == roleRPCMagic {
+		s.serveRoleRPC(session, records, port)
 		return
 	}
 	if string(hello[:4]) != "WAS1" {
