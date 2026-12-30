@@ -310,7 +310,7 @@ func TestSyncFiles_ContentChunksCarryCumulativeState(t *testing.T) {
 	conn, cleanup := startFakeServer(t, srv)
 	defer cleanup()
 
-	entries := []fileSyncEntry{{localPath: filepath.Join(dir, "MyApp"), remotePath: "MyApp"}}
+	entries := []fileSyncEntry{{LocalPath: filepath.Join(dir, "MyApp"), RemotePath: "MyApp"}}
 	if err := syncFiles(context.Background(), conn, "sh.wendy.MyApp", entries); err != nil {
 		t.Fatalf("syncFiles: %v", err)
 	}
@@ -377,7 +377,7 @@ func TestSyncFiles_DirectoryEntry_AllFilesTransferredWithPrefix(t *testing.T) {
 	conn, cleanup := startFakeServer(t, srv)
 	defer cleanup()
 
-	entries := []fileSyncEntry{{localPath: dir, remotePath: "data"}}
+	entries := []fileSyncEntry{{LocalPath: dir, RemotePath: "data"}}
 	if err := syncFiles(context.Background(), conn, "sh.wendy.App", entries); err != nil {
 		t.Fatalf("syncFiles: %v", err)
 	}
@@ -404,7 +404,7 @@ func TestSyncFiles_EmptyFileSendsOneEmptyChunk(t *testing.T) {
 	conn, cleanup := startFakeServer(t, srv)
 	defer cleanup()
 
-	entries := []fileSyncEntry{{localPath: filepath.Join(dir, "empty.txt"), remotePath: "empty.txt"}}
+	entries := []fileSyncEntry{{LocalPath: filepath.Join(dir, "empty.txt"), RemotePath: "empty.txt"}}
 	if err := syncFiles(context.Background(), conn, "sh.wendy.App", entries); err != nil {
 		t.Fatalf("syncFiles: %v", err)
 	}
@@ -482,8 +482,8 @@ func TestSyncFiles_FinalStreamedHashMustMatchManifestBeforeCommit(t *testing.T) 
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- syncFiles(context.Background(), conn, "sh.wendy.MyApp", []fileSyncEntry{{
-			localPath:  symlinkPath,
-			remotePath: "MyApp",
+			LocalPath:  symlinkPath,
+			RemotePath: "MyApp",
 		}})
 	}()
 
@@ -536,8 +536,8 @@ func TestSyncFiles_DeterministicOperationOrder(t *testing.T) {
 
 	output := captureStderr(t, func() {
 		if err := syncFiles(context.Background(), conn, "sh.wendy.App", []fileSyncEntry{{
-			localPath:  dir,
-			remotePath: "",
+			LocalPath:  dir,
+			RemotePath: "",
 		}}); err != nil {
 			t.Fatalf("syncFiles: %v", err)
 		}
@@ -609,8 +609,8 @@ func TestSyncFiles_ProgressReportedPerFile(t *testing.T) {
 	// through cliLogln, which now writes to stderr (WDY-2435). Capture both.
 	stdout, stderr := captureBoth(t, func() {
 		if err := syncFiles(context.Background(), conn, "sh.wendy.App", []fileSyncEntry{{
-			localPath:  dir,
-			remotePath: "",
+			LocalPath:  dir,
+			RemotePath: "",
 		}}); err != nil {
 			t.Fatalf("syncFiles: %v", err)
 		}
@@ -653,8 +653,8 @@ func TestSyncFiles_NothingToSyncPrintsUpToDate(t *testing.T) {
 
 	output := captureStderr(t, func() {
 		if err := syncFiles(context.Background(), conn, "sh.wendy.App", []fileSyncEntry{{
-			localPath:  filepath.Join(dir, "app"),
-			remotePath: "app",
+			LocalPath:  filepath.Join(dir, "app"),
+			RemotePath: "app",
 		}}); err != nil {
 			t.Fatalf("syncFiles: %v", err)
 		}

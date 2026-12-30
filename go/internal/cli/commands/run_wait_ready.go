@@ -12,8 +12,9 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 )
 
 // addReadinessFlags defines --wait-ready and --readiness-timeout. The names,
@@ -99,7 +100,7 @@ func rejectUnsupportedWaitReady(cwd string, appCfg *appconfig.AppConfig, opts ru
 	case "xcode":
 		return errWaitReadyUnsupported("Xcode projects")
 	case "swift":
-		if normalizeBuildType(opts.buildType) == "swift" || !hasContainerBuildFile(cwd) {
+		if projectinput.NormalizeBuildType(opts.buildType) == "swift" || !hasContainerBuildFile(cwd) {
 			return errWaitReadyUnsupported("Swift packages built without a Dockerfile or Containerfile")
 		}
 	}

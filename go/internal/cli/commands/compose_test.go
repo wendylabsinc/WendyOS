@@ -15,8 +15,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -333,9 +334,9 @@ func TestParseComposeFile_PrefersDockerCompose(t *testing.T) {
 	writeComposeFile(t, dir, "compose.yml", "services:\n  reporter:\n    image: alpine\n")
 	writeComposeFile(t, dir, "docker-compose.yml", "services:\n  greeter:\n    image: alpine\n")
 
-	cfg, name, err := parseComposeFile(dir)
+	cfg, name, err := projectinput.ParseComposeFile(dir)
 	if err != nil {
-		t.Fatalf("parseComposeFile: %v", err)
+		t.Fatalf("projectinput.ParseComposeFile: %v", err)
 	}
 	if name != "docker-compose.yml" {
 		t.Fatalf("expected docker-compose.yml, got %q", name)
@@ -346,7 +347,7 @@ func TestParseComposeFile_PrefersDockerCompose(t *testing.T) {
 }
 
 func TestParseComposeFile_NotFound(t *testing.T) {
-	if _, _, err := parseComposeFile(t.TempDir()); err == nil {
+	if _, _, err := projectinput.ParseComposeFile(t.TempDir()); err == nil {
 		t.Fatal("expected error when no compose file is present")
 	}
 }
@@ -490,7 +491,7 @@ func TestServiceOrder(t *testing.T) {
 
 	t.Run("respects depends_on list form", func(t *testing.T) {
 		cfg := parseConfig(t, "services:\n  api:\n    image: a\n    depends_on:\n      - db\n  db:\n    image: b\n")
-		ordered, err := serviceOrder(cfg)
+		ordered, err := projectinput.ServiceOrder(cfg)
 		if err != nil {
 			t.Fatalf("err: %v", err)
 		}
@@ -511,7 +512,7 @@ func TestServiceOrder(t *testing.T) {
 
 	t.Run("respects depends_on map form", func(t *testing.T) {
 		cfg := parseConfig(t, "services:\n  api:\n    image: a\n    depends_on:\n      db:\n        condition: service_started\n  db:\n    image: b\n")
-		ordered, err := serviceOrder(cfg)
+		ordered, err := projectinput.ServiceOrder(cfg)
 		if err != nil {
 			t.Fatalf("err: %v", err)
 		}
@@ -522,7 +523,7 @@ func TestServiceOrder(t *testing.T) {
 
 	t.Run("rejects unknown dependency", func(t *testing.T) {
 		cfg := parseConfig(t, "services:\n  api:\n    image: a\n    depends_on:\n      - nope\n")
-		if _, err := serviceOrder(cfg); err == nil {
+		if _, err := projectinput.ServiceOrder(cfg); err == nil {
 			t.Fatal("expected error for unknown dependency")
 		}
 	})
@@ -541,9 +542,9 @@ func TestParseComposeVolume(t *testing.T) {
 		{"C:\\Users\\foo:/data", "C:\\Users\\foo", "/data"},
 	}
 	for _, c := range cases {
-		src, tgt, _ := parseComposeVolume(c.in)
+		src, tgt, _ := projectinput.ParseComposeVolume(c.in)
 		if src != c.src || tgt != c.tgt {
-			t.Errorf("parseComposeVolume(%q) = (%q,%q); want (%q,%q)", c.in, src, tgt, c.src, c.tgt)
+			t.Errorf("projectinput.ParseComposeVolume(%q) = (%q,%q); want (%q,%q)", c.in, src, tgt, c.src, c.tgt)
 		}
 	}
 }
@@ -560,7 +561,7 @@ func TestComposeAppConfig(t *testing.T) {
 
 	t.Run("ports synthesise network entitlement", func(t *testing.T) {
 		svc := parse(t, "services:\n  svc:\n    ports:\n      - \"8080:80\"\n      - \"9000\"\n")
-		cfg := composeAppConfig("proj", "svc", svc, 1)
+		cfg := projectinput.ComposeAppConfig("proj", "svc", svc, 1)
 		if cfg.AppID != "proj-svc" {
 			t.Fatalf("appID: %s", cfg.AppID)
 		}
@@ -577,7 +578,7 @@ func TestComposeAppConfig(t *testing.T) {
 
 	t.Run("network_mode host overrides ports", func(t *testing.T) {
 		svc := parse(t, "services:\n  svc:\n    network_mode: host\n    ports:\n      - \"80:80\"\n")
-		cfg := composeAppConfig("proj", "svc", svc, 1)
+		cfg := projectinput.ComposeAppConfig("proj", "svc", svc, 1)
 		var found bool
 		for _, e := range cfg.Entitlements {
 			if e.Type == appconfig.EntitlementNetwork && e.Mode == "host" {
@@ -591,7 +592,7 @@ func TestComposeAppConfig(t *testing.T) {
 
 	t.Run("named volumes become persist entitlements; bind mounts skipped", func(t *testing.T) {
 		svc := parse(t, "services:\n  svc:\n    volumes:\n      - data:/var/lib\n      - ./host:/in/container\n      - /abs/host:/in/container\n      - cache:/cache:ro\n")
-		cfg := composeAppConfig("proj", "svc", svc, 1)
+		cfg := projectinput.ComposeAppConfig("proj", "svc", svc, 1)
 		var persists []appconfig.Entitlement
 		for _, e := range cfg.Entitlements {
 			if e.Type == appconfig.EntitlementPersist {
@@ -609,7 +610,7 @@ func TestComposeAppConfig(t *testing.T) {
 
 	t.Run("multi-service groups under projectName without companion", func(t *testing.T) {
 		emptySvc := parse(t, "services:\n  api:\n    image: nginx\n")
-		api := composeAppConfig("myapp", "api", emptySvc, 2)
+		api := projectinput.ComposeAppConfig("myapp", "api", emptySvc, 2)
 		if api.AppID != "myapp" {
 			t.Fatalf("multi-service appID: want %q, got %q", "myapp", api.AppID)
 		}
@@ -623,7 +624,7 @@ func TestComposeAppConfig(t *testing.T) {
 
 	t.Run("single-service keeps legacy appID without companion", func(t *testing.T) {
 		emptySvc := parse(t, "services:\n  web:\n    image: nginx\n")
-		cfg := composeAppConfig("myapp", "web", emptySvc, 1)
+		cfg := projectinput.ComposeAppConfig("myapp", "web", emptySvc, 1)
 		if cfg.AppID != "myapp-web" {
 			t.Fatalf("single-service appID: want %q, got %q", "myapp-web", cfg.AppID)
 		}
@@ -756,7 +757,7 @@ func TestComposeCompanionWarnings(t *testing.T) {
 	}
 
 	t.Run("nil companion produces no warnings", func(t *testing.T) {
-		if w := composeCompanionWarnings(nil, cfg); len(w) != 0 {
+		if w := projectinput.ComposeCompanionWarnings(nil, cfg); len(w) != 0 {
 			t.Fatalf("want no warnings, got %v", w)
 		}
 	})
@@ -769,7 +770,7 @@ func TestComposeCompanionWarnings(t *testing.T) {
 				"detector": {Entitlements: []appconfig.Entitlement{{Type: "gpu"}}},
 			},
 		}
-		if w := composeCompanionWarnings(companion, cfg); len(w) != 0 {
+		if w := projectinput.ComposeCompanionWarnings(companion, cfg); len(w) != 0 {
 			t.Fatalf("want no warnings for matched services, got %v", w)
 		}
 	})
@@ -782,7 +783,7 @@ func TestComposeCompanionWarnings(t *testing.T) {
 				"missing": {Entitlements: []appconfig.Entitlement{{Type: "gpu"}}},
 			},
 		}
-		w := composeCompanionWarnings(companion, cfg)
+		w := projectinput.ComposeCompanionWarnings(companion, cfg)
 		if len(w) != 1 {
 			t.Fatalf("want 1 warning, got %v", w)
 		}
@@ -793,7 +794,7 @@ func TestComposeCompanionWarnings(t *testing.T) {
 
 	t.Run("empty services map produces no warnings", func(t *testing.T) {
 		companion := &appconfig.AppConfig{AppID: "com.example.robot"}
-		if w := composeCompanionWarnings(companion, cfg); len(w) != 0 {
+		if w := projectinput.ComposeCompanionWarnings(companion, cfg); len(w) != 0 {
 			t.Fatalf("want no warnings for empty services, got %v", w)
 		}
 	})
@@ -811,7 +812,7 @@ func TestApplyComposeCompanion(t *testing.T) {
 
 	t.Run("nil companion is a no-op", func(t *testing.T) {
 		got := baseAppCfg()
-		applyComposeCompanion(got, nil, "camera")
+		projectinput.ApplyComposeCompanion(got, nil, "camera")
 		if len(got.Entitlements) != 1 || got.Isolation != "" || got.Frameworks != nil {
 			t.Errorf("nil companion should not change AppConfig: %+v", got)
 		}
@@ -825,7 +826,7 @@ func TestApplyComposeCompanion(t *testing.T) {
 			Frameworks: &appconfig.FrameworksConfig{ROS2: &appconfig.ROS2Config{DomainID: &domainZero}},
 		}
 		got := baseAppCfg()
-		applyComposeCompanion(got, companion, "camera")
+		projectinput.ApplyComposeCompanion(got, companion, "camera")
 		if got.AppID != "com.example.robot" {
 			t.Errorf("AppID = %q, want %q", got.AppID, "com.example.robot")
 		}
@@ -854,7 +855,7 @@ func TestApplyComposeCompanion(t *testing.T) {
 			},
 		}
 		got := baseAppCfg()
-		applyComposeCompanion(got, companion, "camera")
+		projectinput.ApplyComposeCompanion(got, companion, "camera")
 		// 1 compose + 1 shared + 2 per-service = 4
 		if len(got.Entitlements) != 4 {
 			t.Fatalf("want 4 entitlements (1 compose + 1 shared + 2 per-service), got %d: %+v", len(got.Entitlements), got.Entitlements)
@@ -875,7 +876,7 @@ func TestApplyComposeCompanion(t *testing.T) {
 			},
 		}
 		got := baseAppCfg()
-		applyComposeCompanion(got, companion, "camera")
+		projectinput.ApplyComposeCompanion(got, companion, "camera")
 		if got.Frameworks == nil || got.Frameworks.ROS2 == nil {
 			t.Fatal("Frameworks.ROS2 should be set")
 		}
@@ -895,7 +896,7 @@ func TestApplyComposeCompanion(t *testing.T) {
 			},
 		}
 		got := baseAppCfg()
-		applyComposeCompanion(got, companion, "camera")
+		projectinput.ApplyComposeCompanion(got, companion, "camera")
 		if got.Frameworks == nil || got.Frameworks.ROS2 == nil || got.Frameworks.ROS2.DomainID == nil || *got.Frameworks.ROS2.DomainID != 5 {
 			t.Errorf("expected group-level ROS2 DomainID=5, got %+v", got.Frameworks)
 		}
@@ -910,7 +911,7 @@ func TestApplyComposeCompanion(t *testing.T) {
 			},
 		}
 		got := baseAppCfg()
-		applyComposeCompanion(got, companion, "detector") // not in services map
+		projectinput.ApplyComposeCompanion(got, companion, "detector") // not in services map
 		if got.Isolation != "shared-ipc" {
 			t.Errorf("Isolation = %q, want %q", got.Isolation, "shared-ipc")
 		}
@@ -933,7 +934,7 @@ func TestApplyComposeCompanion(t *testing.T) {
 			},
 		}
 		got := baseAppCfg()
-		applyComposeCompanion(got, companion, "camera")
+		projectinput.ApplyComposeCompanion(got, companion, "camera")
 		if want := []appconfig.Entitlement{{Type: appconfig.EntitlementNetwork}, shared, perService}; !reflect.DeepEqual(got.Entitlements, want) {
 			t.Fatalf("entitlements = %+v, want the compose one, then the shared and the per-service camera entries, %+v", got.Entitlements, want)
 		}
@@ -955,28 +956,28 @@ func TestDeduplicateEntitlements(t *testing.T) {
 	serial1 := appconfig.Entitlement{Type: appconfig.EntitlementSerial, Device: "ttyUSB1"}
 
 	t.Run("removes exact duplicates", func(t *testing.T) {
-		got := deduplicateEntitlements([]appconfig.Entitlement{gpu, cam, gpu})
+		got := projectinput.DeduplicateEntitlements([]appconfig.Entitlement{gpu, cam, gpu})
 		if len(got) != 2 {
 			t.Fatalf("want 2, got %d: %+v", len(got), got)
 		}
 	})
 
 	t.Run("preserves order, first occurrence wins", func(t *testing.T) {
-		got := deduplicateEntitlements([]appconfig.Entitlement{gpu, cam, gpu, net})
+		got := projectinput.DeduplicateEntitlements([]appconfig.Entitlement{gpu, cam, gpu, net})
 		if len(got) != 3 || got[0].Type != appconfig.EntitlementGPU || got[1].Type != appconfig.EntitlementCamera {
 			t.Fatalf("unexpected order: %+v", got)
 		}
 	})
 
 	t.Run("distinct persist names are kept", func(t *testing.T) {
-		got := deduplicateEntitlements([]appconfig.Entitlement{persist1, persist2, persist1})
+		got := projectinput.DeduplicateEntitlements([]appconfig.Entitlement{persist1, persist2, persist1})
 		if len(got) != 2 {
 			t.Fatalf("want 2, got %d: %+v", len(got), got)
 		}
 	})
 
 	t.Run("distinct serial devices are kept", func(t *testing.T) {
-		got := deduplicateEntitlements([]appconfig.Entitlement{serial0, serial1, serial0})
+		got := projectinput.DeduplicateEntitlements([]appconfig.Entitlement{serial0, serial1, serial0})
 		if len(got) != 2 || got[0].Device != "ttyUSB0" || got[1].Device != "ttyUSB1" {
 			t.Fatalf("want ttyUSB0 and ttyUSB1 once each, got %+v", got)
 		}
@@ -991,7 +992,7 @@ func TestDeduplicateEntitlements(t *testing.T) {
 			{Type: appconfig.EntitlementNetwork, Ports: []appconfig.PortMapping{{Host: 8080, Container: 80}}},
 			{Type: appconfig.EntitlementNetwork, Ports: []appconfig.PortMapping{{Host: 9090, Container: 90}}},
 		}
-		if got := deduplicateEntitlements(ents); len(got) != len(ents) {
+		if got := projectinput.DeduplicateEntitlements(ents); len(got) != len(ents) {
 			t.Fatalf("parameterized entitlements collapsed: got %+v", got)
 		}
 	})
@@ -1007,7 +1008,7 @@ func TestDeduplicateEntitlements(t *testing.T) {
 			entry("", appconfig.CameraStampFrame),
 			entry(appconfig.CameraFormatNative, appconfig.CameraStampFrame),
 		}
-		got := deduplicateEntitlements(append(ents, entry(appconfig.CameraFormatNative, appconfig.CameraStampFrame)))
+		got := projectinput.DeduplicateEntitlements(append(ents, entry(appconfig.CameraFormatNative, appconfig.CameraStampFrame)))
 		if len(got) != len(ents) {
 			t.Fatalf("want the %d distinct entries, got %d: %+v", len(ents), len(got), got)
 		}
@@ -1019,7 +1020,7 @@ func TestDeduplicateEntitlements(t *testing.T) {
 	})
 
 	t.Run("empty input", func(t *testing.T) {
-		if got := deduplicateEntitlements(nil); len(got) != 0 {
+		if got := projectinput.DeduplicateEntitlements(nil); len(got) != 0 {
 			t.Fatalf("want empty, got %+v", got)
 		}
 	})
@@ -1060,7 +1061,7 @@ services:
 		t.Fatal(err)
 	}
 
-	warnings := unsupportedComposeWarnings(cfg.Services["api"])
+	warnings := projectinput.UnsupportedComposeWarnings(cfg.Services["api"])
 
 	contains := func(field string) bool {
 		for _, w := range warnings {
@@ -1106,7 +1107,7 @@ services:
           openURL: "http://${WENDY_HOSTNAME}:3000"
           agent: "touch /tmp/x"
 `)
-		r, h, warnings, err := parseXWendy(svc.XWendy, "web")
+		r, h, warnings, err := projectinput.ParseXWendy(svc.XWendy, "web")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -1126,7 +1127,7 @@ services:
 
 	t.Run("zero node returns all nil", func(t *testing.T) {
 		svc := parseSvc(t, "services:\n  web:\n    image: alpine\n")
-		r, h, warnings, err := parseXWendy(svc.XWendy, "web")
+		r, h, warnings, err := projectinput.ParseXWendy(svc.XWendy, "web")
 		if err != nil || r != nil || h != nil || warnings != nil {
 			t.Fatalf("expected all nil/no error, got r=%v h=%v warnings=%v err=%v", r, h, warnings, err)
 		}
@@ -1134,9 +1135,9 @@ services:
 
 	t.Run("unknown keys warn in sorted order, config still parses", func(t *testing.T) {
 		// Declared zeta-before-alpha so the assertion proves the warnings are
-		// emitted sorted (parseXWendy sorts unknown keys), not map-iteration order.
+		// emitted sorted (projectinput.ParseXWendy sorts unknown keys), not map-iteration order.
 		svc := parseSvc(t, "services:\n  web:\n    x-wendy:\n      zeta: 1\n      alpha: 2\n")
-		r, h, warnings, err := parseXWendy(svc.XWendy, "web")
+		r, h, warnings, err := projectinput.ParseXWendy(svc.XWendy, "web")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -1156,7 +1157,7 @@ services:
 
 	t.Run("invalid port errors with service-scoped prefix", func(t *testing.T) {
 		svc := parseSvc(t, "services:\n  web:\n    x-wendy:\n      readiness:\n        tcpSocket:\n          port: 0\n")
-		_, _, _, err := parseXWendy(svc.XWendy, "web")
+		_, _, _, err := projectinput.ParseXWendy(svc.XWendy, "web")
 		if err == nil || !strings.Contains(err.Error(), "services.web.x-wendy.readiness") {
 			t.Fatalf("expected readiness validation error, got %v", err)
 		}
@@ -1164,7 +1165,7 @@ services:
 
 	t.Run("non-portable cli opener produces one lint warning", func(t *testing.T) {
 		svc := parseSvc(t, "services:\n  web:\n    x-wendy:\n      hooks:\n        postStart:\n          cli: \"open http://x\"\n")
-		r, h, warnings, err := parseXWendy(svc.XWendy, "web")
+		r, h, warnings, err := projectinput.ParseXWendy(svc.XWendy, "web")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -1181,7 +1182,7 @@ services:
 
 	t.Run("scalar readiness value errors", func(t *testing.T) {
 		svc := parseSvc(t, "services:\n  web:\n    x-wendy:\n      readiness: \"yes\"\n")
-		_, _, _, err := parseXWendy(svc.XWendy, "web")
+		_, _, _, err := projectinput.ParseXWendy(svc.XWendy, "web")
 		if err == nil {
 			t.Fatal("expected error for scalar readiness value")
 		}
@@ -1237,7 +1238,7 @@ services:
 		if err := yaml.Unmarshal([]byte(body), &cfg); err != nil {
 			t.Fatal(err)
 		}
-		svcCfgs, warnings, err := buildComposeServiceConfigs("proj", &cfg, nil)
+		svcCfgs, warnings, err := projectinput.BuildComposeServiceConfigs("proj", &cfg, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -1284,7 +1285,7 @@ services:
 		if err := yaml.Unmarshal([]byte(body), &cfg); err != nil {
 			t.Fatal(err)
 		}
-		svcCfgs, _, err := buildComposeServiceConfigs("myapp", &cfg, nil)
+		svcCfgs, _, err := projectinput.BuildComposeServiceConfigs("myapp", &cfg, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -1318,9 +1319,9 @@ func TestComposeServiceLifecycleConfigs_ScopesHTTP(t *testing.T) {
 		},
 	}
 
-	createCfgs, warnings, err := buildComposeServiceConfigs("proj", composeCfg, companion)
+	createCfgs, warnings, err := projectinput.BuildComposeServiceConfigs("proj", composeCfg, companion)
 	if err != nil {
-		t.Fatalf("buildComposeServiceConfigs: %v", err)
+		t.Fatalf("projectinput.BuildComposeServiceConfigs: %v", err)
 	}
 	if len(warnings) != 0 {
 		t.Fatalf("unexpected warnings: %v", warnings)
@@ -1363,7 +1364,7 @@ func TestApplyComposeCompanion_LifecycleOverride(t *testing.T) {
 			},
 		}
 		got := xWendyAppCfg()
-		applyComposeCompanion(got, companion, "web")
+		projectinput.ApplyComposeCompanion(got, companion, "web")
 		if got.Readiness == nil || got.Readiness.TCPSocket == nil || got.Readiness.TCPSocket.Port != 9000 {
 			t.Fatalf("readiness not overridden: %+v", got.Readiness)
 		}
@@ -1382,7 +1383,7 @@ func TestApplyComposeCompanion_LifecycleOverride(t *testing.T) {
 			},
 		}
 		got := xWendyAppCfg()
-		applyComposeCompanion(got, companion, "web")
+		projectinput.ApplyComposeCompanion(got, companion, "web")
 		if got.Readiness == nil || got.Readiness.TCPSocket == nil || got.Readiness.TCPSocket.Port != 9000 {
 			t.Fatalf("readiness not overridden: %+v", got.Readiness)
 		}
@@ -1400,7 +1401,7 @@ func TestApplyComposeCompanion_LifecycleOverride(t *testing.T) {
 
 		t.Run("service with x-wendy values keeps them", func(t *testing.T) {
 			got := xWendyAppCfg()
-			applyComposeCompanion(got, companion, "web")
+			projectinput.ApplyComposeCompanion(got, companion, "web")
 			if got.Readiness == nil || got.Readiness.TCPSocket.Port != 3000 {
 				t.Fatalf("readiness should stay x-wendy value, got %+v", got.Readiness)
 			}
@@ -1411,7 +1412,7 @@ func TestApplyComposeCompanion_LifecycleOverride(t *testing.T) {
 
 		t.Run("service with no x-wendy values stays nil", func(t *testing.T) {
 			got := &appconfig.AppConfig{AppID: "proj-other"}
-			applyComposeCompanion(got, companion, "other")
+			projectinput.ApplyComposeCompanion(got, companion, "other")
 			if got.Readiness != nil || got.Hooks != nil {
 				t.Fatalf("top-level readiness/hooks must not land per-service, got readiness=%+v hooks=%+v", got.Readiness, got.Hooks)
 			}
@@ -1433,7 +1434,7 @@ services:
 		t.Fatal(err)
 	}
 
-	warnings := unsupportedComposeWarnings(cfg.Services["api"])
+	warnings := projectinput.UnsupportedComposeWarnings(cfg.Services["api"])
 	if len(warnings) != 0 {
 		t.Errorf("expected no warnings for clean service, got %v", warnings)
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"github.com/wendylabsinc/wendy/go/project"
 	"os"
 	"os/exec"
@@ -424,7 +425,7 @@ func runInitWizard(args []string, opts initOptions) error {
 	data = append(data, '\n')
 
 	if language == langC {
-		projectType, err := detectProjectType(cwd)
+		projectType, err := projectinput.DetectType(cwd)
 		if err != nil {
 			return err
 		}

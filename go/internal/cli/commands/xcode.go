@@ -20,6 +20,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -75,30 +76,6 @@ func runXcodebuildAttempt(ctx context.Context, dir string, allowRecovery bool, a
 		return err
 	}
 	return nil
-}
-
-func findXcodeProj(dir string) (string, error) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return "", fmt.Errorf("reading directory %s: %w", dir, err)
-	}
-	var found []string
-	for _, e := range entries {
-		if e.IsDir() && strings.HasSuffix(e.Name(), ".xcodeproj") {
-			found = append(found, e.Name())
-		}
-	}
-	switch len(found) {
-	case 0:
-		return "", nil
-	case 1:
-		return found[0], nil
-	default:
-		return "", fmt.Errorf(
-			"multiple .xcodeproj directories found (%s); remove all but one or specify a project with -project",
-			strings.Join(found, ", "),
-		)
-	}
 }
 
 // parseXcodeSchemes parses the JSON output of `xcodebuild -list -json` and
@@ -375,15 +352,15 @@ func assembleXcodeSyncEntries(productPath string, isApp bool, cwd string, appCfg
 		// Sync the complete .app bundle as a directory.
 		appName := filepath.Base(productPath) // e.g. "HelloXcode.app"
 		entries = append(entries, fileSyncEntry{
-			localPath:  productPath,
-			remotePath: appName,
+			LocalPath:  productPath,
+			RemotePath: appName,
 		})
 	} else {
 		// Binary.
 		name := filepath.Base(productPath)
 		entries = append(entries, fileSyncEntry{
-			localPath:  productPath,
-			remotePath: name,
+			LocalPath:  productPath,
+			RemotePath: name,
 		})
 		// Sibling .bundle directories in the same Release directory.
 		releaseDir := filepath.Dir(productPath)
@@ -394,8 +371,8 @@ func assembleXcodeSyncEntries(productPath string, isApp bool, cwd string, appCfg
 		for _, e := range siblings {
 			if e.IsDir() && strings.HasSuffix(e.Name(), ".bundle") {
 				entries = append(entries, fileSyncEntry{
-					localPath:  filepath.Join(releaseDir, e.Name()),
-					remotePath: e.Name(),
+					LocalPath:  filepath.Join(releaseDir, e.Name()),
+					RemotePath: e.Name(),
 				})
 			}
 		}
@@ -405,8 +382,8 @@ func assembleXcodeSyncEntries(productPath string, isApp bool, cwd string, appCfg
 	sandboxPath := filepath.Join(cwd, "sandbox.sb")
 	if _, err := os.Stat(sandboxPath); err == nil {
 		entries = append(entries, fileSyncEntry{
-			localPath:  sandboxPath,
-			remotePath: "sandbox.sb",
+			LocalPath:  sandboxPath,
+			RemotePath: "sandbox.sb",
 		})
 	}
 
@@ -414,12 +391,12 @@ func assembleXcodeSyncEntries(productPath string, isApp bool, cwd string, appCfg
 	for _, f := range appCfg.Files {
 		localAbs := filepath.Join(cwd, f.Path)
 		entries = append(entries, fileSyncEntry{
-			localPath:  localAbs,
-			remotePath: effectiveRemotePath(f.Path, f.To),
+			LocalPath:  localAbs,
+			RemotePath: projectinput.EffectiveRemotePath(f.Path, f.To),
 		})
 	}
 
-	return appendNativeBrewfileSyncEntry(entries, cwd, appCfg)
+	return projectinput.AppendNativeBrewfile(entries, cwd, appCfg)
 }
 
 // xcodeEntrypoint derives the container Cmd string from the build product. For
@@ -458,7 +435,7 @@ func runMacOSXcodeWithAgent(ctx context.Context, conn *grpcclient.AgentConnectio
 	}
 
 	// Find the .xcodeproj directory.
-	xp, err := findXcodeProj(cwd)
+	xp, err := projectinput.FindXcodeProject(cwd)
 	if err != nil {
 		return err
 	}

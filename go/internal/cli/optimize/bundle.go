@@ -1,6 +1,10 @@
 package optimize
 
-import "strings"
+import (
+	"strings"
+
+	analysis "github.com/wendylabsinc/wendy/go/internal/shared/optimize"
+)
 
 // BundleTarget is one target's verbatim inputs for the agent.
 type BundleTarget struct {
@@ -20,12 +24,12 @@ type BundleProject struct {
 
 // Bundle is the --agentic output: static findings plus verbatim context.
 type Bundle struct {
-	Schema         int            `json:"schema"`
-	Project        BundleProject  `json:"project"`
-	Targets        []BundleTarget `json:"targets"`
-	WendyJSON      string         `json:"wendy_json"`
-	StaticFindings []Finding      `json:"static_findings"`
-	Instructions   string         `json:"instructions"`
+	Schema         int                `json:"schema"`
+	Project        BundleProject      `json:"project"`
+	Targets        []BundleTarget     `json:"targets"`
+	WendyJSON      string             `json:"wendy_json"`
+	StaticFindings []analysis.Finding `json:"static_findings"`
+	Instructions   string             `json:"instructions"`
 }
 
 const bundleInstructions = "You are optimizing a Wendy edge-device app build. " +
@@ -36,7 +40,7 @@ const bundleInstructions = "You are optimizing a Wendy edge-device app build. " 
 	"Propose concrete unified diffs against the files provided. The target architecture is given in project.arch."
 
 // BuildBundle assembles the agentic context bundle.
-func BuildBundle(dir, wendyJSON string, targets []Target, findings []Finding) Bundle {
+func BuildBundle(dir, wendyJSON string, targets []analysis.Target, findings []analysis.Finding) Bundle {
 	b := Bundle{
 		Schema:         1,
 		Project:        BundleProject{Dir: dir},

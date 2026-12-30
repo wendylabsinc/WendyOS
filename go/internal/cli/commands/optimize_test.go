@@ -8,7 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/optimize"
+	optreport "github.com/wendylabsinc/wendy/go/internal/cli/optimize"
+	"github.com/wendylabsinc/wendy/go/internal/shared/optimize"
 )
 
 func writeOptFile(t *testing.T, dir, name, content string) {
@@ -100,7 +101,7 @@ func TestOptimizeFindingsReturnReportedExitWithReport(t *testing.T) {
 	if !errors.As(err, &reported) || reported.ExitCode() != 1 {
 		t.Fatalf("optimize returned %v, want a reported exit status 1", err)
 	}
-	var report optimize.Report
+	var report optreport.Report
 	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
 		t.Fatalf("stdout is not the optimize report: %v\n%s", err, stdout)
 	}

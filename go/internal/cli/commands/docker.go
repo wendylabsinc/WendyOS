@@ -31,7 +31,6 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/wendylabsinc/wendy/go/internal/cli/optimize"
 	"github.com/wendylabsinc/wendy/go/internal/cli/swifttoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
@@ -40,8 +39,9 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/chunkupload"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/espidftoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/optimize"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -51,11 +51,7 @@ import (
 // the whole family and this one is the member every picker prefers.
 const stagefileSourceName = stagefile.SourceName
 
-// generatedDockerfileName is the internal build artifact prepareDockerBuildFile
-// writes for the canonical Stagefile (or for an auto-fixed Dockerfile copy).
-// The writer, the build-file-detection exclusion, and the watch ignore list all
-// key off this one name so they can't drift.
-const generatedDockerfileName = "Dockerfile.generated"
+const generatedDockerfileName = projectinput.GeneratedDockerfileName
 
 // generatedDockerignoreName is the ignore file BuildKit pairs with
 // generatedDockerfileName (per-Dockerfile <name>.dockerignore precedence),
@@ -79,18 +75,6 @@ func generatedBuildFileFor(source string) (dockerfileName, dockerignoreName stri
 	}
 	name := generatedDockerfileName + "." + variant
 	return name, name + ".dockerignore"
-}
-
-// isGeneratedBuildFileName reports whether name is one of the build artifacts
-// the CLI itself writes into a project dir — "Dockerfile.generated" and every
-// "Dockerfile.generated.<variant>".
-//
-// A prefix test rather than an equality test because the variant names are
-// themselves valid container-build-file names ("Dockerfile.generated.prod"
-// matches validDockerfileNameRe), so without this each compiled variant would
-// reappear in the next run's picker as a rival user build file.
-func isGeneratedBuildFileName(name string) bool {
-	return name == generatedDockerfileName || strings.HasPrefix(name, generatedDockerfileName+".")
 }
 
 // isStagefileLockName reports whether name is the lockfile of some Stagefile in
@@ -324,66 +308,6 @@ func requireRegistryAuth(ctx context.Context, conn *grpcclient.AgentConnection) 
 	return nil
 }
 
-// detectProjectType determines the project type from the directory contents.
-//
-// Precedence: compose > Stagefile/Dockerfile/Containerfile > Package.swift > *.xcodeproj > Python markers > ESP-IDF markers.
-// Returns an error only when multiple .xcodeproj directories are found.
-func detectProjectType(dir string) (string, error) {
-	for _, name := range []string{"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"} {
-		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
-			return "compose", nil
-		}
-	}
-	if len(stagefile.SourceNames(dir)) > 0 {
-		return "docker", nil
-	}
-	// Check base build files first (fast path), then any variant.
-	for _, name := range []string{"Dockerfile", "Containerfile"} {
-		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
-			return "docker", nil
-		}
-	}
-	if entries, readErr := os.ReadDir(dir); readErr == nil {
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			name := e.Name()
-			if isContainerBuildFileName(name) {
-				return "docker", nil
-			}
-		}
-	}
-	if _, err := os.Stat(filepath.Join(dir, "Package.swift")); err == nil {
-		return "swift", nil
-	}
-	xp, err := findXcodeProj(dir)
-	if err != nil {
-		return "", err
-	}
-	if xp != "" {
-		return "xcode", nil
-	}
-	if _, err := os.Stat(filepath.Join(dir, "requirements.txt")); err == nil {
-		return "python", nil
-	}
-	if _, err := os.Stat(filepath.Join(dir, "setup.py")); err == nil {
-		return "python", nil
-	}
-	if _, err := os.Stat(filepath.Join(dir, "pyproject.toml")); err == nil {
-		return "python", nil
-	}
-	if espidftoolchain.IsEspIdfProject(dir) {
-		return "esp-idf", nil
-	}
-	return "unknown", nil
-}
-
-// validDockerfileNameRe matches valid container build file names: "Dockerfile",
-// "Containerfile", or either base name followed by a dot or hyphen and one or
-// more safe characters.
-var validDockerfileNameRe = regexp.MustCompile(`^(Dockerfile|Containerfile)([.\-][a-zA-Z0-9][a-zA-Z0-9._-]*)?$`)
-
 // Device-reported build-arg hints (see applyDeviceBuildArgHints) are meant to be
 // clean identifier/version tokens, never free text, so they keep a narrow
 // allowlist. It lets an unmappable agent fallback like "L4T 38.2.0" (note the
@@ -391,53 +315,8 @@ var validDockerfileNameRe = regexp.MustCompile(`^(Dockerfile|Containerfile)([.\-
 // User-authored build args are NOT held to this — see validateBuildArgPair.
 var validBuildArgHintValueRe = regexp.MustCompile(`^[A-Za-z0-9_.-]*$`)
 
-func isContainerBuildFileName(name string) bool {
-	if strings.HasSuffix(name, ".dockerignore") {
-		return false
-	}
-	// Never a user-authored build file — it's the internal artifact
-	// prepareDockerBuildFile writes and deliberately never deletes, so no
-	// detection path (project-type, build options, provider fallback) may
-	// treat it as a rival candidate on later runs.
-	if isGeneratedBuildFileName(name) {
-		return false
-	}
-	return validDockerfileNameRe.MatchString(name)
-}
-
-// preferredContainerBuildFileOption returns the build file a project builds when
-// nobody chose one: the canonical Stagefile, else the conventional Dockerfile or
-// Containerfile. A project whose only build files are variants
-// ("prod.stagefile.yaml", "Dockerfile.prod") has no such default and returns
-// nil, so the caller asks instead of guessing.
-func preferredContainerBuildFileOption(options []BuildOption) *BuildOption {
-	for _, preferred := range []string{stagefileSourceName, "Dockerfile", "Containerfile"} {
-		for i := range options {
-			if options[i].Type == "docker" && options[i].File == preferred {
-				return &options[i]
-			}
-		}
-	}
-	return nil
-}
-
 func validateDockerfileName(name string) error {
-	cleaned := filepath.Clean(name)
-	if cleaned != filepath.Base(cleaned) {
-		return commandErrorf(errConfigInvalid, "invalid container build file name %q: path separators are not allowed", name)
-	}
-	if strings.HasSuffix(cleaned, ".dockerignore") {
-		return commandErrorf(errConfigInvalid, "invalid container build file name %q: .dockerignore files are not build files", cleaned)
-	}
-	// A Stagefile is a container build file too: --dockerfile is how a project
-	// with several of them names one non-interactively (CI has no picker).
-	if stagefile.IsSourceName(cleaned) {
-		return nil
-	}
-	if !validDockerfileNameRe.MatchString(cleaned) {
-		return commandErrorf(errConfigInvalid, "invalid container build file name %q: must be Dockerfile, Containerfile, a %s variant, or a dot/hyphen variant of either", cleaned, stagefileSourceName)
-	}
-	return nil
+	return projectInputError(projectinput.ValidateDockerfileName(name))
 }
 
 // validateBuildArgPair gates a KEY=VALUE build arg headed for a builder CLI.
@@ -517,81 +396,9 @@ func sortedValidatedBuildArgKeys(buildArgs map[string]string) ([]string, error) 
 	return buildargs.SortedValidatedKeys(buildArgs)
 }
 
-// validComposeDockerfileNameRe matches the broader naming convention allowed by
-// Docker Compose for the final path segment (e.g. "web.Dockerfile",
-// "Containerfile", "Dockerfile.prod"). The allowlist rejects whitespace, shell
-// metacharacters, and names starting with "-" that could be misread as CLI
-// flags.
-var validComposeDockerfileNameRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
-
-// validateComposeDockerfileName validates a dockerfile name sourced from a
-// Compose service config. It applies a broader allowlist than validateDockerfileName
-// to accommodate names like "web.Dockerfile" and "Containerfile". Subpaths
-// (e.g. "build/web.Dockerfile") are accepted because Compose configs may point
-// at a Dockerfile in a subdirectory; only the final path segment is regex-checked
-// here, and confinement plus regular-file checks are enforced separately by
-// confinedDockerfilePath.
-func validateComposeDockerfileName(name string) error {
-	base := filepath.Base(name)
-	if !validComposeDockerfileNameRe.MatchString(base) {
-		return commandErrorf(errConfigInvalid, "invalid compose dockerfile name %q: must start with a letter or digit and contain only letters, digits, dots, underscores, or hyphens", base)
-	}
-	return nil
-}
-
-// escapesBase reports whether a path returned by filepath.Rel walks outside
-// the base directory. A plain prefix check on ".." is unsafe because directory
-// names like "..cache" share that prefix without being a parent reference;
-// only an exact ".." or a ".." segment followed by a separator counts as an
-// escape.
-func escapesBase(rel string) bool {
-	return rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))
-}
-
-// confinedDockerfilePath resolves dockerfile relative to base, uses
-// filepath.EvalSymlinks on both the base and the joined path to neutralise
-// symlink-based escapes, then verifies (via filepath.Rel) that the resolved
-// target lies within base. Returns the resolved absolute path on success.
 func confinedDockerfilePath(base, dockerfile string) (string, error) {
-	absBase, err := filepath.EvalSymlinks(base)
-	if err != nil {
-		return "", fmt.Errorf("resolving project directory: %w", err)
-	}
-
-	joined, err := filepath.Abs(filepath.Join(absBase, dockerfile))
-	if err != nil {
-		return "", fmt.Errorf("resolving dockerfile path: %w", err)
-	}
-
-	// Check containment before EvalSymlinks so that a non-existent path still
-	// gets a clear "outside project" error rather than a confusing stat error.
-	rel, err := filepath.Rel(absBase, joined)
-	if err != nil || escapesBase(rel) {
-		return "", commandErrorf(errConfigInvalid, "dockerfile %q must be within the project directory", dockerfile)
-	}
-
-	// Resolve symlinks and re-check to block symlink-based escapes.
-	resolved, err := filepath.EvalSymlinks(joined)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "", commandErrorf(errConfigInvalid, "dockerfile %q does not exist", dockerfile)
-		}
-		return "", fmt.Errorf("resolving dockerfile: %w", err)
-	}
-	rel, err = filepath.Rel(absBase, resolved)
-	if err != nil || escapesBase(rel) {
-		return "", commandErrorf(errConfigInvalid, "dockerfile %q must be within the project directory", dockerfile)
-	}
-
-	info, err := os.Lstat(resolved)
-	if err != nil {
-		return "", fmt.Errorf("stating dockerfile: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return "", commandErrorf(errConfigInvalid, "dockerfile %q is not a regular file", dockerfile)
-	}
-
-	return resolved, nil
+	file, err := projectinput.ConfinedDockerfilePath(base, dockerfile)
+	return file, projectInputError(err)
 }
 
 // prepareDockerBuildFile makes sure dockerfile is ready to hand to the
@@ -607,7 +414,7 @@ func confinedDockerfilePath(base, dockerfile string) (string, error) {
 //   - If neither applies, dockerfile is returned unchanged.
 //
 // Every branch writes into the "Dockerfile.generated*" namespace, which
-// isGeneratedBuildFileName excludes from re-entering detection as a rival build
+// projectinput.IsGeneratedBuildFileName excludes from re-entering detection as a rival build
 // file, so one exclusion covers all origins.
 func prepareDockerBuildFile(dir, dockerfile, gpuArch string, sfOpts ...stagefile.Option) (string, error) {
 	if stagefile.IsSourceName(dockerfile) {
@@ -658,7 +465,7 @@ func hasContainerBuildFile(dir string) bool {
 		return false
 	}
 	for _, e := range entries {
-		if !e.IsDir() && isContainerBuildFileName(e.Name()) {
+		if !e.IsDir() && projectinput.IsContainerBuildFileName(e.Name()) {
 			return true
 		}
 	}
@@ -776,40 +583,12 @@ func compileStagefile(dir, source, gpuArch string, sfOpts ...stagefile.Option) (
 // there's nothing to fix, or on any analysis error — this never blocks a
 // build over a static-analysis problem.
 func applySafeOptimizeFixes(dir, dockerfile string) (string, error) {
-	cfg, _ := loadOptConfig(dir)
-	targets, err := optimize.DiscoverTargets(dir, cfg, "arm64")
-	if err != nil {
+	cfg, _ := optimize.LoadConfig(dir)
+	fixed, ok := optimize.OptimizedDockerfile(dir, dockerfile, cfg)
+	if !ok {
 		return dockerfile, nil
 	}
-	dockerfilePath := filepath.Join(dir, dockerfile)
-	var target *optimize.Target
-	for i := range targets {
-		if targets[i].Dockerfile != nil && targets[i].Dockerfile.Path == dockerfilePath {
-			target = &targets[i]
-			break
-		}
-	}
-	if target == nil {
-		return dockerfile, nil // e.g. a named variant like Dockerfile.prod — optimize doesn't scan those today.
-	}
-
-	findings := optimize.SafeAutoApplyFindings(optimize.Analyze([]optimize.Target{*target}, optimize.DefaultAnalyzers()))
-	if len(findings) == 0 {
-		return dockerfile, nil
-	}
-	fixedLines, applied := optimize.ApplyFixesToLines(target.Dockerfile.Lines, findings)
-	anyApplied := false
-	for _, a := range applied {
-		if a.Applied {
-			anyApplied = true
-			break
-		}
-	}
-	if !anyApplied {
-		return dockerfile, nil
-	}
-	fixedText := strings.Join(fixedLines, "\n") + "\n"
-	if err := writeGeneratedFile(filepath.Join(dir, generatedDockerfileName), []byte(fixedText)); err != nil {
+	if err := writeGeneratedFile(filepath.Join(dir, generatedDockerfileName), fixed); err != nil {
 		return dockerfile, nil
 	}
 	// A leftover Stagefile-derived allowlist (from a since-deleted
@@ -843,146 +622,32 @@ func resolveDockerfile(cwd, requested string, interactive bool, gpuArch string, 
 		return requested, nil
 	}
 
-	var dockerfiles []BuildOption
-	for _, opt := range detectBuildOptions(cwd) {
-		if opt.Type == "docker" {
-			dockerfiles = append(dockerfiles, opt)
-		}
-	}
-
-	confine := func(file string) (string, error) {
-		if _, err := confinedDockerfilePath(cwd, file); err != nil {
-			return "", err
-		}
-		return prepareDockerBuildFile(cwd, file, gpuArch, sfOpts...)
-	}
-
-	if len(dockerfiles) <= 1 {
-		if len(dockerfiles) == 1 {
-			return confine(dockerfiles[0].File)
-		}
+	dockerfiles := projectinput.OptionsForType(projectinput.BuildOptions(cwd), "docker")
+	if len(dockerfiles) == 0 {
 		return "", nil
 	}
-
-	if !interactive {
-		if preferred := preferredContainerBuildFileOption(dockerfiles); preferred != nil {
-			file, err := confine(preferred.File)
-			if err != nil {
-				return "", err
-			}
-			cliNotice("multiple container build files detected; using %q. Use --dockerfile to select explicitly.", file)
-			return file, nil
-		}
-		file, err := confine(dockerfiles[0].File)
-		if err != nil {
-			return "", err
-		}
-		cliNotice("multiple container build files detected; using %q. Use --dockerfile to select explicitly.", file)
-		return file, nil
-	}
-
-	picked, err := pickBuildOptionWithTitle(dockerfiles, "Select a container build file")
+	selection, err := projectinput.SelectBuild(dockerfiles, "", "", interactive)
 	if err != nil {
 		return "", err
 	}
-	return confine(picked.File)
+	selected := selection.Selected
+	if selected == nil {
+		selected, err = pickBuildOptionWithTitle(selection.Choices, "Select a container build file")
+		if err != nil {
+			return "", err
+		}
+	}
+	if _, err := confinedDockerfilePath(cwd, selected.File); err != nil {
+		return "", err
+	}
+	file, err := prepareDockerBuildFile(cwd, selected.File, gpuArch, sfOpts...)
+	if err == nil && selection.Defaulted {
+		cliNotice("multiple container build files detected; using %q. Use --dockerfile to select explicitly.", file)
+	}
+	return file, err
 }
 
-// BuildOption represents a detected build type in a project directory.
-type BuildOption struct {
-	Label string // display name shown in the picker
-	Type  string // build type key: "docker", "swift", "python"
-	File  string // the marker filename (e.g. "Dockerfile.production", "Package.swift")
-}
-
-// detectBuildOptions finds all buildable project markers in the given directory.
-// Unlike detectProjectType, this returns ALL options rather than the first match,
-// including multiple container build files (Dockerfile, Containerfile, and variants).
-func detectBuildOptions(dir string) []BuildOption {
-	var options []BuildOption
-
-	// Find compose files.
-	for _, name := range []string{"docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"} {
-		if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
-			options = append(options, BuildOption{
-				Label: name + " (Compose)",
-				Type:  "compose",
-				File:  name,
-			})
-			break
-		}
-	}
-
-	// Stagefiles — the most specific, most intentional signal in a project
-	// (nobody has one by accident), so detected ahead of any plain
-	// Dockerfile/Containerfile that also happens to be present.
-	//
-	// Every variant is listed, not just the canonical build.stagefile.yaml.
-	// Container build files have always been enumerated by pattern, so a project
-	// with Dockerfile.prod/Dockerfile.gpu saw all of them in the picker while its
-	// Stagefiles were matched by one hard-coded filename and stayed invisible.
-	// SourceNames orders the family canonical-first.
-	for _, name := range stagefile.SourceNames(dir) {
-		options = append(options, BuildOption{
-			Label: name + " (Stagefile)",
-			Type:  "docker",
-			File:  name,
-		})
-	}
-
-	// Find all container build files.
-	entries, err := os.ReadDir(dir)
-	if err == nil {
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			name := e.Name()
-			if isContainerBuildFileName(name) {
-				options = append(options, BuildOption{
-					Label: name,
-					Type:  "docker",
-					File:  name,
-				})
-			}
-		}
-	}
-
-	if _, err := os.Stat(filepath.Join(dir, "Package.swift")); err == nil {
-		options = append(options, BuildOption{
-			Label: "Package.swift (Swift)",
-			Type:  "swift",
-			File:  "Package.swift",
-		})
-	}
-
-	// Xcode — one entry per .xcodeproj found (independent of Package.swift).
-	if err == nil { // entries was read above
-		for _, e := range entries {
-			if e.IsDir() && strings.HasSuffix(e.Name(), ".xcodeproj") {
-				options = append(options, BuildOption{
-					Label: e.Name() + " (Xcode)",
-					Type:  "xcode",
-					File:  e.Name(),
-				})
-			}
-		}
-	}
-
-	// Python — only add once even if multiple markers exist.
-	for _, marker := range []string{"requirements.txt", "pyproject.toml", "setup.py"} {
-		if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
-			options = append(options, BuildOption{
-				Label: marker + " (Python)",
-				Type:  "python",
-				File:  marker,
-			})
-			break
-		}
-	}
-
-	return options
-}
+type BuildOption = projectinput.BuildOption
 
 // injectDebugpy builds a wrapper image on top of the given image that installs debugpy.
 func injectDebugpy(ctx context.Context, registryAddr, registryImage, platform string, buildArgs map[string]string, streamOutput io.Writer, useMTLS bool) error {
@@ -2202,7 +1867,7 @@ func buildAndPushImage(ctx context.Context, dir, registryAddr, registryImage, pl
 	if dockerfile != "" {
 		// Callers validate the filename at their own boundary: the CLI flag path
 		// uses the strict validateDockerfileName, and Compose uses the broader
-		// validateComposeDockerfileName so names like "Containerfile" and
+		// projectinput.ValidateComposeDockerfileName so names like "Containerfile" and
 		// "web.Dockerfile" pass through. confinedDockerfilePath enforces
 		// containment and regular-file checks and yields an absolute path, which
 		// docker buildx -f cannot misinterpret as a flag.

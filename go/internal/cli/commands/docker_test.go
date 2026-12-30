@@ -27,15 +27,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 )
 
 func mustDetectProjectType(t *testing.T, dir string) string {
 	t.Helper()
-	got, err := detectProjectType(dir)
+	got, err := projectinput.DetectType(dir)
 	if err != nil {
-		t.Fatalf("detectProjectType unexpected error: %v", err)
+		t.Fatalf("projectinput.DetectType unexpected error: %v", err)
 	}
 	return got
 }
@@ -1141,7 +1142,7 @@ func TestDetectProjectType_Dockerfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := mustDetectProjectType(t, dir); got != "docker" {
-		t.Errorf("detectProjectType = %q; want %q", got, "docker")
+		t.Errorf("projectinput.DetectType = %q; want %q", got, "docker")
 	}
 }
 
@@ -1151,7 +1152,7 @@ func TestDetectProjectType_Containerfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := mustDetectProjectType(t, dir); got != "docker" {
-		t.Errorf("detectProjectType = %q; want %q", got, "docker")
+		t.Errorf("projectinput.DetectType = %q; want %q", got, "docker")
 	}
 }
 
@@ -1161,7 +1162,7 @@ func TestDetectProjectType_PackageSwift(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := mustDetectProjectType(t, dir); got != "swift" {
-		t.Errorf("detectProjectType = %q; want %q", got, "swift")
+		t.Errorf("projectinput.DetectType = %q; want %q", got, "swift")
 	}
 }
 
@@ -1171,7 +1172,7 @@ func TestDetectProjectType_RequirementsTxt(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := mustDetectProjectType(t, dir); got != "python" {
-		t.Errorf("detectProjectType = %q; want %q", got, "python")
+		t.Errorf("projectinput.DetectType = %q; want %q", got, "python")
 	}
 }
 
@@ -1181,7 +1182,7 @@ func TestDetectProjectType_SetupPy(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := mustDetectProjectType(t, dir); got != "python" {
-		t.Errorf("detectProjectType = %q; want %q", got, "python")
+		t.Errorf("projectinput.DetectType = %q; want %q", got, "python")
 	}
 }
 
@@ -1191,14 +1192,14 @@ func TestDetectProjectType_PyprojectToml(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := mustDetectProjectType(t, dir); got != "python" {
-		t.Errorf("detectProjectType = %q; want %q", got, "python")
+		t.Errorf("projectinput.DetectType = %q; want %q", got, "python")
 	}
 }
 
 func TestDetectProjectType_Unknown(t *testing.T) {
 	dir := t.TempDir()
 	if got := mustDetectProjectType(t, dir); got != "unknown" {
-		t.Errorf("detectProjectType = %q; want %q", got, "unknown")
+		t.Errorf("projectinput.DetectType = %q; want %q", got, "unknown")
 	}
 }
 
@@ -1211,7 +1212,7 @@ func TestDetectProjectType_DockerfileTakesPrecedence(t *testing.T) {
 		}
 	}
 	if got := mustDetectProjectType(t, dir); got != "docker" {
-		t.Errorf("detectProjectType = %q; want %q (Dockerfile should take precedence)", got, "docker")
+		t.Errorf("projectinput.DetectType = %q; want %q (Dockerfile should take precedence)", got, "docker")
 	}
 }
 
@@ -1224,7 +1225,7 @@ func TestDetectProjectType_DockerfileVariantOnly(t *testing.T) {
 		}
 	}
 	if got := mustDetectProjectType(t, dir); got != "docker" {
-		t.Errorf("detectProjectType = %q; want %q (Dockerfile variant should be recognised)", got, "docker")
+		t.Errorf("projectinput.DetectType = %q; want %q (Dockerfile variant should be recognised)", got, "docker")
 	}
 }
 
@@ -1234,7 +1235,7 @@ func TestDetectProjectType_XcodeOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := mustDetectProjectType(t, dir); got != "xcode" {
-		t.Errorf("detectProjectType = %q; want %q", got, "xcode")
+		t.Errorf("projectinput.DetectType = %q; want %q", got, "xcode")
 	}
 }
 
@@ -1247,7 +1248,7 @@ func TestDetectProjectType_SwiftPMWinsOverXcode(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := mustDetectProjectType(t, dir); got != "swift" {
-		t.Errorf("detectProjectType = %q; want %q (Package.swift should take precedence)", got, "swift")
+		t.Errorf("projectinput.DetectType = %q; want %q (Package.swift should take precedence)", got, "swift")
 	}
 }
 
@@ -1258,9 +1259,9 @@ func TestDetectProjectType_MultipleXcodeprojs_Error(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, err := detectProjectType(dir)
+	_, err := projectinput.DetectType(dir)
 	if err == nil {
-		t.Fatal("detectProjectType expected error for multiple .xcodeproj dirs, got nil")
+		t.Fatal("projectinput.DetectType expected error for multiple .xcodeproj dirs, got nil")
 	}
 	if !strings.Contains(err.Error(), "multiple .xcodeproj") {
 		t.Errorf("expected 'multiple .xcodeproj' in error, got: %v", err)
@@ -1319,8 +1320,8 @@ func TestPreferredBuildOption_InteractiveMultipleDockerfilesDoesNotAutoPrefer(t 
 		{Label: "Package.swift (Swift)", Type: "swift", File: "Package.swift"},
 	}
 
-	got := preferredBuildOption(options, true)
-	if got != nil {
+	got, err := projectinput.SelectBuild(options, "", "", true)
+	if err != nil || got.Selected != nil || len(got.Choices) != len(options) {
 		t.Fatalf("got %+v, want nil so the picker can choose among Dockerfiles", got)
 	}
 }
@@ -1332,7 +1333,8 @@ func TestBuildOptionForType_DockerUsesExactDockerfile(t *testing.T) {
 		{Label: "Package.swift (Swift)", Type: "swift", File: "Package.swift"},
 	}
 
-	got, err := buildOptionForType(options, "docker", false)
+	selection, err := projectinput.SelectBuild(options, "docker", "", false)
+	got := selection.Selected
 	if err != nil {
 		t.Fatalf("buildOptionForType: %v", err)
 	}
@@ -3026,9 +3028,9 @@ func TestDetectProjectType_Stagefile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "build.stagefile.yaml"), []byte("version: 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got, err := detectProjectType(dir)
+	got, err := projectinput.DetectType(dir)
 	if err != nil {
-		t.Fatalf("detectProjectType: %v", err)
+		t.Fatalf("projectinput.DetectType: %v", err)
 	}
 	if got != "docker" {
 		t.Fatalf("got %q, want %q", got, "docker")
@@ -3040,7 +3042,7 @@ func TestDetectBuildOptions_Stagefile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "build.stagefile.yaml"), []byte("version: 1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	options := detectBuildOptions(dir)
+	options := projectinput.BuildOptions(dir)
 	found := false
 	for _, o := range options {
 		if o.Type == "docker" && o.File == "build.stagefile.yaml" {
@@ -3060,7 +3062,7 @@ func TestDetectBuildOptions_IgnoresOwnGeneratedDockerfile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "Dockerfile.generated"), []byte("FROM scratch\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	options := detectBuildOptions(dir)
+	options := projectinput.BuildOptions(dir)
 	dockerCount := 0
 	for _, o := range options {
 		if o.Type == "docker" {
@@ -3077,7 +3079,7 @@ func TestPreferredContainerBuildFileOption_StagefileWinsOverDockerfile(t *testin
 		{Type: "docker", File: "Dockerfile"},
 		{Type: "docker", File: "build.stagefile.yaml"},
 	}
-	got := preferredContainerBuildFileOption(options)
+	got := projectinput.PreferredContainerFile(options)
 	if got == nil || got.File != "build.stagefile.yaml" {
 		t.Fatalf("got %+v, want the build.stagefile.yaml option", got)
 	}
