@@ -20,7 +20,46 @@ import (
 // AddonSpecDir holds the specs of active driver add-ons, as <vendor>/<class>.json.
 var AddonSpecDir = "/usr/lib/wendyos-cdi"
 
-var addonAccessPattern = regexp.MustCompile(`^[rwm]*$`)
+var addonAccessPattern = regexp.MustCompile(`^[rwm]+$`)
+
+// Decode only the add-on subset. In particular, the more permissive NVIDIA
+// spec types accept host paths, hooks and mounts.
+type addonSpec struct {
+	CDIVersion     string              `json:"cdiVersion"`
+	Kind           string              `json:"kind"`
+	ContainerEdits addonContainerEdits `json:"containerEdits"`
+	Devices        []struct {
+		Name           string              `json:"name"`
+		ContainerEdits addonContainerEdits `json:"containerEdits"`
+	} `json:"devices"`
+}
+
+type addonContainerEdits struct {
+	DeviceNodes []addonDeviceNode `json:"deviceNodes"`
+	Env         []string          `json:"env"`
+}
+
+type addonDeviceNode struct {
+	Path        string      `json:"path"`
+	Type        addonOption `json:"type"`
+	Permissions addonOption `json:"permissions"`
+}
+
+// Only an omitted field may default. Decoding null into a Go string
+// otherwise looks like omission and silently grants rwm.
+type addonOption string
+
+func (o *addonOption) UnmarshalJSON(data []byte) error {
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	if value == "" {
+		return errors.New("device type and permissions must be non-empty strings when specified")
+	}
+	*o = addonOption(value)
+	return nil
+}
 
 // AddonSpecsSupported reports whether this OS image ships the add-on spec directory.
 func AddonSpecsSupported() bool {
@@ -30,7 +69,7 @@ func AddonSpecsSupported() bool {
 
 // addonEdits returns the edits a CDI name selects: the spec-level ones, then each
 // selected device's. "all" selects the declared devices present on this host.
-func addonEdits(name string) (*CDIContainerEdits, error) {
+func addonEdits(name string) (*addonContainerEdits, error) {
 	kind, device, err := appconfig.ParseCDIName(name)
 	if err != nil {
 		return nil, err
@@ -47,7 +86,7 @@ func addonEdits(name string) (*CDIContainerEdits, error) {
 		return nil, fmt.Errorf("the add-on's CDI spec is invalid: %w", err)
 	}
 
-	edits, found := spec.ContainerEdits, false
+	edits, found := &spec.ContainerEdits, false
 	for _, d := range spec.Devices {
 		if d.Name == device || device == "all" && nodesPresent(d.ContainerEdits.DeviceNodes) {
 			edits.DeviceNodes = append(edits.DeviceNodes, d.ContainerEdits.DeviceNodes...)
@@ -61,19 +100,19 @@ func addonEdits(name string) (*CDIContainerEdits, error) {
 	return edits, nil
 }
 
-func nodesPresent(nodes []CDIDeviceNode) bool {
-	return !slices.ContainsFunc(nodes, func(n CDIDeviceNode) bool {
-		_, _, err := oci.ResolveDeviceNode(n.Path, cmp.Or(n.Type, "c"), true)
+func nodesPresent(nodes []addonDeviceNode) bool {
+	return !slices.ContainsFunc(nodes, func(n addonDeviceNode) bool {
+		_, _, err := oci.ResolveDeviceNode(n.Path, cmp.Or(string(n.Type), "c"), true)
 		return err != nil
 	})
 }
 
 // parseAddonSpec checks the driver packer's policy again, as an add-on can be
 // made without the packer. A field the agent does not know is an error.
-func parseAddonSpec(data []byte, kind string) (*CDISpecification, error) {
+func parseAddonSpec(data []byte, kind string) (*addonSpec, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
-	var spec CDISpecification
+	var spec addonSpec
 	if err := dec.Decode(&spec); err != nil {
 		return nil, err
 	}
@@ -83,10 +122,7 @@ func parseAddonSpec(data []byte, kind string) (*CDISpecification, error) {
 	if spec.Kind != kind {
 		return nil, fmt.Errorf("it declares kind %q, not %q", spec.Kind, kind)
 	}
-	if spec.ContainerEdits == nil {
-		spec.ContainerEdits = &CDIContainerEdits{}
-	}
-	if err := validateAddonEdits(spec.ContainerEdits); err != nil {
+	if err := validateAddonEdits(&spec.ContainerEdits); err != nil {
 		return nil, err
 	}
 	if len(spec.Devices) == 0 {
@@ -108,19 +144,14 @@ func parseAddonSpec(data []byte, kind string) (*CDISpecification, error) {
 	return &spec, nil
 }
 
-func validateAddonEdits(edits *CDIContainerEdits) error {
-	if len(edits.Hooks) > 0 || len(edits.Mounts) > 0 {
-		return errors.New("only deviceNodes and env are allowed")
-	}
+func validateAddonEdits(edits *addonContainerEdits) error {
 	for _, n := range edits.DeviceNodes {
 		switch {
-		case n.HostPath != "" || n.Major != nil || n.Minor != nil || n.FileMode != nil:
-			return fmt.Errorf("device node %q: only path, type and permissions are allowed", n.Path)
 		case !strings.HasPrefix(n.Path, "/dev/") || strings.Contains(n.Path, ".."):
 			return fmt.Errorf("device node %q: path must be under /dev/ without '..'", n.Path)
 		case n.Type != "" && n.Type != "c" && n.Type != "b":
 			return fmt.Errorf("device node %q: type must be c or b", n.Path)
-		case !addonAccessPattern.MatchString(n.Permissions):
+		case n.Permissions != "" && !addonAccessPattern.MatchString(string(n.Permissions)):
 			return fmt.Errorf("device node %q: permissions must be made of r, w and m", n.Path)
 		}
 	}

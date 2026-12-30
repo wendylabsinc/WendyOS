@@ -320,6 +320,31 @@ func TestAddonCDIRefreshFollowsChangedSpec(t *testing.T) {
 	}
 }
 
+func TestAddonCDIRefreshRejectsCorruptGrant(t *testing.T) {
+	hostNumbers(t, "/dev/null")
+	hostNumbers(t, "/dev/zero")
+	useAddonSpec(t, addonDevice("hello", addonNodes("/dev/null")+`,"env":["HELLO=1"]`))
+	spec := createdAddonSpec(t)
+	useAddonSpec(t, addonDevice("hello", addonNodes("/dev/zero")+`,"env":["HELLO=2"]`))
+	record := spec.Annotations[cdi.AddonEditsAnnotation]
+	for _, raw := range []string{
+		"", "{", "null", "{}", `{"nodes":[]}`, `{"nodes":[{}]}`,
+		strings.Replace(record, "/dev/null", "/dev/unknown", 1),
+		strings.Replace(record, "rwm", "r", 1),
+	} {
+		spec.Annotations[cdi.AddonEditsAnnotation] = raw
+		before := addonSpecJSON(t, spec)
+		client, ctr, store := loadDeviceSpecContainer(t, []byte(before))
+		err := client.refreshAddonCDIForStart(context.Background(), ctr, "app", deviceLabels(helloCDI))
+		if !errors.Is(err, ErrDeviceUnavailable) || !strings.Contains(err.Error(), "deploy the app again") {
+			t.Errorf("record %q: got %v, want device unavailable with redeploy advice", raw, err)
+		}
+		if store.masks != nil || string(store.record.Spec.GetValue()) != before {
+			t.Errorf("record %q: rewrote stored grant", raw)
+		}
+	}
+}
+
 func TestAddonCDIRefreshRefusesWhenUnavailable(t *testing.T) {
 	hostNumbers(t, "/dev/null")
 	for name, tc := range map[string]struct {

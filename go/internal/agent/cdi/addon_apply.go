@@ -3,6 +3,7 @@ package cdi
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -36,9 +37,12 @@ func GrantAddonDevices(spec *oci.Spec, name string) error {
 	if err != nil {
 		return err
 	}
-	record := decodeAddonRecord(spec)
+	record, err := decodeAddonRecord(spec)
+	if err != nil {
+		return err
+	}
 	for _, n := range edits.DeviceNodes {
-		node := addonNode{Path: n.Path, Type: cmp.Or(n.Type, "c"), Access: cmp.Or(n.Permissions, "rwm")}
+		node := addonNode{Path: n.Path, Type: cmp.Or(string(n.Type), "c"), Access: cmp.Or(string(n.Permissions), "rwm")}
 		if node.Major, node.Minor, err = oci.ResolveDeviceNode(node.Path, node.Type, true); err != nil {
 			return err
 		}
@@ -80,14 +84,18 @@ func GrantAddonDevices(spec *oci.Spec, name string) error {
 }
 
 // RemoveAddonDevices takes back everything GrantAddonDevices added.
-func RemoveAddonDevices(spec *oci.Spec) {
-	record := decodeAddonRecord(spec)
+// On error discard the working copy without persisting any changes.
+func RemoveAddonDevices(spec *oci.Spec) error {
+	record, err := decodeAddonRecord(spec)
+	if err != nil {
+		return err
+	}
 	// Newest first: the grant that pinned a path outlives those that share it.
 	for _, node := range slices.Backward(record.Nodes) {
 		// An older agent repairs the pin but not the record, so match the pin.
 		pin, ok := oci.LookupPinnedDevice(spec, node.Path)
-		if !ok {
-			continue
+		if !ok || pin.Type != node.Type {
+			return fmt.Errorf("missing or inconsistent pin for %q", node.Path)
 		}
 		rules := spec.Linux.Resources.Devices
 		for i, r := range slices.Backward(rules) {
@@ -96,6 +104,9 @@ func RemoveAddonDevices(spec *oci.Spec) {
 				spec.Linux.Resources.Devices = slices.Delete(rules, i, i+1)
 				break
 			}
+		}
+		if len(spec.Linux.Resources.Devices) == len(rules) {
+			return fmt.Errorf("missing device rule for %q", node.Path)
 		}
 		if !node.Shared {
 			spec.Linux.Devices = slices.DeleteFunc(spec.Linux.Devices, func(d oci.LinuxDevice) bool { return d.Path == node.Path })
@@ -108,13 +119,27 @@ func RemoveAddonDevices(spec *oci.Spec) {
 		}
 	}
 	delete(spec.Annotations, AddonEditsAnnotation)
+	return nil
 }
 
-// decodeAddonRecord treats a malformed record as absent, like the pin record.
-func decodeAddonRecord(spec *oci.Spec) addonRecord {
-	var record addonRecord
-	if err := json.Unmarshal([]byte(spec.Annotations[AddonEditsAnnotation]), &record); err != nil {
-		return addonRecord{}
+// An absent annotation is normal before the first grant. A present record
+// must identify the nodes to revoke before another grant replaces it.
+func decodeAddonRecord(spec *oci.Spec) (addonRecord, error) {
+	raw, ok := spec.Annotations[AddonEditsAnnotation]
+	if !ok {
+		return addonRecord{}, nil
 	}
-	return record
+	var record addonRecord
+	if err := json.Unmarshal([]byte(raw), &record); err != nil {
+		return addonRecord{}, fmt.Errorf("decoding driver device grant: %w", err)
+	}
+	if len(record.Nodes) == 0 {
+		return addonRecord{}, errors.New("driver device grant has no nodes")
+	}
+	for _, node := range record.Nodes {
+		if !strings.HasPrefix(node.Path, "/dev/") || (node.Type != "c" && node.Type != "b") || !addonAccessPattern.MatchString(node.Access) {
+			return addonRecord{}, errors.New("invalid node in driver device grant")
+		}
+	}
+	return record, nil
 }

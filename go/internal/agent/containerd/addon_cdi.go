@@ -64,7 +64,9 @@ func (c *Client) refreshAddonCDIForStart(ctx context.Context, container containe
 	}
 
 	before := spec.Annotations[cdi.AddonEditsAnnotation]
-	cdi.RemoveAddonDevices(&spec)
+	if err := cdi.RemoveAddonDevices(&spec); err != nil {
+		return fmt.Errorf("%w: cannot restore the previous device policy for %q: %v; deploy the app again", ErrDeviceUnavailable, appName, err)
+	}
 	// Another device's stored number may be the add-on device's number now.
 	// Best effort: only GPU, NPU and camera apps are refused over a failed repair.
 	repaired := localoci.RefreshHostDeviceNumbers(&spec).Changed()

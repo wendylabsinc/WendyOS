@@ -110,6 +110,8 @@ func TestParseAddonSpecRejects(t *testing.T) {
 
 	for name, content := range map[string]string{
 		"another kind":           addonJSON("wendy.sh/other", hello, ""),
+		"empty hooks":            edits(`"hooks":[]`),
+		"null hostPath":          node(`"hostPath":null`),
 		"hooks":                  edits(`"hooks":[{"hookName":"createRuntime","path":"/bin/x"}]`),
 		"spec-level mounts":      top(`,"containerEdits":{"mounts":[{"hostPath":"/a","containerPath":"/b"}]}`),
 		"unknown edit":           edits(`"intelRdt":{}`),
@@ -121,6 +123,11 @@ func TestParseAddonSpecRejects(t *testing.T) {
 		"minor":                  node(`"minor":0`),
 		"fileMode":               node(`"fileMode":438`),
 		"type p":                 node(`"type":"p"`),
+		"permissions empty":      node(`"permissions":""`),
+		"permissions null":       node(`"permissions":null`),
+		"spec permissions":       top(`,"containerEdits":{"deviceNodes":[{"path":"/dev/null","permissions":null}]}`),
+		"type empty":             node(`"type":""`),
+		"type null":              node(`"type":null`),
 		"permissions not string": node(`"permissions":6`),
 		"permissions bad letter": node(`"permissions":"rx"`),
 		"path outside /dev":      devices(addonDevice("hello", deviceNodes(`{"path":"/sys/x"}`))),
@@ -252,7 +259,9 @@ func TestRemoveAddonDevicesUndoesEveryGrant(t *testing.T) {
 	before := specJSON(t, spec)
 
 	mustGrant(t, spec, "wendy.sh/other=a", "wendy.sh/test=all", "wendy.sh/test=hello")
-	RemoveAddonDevices(spec)
+	if err := RemoveAddonDevices(spec); err != nil {
+		t.Fatal(err)
+	}
 	if got := specJSON(t, spec); got != before {
 		t.Errorf("after remove:\n%s\nwant:\n%s", got, before)
 	}
@@ -270,7 +279,9 @@ func TestRemoveAddonDevicesFollowsARepairedNumber(t *testing.T) {
 	rules[len(rules)-1].Minor = new(int64(200))
 	oci.RecordPinnedDevice(spec, "/dev/null", "c", spec.Linux.Devices[0].Major, 200)
 
-	RemoveAddonDevices(spec)
+	if err := RemoveAddonDevices(spec); err != nil {
+		t.Fatal(err)
+	}
 	if got := specJSON(t, spec); got != before {
 		t.Errorf("after remove:\n%s\nwant:\n%s", got, before)
 	}
@@ -304,7 +315,9 @@ func TestAddonDevicesShareAnEarlierGrant(t *testing.T) {
 			if rules := allowRules(spec); len(rules) != 2 || rules[1].Access != "rwm" {
 				t.Errorf("allow rules = %+v; want the earlier rw and the add-on's rwm", rules)
 			}
-			RemoveAddonDevices(spec)
+			if err := RemoveAddonDevices(spec); err != nil {
+				t.Fatal(err)
+			}
 			if got := specJSON(t, spec); got != before {
 				t.Errorf("after remove:\n%s\nwant:\n%s", got, before)
 			}
