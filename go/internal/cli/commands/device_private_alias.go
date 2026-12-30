@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/clockskew"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"

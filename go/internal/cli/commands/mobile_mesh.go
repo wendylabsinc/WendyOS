@@ -3,15 +3,15 @@ package commands
 import (
 	"context"
 	"fmt"
-	"sort"
+
 	"strings"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
-	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
-	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/mesh"
 )
 
 func mobileMeshDiscoveryStream(ctx context.Context) <-chan discovery.LANEvent {
@@ -91,26 +91,5 @@ func MobileMeshSummary(ctx context.Context) (string, string) {
 	if err != nil || len(topology.GetPeers()) == 0 {
 		return "searching", "Searching for an authenticated Wendy Net peer over LAN or Bluetooth."
 	}
-	return "ready", fmt.Sprintf("Wendy Net connected via %s · %d reachable devices", strings.Join(meshSummaryCarriers(topology.GetPeers()), " + "), len(devices))
-}
-
-// Topology reports a TCP link by the interface its socket uses when known.
-func meshSummaryCarriers(peers []*pb.LocalMeshPeerLink) []string {
-	carriers := map[string]bool{}
-	for _, peer := range peers {
-		switch peer.GetTransport() {
-		case "tcp", "ethernet", "infrastructure-wifi":
-			carriers["LAN"] = true
-		case "usb":
-			carriers["USB"] = true
-		case "ble":
-			carriers["Bluetooth"] = true
-		}
-	}
-	names := make([]string, 0, len(carriers))
-	for name := range carriers {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
+	return "ready", fmt.Sprintf("Wendy Net connected via %s · %d reachable devices", strings.Join(mesh.Carriers(topology.GetPeers()), " + "), len(devices))
 }

@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
-	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -21,6 +20,8 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/meshhost"
 )
 
 // DesktopPinRecovery returns the exact target of the CLI's unpin advice. Never
@@ -54,21 +55,10 @@ type DesktopDevice = discovery.Target
 
 // InitializeDesktop must run once, before any other desktop operation.
 func InitializeDesktop(cliPath string) error {
-	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
-		sessionbroker.EnableEmbeddedHost()
-		jsonOutput = true
-		return nil
-	}
-	info, err := os.Stat(cliPath)
-	if err != nil {
+	if err := meshhost.Configure(cliPath); err != nil {
 		return err
 	}
-	if info.IsDir() || info.Mode()&0111 == 0 {
-		return errors.New("bundled Wendy CLI is not executable")
-	}
-	sessionbroker.HelperExecutable = func() (string, error) { return cliPath, nil }
-	// Finder launches without the user's shell PATH. Keep explicit entries first,
-	// then allow the macOS app to find Homebrew's QEMU and its firmware tools.
+	// Keep CLI-specific output and Finder environment policy out of the broker.
 	if runtime.GOOS == "darwin" {
 		path := os.Getenv("PATH")
 		for _, directory := range []string{"/opt/homebrew/bin", "/usr/local/bin"} {

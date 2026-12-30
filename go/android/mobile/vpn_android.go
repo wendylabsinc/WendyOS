@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/androidhost"
-	"github.com/wendylabsinc/wendy/go/macos/vpn"
+	"github.com/wendylabsinc/wendy/go/vpn"
 )
 
 func newVPNEngine(config vpn.Config) (*vpn.Engine, error) {

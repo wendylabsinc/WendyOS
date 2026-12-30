@@ -20,7 +20,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/cli/modelhub"
 	"github.com/wendylabsinc/wendy/go/macos/backend"
-	"github.com/wendylabsinc/wendy/go/macos/vpn"
+	"github.com/wendylabsinc/wendy/go/vpn"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 

@@ -818,7 +818,7 @@ jobs:
           sudo apt-get update --error-on=any
           sudo apt-get install -y iproute2 iptables util-linux libasound2-dev libusb-1.0-0-dev pkg-config
       - name: Compile both packet backends with the race detector
-        run: go test -race -c -o "$RUNNER_TEMP/packet-backends.test" ./go/internal/cli/netmesh
+        run: go test -race -c -o "$RUNNER_TEMP/packet-backends.test" ./go/internal/shared/netmesh
       - name: Require identical tenant and route behavior
         shell: bash
         run: |
@@ -840,7 +840,7 @@ jobs:
           text = kernel.read_text()
           assert text.count(guard) == 1
           variants = [('tenant', kernel, text.replace(guard, ''))]
-          userspace = Path('go/internal/cli/netmesh/network.go').resolve()
+          userspace = Path('go/internal/shared/netmesh/network.go').resolve()
           text = userspace.read_text()
           needle = '\tn.routes = next\n'
           assert text.count(needle) == 1
@@ -852,7 +852,7 @@ jobs:
               (root / (name + '-overlay.json')).write_text(json.dumps({'Replace': {str(source): str(mutated)}}))
           PY
           for mutation in tenant withdrawal; do
-            go test -race -overlay="$RUNNER_TEMP/$mutation-overlay.json" -c -o "$RUNNER_TEMP/$mutation.test" ./go/internal/cli/netmesh
+            go test -race -overlay="$RUNNER_TEMP/$mutation-overlay.json" -c -o "$RUNNER_TEMP/$mutation.test" ./go/internal/shared/netmesh
             if sudo .github/scripts/test-packet-backends.sh "$RUNNER_TEMP/$mutation.test" 2>&1 | tee "$RUNNER_TEMP/$mutation.log"; then
               echo "$mutation mutation unexpectedly passed" >&2
               exit 1

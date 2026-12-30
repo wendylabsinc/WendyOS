@@ -11,11 +11,12 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/shared/browserauth"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/litetopology"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/mesh"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -327,17 +328,9 @@ func readLocalMeshReporter(parent context.Context) (*pb.LocalMeshTopology, topol
 		ctx, cancel = context.WithTimeout(parent, localMeshTopologyTimeout)
 		defer cancel()
 	}
-	client := pb.NewWendyLocalMeshAdminServiceClient(conn.Conn)
-	topology, err := client.GetLocalMeshTopology(ctx, &pb.GetLocalMeshTopologyRequest{})
+	topology, err := mesh.ReadTopology(ctx, conn.Conn, func() (mesh.Reporter, bool) { return observedLocalMeshTopologyIdentity(conn) })
 	if err != nil {
 		return nil, topologyReporter{}, fmt.Errorf("reading the device's mesh topology: %w", err)
-	}
-	peer, verified := observedLocalMeshTopologyIdentity(conn)
-	if !verified {
-		return nil, topologyReporter{}, status.Error(codes.Unauthenticated, "the identity of the device returning mesh topology could not be verified")
-	}
-	if err := browserauth.ValidateTopologyReporter(topology, peer); err != nil {
-		return nil, topologyReporter{}, err
 	}
 	version, _ := conn.CachedAgentVersion()
 	return topology, topologyReporter{

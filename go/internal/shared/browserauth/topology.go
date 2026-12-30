@@ -11,6 +11,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/litetopology"
+	"github.com/wendylabsinc/wendy/go/mesh"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -128,15 +129,8 @@ func (s *Session) meshTopology(ctx context.Context, asset string, dial func(cont
 		return TopologyObservation{Status: "ok", Topology: data, ObservedAt: time.Now().UTC(), Platform: "wendy-lite"}
 	}
 	defer conn.Close()
-	snapshot, err := pb.NewWendyLocalMeshAdminServiceClient(conn.Conn).GetLocalMeshTopology(readContext, &pb.GetLocalMeshTopologyRequest{})
+	snapshot, err := mesh.ReadTopology(readContext, conn.Conn, conn.ObservedServerIdentity)
 	if err != nil {
-		return TopologyFailure(err)
-	}
-	peer, verified := conn.ObservedServerIdentity()
-	if !verified {
-		return TopologyFailure(status.Error(codes.Unauthenticated, "topology reporter identity was not verified"))
-	}
-	if err := ValidateTopologyReporter(snapshot, peer); err != nil {
 		return TopologyFailure(err)
 	}
 	data, err := protojson.Marshal(snapshot)

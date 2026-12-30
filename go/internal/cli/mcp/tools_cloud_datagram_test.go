@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/datagram"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 )
 
@@ -19,7 +20,7 @@ type delayedReturnPingSession struct {
 	once     sync.Once
 }
 
-func (s *delayedReturnPingSession) sendEcho(req *cloudpb.IcmpEchoRequest) error {
+func (s *delayedReturnPingSession) SendEcho(req *cloudpb.IcmpEchoRequest) error {
 	reply := &cloudpb.TunnelData{IcmpReply: &cloudpb.IcmpEchoReply{Identifier: req.GetIdentifier(), Sequence: req.GetSequence()}}
 	select {
 	case s.replies <- reply:
@@ -39,7 +40,7 @@ func (s *delayedReturnPingSession) sendEcho(req *cloudpb.IcmpEchoRequest) error 
 	}
 }
 
-func (s *delayedReturnPingSession) recv() (*cloudpb.TunnelData, error) {
+func (s *delayedReturnPingSession) Recv() (*cloudpb.TunnelData, error) {
 	select {
 	case reply := <-s.replies:
 		s.once.Do(func() { close(s.received) })
@@ -52,7 +53,7 @@ func (s *delayedReturnPingSession) recv() (*cloudpb.TunnelData, error) {
 // Mirrors commands.TestPingRTTExcludesReplyQueueDelay.
 func TestMCPPingRTTExcludesReplyQueueDelay(t *testing.T) {
 	session := &delayedReturnPingSession{ctx: t.Context(), replies: make(chan *cloudpb.TunnelData, 1), received: make(chan struct{})}
-	stats := mcpRunPingLoop(t.Context(), session, "device", 1, time.Second, io.Discard)
+	stats := datagram.Ping(t.Context(), session, "device", 1, time.Second, io.Discard)
 	if stats.Sent != 1 || stats.Received != 1 || stats.Err != nil {
 		t.Fatalf("unexpected stats: %+v", stats)
 	}

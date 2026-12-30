@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 )
 
 func TestMobileBackgroundCancelsOperationBeforeDrainingDeviceState(t *testing.T) {

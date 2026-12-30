@@ -188,7 +188,7 @@ handshake around it.
 
 Each server allows eight concurrent application streams. The client adapters
 emit payload frames of at most 16 KiB. The client helper and its lifetime,
-deadline and backpressure contract are in `go/internal/shared/meshappstream`.
+deadline and backpressure contract are in `go/meshappstream`.
 
 ## Topology service snapshots
 

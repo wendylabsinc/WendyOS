@@ -41,6 +41,8 @@ class BLEPhysicalTests(unittest.TestCase):
                 spawn.assert_not_called()
                 self.assertEqual(evidence['hardware_execution'],'not_run')
                 self.assertEqual({c['status'] for c in evidence['cases']},{'not_run'})
+                lite_client=PLAN.ROOT/'go/internal/shared/ble/management/lite_client.go'
+                self.assertIn(PLAN.artifact(str(lite_client)),evidence['sources'])
                 for record in [evidence['inventory_record'],*evidence['records'].values(),*evidence['sources'],*evidence['generated']]:RUN.verify(record)
                 config=json.loads(Path(evidence['probe_plan']).read_text())
                 for key in ('RestoreFile','PermitFile','SuccessFile'):self.assertFalse(Path(config[key]).exists())

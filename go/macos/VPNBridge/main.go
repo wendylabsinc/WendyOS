@@ -8,8 +8,8 @@ import "C"
 import (
 	"context"
 	"encoding/json"
-	"github.com/wendylabsinc/wendy/go/internal/agent/meshsharing"
-	"github.com/wendylabsinc/wendy/go/macos/vpn"
+
+	"github.com/wendylabsinc/wendy/go/vpn"
 	"sync"
 	"time"
 	"unsafe"
@@ -32,7 +32,7 @@ func WVPNStart(input *C.WDVPNConfig) *C.char {
 	}
 	cfg := vpn.Config{Endpoint: C.GoString(input.endpoint), Token: C.GoString(input.token), BootstrapDirectory: C.GoString(input.bootstrap_directory), Gateway: C.GoString(input.gateway)}
 	if C.GoString(input.internet_address4) != "" {
-		cfg.Internet = &meshsharing.InternetConfig{Address4: C.GoString(input.internet_address4), Address6: C.GoString(input.internet_address6), MTU: int(input.internet_mtu)}
+		cfg.Internet = &vpn.InternetConfig{Address4: C.GoString(input.internet_address4), Address6: C.GoString(input.internet_address6), MTU: int(input.internet_mtu)}
 	}
 	for _, r := range unsafe.Slice(input.routes, int(input.route_count)) {
 		cfg.Routes = append(cfg.Routes, vpn.Route{Selector: C.GoString(r.selector), Name: C.GoString(r.name), Address: C.GoString(r.address), Host: C.GoString(r.host)})

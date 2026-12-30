@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/wendylabsinc/wendy/go/internal/cli/netmesh"
+	"github.com/wendylabsinc/wendy/go/internal/shared/netmesh"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 )
 
