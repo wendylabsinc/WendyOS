@@ -1,4 +1,4 @@
-package commands
+package remotehost
 
 import (
 	"context"
@@ -7,11 +7,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildassignment"
 	"github.com/wendylabsinc/wendy/go/internal/shared/builddelivery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc/codes"
@@ -19,93 +19,108 @@ import (
 )
 
 type buildDeliveryDestination struct {
-	target     *agentpbv2.PushTarget
 	device     meshid.Device
 	credential *config.CertificateInfo
 	service    agentpbv2.WendyBuildDeliveryServiceClient
 }
 
-// authorizeRemoteBuild selects one delivery mode for the entire assignment
+type authorization struct {
+	builder      meshid.Device
+	leaf         *x509.Certificate
+	destinations map[string]buildDeliveryDestination
+}
+
+func pushTargets(spec *agentpbv2.BuildSpec) []*agentpbv2.PushTarget {
+	if spec.GetPushTarget() != nil {
+		return []*agentpbv2.PushTarget{spec.GetPushTarget()}
+	}
+	return spec.GetPushTargets()
+}
+
+// negotiate selects one delivery mode for the entire assignment
 // before registering any grants. Only explicit lack of support on both sides
 // permits the legacy mode.
-func authorizeRemoteBuild(ctx context.Context, builder *grpcclient.AgentConnection, spec *agentpbv2.BuildSpec, destinations map[string]*grpcclient.AgentConnection) error {
-	capabilities, err := builder.BuildService.GetBuildCapabilities(ctx, &agentpbv2.GetBuildCapabilitiesRequest{})
-	if err != nil {
-		return fmt.Errorf("checking build host delivery support: %w", err)
-	}
+func negotiate(ctx context.Context, builder *grpcclient.AgentConnection, capabilities *agentpbv2.GetBuildCapabilitiesResponse, targets []*agentpbv2.PushTarget, destinations map[string]*grpcclient.AgentConnection) (*authorization, error) {
 	builderSupportsDelivery := capabilities.GetAuthorizedDelivery()
 	id, verified := builder.ObservedServerIdentity()
 	expected, err := meshid.DeviceFromPrincipal(id.Principal)
 	if !verified || err != nil || builder.CertInfo == nil {
-		return fmt.Errorf("verified build host identity or operator trust unavailable")
+		return nil, fmt.Errorf("verified build host identity or operator trust unavailable")
 	}
 
-	targets := spec.GetPushTargets()
-	if spec.GetPushTarget() != nil {
-		targets = []*agentpbv2.PushTarget{spec.GetPushTarget()}
-	}
 	if len(targets) == 0 {
-		return fmt.Errorf("no remote build delivery targets")
+		return nil, fmt.Errorf("no remote build delivery targets")
 	}
-	authorizedTargets := make([]buildDeliveryDestination, 0, len(targets))
+	authorizedTargets := make(map[string]buildDeliveryDestination, len(targets))
 	for _, target := range targets {
 		assetID := target.GetAssetUuid()
 		conn := destinations[assetID]
 		if conn == nil {
-			return fmt.Errorf("operator connection missing for delivery target %s", assetID)
+			return nil, fmt.Errorf("operator connection missing for delivery target %s", assetID)
 		}
 		service := agentpbv2.NewWendyBuildDeliveryServiceClient(conn.Conn)
 		public, err := service.GetDeliveryCapabilities(ctx, &agentpbv2.GetDeliveryCapabilitiesRequest{})
 		targetSupportsDelivery := err == nil
 		if err != nil && status.Code(err) != codes.Unimplemented {
-			return fmt.Errorf("checking operator-authorized delivery on target %s: %w", assetID, err)
+			return nil, fmt.Errorf("checking operator-authorized delivery on target %s: %w", assetID, err)
 		}
 		id, verified := conn.ObservedServerIdentity()
 		device, err := meshid.DeviceFromPrincipal(id.Principal)
 		if !verified || err != nil || device.UUID().String() != assetID || device.Tenant() != expected.Tenant() {
-			return fmt.Errorf("delivery target %s does not match the authenticated device and tenant", assetID)
+			return nil, fmt.Errorf("delivery target %s does not match the authenticated device and tenant", assetID)
 		}
 		switch {
 		case builderSupportsDelivery && !targetSupportsDelivery:
-			return fmt.Errorf("update target %s: it does not support operator-authorized delivery", assetID)
+			return nil, fmt.Errorf("update target %s: it does not support operator-authorized delivery", assetID)
 		case !builderSupportsDelivery && targetSupportsDelivery:
-			return fmt.Errorf("update the build host: target %s supports operator-authorized delivery", assetID)
+			return nil, fmt.Errorf("update the build host: target %s supports operator-authorized delivery", assetID)
 		case targetSupportsDelivery:
 			if public.GetTargetPrincipal() != device.Principal() || public.GetContractVersion() != builddelivery.Version {
-				return fmt.Errorf("target %s reports a different delivery identity or unsupported contract", assetID)
+				return nil, fmt.Errorf("target %s reports a different delivery identity or unsupported contract", assetID)
 			}
-			authorizedTargets = append(authorizedTargets, buildDeliveryDestination{
-				target: target, device: device, credential: conn.CertInfo, service: service,
-			})
+			authorizedTargets[assetID] = buildDeliveryDestination{device: device, credential: conn.CertInfo, service: service}
 		}
 	}
 	if !builderSupportsDelivery {
-		return nil
+		return &authorization{}, nil
 	}
 
 	// Verify the public builder bundle independently of the submission tunnel.
 	public, err := agentpbv2.NewWendyBuildDeliveryServiceClient(builder.Conn).GetDeliveryCapabilities(ctx, &agentpbv2.GetDeliveryCapabilitiesRequest{})
 	if err != nil {
-		return fmt.Errorf("getting build host public credentials: %w", err)
+		return nil, fmt.Errorf("getting build host public credentials: %w", err)
 	}
 	roots, err := deliveryTrust(builder.CertInfo)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if public.GetContractVersion() != builddelivery.Version || public.GetTargetPrincipal() != expected.Principal() {
-		return fmt.Errorf("build host reports a different delivery identity or unsupported contract")
+		return nil, fmt.Errorf("build host reports a different delivery identity or unsupported contract")
 	}
 	leaf, err := builddelivery.VerifyBuilderCertificate(public.GetCertificateChain(), roots, expected, time.Now())
 	if err != nil {
-		return fmt.Errorf("verifying build host authorization key: %w", err)
+		return nil, fmt.Errorf("verifying build host authorization key: %w", err)
 	}
+	return &authorization{builder: expected, leaf: leaf, destinations: authorizedTargets}, nil
+}
+
+// bind issues a distinct grant for every repository and build manifest.
+// Discovery and trust checks are shared by concurrent builds in a session.
+func (a *authorization) bind(ctx context.Context, spec *agentpbv2.BuildSpec) error {
+	if a.leaf == nil {
+		return nil
+	} // Both peers negotiated legacy delivery.
 	input, err := buildassignment.InputSHA256(spec)
 	if err != nil {
 		return err
 	}
-	for _, destination := range authorizedTargets {
-		if err := destination.authorize(ctx, expected, leaf, input); err != nil {
-			return fmt.Errorf("authorizing build delivery to %s: %w", destination.target.GetAssetUuid(), err)
+	for _, target := range pushTargets(spec) {
+		destination, ok := a.destinations[target.GetAssetUuid()]
+		if !ok {
+			return fmt.Errorf("no verified delivery target for %s", target.GetAssetUuid())
+		}
+		if err := destination.authorize(ctx, target, a.builder, a.leaf, input); err != nil {
+			return fmt.Errorf("authorizing build delivery to %s: %w", target.GetAssetUuid(), err)
 		}
 	}
 	return nil
@@ -131,8 +146,8 @@ func deliveryTrust(info *config.CertificateInfo) ([]*x509.Certificate, error) {
 	return roots, nil
 }
 
-func (destination buildDeliveryDestination) authorize(ctx context.Context, builder meshid.Device, builderLeaf *x509.Certificate, input string) error {
-	target, device, credential, service := destination.target, destination.device, destination.credential, destination.service
+func (destination buildDeliveryDestination) authorize(ctx context.Context, target *agentpbv2.PushTarget, builder meshid.Device, builderLeaf *x509.Certificate, input string) error {
+	device, credential, service := destination.device, destination.credential, destination.service
 	root, err := deliveryTrust(credential)
 	if err != nil {
 		return err

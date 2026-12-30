@@ -2,42 +2,75 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"path"
-	"slices"
+	"os"
 	"strings"
 
+	"github.com/wendylabsinc/wendy/go/deploy"
+	"github.com/wendylabsinc/wendy/go/internal/cli/swifttoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
+	"github.com/wendylabsinc/wendy/go/internal/shared/nativebuild"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
+
+// nativeBuilder keeps all prompting and terminal presentation in the CLI.
+func nativeBuilder(ctx context.Context, opts runOptions) nativebuild.Builder {
+	return nativebuild.Builder{
+		Reporter:  nativeReporter(ctx),
+		Xcode:     cliXcode(ctx),
+		Stderr:    os.Stderr,
+		Preflight: checkToolchainBuildPrerequisites,
+		SwiftProduct: func(_ context.Context, cwd, product string) (string, error) {
+			name, err := swifttoolchain.FindSwiftProductWithActiveSwiftOptions(cwd, product, !opts.yes && isInteractiveTerminal())
+			if errors.Is(err, swifttoolchain.ErrUserCancelled) {
+				return "", ErrUserCancelled
+			}
+			return name, classifyCommandError(errConfigInvalid, err)
+		},
+	}
+}
+
+func nativeBuildError(err error) error {
+	switch {
+	case errors.Is(err, nativebuild.ErrTargetMismatch):
+		return classifyCommandError(errProjectTargetMismatch, err)
+	case errors.Is(err, nativebuild.ErrXcodeUnavailable):
+		return classifyCommandError(errBuilderUnavailable, err)
+	case errors.Is(err, ErrUserCancelled), errors.Is(err, errConfigInvalid), errors.Is(err, errDiskSpaceLow), errors.Is(err, context.Canceled):
+		return err
+	default:
+		return classifyCommandError(errBuildFailed, err)
+	}
+}
+
+func runNativeBuild(ctx context.Context, conn *grpcclient.AgentConnection, cwd string, cfg *appconfig.AppConfig, opts runOptions, kind string) error {
+	version, err := agentVersionForRun(ctx, conn)
+	if err != nil {
+		return fmt.Errorf("querying device version: %w", err)
+	}
+	plan, err := nativeBuilder(ctx, opts).Plan(ctx, cfg, deploy.Request{ProjectPath: cwd, Product: opts.product, Debug: opts.debug, Progress: runProgressWriter(ctx)}, kind, version)
+	if err != nil {
+		return nativeBuildError(err)
+	}
+	if err := plan.Sync(ctx, conn); err != nil {
+		return classifyCommandError(errTransferFailed, err)
+	}
+	return runMacOSNativeContainer(ctx, conn, cfg, plan.Create, opts)
+}
 
 func runNativeCommandWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, cwd string, cfg *appconfig.AppConfig, opts runOptions, version *agentpb.GetAgentVersionResponse) error {
 	if err := validateNativeCommandOptions(cfg, opts, version); err != nil {
 		return err
 	}
-	// The agent uses platform to select its native runtime, including when the
-	// manifest omitted it and the target supplied the default.
-	cfg.Platform = appconfig.PlatformDarwin
-	entries, err := projectinput.NativeCommandFiles(cwd, cfg)
+	plan, err := nativeBuilder(ctx, opts).Plan(ctx, cfg, deploy.Request{ProjectPath: cwd}, "native-process", version)
 	if err != nil {
 		return err
 	}
-	manifest, _, err := buildCombinedManifest(entries)
-	if err != nil {
-		return err
-	}
-	if !path.IsAbs(cfg.Run.Command) {
-		command := path.Clean(cfg.Run.Command)
-		if !slices.ContainsFunc(manifest.Files, func(f *agentpb.FileSyncEntry) bool { return path.Clean(f.Path) == command && f.Mode&0111 != 0 }) {
-			return fmt.Errorf("run.command %q must be an executable in the synced files (use chmod +x for a script)", cfg.Run.Command)
-		}
-	}
-	req := &agentpb.CreateContainerRequest{
-		AppName: cfg.AppID, Cmd: cfg.Run.Command, WorkingDir: cfg.Run.Cwd,
-		UserArgs: cfg.Run.Args, Env: mergeEnvEntries(resolveServiceEnv(cfg), opts.env), RestartPolicy: resolveRestartPolicy(opts),
-	}
+	req := plan.Create
+	req.Env = mergeEnvEntries(req.Env, opts.env)
+	req.RestartPolicy = resolveRestartPolicy(opts.withConfiguredRestartPolicy(cfg.RestartPolicy))
 	if len(opts.userArgs) > 0 {
 		req.UserArgs = opts.userArgs
 	}
@@ -45,7 +78,7 @@ func runNativeCommandWithAgent(ctx context.Context, conn *grpcclient.AgentConnec
 		Request *agentpb.CreateContainerRequest
 		Config  *appconfig.AppConfig
 		Files   *agentpb.FileSyncManifest
-	}{req, cfg, manifest})
+	}{req, cfg, plan.Manifest})
 	if err != nil {
 		return err
 	}
@@ -57,8 +90,8 @@ func runNativeCommandWithAgent(ctx context.Context, conn *grpcclient.AgentConnec
 		}
 		return nil
 	}
-	if err := syncFiles(ctx, conn, cfg.AppID, entries); err != nil {
-		return fmt.Errorf("syncing native app files: %w", err)
+	if err := plan.Sync(ctx, conn); err != nil {
+		return err
 	}
 	if err := runMacOSNativeContainer(ctx, conn, cfg, req, opts); err != nil {
 		return err
@@ -68,14 +101,8 @@ func runNativeCommandWithAgent(ctx context.Context, conn *grpcclient.AgentConnec
 }
 
 func validateNativeCommandOptions(cfg *appconfig.AppConfig, opts runOptions, version *agentpb.GetAgentVersionResponse) error {
-	if err := cfg.Validate(); err != nil {
+	if err := nativebuild.ValidateCommand(cfg, version); err != nil {
 		return err
-	}
-	if version.GetOs() != "darwin" {
-		return fmt.Errorf("run.command requires a native Darwin agent target")
-	}
-	if !slices.Contains(version.GetFeatureset(), "native-process") {
-		return fmt.Errorf("this Mac agent does not support run.command; update Wendy Agent on the target Mac to a version advertising native-process, then run again")
 	}
 	if opts.buildType != "" || opts.dockerfile != "" || opts.builder != "" || opts.buildHost != "" || opts.product != "" || opts.debug || opts.gpuArch != "" {
 		return fmt.Errorf("run.command cannot be combined with build selections (--build-type, --dockerfile, --builder, --build-host, --product, --debug, or --gpu-arch)")

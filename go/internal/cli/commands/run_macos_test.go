@@ -482,46 +482,6 @@ func TestAppendNativeBrewfileSyncEntry_AppendsWhenDirectoryDoesNotContainBrewfil
 	}
 }
 
-func TestAssembleSwiftPMSyncEntries_IncludesSiblingResourceDirectories(t *testing.T) {
-	binDir := t.TempDir()
-	binaryPath := filepath.Join(binDir, "MySwiftApp")
-	if err := os.WriteFile(binaryPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatalf("WriteFile binary: %v", err)
-	}
-
-	bundleDir := filepath.Join(binDir, "MySwiftApp.bundle")
-	if err := os.MkdirAll(bundleDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll bundle: %v", err)
-	}
-
-	resourcesDir := filepath.Join(binDir, "MySwiftApp.resources")
-	if err := os.MkdirAll(resourcesDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll resources: %v", err)
-	}
-
-	cwd := t.TempDir()
-	cfg := &appconfig.AppConfig{AppID: "sh.wendy.MySwiftApp"}
-
-	entries, err := assembleSwiftPMSyncEntries(binaryPath, cwd, cfg)
-	if err != nil {
-		t.Fatalf("assembleSwiftPMSyncEntries: %v", err)
-	}
-
-	remotes := make(map[string]bool)
-	for _, entry := range entries {
-		remotes[entry.RemotePath] = true
-	}
-	if !remotes["MySwiftApp"] {
-		t.Fatalf("expected binary entry with remotePath MySwiftApp")
-	}
-	if !remotes["MySwiftApp.bundle"] {
-		t.Fatalf("expected bundle entry with remotePath MySwiftApp.bundle")
-	}
-	if !remotes["MySwiftApp.resources"] {
-		t.Fatalf("expected resources entry with remotePath MySwiftApp.resources")
-	}
-}
-
 // preflightMissingAppConfigForMacTarget runs before a wendy.json exists, so it
 // always resolves the effective platform as "linux/<arch>" (the same default
 // projectinput.ResolvePlatform uses for an empty cfgPlatform). Now that Linux/WendyOS

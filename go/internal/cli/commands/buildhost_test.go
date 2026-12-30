@@ -12,12 +12,12 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+	"github.com/wendylabsinc/wendy/go/internal/shared/remotehost"
+	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"github.com/wendylabsinc/wendy/go/remotebuild"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-
-	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
 type enablingBuildHostClient struct {
@@ -470,7 +470,7 @@ func TestConnectedTargetAgentPortUsesEndpointThatAnswered(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := connectedTargetAgentPort(context.Background(), &grpcclient.AgentConnection{Addr: tt.addr})
+			got, err := remotehost.AgentPort(context.Background(), &grpcclient.AgentConnection{Addr: tt.addr})
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -561,15 +561,15 @@ func TestCloudFallbackDeviceName_FallsBackToFlag(t *testing.T) {
 // several.
 func TestCheckFleetDeliverySupported_RefusesOldAgent(t *testing.T) {
 	old := &agentpbv2.GetBuildCapabilitiesResponse{MultiTargetDelivery: false}
-	if err := checkFleetDeliverySupported("spark-office", old, 3); err == nil {
+	if err := remotehost.CheckFleet("spark-office", old, 3); err == nil {
 		t.Fatal("want a refusal when several devices are requested of an agent that cannot deliver to them")
 	}
 	// One device needs nothing new, so an older agent stays usable.
-	if err := checkFleetDeliverySupported("spark-office", old, 1); err != nil {
+	if err := remotehost.CheckFleet("spark-office", old, 1); err != nil {
 		t.Fatalf("single-device builds must still work against an older agent: %v", err)
 	}
 	newer := &agentpbv2.GetBuildCapabilitiesResponse{MultiTargetDelivery: true}
-	if err := checkFleetDeliverySupported("spark-office", newer, 3); err != nil {
+	if err := remotehost.CheckFleet("spark-office", newer, 3); err != nil {
 		t.Fatalf("a capable agent must be accepted: %v", err)
 	}
 }
@@ -853,12 +853,12 @@ func TestAssessBuildkitRootSpace_ExactPolicyBoundaries(t *testing.T) {
 // still passes, as the explicit request for the registry route.
 func TestCheckChunkDeliverySupported_RefusesAnIncapableHost(t *testing.T) {
 	old := &agentpbv2.GetBuildCapabilitiesResponse{}
-	err := checkChunkDeliverySupported("spark-office", old, chunkingForce)
+	err := remotehost.CheckChunking("spark-office", old, chunkingForce)
 	if err == nil || !strings.Contains(err.Error(), "spark-office") || !strings.Contains(err.Error(), "force") {
 		t.Fatalf("force against an old build host must be refused, naming the host and the flag; got %v", err)
 	}
 	for _, mode := range []string{"", chunkingAuto} {
-		err := checkChunkDeliverySupported("spark-office", old, mode)
+		err := remotehost.CheckChunking("spark-office", old, mode)
 		if err == nil || !strings.Contains(err.Error(), "spark-office") || !strings.Contains(err.Error(), "wendy device update") {
 			t.Fatalf("--chunking=%q against an old build host must be refused, naming the host and the update command; got %v", mode, err)
 		}
@@ -866,12 +866,12 @@ func TestCheckChunkDeliverySupported_RefusesAnIncapableHost(t *testing.T) {
 			t.Fatalf("--chunking=%q refusal must offer the explicit registry escape hatch; got %v", mode, err)
 		}
 	}
-	if err := checkChunkDeliverySupported("spark-office", old, chunkingOff); err != nil {
+	if err := remotehost.CheckChunking("spark-office", old, chunkingOff); err != nil {
 		t.Fatalf("--chunking=off is an explicit request for the registry route and must still pass: %v", err)
 	}
 	newer := &agentpbv2.GetBuildCapabilitiesResponse{ChunkDelivery: true}
 	for _, mode := range []string{"", chunkingAuto, chunkingForce, chunkingOff} {
-		if err := checkChunkDeliverySupported("spark-office", newer, mode); err != nil {
+		if err := remotehost.CheckChunking("spark-office", newer, mode); err != nil {
 			t.Fatalf("--chunking=%q against a capable build host: %v", mode, err)
 		}
 	}
@@ -887,8 +887,8 @@ func TestBuildChunkingMode_CarriesTheFlag(t *testing.T) {
 		chunkingOff:   agentpbv2.ChunkingMode_CHUNKING_MODE_OFF,
 	}
 	for in, want := range cases {
-		if got := buildChunkingMode(in); got != want {
-			t.Errorf("buildChunkingMode(%q) = %v, want %v", in, got, want)
+		if got := remotehost.ChunkingMode(in); got != want {
+			t.Errorf("remotehost.ChunkingMode(%q) = %v, want %v", in, got, want)
 		}
 	}
 }

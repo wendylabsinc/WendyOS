@@ -6,8 +6,9 @@ import (
 	"os/exec"
 	"sync"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectservices"
 )
 
 // serviceHookRunner runs the per-service "wait for readiness → announce URL →
@@ -199,36 +200,6 @@ func (r *serviceHookRunner) reap() {
 	r.tunnels.closeAll()
 }
 
-// lifecycleConfig returns a private synthetic AppConfig for CLI-side lifecycle
-// execution. Only HTTP entitlements declared at this exact scope are copied;
-// all other entitlements belong in the container create payload, not in the
-// readiness/browser pipeline.
-func lifecycleConfig(appID, serviceName string, readiness *appconfig.ReadinessConfig, hooks *appconfig.HooksConfig, entitlements []appconfig.Entitlement) *appconfig.AppConfig {
-	httpEntitlements := make([]appconfig.Entitlement, 0, 1)
-	for _, entitlement := range entitlements {
-		if entitlement.Type == appconfig.EntitlementHTTP {
-			httpEntitlements = append(httpEntitlements, entitlement)
-		}
-	}
-	if readiness == nil && hooks == nil && len(httpEntitlements) == 0 {
-		return nil
-	}
-	return &appconfig.AppConfig{
-		AppID:        appID,
-		ServiceName:  serviceName,
-		Entitlements: httpEntitlements,
-		Readiness:    readiness,
-		Hooks:        hooks,
-	}
-}
-
-// appLevelLifecycleConfig returns a private config carrying the top-level HTTP
-// entitlement, readiness (including timeoutSeconds), and hooks. It fires once
-// after ALL services have started. Its hooks.postStart.agent is never sent to
-// the agent because there is no app-level container; validation/callers warn.
 func appLevelLifecycleConfig(appID string, top *appconfig.AppConfig) *appconfig.AppConfig {
-	if top == nil {
-		return nil
-	}
-	return lifecycleConfig(appID, "", top.Readiness, top.Hooks, top.Entitlements)
+	return projectservices.AppLifecycleConfig(appID, top)
 }

@@ -111,3 +111,32 @@ func TestNativeCommandRequiresCapabilityAndRejectsBuildOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestNativeCommandImplicitDarwinTarget(t *testing.T) {
+	dir := t.TempDir()
+	cfg := &appconfig.AppConfig{AppID: "sh.wendy.NativeCommand", Run: &appconfig.RunConfig{Command: "/usr/bin/true"}, RestartPolicy: "no"}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "wendy.json"), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	state := new(fakeMacRunState)
+	conn, cleanup := startFakeMacRunServer(t, state)
+	defer cleanup()
+	conn.CacheAgentVersion(&agentpb.GetAgentVersionResponse{Os: "darwin", Featureset: []string{"native-process"}})
+	if err := runWithAgent(t.Context(), conn, dir, cfg, runOptions{deploy: true, skipCloudRegistration: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(state.createReqs) != 1 || state.createReqs[0].GetRestartPolicy().GetMode() != agentpb.RestartPolicyMode_NO {
+		t.Fatal("expected a single native request with the configured policy")
+	}
+	var sent appconfig.AppConfig
+	if err := json.Unmarshal(state.createReqs[0].AppConfig, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent.Platform != appconfig.PlatformDarwin {
+		t.Fatalf("resolved target %q", sent.Platform)
+	}
+}

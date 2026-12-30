@@ -2,13 +2,11 @@ package commands
 
 import (
 	"context"
-	"fmt"
-	"io"
-	"strings"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectready"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -29,22 +27,7 @@ var (
 // fetchAppContainer it surfaces RPC errors and matches the app name
 // case-insensitively.
 func lookupAppContainer(ctx context.Context, conn *grpcclient.AgentConnection, appID string) (*agentpb.AppContainer, error) {
-	stream, err := conn.ContainerService.ListContainers(ctx, &agentpb.ListContainersRequest{})
-	if err != nil {
-		return nil, err
-	}
-	for {
-		resp, err := stream.Recv()
-		if err == io.EOF {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		if c := resp.GetContainer(); c != nil && strings.EqualFold(c.GetAppName(), appID) {
-			return c, nil
-		}
-	}
+	return projectready.Lookup(ctx, conn, appID)
 }
 
 // appExitFailure returns an errAppCrashed error when c shows that appID
@@ -67,15 +50,7 @@ func appExitFailure(appID string, c *agentpb.AppContainer) error {
 // appCrashedError reports c's recorded exit as an errAppCrashed error naming
 // the exit code, the agent's termination reason, and where the logs are.
 func appCrashedError(appID string, c *agentpb.AppContainer) error {
-	what := "stopped unexpectedly"
-	if c.GetRunningState() == agentpb.AppRunningState_CRASH_LOOPING {
-		what = "is crash-looping"
-	}
-	detail := "no exit status was recorded"
-	if reason := c.GetTerminationReason(); reason != "" {
-		detail = fmt.Sprintf("exit code %d, termination reason %q", c.GetExitCode(), reason)
-	}
-	return commandErrorf(errAppCrashed, "app %s %s (%s); see its logs with `wendy device logs --app %s`", appID, what, detail, appID)
+	return projectready.CrashError(appID, c)
 }
 
 // appBaseline is what a run knows about the app instance it watches, so it
@@ -107,22 +82,12 @@ func (base appBaseline) seeing(c *agentpb.AppContainer) appBaseline {
 	return base
 }
 
-// appVerdict is whose app a run finds on the device when it checks the one
-// it deployed or followed (appReplaced, gateTarget.foreign).
-type appVerdict int
+type appVerdict = projectready.Verdict
 
 const (
-	// appOwn: the app is the run's own; it is judged by its records.
-	appOwn appVerdict = iota
-	// appWasReplaced: another deployment replaced the app.
-	appWasReplaced
-	// appExitUnreported: the app shows a sign of a replacement that an agent
-	// reporting no exits (reportsExits) also shows for an exit its restart
-	// policy recovered from — the app running with no restart counted past
-	// the baseline, or crash-looping with no exit recorded — and no record
-	// the run saw showed that this agent reports exits. The run cannot tell
-	// which (noteExitUnreported, unreportedExitOutcome).
-	appExitUnreported
+	appOwn            = projectready.Own
+	appWasReplaced    = projectready.Replaced
+	appExitUnreported = projectready.ExitUnreported
 )
 
 // replacement is the verdict of a sign of a replacement that appVerdict's
