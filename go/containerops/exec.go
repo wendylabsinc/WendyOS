@@ -12,6 +12,16 @@ import (
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
+func execStart(app string, command []string, size *agentpb.WindowSize) *agentpb.ExecContainerRequest {
+	return &agentpb.ExecContainerRequest{RequestType: &agentpb.ExecContainerRequest_Start{
+		Start: &agentpb.ExecContainerRequest_ExecStart{AppName: app, Command: command, Tty: size != nil, TermSize: size},
+	}}
+}
+
+func execInput(data []byte) *agentpb.ExecContainerRequest {
+	return &agentpb.ExecContainerRequest{RequestType: &agentpb.ExecContainerRequest_StdinData{StdinData: data}}
+}
+
 // OpenExec adapts non-TTY exec stdin/stdout to a byte stream.
 // Callers supply a fixed command; stderr never enters the forwarded protocol.
 func OpenExec(ctx context.Context, client agentpb.WendyContainerServiceClient, app string, command []string, label string) (net.Conn, error) {
@@ -21,13 +31,7 @@ func OpenExec(ctx context.Context, client agentpb.WendyContainerServiceClient, a
 		cancel()
 		return nil, fmt.Errorf("opening %s: %w", label, err)
 	}
-	if err := stream.Send(&agentpb.ExecContainerRequest{
-		RequestType: &agentpb.ExecContainerRequest_Start{Start: &agentpb.ExecContainerRequest_ExecStart{
-			AppName: app,
-			Command: command,
-			Tty:     false,
-		}},
-	}); err != nil {
+	if err := stream.Send(execStart(app, command, nil)); err != nil {
 		cancel()
 		return nil, fmt.Errorf("starting %s: %w", label, err)
 	}
@@ -77,9 +81,7 @@ func OpenExec(ctx context.Context, client agentpb.WendyContainerServiceClient, a
 			// data. It is the sole sender, including the half-close operation.
 			return nil
 		}
-		return stream.Send(&agentpb.ExecContainerRequest{
-			RequestType: &agentpb.ExecContainerRequest_StdinData{StdinData: data},
-		})
+		return stream.Send(execInput(data))
 	}, stream.CloseSend)
 	return &execConnection{Conn: tunnel, cancel: cancel}, nil
 }

@@ -26,7 +26,7 @@ func TestLiteBleProfiles(t *testing.T) {
 				t.Fatal(err)
 			}
 			c := &litepb.WendyComNetConfig{Enabled: true, BleProfile: litepb.WendyComBleProfile_WENDY_COM_BLE_CODED_S8, MaxLinks: 3}
-			if err := updateLiteNetConfig(cmd, c); err != nil {
+			if err := meshUpdate(cmd).ApplyLite(c); err != nil {
 				t.Fatal(err)
 			}
 			if c.Ble != tc.enabled || c.BleProfile != tc.profile || !c.Enabled || c.MaxLinks != 3 {
@@ -40,7 +40,7 @@ func TestLiteBleProfiles(t *testing.T) {
 		if err := cmd.ParseFlags(args); err != nil {
 			t.Fatal(err)
 		}
-		if err := updateLiteNetConfig(cmd, &litepb.WendyComNetConfig{}); err == nil {
+		if err := meshUpdate(cmd).ApplyLite(&litepb.WendyComNetConfig{}); err == nil {
 			t.Fatalf("accepted conflicting/invalid selection %v", args)
 		}
 	}

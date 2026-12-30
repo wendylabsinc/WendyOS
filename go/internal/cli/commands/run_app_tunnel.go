@@ -13,6 +13,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudtransport"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectports"
 	"google.golang.org/grpc/codes"
@@ -30,7 +31,7 @@ const cloudAppTunnelHost = "localhost"
 // route from here (no active Wendy Mesh, no reachable LAN address), so the
 // readiness probe, the announced URL and the postStart hooks still reach the
 // app. It relays through the connection's cloud port dialer
-// (AgentConnection.RegistryDialer) with serveTCPForward, the loop
+// (AgentConnection.RegistryDialer) with cloudtransport.ServeTCPForward, the loop
 // `wendy cloud tunnel` uses, and closes when the context it was started with
 // ends: the attached run, or the watch session.
 type cloudAppTunnel struct {
@@ -148,7 +149,7 @@ func openCloudAppTunnel(ctx context.Context, conn *grpcclient.AgentConnection, r
 		// No unanswered notice: while the app starts or restarts, the device
 		// closing a connection without an answer is expected, and the
 		// readiness wait reports on that.
-		err := serveTCPForward(tunnelCtx, ln, t.relay, dialFailed, nil)
+		err := cloudtransport.ServeTCPForward(tunnelCtx, ln, t.relay, dialFailed)
 		if err != nil && tunnelCtx.Err() == nil {
 			cliNotice("Wendy Cloud tunnel on localhost:%d stopped: %v", t.LocalPort, err)
 		}

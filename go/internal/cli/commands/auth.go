@@ -947,42 +947,18 @@ func newAuthRenameCmd() *cobra.Command {
 		Long:  "Renames an auth context. With one argument, renames the current context; with two, renames <old> to <new>. Context names are how 'wendy auth use' selects a session.",
 		Args:  cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := config.Load()
-			if err != nil {
-				return fmt.Errorf("loading config: %w", err)
+			var source *string
+			if len(args) == 2 {
+				oldName := strings.TrimSpace(args[0])
+				source = &oldName
 			}
-			if len(cfg.Auth) == 0 {
+			newName := strings.TrimSpace(args[len(args)-1])
+			oldName, err := savedaccount.Rename(source, newName)
+			if errors.Is(err, savedaccount.ErrSignedOut) {
 				return fmt.Errorf("not logged in; run 'wendy auth login' first")
 			}
-
-			var oldName, newName string
-			if len(args) == 2 {
-				oldName, newName = strings.TrimSpace(args[0]), strings.TrimSpace(args[1])
-			} else {
-				oldName, newName = cfg.CurrentContext, strings.TrimSpace(args[0])
-				if oldName == "" {
-					return fmt.Errorf("no current context to rename; pass both the old and new name")
-				}
-			}
-			if newName == "" {
-				return fmt.Errorf("new context name must not be empty")
-			}
-			if newName == oldName {
-				return fmt.Errorf("context is already named %q", newName)
-			}
-			target, ok := cfg.ContextByName(oldName)
-			if !ok {
-				return fmt.Errorf("no auth context named %q", oldName)
-			}
-			if _, taken := cfg.ContextByName(newName); taken {
-				return fmt.Errorf("a context named %q already exists", newName)
-			}
-			target.Name = newName
-			if cfg.CurrentContext == oldName {
-				cfg.CurrentContext = newName
-			}
-			if err := config.Save(cfg); err != nil {
-				return fmt.Errorf("saving config: %w", err)
+			if err != nil {
+				return err
 			}
 			fmt.Println(tui.SuccessMessage(fmt.Sprintf("Renamed context %q to %q.", oldName, newName)))
 			return nil
@@ -996,33 +972,26 @@ func newAuthDefaultCmd() *cobra.Command {
 		Use:   "default",
 		Short: "Show or clear the current auth context",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg, err := config.Load()
-			if err != nil {
-				return fmt.Errorf("loading config: %w", err)
-			}
 			if clear {
-				cfg.CurrentContext = ""
-				if err := config.Save(cfg); err != nil {
-					return fmt.Errorf("saving config: %w", err)
+				if err := savedaccount.ClearDefault(); err != nil {
+					return err
 				}
 				fmt.Println(tui.SuccessMessage("Current context cleared."))
 				return nil
 			}
-			if cfg.CurrentContext == "" {
+			cur, cleared, err := savedaccount.Default()
+			if cleared != "" {
+				fmt.Println(tui.WarningMessage(fmt.Sprintf("Current context %q no longer exists; clearing it.", cleared)))
+				return err
+			}
+			if err != nil {
+				return err
+			}
+			if cur == nil {
 				fmt.Println("No current context set.")
-				return nil
+			} else {
+				fmt.Printf("Current context: %s (%s)\n", cur.Name, authSessionLabel(cur))
 			}
-			cur, ok := cfg.ContextByName(cfg.CurrentContext)
-			if !ok {
-				// The named context's session is gone; self-heal by clearing it.
-				fmt.Println(tui.WarningMessage(fmt.Sprintf("Current context %q no longer exists; clearing it.", cfg.CurrentContext)))
-				cfg.CurrentContext = ""
-				if err := config.Save(cfg); err != nil {
-					return fmt.Errorf("saving config: %w", err)
-				}
-				return nil
-			}
-			fmt.Printf("Current context: %s (%s)\n", cfg.CurrentContext, authSessionLabel(cur))
 			return nil
 		},
 	}

@@ -7,10 +7,14 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/mesh"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/proto"
 )
+
+type liteNetUpdater interface {
+	ApplyNet(context.Context, models.ExternalDevice, mesh.Update) (*litepb.WendyComNetStatus, error)
+}
 
 type liteNetProvider interface {
 	NetStatus(context.Context, models.ExternalDevice) (*litepb.WendyComNetStatus, error)
@@ -25,14 +29,6 @@ var legacyLiteLimitFlags = []struct{ name, help string }{
 	{"espnow-links", "use --espnow-outgoing-links on current firmware"},
 }
 
-var liteNetOnlyFlags = func() []string {
-	flags := []string{"espnow", "espnow-channel", "espnow-outgoing-links", "espnow-max-links", "espnow-rate"}
-	for _, flag := range legacyLiteLimitFlags {
-		flags = append(flags, flag.name)
-	}
-	return flags
-}()
-
 func inspectLiteNet(cmd *cobra.Command, target *SelectedDevice) error {
 	provider, ok := target.Provider.(liteNetProvider)
 	if !ok {
@@ -45,163 +41,19 @@ func inspectLiteNet(cmd *cobra.Command, target *SelectedDevice) error {
 	return printLiteNetStatus(cmd, status)
 }
 
-func configureLiteNet(cmd *cobra.Command, target *SelectedDevice) error {
-	provider, ok := target.Provider.(liteNetProvider)
+func configureLiteNet(cmd *cobra.Command, target *SelectedDevice, update mesh.Update) error {
+	provider, ok := target.Provider.(liteNetUpdater)
 	if !ok {
 		return fmt.Errorf("selected provider does not support Wendy Net settings")
 	}
-	for _, name := range []string{"roam", "share-uplink", "lite-usb", "tcp-outgoing-links", "tcp-max-links"} {
-		if cmd.Flags().Changed(name) {
-			return fmt.Errorf("--%s is not supported by Wendy Lite", name)
-		}
+	if err := update.ValidateLite(); err != nil {
+		return meshFlagError(err)
 	}
-	changed := hasMeshLimitFlags(cmd)
-	for _, name := range append([]string{"participate", "ble", "ble-mode", "infrastructure-wifi", "nan", "ethernet"}, liteNetOnlyFlags...) {
-		changed = changed || cmd.Flags().Changed(name)
-	}
-	if !changed {
-		return fmt.Errorf("specify a Wendy Net setting; omitted settings are preserved")
-	}
-	for _, flag := range []string{"espnow", "espnow-channel", "espnow-links", "espnow-rate"} {
-		if cmd.Flags().Changed(flag) {
-			status, err := provider.NetStatus(cmd.Context(), *target.External)
-			if err != nil {
-				return err
-			}
-			if status == nil || status.EspnowSupported == nil {
-				return fmt.Errorf("device firmware does not expose ESP-NOW settings")
-			}
-			if cmd.Flags().Changed("espnow-rate") && (status.GetDesired() == nil || status.GetDesired().EspnowRate == nil) {
-				return fmt.Errorf("device firmware does not expose ESP-NOW rate settings")
-			}
-			break
-		}
-	}
-	status, err := provider.ConfigureNet(cmd.Context(), *target.External, func(config *litepb.WendyComNetConfig) error {
-		return updateLiteNetConfig(cmd, config)
-	})
+	status, err := provider.ApplyNet(cmd.Context(), *target.External, update)
 	if err != nil {
-		return err
+		return meshFlagError(err)
 	}
 	return printLiteNetStatus(cmd, status)
-}
-
-func updateLiteNetConfig(cmd *cobra.Command, config *litepb.WendyComNetConfig) error {
-	if cmd.Flags().Changed("ethernet") {
-		if config.Ethernet == nil {
-			return fmt.Errorf("this device does not support the Ethernet mesh carrier")
-		}
-		enabled, _ := cmd.Flags().GetBool("ethernet")
-		config.Ethernet = proto.Bool(enabled)
-	}
-	if cmd.Flags().Changed("espnow-rate") {
-		value, err := cmd.Flags().GetString("espnow-rate")
-		if err != nil {
-			return err
-		}
-		name := "WENDY_COM_ESPNOW_RATE_DEFAULT"
-		if value != "default" {
-			name = "WENDY_COM_ESPNOW_RATE_" + value + "_MBPS"
-		}
-		rate, ok := litepb.WendyComEspnowRate_value[name]
-		if !ok {
-			return fmt.Errorf("invalid ESP-NOW rate %q, choose default, 1, 2, 6, 12 or 24", value)
-		}
-		config.EspnowRate = litepb.WendyComEspnowRate(rate).Enum()
-	}
-	if cmd.Flags().Changed("espnow") {
-		value, err := cmd.Flags().GetBool("espnow")
-		if err != nil {
-			return err
-		}
-		config.Espnow = proto.Bool(value)
-	}
-	if cmd.Flags().Changed("espnow-channel") {
-		value, err := cmd.Flags().GetUint32("espnow-channel")
-		if err != nil {
-			return err
-		}
-		config.EspnowChannel = proto.Uint32(value)
-	}
-
-	if cmd.Flags().Changed("ble-mode") {
-		if cmd.Flags().Changed("ble") {
-			return fmt.Errorf("choose --ble-mode or --ble, not both")
-		}
-		mode, _ := cmd.Flags().GetString("ble-mode")
-		switch mode {
-		case "off":
-			config.Ble = false
-		case "normal":
-			config.Ble = true
-			config.BleProfile = litepb.WendyComBleProfile_WENDY_COM_BLE_NORMAL
-		case "coded-s2":
-			config.Ble = true
-			config.BleProfile = litepb.WendyComBleProfile_WENDY_COM_BLE_CODED_S2
-		case "coded-s8":
-			config.Ble = true
-			config.BleProfile = litepb.WendyComBleProfile_WENDY_COM_BLE_CODED_S8
-		default:
-			return fmt.Errorf("--ble-mode must be off, normal, coded-s2 or coded-s8")
-		}
-	}
-	for _, flag := range []struct {
-		name string
-		to   *bool
-	}{{"participate", &config.Enabled}, {"ble", &config.Ble}, {"infrastructure-wifi", &config.InfrastructureWifi}, {"nan", &config.Nan}} {
-		if cmd.Flags().Changed(flag.name) {
-			value, err := cmd.Flags().GetBool(flag.name)
-			if err != nil {
-				return err
-			}
-			*flag.to = value
-		}
-	}
-	// Write the exact legacy fields. Firmware that advertises pairs also
-	// recognizes edits to their legacy projections in a read/modify/write.
-	for _, field := range []struct {
-		flag string
-		to   *uint32
-	}{
-		{"max-links", &config.MaxLinks}, {"ble-links", &config.BleLinks},
-		{"wifi-links", &config.WifiLinks}, {"nan-links", &config.NanLinks},
-	} {
-		if cmd.Flags().Changed(field.flag) {
-			*field.to, _ = cmd.Flags().GetUint32(field.flag)
-		}
-	}
-	if cmd.Flags().Changed("espnow-links") {
-		value, _ := cmd.Flags().GetUint32("espnow-links")
-		config.EspnowLinks = proto.Uint32(value)
-	}
-	for _, field := range []struct {
-		name   string
-		limits *litepb.WendyComNetLinkLimits
-	}{
-		{"wifi", config.WifiLimits}, {"ble", config.BleLimits}, {"nan", config.NanLimits},
-		{"espnow", config.EspnowLimits}, {"ethernet", config.EthernetLimits},
-	} {
-		out, total := meshLimitFlags(cmd, field.name)
-		if out == nil && total == nil {
-			continue
-		}
-		if cmd.Flags().Changed(field.name + "-links") {
-			return fmt.Errorf("choose either the legacy --%s-links flag or the per-carrier limit flags for %s", field.name, field.name)
-		}
-		if field.limits == nil {
-			return fmt.Errorf("this device does not support %s link limits", field.name)
-		}
-		if out != nil {
-			field.limits.Outgoing = out
-		}
-		if total != nil {
-			field.limits.Max = total
-		}
-		if field.limits.GetMax() == 0 || field.limits.GetOutgoing() > field.limits.GetMax() {
-			return fmt.Errorf("%s link limits (outgoing=%d, max=%d) require 0 <= outgoing <= max and max >= 1", field.name, field.limits.GetOutgoing(), field.limits.GetMax())
-		}
-	}
-	return nil
 }
 
 func printLiteNetStatus(cmd *cobra.Command, status *litepb.WendyComNetStatus) error {

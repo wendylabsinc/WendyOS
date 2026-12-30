@@ -63,7 +63,7 @@ func (h Services) Server(startup *config.Config, groups []string) (*Server, erro
 	return s, nil
 }
 
-// Embedded starts the full in-process catalog without keeping a fallback copy
+// Embedded starts the in-process catalog without keeping a fallback copy
 // of the host's credentials. Close it before releasing the host device session.
 func (h Services) Embedded(ctx context.Context) (*server.MCPServer, func(), error) {
 	cfg, err := config.Load()

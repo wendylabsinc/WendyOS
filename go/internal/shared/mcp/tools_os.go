@@ -82,16 +82,14 @@ func (s *mcpServer) handleOSUpdate(ctx context.Context, req mcpgo.CallToolReques
 	if conn == nil {
 		return errNotConnected(), nil
 	}
-	// Cancelling the stream once Completed arrives tells the agent it can reboot.
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stream, err := conn.AgentService.UpdateOS(ctx, &agentpb.UpdateOSRequest{
+	stream, release, err := osupdate.Start(ctx, conn.AgentService, &agentpb.UpdateOSRequest{
 		ArtifactUrl:    stringParam(req, "artifact_url"),
 		UpdaterBackend: "",
 	})
 	if err != nil {
 		return errResult(codeFromGRPC(err), grpcErrString(err)), nil
 	}
+	defer release()
 
 	tok := progressToken(req)
 	var sb strings.Builder

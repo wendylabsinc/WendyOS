@@ -154,14 +154,14 @@ func (opts ros2Options) rpcContext(ctx context.Context) context.Context {
 }
 
 func (opts ros2Options) verifyScope(headers metadata.MD) error {
-	if opts.scope != ros2inspection.HostScope {
-		return nil
-	}
-	scopes := headers.Get(ros2inspection.ScopeMetadata)
-	if len(scopes) != 1 || scopes[0] != ros2inspection.HostScope {
-		return status.Error(codes.FailedPrecondition, "The device did not acknowledge host ROS 2 inspection; update its agent before retrying. App-scoped results were not accepted.")
+	if !ros2inspection.ScopeAcknowledged(headers, opts.scope) {
+		return ros2ScopeError()
 	}
 	return nil
+}
+
+func ros2ScopeError() error {
+	return status.Error(codes.FailedPrecondition, "The device did not acknowledge host ROS 2 inspection; update its agent before retrying. App-scoped results were not accepted.")
 }
 
 func (opts ros2Options) addScope(env map[string]any) {

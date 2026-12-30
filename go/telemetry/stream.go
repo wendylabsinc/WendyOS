@@ -4,6 +4,8 @@ import (
 	"context"
 
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	logs "go.opentelemetry.io/proto/otlp/logs/v1"
+	resources "go.opentelemetry.io/proto/otlp/resource/v1"
 )
 
 // LogStream is a single subscription opened with the same context as Follow.
@@ -29,10 +31,18 @@ func Follow(ctx context.Context, s LogStream, consume func(*pb.StreamLogsRespons
 
 // VisitLogs normalizes records in wire order. Heartbeats yield no records.
 func VisitLogs(frame *pb.StreamLogsResponse, emit func(*LogRecord)) {
+	VisitRawLogs(frame, func(resource *resources.Resource, record *logs.LogRecord) {
+		emit(DecodeLog(record, resource.GetAttributes()))
+	})
+}
+
+// VisitRawLogs visits OTLP records in wire order with their inherited
+// resource. Use this when a renderer needs the original severity or metadata.
+func VisitRawLogs(frame *pb.StreamLogsResponse, emit func(*resources.Resource, *logs.LogRecord)) {
 	for _, resource := range frame.GetLogs().GetResourceLogs() {
 		for _, scope := range resource.GetScopeLogs() {
 			for _, record := range scope.GetLogRecords() {
-				emit(DecodeLog(record, resource.GetResource().GetAttributes()))
+				emit(resource.GetResource(), record)
 			}
 		}
 	}

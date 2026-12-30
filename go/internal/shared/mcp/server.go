@@ -419,6 +419,10 @@ func (s *mcpServer) run(ctx context.Context, serve func(*server.MCPServer) error
 	if err != nil {
 		return err
 	}
+	// A standalone stdio host may supply only in-process operations.
+	if !s.relay && s.launch == nil && s.updateAgentCommandFn == nil {
+		srv.DeleteTools("device_update_agent")
+	}
 	startupCtx, cancelStartup := context.WithCancel(ctx)
 	defer cancelStartup()
 	stopContainerMCP := s.startContainerMCP(startupCtx, srv)
