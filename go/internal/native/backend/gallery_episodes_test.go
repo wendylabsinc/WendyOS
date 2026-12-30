@@ -39,7 +39,7 @@ func TestGalleryIndexPreservesActiveSessionAndReusesConnection(t *testing.T) {
 			}
 			return target, nil, nil
 		}
-		rows, err := b.VisualEpisodesAt("target")
+		rows, err := b.VisualEpisodesAt(GalleryTarget{Selector: "target"})
 		defer b.galleryReset(true)
 		if dialFailure && err == nil {
 			t.Fatal("missing error")

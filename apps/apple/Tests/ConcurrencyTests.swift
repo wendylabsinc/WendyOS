@@ -1,13 +1,94 @@
+import AVFoundation
+import WendyHost
 import XCTest
 import os
 #if os(iOS)
-@testable import WendyMobile
+@_spi(Sites) @testable import WendyMobile
 #else
-@testable import WendyDesktop
+@_spi(Sites) @testable import WendyDesktop
 #endif
 
 @MainActor
 final class ConcurrencyTests: XCTestCase {
+    func testCompressedBytesAloneCannotKeepTheCameraLive() throws {
+        let feed = CameraFeed(camera: Camera(id: 1, name: "Test"))
+        let layer = AVSampleBufferDisplayLayer()
+        feed.decoder.attach(layer: layer)
+        feed.start(stream: 42)
+        let deadline = try XCTUnwrap(feed.nextAutoStartDate)
+        for _ in 0..<10 {
+            feed.receive(BridgeEvent(session: 1, stream: 42, payload: .video(Data([0, 0, 1, 9, 16]))))
+        }
+        XCTAssertFalse(feed.receivedVideo)
+        XCTAssertNil(feed.lastVideoReceivedAt)
+        XCTAssertTrue(feed.shouldAutoStart(at: deadline))
+
+        feed.decoder.detach(layer: layer)
+        XCTAssertFalse(feed.decoder.hasAttachedDisplay)
+        XCTAssertFalse(feed.shouldAutoStart(at: deadline))
+        XCTAssertFalse(feed.receivedVideo)
+        feed.decoder.attach(layer: layer)
+        XCTAssertTrue(feed.shouldAutoStart(at: deadline))
+        feed.pause(manually: true)
+        XCTAssertNil(feed.nextAutoStartDate)
+    }
+
+    func testPreviewSessionsOwnSeparateGoHandlesAndRetireOnClose() async throws {
+        let first = try XCTUnwrap(PreviewSession())
+        let second = try XCTUnwrap(PreviewSession())
+        XCTAssertNotEqual(first.id, second.id)
+        first.cancel()
+        await first.close()
+        await first.close()
+
+        do {
+            try await first.play("retired")
+            XCTFail("Retired preview accepted a new subscription")
+        } catch let failure as WendyError {
+            XCTAssertTrue(failure.message.contains("closed"))
+        }
+        var retired = first.events.makeAsyncIterator()
+        let end = try await retired.next()
+        XCTAssertNil(end)
+
+        let started = AsyncCallback<Void>()
+        try await withThrowingTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                var reader = second.events.makeAsyncIterator()
+                started.finish(.success(()))
+                return try await reader.next() == nil
+            }
+            try await started.value()
+            var duplicate = second.events.makeAsyncIterator()
+            do {
+                _ = try await duplicate.next()
+                XCTFail("The second preview must still have its original reader.")
+            } catch let error as WendyError { XCTAssertEqual(error.code, .serviceBusy) }
+            await second.close()
+            let finished = try await group.next()
+            XCTAssertEqual(finished, true)
+        }
+    }
+
+    func testCancellingPreviewReadUnblocksNativeWait() async throws {
+        let session = try XCTUnwrap(PreviewSession())
+        let started = AsyncCallback<Void>()
+        try await withThrowingTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                var reader = session.events.makeAsyncIterator()
+                started.finish(.success(()))
+                do { _ = try await reader.next(); return false }
+                catch is CancellationError { return true }
+            }
+            try await started.value()
+            group.cancelAll()
+            let cancelled = try await group.next()
+            XCTAssertEqual(cancelled, true)
+        }
+        await session.close()
+    }
+
+
     func testPairingTabChangeStartsNewScanBeforePreviousScanFinishes() async {
         let scan = PairingScan()
         let liteStarted = AsyncCallback<Void>()

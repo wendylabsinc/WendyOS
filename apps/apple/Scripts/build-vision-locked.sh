@@ -8,6 +8,7 @@ sha="$OPENCV_SHA256"
 archive="$cache/opencv-$version.tar.gz"
 source="$cache/opencv-$version"
 output="$cache/$platform"
+if [[ "$platform" != macosx ]]; then output="$cache/$platform-ios18"; fi
 if [ -f "$output/.complete-$version-v1" ]; then exit 0; fi
 if [ ! -d "$source" ]; then
   if [ ! -f "$archive" ]; then
@@ -21,7 +22,7 @@ fi
 args=(-DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_SYSROOT="$(xcrun --sdk "$platform" --show-sdk-path)")
 case "$platform" in
  macosx) args+=(-DCMAKE_OSX_DEPLOYMENT_TARGET=26.0) ;;
- iphoneos|iphonesimulator) args+=(-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY) ;;
+ iphoneos|iphonesimulator) args+=(-DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=18.0 -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY) ;;
  *) echo "Unsupported recognition platform: $platform" >&2; exit 1 ;;
 esac
 cmake -S "$source" -B "$output" -G Ninja "${args[@]}" \

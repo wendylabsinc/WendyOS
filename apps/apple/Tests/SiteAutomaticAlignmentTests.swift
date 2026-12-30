@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import SwiftUI
 @preconcurrency import SceneKit
-@testable import WendyDesktop
+@_spi(Sites) @testable import WendyDesktop
 
 @Suite struct AutomaticCameraAlignmentTests {
     @Test func retriesBackOffPerCameraAndRecoverAfterSuccess() {

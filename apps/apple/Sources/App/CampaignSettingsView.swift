@@ -1,3 +1,4 @@
+@_spi(Bridge) import WendyHost
 import SwiftUI
 
 struct CampaignSettingsDraft: Equatable {

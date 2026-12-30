@@ -3,7 +3,7 @@ import AVFoundation
 import Metal
 @preconcurrency import SceneKit
 import Testing
-@testable import WendyDesktop
+@_spi(Sites) @testable import WendyDesktop
 
 @Suite @MainActor struct SiteCameraColorTests {
     func image(width: Int = 64, height: Int = 64) throws -> CGImage {

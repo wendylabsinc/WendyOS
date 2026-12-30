@@ -1,6 +1,6 @@
 // The bridge uses opaque handles and copies each response to caller-owned
 // memory. Never retain Go pointers across the language boundary.
-package main
+package bridge
 
 /*
 #include <stdlib.h>
@@ -41,6 +41,7 @@ type reply struct {
 
 	Handle  int64                `json:"handle,omitempty"`
 	Assets  []deviceclient.Asset `json:"assets,omitempty"`
+	Apps    []viewer.Application `json:"apps,omitempty"`
 	Cameras []viewer.Camera      `json:"cameras,omitempty"`
 	Error   string               `json:"error,omitempty"`
 }
@@ -60,7 +61,7 @@ func call(ctx context.Context, r request) reply {
 		return reply{}
 	}
 	if ctx.Err() != nil {
-		return reply{Error: viewer.Failure(ctx.Err())}
+		return reply{Error: bridgeFailure(ctx.Err())}
 	}
 	if r.Op == "account" {
 		return newAccount(r.Settings, nil, func() {})
@@ -68,7 +69,7 @@ func call(ctx context.Context, r request) reply {
 	if r.Op == "connect" {
 		d, e := connect(ctx, r.Login, r.Tenant, r.Asset)
 		if e != nil {
-			return reply{Error: viewer.Failure(e)}
+			return reply{Error: bridgeFailure(e)}
 		}
 		return save(d)
 	}
@@ -81,13 +82,20 @@ func call(ctx context.Context, r request) reply {
 		return x.call(ctx, r)
 	case *viewer.Device:
 		switch r.Op {
+		case "apps":
+			apps, e := x.Apps(ctx)
+			return reply{Apps: apps, Error: bridgeFailure(e)}
+		case "startApp":
+			return reply{Error: bridgeFailure(x.StartApp(ctx, r.ID))}
+		case "stopApp":
+			return reply{Error: bridgeFailure(x.StopApp(ctx, r.ID))}
 		case "list":
 			cams, e := x.Cameras(ctx)
-			return reply{Cameras: cams, Error: viewer.Failure(e)}
+			return reply{Cameras: cams, Error: bridgeFailure(e)}
 		case "open":
 			s, e := x.OpenContext(ctx, context.Background(), r.ID)
 			if e != nil {
-				return reply{Error: viewer.Failure(e)}
+				return reply{Error: bridgeFailure(e)}
 			}
 			return save(s)
 		}
@@ -119,7 +127,7 @@ func dispatch(parent context.Context, raw []byte) reply {
 	response := call(ctx, r)
 	if ctx.Err() != nil {
 		response.discard()
-		return reply{Error: viewer.Failure(ctx.Err())}
+		return reply{Error: bridgeFailure(ctx.Err())}
 	}
 	return response
 }
@@ -144,7 +152,7 @@ func readChunk(handle int64) ([]byte, string) {
 		return nil, "invalid"
 	}
 	data, err := stream.Next()
-	return data, viewer.Failure(err)
+	return data, bridgeFailure(err)
 }
 
 //export WendyCameraNext
@@ -158,5 +166,3 @@ func WendyCameraNext(handle C.int64_t) C.WendyCameraChunk {
 	}
 	return C.WendyCameraChunk{data: C.CBytes(data), length: C.size_t(len(data))}
 }
-
-func main() {}

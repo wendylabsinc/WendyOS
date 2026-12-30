@@ -1,4 +1,4 @@
-package main
+package bridge
 
 /*
 #include <stdlib.h>
@@ -64,12 +64,38 @@ func (s nativeStore) Clear() error {
 
 //export WendyCameraAccount
 func WendyCameraAccount(raw *C.char, callbacks C.WendyCredentialStore) *C.char {
+	return takeAccount(raw, callbacks, nil)
+}
+
+//export WendyCameraOpaqueAccount
+func WendyCameraOpaqueAccount(raw *C.char, callbacks C.WendyCredentialStore, provider C.WendySignerProvider) *C.char {
+	return takeAccount(raw, callbacks, &nativeProvider{provider})
+}
+
+func takeAccount(raw *C.char, callbacks C.WendyCredentialStore, keys *nativeProvider) *C.char {
 	release := func() { C.store_release(callbacks) }
 	var r request
-	if callbacks.load == nil || callbacks.save == nil || callbacks.clear == nil || callbacks.release == nil ||
-		json.Unmarshal([]byte(C.GoString(raw)), &r) != nil || r.Op != "account" {
+	var store deviceclient.CredentialStore
+	switch {
+	case callbacks.load != nil && callbacks.save != nil && callbacks.clear != nil && callbacks.release != nil:
+		store = nativeStore{callbacks}
+	case keys != nil && callbacks == (C.WendyCredentialStore{}):
+		// An opaque identity can be used for a memory-only account.
+	default:
 		release()
 		return encode(reply{Error: "invalid"})
 	}
-	return encode(newAccount(r.Settings, nativeStore{callbacks}, release))
+	if json.Unmarshal([]byte(C.GoString(raw)), &r) != nil || r.Op != "account" {
+		release()
+		return encode(reply{Error: "invalid"})
+	}
+	if keys == nil {
+		return encode(newAccount(r.Settings, store, release))
+	}
+	if !keys.valid() {
+		release()
+		return encode(reply{Error: "invalid"})
+	}
+	account, err := deviceclient.NewOpaqueAccount(r.Settings, store, keys)
+	return encode(registerAccount(account, err, release))
 }

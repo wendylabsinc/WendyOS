@@ -2,11 +2,14 @@ package main
 
 /*
 #include <stdlib.h>
-#include "../../../../apps/apple/Sources/Shared/Bridge.h"
+#include "../../../../sdk/swift/Host/Sources/CWendyHost/include/WendyHost.h"
 */
 import "C"
 
 import (
+	// Include the camera and account entry points in this platform's single runtime.
+	_ "github.com/wendylabsinc/wendy/sdk/bridge"
+
 	"errors"
 	"github.com/wendylabsinc/wendy/go/internal/native/host"
 	"unsafe"
@@ -272,6 +275,9 @@ func WDEventReaderWait(id C.uint64_t) C.int32_t {
 
 //export WDEventReaderRead
 func WDEventReaderRead(id C.uint64_t) *C.WDEvents { return events(desktop.EventReaderRead(uint64(id))) }
+
+//export WDEventReaderNext
+func WDEventReaderNext(id C.uint64_t) *C.WDEvents { return events(desktop.EventReaderNext(uint64(id))) }
 
 //export WDEventReaderCancel
 func WDEventReaderCancel(id C.uint64_t) { desktop.EventReaderCancel(uint64(id)) }

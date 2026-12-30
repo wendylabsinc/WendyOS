@@ -1,0 +1,12 @@
+{
+  "redirect": "https://viewer.example.invalid/auth/callback",
+  "settings": {
+    "auth_base": "https://auth.example.invalid",
+    "client_id": "orchard",
+    "identity_resource": "https://pki.example.invalid/identity",
+    "identity_endpoint": "https://identity.example.invalid/v1/identity/certificate",
+    "cloud_resource": "https://cloud.example.invalid/api",
+    "cloud_grpc": "api.example.invalid:443",
+    "relay_issuer": "https://api.example.invalid"
+  }
+}

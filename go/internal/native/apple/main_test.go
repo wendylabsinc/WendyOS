@@ -230,9 +230,11 @@ func TestNativeEventReaderCancellation(t *testing.T) {
 	}
 	host := WDEventReaderRead(reader)
 	defer WDEventsFree(host)
+	next := WDEventReaderNext(reader)
+	defer WDEventsFree(next)
 	stream := WDPreviewWait(preview)
 	defer WDEventsFree(stream)
-	if host == nil || stream == nil || host.count != 0 || stream.count != 0 {
+	if host == nil || stream == nil || next == nil || host.count != 0 || stream.count != 0 || next.count != 0 {
 		t.Fatal("terminal batches must be owned, empty results")
 	}
 }

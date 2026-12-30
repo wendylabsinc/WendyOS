@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -26,13 +27,21 @@ type galleryConnection struct {
 	timer  *time.Timer
 }
 
+// GalleryTarget keeps the discovery transport policy with the selected device.
+type GalleryTarget struct {
+	Selector     string
+	RequiresMTLS bool
+}
+
 // Gallery connections are independent of the interactive camera session. Entries
 // share a dial, have bounded idle lifetimes, and are discarded on account changes.
-func (b *Backend) galleryAcquire(ctx context.Context, selector string) (*grpcclient.AgentConnection, func(error), error) {
-	return b.galleryAcquireWith(ctx, selector, func(ctx context.Context) (*grpcclient.AgentConnection, error) {
+func (b *Backend) galleryAcquire(ctx context.Context, target GalleryTarget) (*grpcclient.AgentConnection, func(error), error) {
+	key := fmt.Sprintf("gallery:%t:%s", target.RequiresMTLS, target.Selector)
+	return b.galleryAcquireWith(ctx, key, func(ctx context.Context) (*grpcclient.AgentConnection, error) {
 		dialCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 		defer cancel()
-		conn, lite, err := b.connectTarget(dialCtx, selector)
+		dialCtx = context.WithValue(dialCtx, secureLANConnectionKey{}, target.RequiresMTLS)
+		conn, lite, err := b.connectTarget(dialCtx, target.Selector)
 		if lite != nil {
 			lite.Close()
 		}

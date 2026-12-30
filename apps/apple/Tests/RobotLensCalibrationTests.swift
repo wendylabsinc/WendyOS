@@ -5,7 +5,7 @@ import SwiftUI
 import Testing
 import simd
 import CoreVideo
-@testable import WendyDesktop
+@_spi(Sites) @testable import WendyDesktop
 
 private func lensFrame(sequence: UInt64 = 1, received: Date = Date(timeIntervalSince1970: 1000)) -> CameraCalibrationFrame {
     CameraCalibrationFrame(gray: Data(repeating: 128, count: 640 * 480), width: 640, height: 480,

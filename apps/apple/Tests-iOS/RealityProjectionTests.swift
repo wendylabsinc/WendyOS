@@ -4,7 +4,7 @@ import Metal
 import UIKit
 import SwiftUI
 @preconcurrency import SceneKit
-@testable import WendyMobile
+@_spi(Sites) @testable import WendyMobile
 
 @MainActor final class RealityProjectionTests: XCTestCase {
     func testRealityViewProjectsCameraPattern() async throws {

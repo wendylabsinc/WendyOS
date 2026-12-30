@@ -92,7 +92,7 @@ if [[ $1 == android ]]; then
         check_target android "$arch"
         if [[ $arch == arm64 ]]; then target=aarch64; else target=x86_64; fi
         GOOS=android GOARCH="$arch" CC="$ndk/$target-linux-android29-clang" \
-            go build -buildmode=c-shared -o "$stage/camera-$arch.so" ./sdk/bridge
+            go build -ldflags=-checklinkname=0 -buildmode=c-shared -o "$stage/camera-$arch.so" ./go/internal/native/android
     done
     export WENDY_ANDROID_ABIS=arm64-v8a,x86_64
     cd apps/android
@@ -109,7 +109,7 @@ else
     fi
     if [[ $1 == macos ]]; then
         check_target darwin "$(go env GOARCH)"
-        go build -buildmode=c-archive -o "$stage/camera.a" ./sdk/bridge
+        go build -buildmode=c-archive -o "$stage/camera.a" ./go/internal/native/apple
         scheme=WendyDesktop
         destination='platform=macOS'
         product=Debug/WendyDesktop.app
@@ -118,7 +118,7 @@ else
         sysroot=$(xcrun --sdk iphoneos --show-sdk-path)
         GOOS=ios GOARCH=arm64 SDKROOT="$sysroot" CC="$(xcrun --sdk iphoneos --find clang) -target arm64-apple-ios18.0" \
             CGO_CFLAGS="-isysroot $sysroot -O2" CGO_LDFLAGS="-isysroot $sysroot -lresolv" \
-            go build -buildmode=c-archive -o "$stage/camera.a" ./sdk/bridge
+            go build -buildmode=c-archive -o "$stage/camera.a" ./go/internal/native/apple
         scheme=WendyMobile
         destination='generic/platform=iOS'
         product=Debug-iphoneos/WendyMobile.app
