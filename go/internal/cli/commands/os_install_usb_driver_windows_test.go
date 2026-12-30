@@ -8,7 +8,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/winusb"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/winusb"
 )
 
 func TestUSBDriverSetupPreservesTargetAndVerifiesHelperResult(t *testing.T) {

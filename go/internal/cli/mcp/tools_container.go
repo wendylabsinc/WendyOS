@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/containerops"
 	"io"
 	"strings"
 	"time"
@@ -207,7 +208,7 @@ func (s *mcpServer) handleContainerStop(ctx context.Context, req mcpgo.CallToolR
 	if appName == "" {
 		return errResult(errCodeInvalidArgument, "app_name is required"), nil
 	}
-	_, err := conn.ContainerService.StopContainer(ctx, &agentpb.StopContainerRequest{AppName: appName})
+	err := containerops.Stop(ctx, conn.ContainerService, appName)
 	if err != nil {
 		return errResult(codeFromGRPC(err), grpcErrString(err)), nil
 	}
@@ -224,10 +225,8 @@ func (s *mcpServer) handleContainerDelete(ctx context.Context, req mcpgo.CallToo
 	if appName == "" {
 		return errResult(errCodeInvalidArgument, "app_name is required"), nil
 	}
-	_, err := conn.ContainerService.DeleteContainer(ctx, &agentpb.DeleteContainerRequest{
-		AppName:       appName,
-		DeleteImage:   req.GetBool("delete_image", false),
-		DeleteVolumes: req.GetBool("delete_volumes", false),
+	err := containerops.Delete(ctx, conn.ContainerService, appName, containerops.DeleteOptions{Image: req.GetBool("delete_image", false),
+		Volumes: req.GetBool("delete_volumes", false),
 	})
 	if err != nil {
 		return errResult(codeFromGRPC(err), grpcErrString(err)), nil
@@ -270,16 +269,10 @@ func (s *mcpServer) handleContainerAttach(ctx context.Context, req mcpgo.CallToo
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	stream, err := conn.ContainerService.AttachContainer(ctx)
+	stream, err := containerops.AttachOutput(ctx, conn.ContainerService, appName)
 	if err != nil {
 		return errResult(codeFromGRPC(err), grpcErrString(err)), nil
 	}
-	if err := stream.Send(&agentpb.AttachContainerRequest{
-		RequestType: &agentpb.AttachContainerRequest_AppName{AppName: appName},
-	}); err != nil {
-		return errResult(codeFromGRPC(err), grpcErrString(err)), nil
-	}
-	_ = stream.CloseSend()
 
 	var sb strings.Builder
 	collected := 0

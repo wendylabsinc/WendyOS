@@ -18,10 +18,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/bringup"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/flashpack"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/rcm"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/t234"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/bringup"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashpack"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/rcm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/t234"
 )
 
 // pickOrinRecoveryDevice lists T234 modules in recovery mode and selects one,

@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/analytics"
-	"github.com/wendylabsinc/wendy/go/internal/cli/litebuild"
+	"github.com/wendylabsinc/wendy/go/litebuild"
 )
 
 func TestParseBuildAttrs(t *testing.T) {

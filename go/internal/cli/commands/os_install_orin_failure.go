@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/t234"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/t234"
 )
 
 // orinEarlyFailureError is the Jetson stopping before it offered its storage

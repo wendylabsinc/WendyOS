@@ -12,7 +12,7 @@ import (
 	"time"
 
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
-	"github.com/wendylabsinc/wendy/go/internal/cli/vm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 )
 
 func simulatorBackend() wendymcp.SimulatorBackend {

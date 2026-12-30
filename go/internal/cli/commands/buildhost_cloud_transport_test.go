@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/remotebuild"
 	"io"
 	"math/big"
 	"net"
@@ -22,10 +23,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/legacycertproof"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -371,7 +372,7 @@ func TestBuildHostCloudFallbackCompletesBuildOnRequestedHost(t *testing.T) {
 	}
 	spec := &agentpbv2.BuildSpec{AppId: "fallback-build", Platform: "linux/arm64", PushTarget: &agentpbv2.PushTarget{AssetUuid: "00000000-0000-4000-8000-000000000001", Repository: "fallback-build:latest", AgentPort: 50052}}
 	var logs bytes.Buffer
-	result, err := streamRemoteBuild(ctx, connection, spec, &logs)
+	result, err := remotebuild.Image(ctx, connection.BuildService, spec, &logs)
 	if err != nil || result.GetImageDigest() != "sha256:"+strings.Repeat("4", 64) || !strings.Contains(logs.String(), "built on build-host.test") {
 		t.Fatalf("build did not finish on requested host: result=%v log=%q err=%v", result, logs.String(), err)
 	}

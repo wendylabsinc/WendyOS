@@ -16,9 +16,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/flashengine"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/flashpack"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/t234"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashengine"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashpack"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/t234"
 )
 
 // fakeThorGadget stands in for a Thor's flashing gadget: it keeps what is

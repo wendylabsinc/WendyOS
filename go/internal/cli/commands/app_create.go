@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/release"
 	"io"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -15,10 +15,10 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
@@ -38,40 +38,9 @@ var (
 
 const notifyHint = "This app may send notifications. People with access to this app can receive them."
 
-// newAppIDPattern is the one app id rule: wendy init writes such ids and
-// app create, publish and promote take only these. A device names a release
-// image after its app id, and containerd image names are lowercase.
-var newAppIDPattern = regexp.MustCompile(`^[a-z0-9.-]+$`)
-
-func checkAppID(id string) error {
-	if !newAppIDPattern.MatchString(id) || appconfig.ValidateAppID(id) != nil {
-		return fmt.Errorf("app id %q is not allowed: use lowercase letters, digits, dots and hyphens, for example %q", id, appIDFromName(id))
-	}
-	return nil
-}
-
-// validateNewAppID is checkAppID with the fix for an id from wendy.json.
-func validateNewAppID(id string) error {
-	if err := checkAppID(id); err != nil {
-		return fmt.Errorf("%w. Rename appId in wendy.json.", err)
-	}
-	return nil
-}
-
-// appIDFromName turns a directory or project name into an id that follows
-// the rule: lowercase, any other character a hyphen.
-func appIDFromName(name string) string {
-	id := strings.Map(func(r rune) rune {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '-' {
-			return r
-		}
-		return '-'
-	}, strings.ToLower(strings.TrimSpace(name)))
-	if id = strings.Trim(id, ".-"); id == "" {
-		return "app"
-	}
-	return id
-}
+func checkAppID(id string) error       { return release.CheckAppID(id) }
+func validateNewAppID(id string) error { return release.ValidateNewAppID(id) }
+func appIDFromName(name string) string { return release.AppIDFromName(name) }
 
 // The picker starts with viewer. Cloud calls each built-in role app-<name>.
 var appRoles = []string{"viewer", "operator", "developer", "owner"}

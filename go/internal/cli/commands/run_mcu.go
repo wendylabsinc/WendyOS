@@ -13,7 +13,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/arduinotoolchain"
+	"github.com/wendylabsinc/wendy/go/internal/shared/arduinotoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"

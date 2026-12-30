@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/cli/vm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 )
 
 var vmRegistryPort = func(ctx context.Context, name string) (int, error) {

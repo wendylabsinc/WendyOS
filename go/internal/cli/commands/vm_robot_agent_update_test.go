@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/cli/vm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 )
 
 func robotAgentUpdateTestConnection(t *testing.T, kind string) (*vm.Store, *grpcclient.AgentConnection) {

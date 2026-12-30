@@ -154,7 +154,7 @@ jobs:
       - name: Fuzz stream boundaries and sparse flash ranges
         run: |
           go test ./go/internal/episodeexport -run '^$' -fuzz '^FuzzH264ChunkBoundaries$' -fuzztime=10s -parallel=2
-          go test ./go/internal/cli/tegraflash/t234 -run '^$' -fuzz '^FuzzStaleExtentsPreserveWrittenBytes$' -fuzztime=10s -parallel=2
+          go test ./go/internal/shared/tegraflash/t234 -run '^$' -fuzz '^FuzzStaleExtentsPreserveWrittenBytes$' -fuzztime=10s -parallel=2
 
       - name: Check camera DHCP lifecycle and migration
         # Privileged kernel fixtures run only for repository-owned branches.
@@ -532,7 +532,7 @@ jobs:
       - name: Compile host fixtures
         run: |
           go test -c -o "$RUNNER_TEMP/install.test" ./go/internal/cli/commands
-          go test -c -o "$RUNNER_TEMP/t234.test" ./go/internal/cli/tegraflash/t234
+          go test -c -o "$RUNNER_TEMP/t234.test" ./go/internal/shared/tegraflash/t234
       - name: Require loop-device and actual sudo ownership regressions
         shell: bash
         env:
@@ -1032,7 +1032,7 @@ jobs:
       - name: Test direct and nested USB disk discovery
         shell: bash
         run: |
-          go test ./go/internal/cli/tegraflash/t234 -v -count=1 -timeout 120s | tee "$RUNNER_TEMP/disk-discovery.log"
+          go test ./go/internal/shared/tegraflash/t234 -v -count=1 -timeout 120s | tee "$RUNNER_TEMP/disk-discovery.log"
           grep -q '^--- PASS: TestParseUMSDisksNestedHub ' "$RUNNER_TEMP/disk-discovery.log"
           grep -q '^--- PASS: TestParseUMSDisksDirect ' "$RUNNER_TEMP/disk-discovery.log"
       - name: Verify native Make VERSION in the built CLI
@@ -1534,7 +1534,7 @@ jobs:
       # including CLI/MCP identity sharing across WENDY_CONFIG_DIR overrides.
       # Delivery tests redirect requests to local HTTP receivers.
       - name: Test portable state, schema, export and flash invariants on Windows
-        run: go test ./go/internal/shared/atomicfile ./go/internal/shared/appconfig ./go/internal/episodeexport ./go/internal/cli/tegraflash/t234 -count=1 -timeout 120s
+        run: go test ./go/internal/shared/atomicfile ./go/internal/shared/appconfig ./go/internal/episodeexport ./go/internal/shared/tegraflash/t234 -count=1 -timeout 120s
 
       - name: Test analytics
         working-directory: go
@@ -1560,7 +1560,7 @@ jobs:
         working-directory: go
         shell: pwsh
         run: |
-          go test ./internal/cli/vm -run '^(TestCreateWindowsDiskAndVarsAreSparse|TestFindQEMUOnWindows|TestWindowsFirmwareFollowsQEMUInstallation|TestSpecUsesWindowsQEMUPath|TestBinaryIsTheAArch64SystemEmulator)$' -v -count=1 -timeout 120s
+          go test ./internal/shared/vm -run '^(TestCreateWindowsDiskAndVarsAreSparse|TestFindQEMUOnWindows|TestWindowsFirmwareFollowsQEMUInstallation|TestSpecUsesWindowsQEMUPath|TestBinaryIsTheAArch64SystemEmulator)$' -v -count=1 -timeout 120s
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go test ./internal/cli/commands -run '^(TestEnsureQEMUOnWindows|TestSimulatorWithoutDetachedSupport|TestDiscoverKeepsScanningWhenSimulatorNeedsForegroundStart|TestDiscoverSimulatorGuidanceFitsPopulatedTerminal|TestVMStorage|TestVMImageSpace|TestVMCreate)' -v -count=1 -timeout 120s
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -1586,7 +1586,7 @@ jobs:
       - name: Test pending Windows serial I/O and close races
         shell: bash
         run: |
-          go test ./go/internal/cli/vm -run '^TestWindowsSerial(PendingIO|CloseCancelsPendingIO)$' -v -count=3 -timeout 120s | tee "$RUNNER_TEMP/serial.log"
+          go test ./go/internal/shared/vm -run '^TestWindowsSerial(PendingIO|CloseCancelsPendingIO)$' -v -count=3 -timeout 120s | tee "$RUNNER_TEMP/serial.log"
           test "$(grep -c '^--- PASS: TestWindowsSerialPendingIO ' "$RUNNER_TEMP/serial.log")" = 3
           test "$(grep -c '^--- PASS: TestWindowsSerialCloseCancelsPendingIO ' "$RUNNER_TEMP/serial.log")" = 3
 
@@ -1596,7 +1596,7 @@ jobs:
           go test ./go/internal/cli/commands -run '^TestUSBDriver' -v -count=1 -timeout 120s | tee "$RUNNER_TEMP/usb-helpers.log"
           grep -q '^--- PASS: TestUSBDriverSetupPreservesTargetAndVerifiesHelperResult ' "$RUNNER_TEMP/usb-helpers.log"
           grep -q '^--- PASS: TestUSBDriverHelperRegistration ' "$RUNNER_TEMP/usb-helpers.log"
-          go test ./go/internal/cli/tegraflash/winusb ./go/internal/cli/qdl -run '^Test(Windows|Signing|Usable|Driver|Compatible|Version|Parse|Instance)' -v -count=1 -timeout 120s
+          go test ./go/internal/shared/tegraflash/winusb ./go/internal/shared/qdl -run '^Test(Windows|Signing|Usable|Driver|Compatible|Version|Parse|Instance)' -v -count=1 -timeout 120s
 
       - name: Require Windows link-local binding across competing routes
         shell: pwsh

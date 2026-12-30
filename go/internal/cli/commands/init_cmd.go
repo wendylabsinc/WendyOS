@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/project"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,9 +15,9 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/cli/espidftoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/espidftoolchain"
 )
 
 const (
@@ -1993,119 +1994,18 @@ func validateInitAssistantOptions(opts initOptions) error {
 }
 
 func scaffoldProject(dir, appID, target, language string) error {
-	switch {
-	case language == langSwift:
-		return initSwiftProject(dir, appID, target)
-	case language == langPython:
-		return initPythonUVProject(dir, appID)
-	default:
-		return initDockerProject(dir, appID)
+	kind := project.Docker
+	switch language {
+	case langPython:
+		kind = project.Python
+	case langSwift:
+		kind = project.Swift
 	}
-}
-
-// pythonPackageName converts an app ID to a valid Python package name
-// by replacing hyphens and dots with underscores.
-func pythonPackageName(appID string) string {
-	r := strings.NewReplacer("-", "_", ".", "_", " ", "_")
-	return r.Replace(appID)
+	return project.Scaffold(dir, appID, target, kind, func(message string) { cliSuccess("%s", message) })
 }
 
 func initPythonUVProject(dir, appID string) error {
-	pkgName := pythonPackageName(appID)
-
-	// Create pyproject.toml for uv.
-	pyprojectPath := filepath.Join(dir, "pyproject.toml")
-	if _, err := os.Stat(pyprojectPath); os.IsNotExist(err) {
-		content := fmt.Sprintf(`[project]
-name = "%s"
-version = "0.1.0"
-requires-python = ">=3.11"
-dependencies = []
-
-[project.scripts]
-%s = "%s:main"
-
-# A build system makes uv install the package, and with it the script above
-# that the Dockerfile's CMD runs. Without one, uv treats the project as
-# "virtual" and 'uv run %s' fails with "Failed to spawn".
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
-`, appID, pkgName, pkgName, pkgName)
-
-		if err := os.WriteFile(pyprojectPath, []byte(content), 0o644); err != nil {
-			return fmt.Errorf("creating pyproject.toml: %w", err)
-		}
-	}
-
-	// Create source package.
-	srcDir := filepath.Join(dir, pkgName)
-	if err := os.MkdirAll(srcDir, 0o755); err != nil {
-		return fmt.Errorf("creating source directory: %w", err)
-	}
-
-	initPath := filepath.Join(srcDir, "__init__.py")
-	if _, err := os.Stat(initPath); os.IsNotExist(err) {
-		content := fmt.Sprintf(`"""
-%s - A Wendy Edge Application
-"""
-
-import signal
-import sys
-
-
-def _signal_handler(sig, frame):
-    print("Shutting down gracefully...")
-    sys.exit(0)
-
-
-def main():
-    signal.signal(signal.SIGINT, _signal_handler)
-    signal.signal(signal.SIGTERM, _signal_handler)
-
-    print("Hello from %s!")
-
-
-if __name__ == "__main__":
-    main()
-`, appID, appID)
-
-		if err := os.WriteFile(initPath, []byte(content), 0o644); err != nil {
-			return fmt.Errorf("creating __init__.py: %w", err)
-		}
-	}
-
-	// Create Dockerfile using uv.
-	dockerPath := filepath.Join(dir, "Dockerfile")
-	if _, err := os.Stat(dockerPath); os.IsNotExist(err) {
-		content := fmt.Sprintf(`FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
-
-WORKDIR /app
-
-# Install dependencies first for better caching. uv.lock is optional: with a
-# committed lock the build is reproducible (--frozen); without one (a fresh
-# scaffold), uv resolves from pyproject.toml. Run 'uv lock' and commit
-# uv.lock to pin dependency versions.
-COPY pyproject.toml uv.lock* ./
-RUN if [ -f uv.lock ]; then uv sync --frozen --no-install-project; else uv sync --no-install-project; fi
-
-# Copy application code
-COPY . .
-RUN if [ -f uv.lock ]; then uv sync --frozen; else uv sync; fi
-
-# --no-sync: the build above already installed the project. Without it, uv
-# re-checks the install on every container start, finds it stale (image
-# layers don't keep file ctimes) and rebuilds it, which needs network access.
-CMD ["uv", "run", "--no-sync", "%s"]
-`, pkgName)
-
-		if err := os.WriteFile(dockerPath, []byte(content), 0o644); err != nil {
-			return fmt.Errorf("creating Dockerfile: %w", err)
-		}
-	}
-
-	cliSuccess("Created pyproject.toml, source package, and Dockerfile (using uv)")
-	return nil
+	return scaffoldProject(dir, appID, "", langPython)
 }
 
 func offerAIAssistant(appID, target, language string, entitlements []appconfig.Entitlement) error {
@@ -2276,83 +2176,4 @@ func defaultEntitlements(projectType, template string) []appconfig.Entitlement {
 	}
 
 	return entitlements
-}
-
-// --- Legacy scaffolding helpers (kept for non-interactive / Swift / Docker use) ---
-
-func initSwiftProject(dir, appID, target string) error {
-	pkgPath := filepath.Join(dir, "Package.swift")
-	if _, err := os.Stat(pkgPath); err == nil {
-		return nil
-	}
-
-	var content string
-	if target == "wendy-lite" {
-		content = fmt.Sprintf(`// swift-tools-version:6.2
-import PackageDescription
-
-let package = Package(
-    name: "%s",
-    dependencies: [
-        .package(url: "https://github.com/wendylabsinc/wendy-lite", branch: "main"),
-    ],
-    targets: [
-        .executableTarget(
-            name: "%s",
-            dependencies: [
-                .product(name: "WendyLite", package: "wendy-lite"),
-            ]
-        ),
-    ]
-)
-`, appID, appID)
-	} else {
-		content = fmt.Sprintf(`// swift-tools-version:6.2
-import PackageDescription
-
-let package = Package(
-    name: "%s",
-    targets: [
-        .executableTarget(name: "%s"),
-    ]
-)
-`, appID, appID)
-	}
-
-	if err := os.WriteFile(pkgPath, []byte(content), 0o644); err != nil {
-		return fmt.Errorf("creating Package.swift: %w", err)
-	}
-
-	srcDir := filepath.Join(dir, "Sources", appID)
-	if err := os.MkdirAll(srcDir, 0o755); err != nil {
-		return fmt.Errorf("creating source directory: %w", err)
-	}
-
-	mainContent := fmt.Sprintf("print(\"Hello from %s!\")\n", appID)
-	if err := os.WriteFile(filepath.Join(srcDir, "main.swift"), []byte(mainContent), 0o644); err != nil {
-		return fmt.Errorf("creating main.swift: %w", err)
-	}
-
-	cliSuccess("Created Package.swift and source files")
-	return nil
-}
-
-func initDockerProject(dir, appID string) error {
-	dockerPath := filepath.Join(dir, "Dockerfile")
-	if _, err := os.Stat(dockerPath); err == nil {
-		return nil
-	}
-
-	content := fmt.Sprintf(`FROM ubuntu:22.04
-WORKDIR /app
-# Add your application here
-CMD ["echo", "Hello from %s!"]
-`, appID)
-
-	if err := os.WriteFile(dockerPath, []byte(content), 0o644); err != nil {
-		return fmt.Errorf("creating Dockerfile: %w", err)
-	}
-
-	cliSuccess("Created Dockerfile")
-	return nil
 }

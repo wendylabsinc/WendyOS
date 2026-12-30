@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/containerops"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"github.com/wendylabsinc/wendy/go/telemetry"
 )
@@ -29,11 +29,7 @@ func (b *Backend) Ports(app string, session uint64) ([]*pb.PortEntry, error) {
 	if err != nil {
 		return nil, err
 	}
-	response, err := conn.ContainerService.GetContainerPorts(ctx, &pb.GetContainerPortsRequest{AppName: app})
-	if err != nil {
-		return nil, err
-	}
-	return response.GetPorts(), nil
+	return containerops.Ports(ctx, conn.ContainerService, app)
 }
 
 func (b *Backend) StartApp(app string, session uint64) error {
@@ -42,7 +38,7 @@ func (b *Backend) StartApp(app string, session uint64) error {
 		return err
 	}
 	defer done()
-	return commands.DesktopStartApp(ctx, conn, app)
+	return containerops.Start(ctx, conn.ContainerService, app)
 }
 func (b *Backend) StopApp(app string, session uint64) error {
 	ctx, conn, done, err := b.deviceRPC(session)
@@ -50,8 +46,7 @@ func (b *Backend) StopApp(app string, session uint64) error {
 		return err
 	}
 	defer done()
-	_, err = conn.ContainerService.StopContainer(ctx, &pb.StopContainerRequest{AppName: app})
-	return err
+	return containerops.Stop(ctx, conn.ContainerService, app)
 }
 
 // DeleteApp removes the deployment, retaining images and persistent volumes.
@@ -66,6 +61,5 @@ func (b *Backend) DeleteApp(app string, session uint64) error {
 	if err != nil {
 		return err
 	}
-	_, err = conn.ContainerService.DeleteContainer(ctx, &pb.DeleteContainerRequest{AppName: app, DeleteImage: false, DeleteVolumes: false})
-	return err
+	return containerops.Delete(ctx, conn.ContainerService, app, containerops.DeleteOptions{})
 }

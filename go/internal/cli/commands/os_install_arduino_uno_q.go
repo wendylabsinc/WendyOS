@@ -3,7 +3,7 @@ package commands
 // Arduino UNO Q: a Qualcomm QRB2210 board flashed over EDL by the Dragonwing
 // flow. Its registry entry and its wording (EDL pins, eMMC) live here.
 
-import "github.com/wendylabsinc/wendy/go/internal/cli/qdl"
+import "github.com/wendylabsinc/wendy/go/internal/shared/qdl"
 
 const arduinoUnoQDeviceType = "arduino-uno-q"
 

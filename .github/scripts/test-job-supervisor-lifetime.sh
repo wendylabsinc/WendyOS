@@ -6,7 +6,7 @@ set -euo pipefail
 mkdir "$1"
 output=$(realpath "$1")
 test_name=TestDurableJobSupervisorCrashBoundsOwnedProcessesAndPreservesEvidence
-go test -gcflags=all=-c=1 -vet=off -race ./go/internal/cli/jobops -run '^TestDurableJob' -count=1 -v -timeout=120s 2>&1 | tee "$output/normal.log"
+go test -gcflags=all=-c=1 -vet=off -race ./go/jobops -run '^TestDurableJob' -count=1 -v -timeout=120s 2>&1 | tee "$output/normal.log"
 [[ $(grep -c '^--- PASS: TestDurableJob' "$output/normal.log") == 5 ]]
 for name in GuardRetainsStopAndTimeoutSemantics GuardStartupIsBoundedBeforeIdentity; do
   for stopping in true false; do
@@ -21,11 +21,11 @@ import sys
 from pathlib import Path
 root = Path.cwd().resolve()
 output = Path(sys.argv[1])
-worker = (root / 'go/internal/cli/jobops/worker.py').read_text()
+worker = (root / 'go/jobops/worker.py').read_text()
 needle = 'if stopping or (readable and not os.read(liveness_fd, 1)):'
 assert worker.count(needle) == 1, 'supervisor cleanup mutation anchor changed'
 worker = worker.replace(needle, 'if stopping:')
-source = root / 'go/internal/cli/jobops/submit.go'
+source = root / 'go/jobops/submit.go'
 text = source.read_text()
 needle = '//go:embed worker.py\nvar workerProgram string'
 assert text.count(needle) == 1
@@ -33,7 +33,7 @@ mutated = output / 'submit_without_supervisor_cleanup.go'
 mutated.write_text(text.replace(needle, 'var workerProgram = ' + json.dumps(worker)))
 (output / 'overlay.json').write_text(json.dumps({'Replace': {str(source): str(mutated)}}))
 PY
-if go test -gcflags=all=-c=1 -vet=off -race -overlay="$output/overlay.json" ./go/internal/cli/jobops -run "^${test_name}$" -count=1 -v -timeout=30s 2>&1 | tee "$output/mutation.log"; then
+if go test -gcflags=all=-c=1 -vet=off -race -overlay="$output/overlay.json" ./go/jobops -run "^${test_name}$" -count=1 -v -timeout=30s 2>&1 | tee "$output/mutation.log"; then
   echo 'Lost-supervisor cleanup mutation unexpectedly passed' >&2
   exit 1
 fi

@@ -16,11 +16,11 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/adb"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/bringup"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/flashengine"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/flashpack"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/rcm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/adb"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/bringup"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashengine"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashpack"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/rcm"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 )
 

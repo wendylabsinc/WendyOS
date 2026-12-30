@@ -1,22 +1,17 @@
 package commands
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
-	"slices"
-	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
-	"github.com/wendylabsinc/wendy/go/internal/shared/atomicfile"
+	"github.com/wendylabsinc/wendy/go/project"
 )
 
 // Keep the original JSON, including fields this CLI version does not understand.
 // UseNumber also avoids rounding large integers in those fields during an edit.
-type projectObject = map[string]any
+type projectObject = project.Object
 
 type projectManifest struct {
 	path     string
@@ -26,18 +21,7 @@ type projectManifest struct {
 	compose  *composeConfig
 }
 
-func parseProjectObject(data []byte) (projectObject, error) {
-	if !json.Valid(data) {
-		return nil, fmt.Errorf("manifest must contain valid JSON")
-	}
-	var obj projectObject
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.UseNumber()
-	if err := d.Decode(&obj); err != nil || obj == nil {
-		return nil, fmt.Errorf("manifest must be a JSON object")
-	}
-	return obj, nil
-}
+func parseProjectObject(data []byte) (projectObject, error) { return project.Parse(data) }
 
 func loadProjectManifest(path string) (*projectManifest, error) {
 	if path == "" {
@@ -129,120 +113,20 @@ func (d *projectManifest) validate() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := appconfig.LoadFromBytes(data)
-	if err == nil {
-		if d.compose != nil {
-			err = cfg.ValidateComposeCompanion()
-		} else {
-			err = cfg.Validate()
-		}
-	}
+	warnings, err := project.Validate(data, d.compose != nil)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", d.path, err)
 	}
-	return appconfig.ValidateJSON(data), nil
+	return warnings, nil
 }
 
 func (d *projectManifest) save() error {
-	if _, err := d.validate(); err != nil {
-		return err
-	}
-	current, err := os.ReadFile(d.path)
-	if err != nil && !(os.IsNotExist(err) && d.original == nil) {
-		return err
-	}
-	if !bytes.Equal(current, d.original) {
-		return fmt.Errorf("%s changed while you were editing; reopen the project and try again", d.path)
-	}
-	data, err := d.data()
-	if err != nil {
-		return err
-	}
-	return atomicfile.Write(d.path, data, d.mode)
+	_, err := project.Save(d.path, d.root, d.original, d.mode, d.compose != nil)
+	return err
 }
 
-type projectChange struct {
-	Path   string `json:"path"`
-	Before any    `json:"before"`
-	After  any    `json:"after"`
-}
+type projectChange = project.Change
 
-// Use JSON Pointer paths so service names and environment keys are unambiguous.
 func projectChanges(before, after any, path string) []projectChange {
-	if reflect.DeepEqual(before, after) {
-		return nil
-	}
-	if a, ok := before.([]any); ok {
-		if b, ok := after.([]any); ok {
-			var changes []projectChange
-			for i := 0; i < max(len(a), len(b)); i++ {
-				var av, bv any
-				if i < len(a) {
-					av = a[i]
-				}
-				if i < len(b) {
-					bv = b[i]
-				}
-				if av == nil && bv == nil && (i >= len(a) || i >= len(b)) {
-					changes = append(changes, projectChange{Path: fmt.Sprintf("%s/%d", path, i)})
-				} else {
-					changes = append(changes, projectChanges(av, bv, fmt.Sprintf("%s/%d", path, i))...)
-				}
-			}
-			return changes
-		}
-	}
-	if a, ok := before.(map[string]any); ok || before == nil {
-		if b, ok := after.(map[string]any); ok || after == nil {
-			keys := map[string]bool{}
-			for k := range a {
-				keys[k] = true
-			}
-			for k := range b {
-				keys[k] = true
-			}
-			names := make([]string, 0, len(keys))
-			for k := range keys {
-				names = append(names, k)
-			}
-			slices.Sort(names)
-			var changes []projectChange
-			for _, k := range names {
-				child := strings.ReplaceAll(strings.ReplaceAll(k, "~", "~0"), "/", "~1")
-				av, aExists := a[k]
-				bv, bExists := b[k]
-				if aExists != bExists && av == nil && bv == nil {
-					changes = append(changes, projectChange{Path: path + "/" + child})
-				} else {
-					changes = append(changes, projectChanges(av, bv, path+"/"+child)...)
-				}
-			}
-			if len(names) > 0 {
-				return changes
-			}
-		}
-	}
-	return []projectChange{{Path: path, Before: redactProjectValue(before, path), After: redactProjectValue(after, path)}}
-}
-
-func redactProjectValue(value any, path string) any {
-	lower := strings.ToLower(path)
-	if value != nil && (strings.Contains(lower, "password") || strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.HasSuffix(lower, "/env") || strings.Contains(lower, "/env/")) {
-		return "<redacted>"
-	}
-	switch v := value.(type) {
-	case map[string]any:
-		out := projectObject{}
-		for k, item := range v {
-			out[k] = redactProjectValue(item, path+"/"+k)
-		}
-		return out
-	case []any:
-		out := make([]any, len(v))
-		for i, item := range v {
-			out[i] = redactProjectValue(item, path)
-		}
-		return out
-	}
-	return value
+	return project.Changes(before, after, path)
 }

@@ -27,6 +27,16 @@ class WorkerTests(unittest.TestCase):
         worker.STOP = False
         self.temp.cleanup()
 
+    def test_shipped_jobs_reference_existing_packages(self):
+        script = Path(__file__).resolve()
+        config = json.loads(script.with_name("config.json").read_text())
+        modes = ["fuzz", "mutation", "race"]
+        jobs = worker.jobs_for(script.parents[2], config, modes, 0, 1)
+        for mode in modes:
+            self.assertEqual(len(jobs[mode]), len(config[mode]))
+            for job in jobs[mode]:
+                self.assertTrue((script.parents[2] / job["package"]).is_dir(), job)
+
     def test_partition_covers_every_job_exactly_once(self):
         keys = [str(i) for i in range(200)]
         shards = [{k for k in keys if worker.shard(k, i, 4)} for i in range(4)]
