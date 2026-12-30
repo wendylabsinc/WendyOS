@@ -64,6 +64,9 @@ func TestSameCOMDeviceDetectsReattachmentBetweenScans(t *testing.T) {
 		t.Fatal("unchanged PnP arrival should remain the same attachment")
 	}
 	next.lastArrival++
+	if first.AttachmentStamp() == 0 || first.AttachmentStamp() == next.AttachmentStamp() {
+		t.Fatal("missing PnP arrival stamp")
+	}
 	if first.SameAttachment(next) {
 		t.Fatal("a new PnP arrival must clear the park even when the COM port and instance ID persist")
 	}

@@ -37,12 +37,7 @@ func orinStageOne(fp *flashpack.Flashpack, dev rcm.RecoveryDevice, out io.Writer
 }
 
 func orinStageOneVerified(fp *flashpack.Flashpack, dev rcm.RecoveryDevice, out io.Writer, expectedECID string) error {
-	order, memBCT, blob, err := t234RCMFiles(fp)
-	if err != nil {
-		return err
-	}
-	return bringup.Run(bringup.Options{Dir: fp.Root, MemBCT: memBCT, Blob: blob, DevicePath: dev.PathKey,
-		ExpectedProduct: dev.Product, ExpectedECID: expectedECID, SendOrder: order, Out: out})
+	return bringup.BootOrin(fp, dev, expectedECID, out)
 }
 
 // isWinRawDiskAccessError is Windows-only (errno-matched there); never true
