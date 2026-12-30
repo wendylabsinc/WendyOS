@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -15,15 +14,16 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectports"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/simulator"
 )
 
 const (
-	go2RuntimeAppID   = managedvm.Go2AppID
-	g1RuntimeAppID    = managedvm.G1AppID
-	so101RuntimeAppID = managedvm.SO101AppID
-	r2RuntimeAppID    = managedvm.R2AppID
+	go2RuntimeAppID   = vm.Go2AppID
+	g1RuntimeAppID    = vm.G1AppID
+	so101RuntimeAppID = vm.SO101AppID
+	r2RuntimeAppID    = vm.R2AppID
 )
 
 // Tests provide a temporary store without redirecting the user's home or
@@ -335,131 +335,8 @@ func runVMRobot(cmd *cobra.Command, action, name string) error {
 	return nil
 }
 
-// Resolve a declared ROS app onto the selected robot's bus in memory. The
-// source manifest remains unchanged. Every scope except app is mapped to the
-// isolated guest bus (scope device); scope app keeps the app to itself.
-// Explicit conflicting domain, middleware, or environment choices fail before
-// any image build or deployment.
 func prepareRobotAppConfig(conn *grpcclient.AgentConnection, cfg *appconfig.AppConfig, overrides []string) (*appconfig.AppConfig, error) {
-	if conn == nil || conn.SimulatorName == "" {
-		return cfg, nil
-	}
-	store, err := robotVMStore()
-	if err != nil {
-		return nil, err
-	}
-	profile, exists, err := store.ReadRobotProfile(conn.SimulatorName)
-	if err != nil {
-		return nil, err
-	}
-	if !exists {
-		return cfg, nil
-	}
-	if cfg.AppID == go2RuntimeAppID || cfg.AppID == g1RuntimeAppID || cfg.AppID == r2RuntimeAppID || cfg.AppID == so101RuntimeAppID {
-		return nil, fmt.Errorf("%s is reserved for the managed robot; use 'wendy vm robot update %s'", cfg.AppID, conn.SimulatorName)
-	}
-	configured, err := applyRobotSimulationConfig(cfg, profile.Kind)
-	if err != nil {
-		return nil, err
-	}
-	return normalizeRobotROSConfig(configured, overrides)
-}
-
-func normalizeRobotROSConfig(cfg *appconfig.AppConfig, overrides []string) (*appconfig.AppConfig, error) {
-	result := *cfg
-	configure := func(scope string, ros *appconfig.ROS2Config, entitlements []appconfig.Entitlement, env []string) (*appconfig.FrameworksConfig, []appconfig.Entitlement, error) {
-		if ros == nil {
-			return nil, entitlements, nil
-		}
-		if ros.DomainID != nil && *ros.DomainID != 0 {
-			return nil, nil, fmt.Errorf("%s: managed robot requires ROS domain 0", scope)
-		}
-		if ros.ResolvedDistro() != "humble" {
-			return nil, nil, fmt.Errorf("%s: managed robot requires ROS 2 Humble", scope)
-		}
-		if ros.ResolvedRMW() != "rmw_cyclonedds_cpp" {
-			return nil, nil, fmt.Errorf("%s: managed robot requires CycloneDDS", scope)
-		}
-		rosScope := ros.ResolvedScope()
-		if rosScope == "" {
-			return nil, nil, fmt.Errorf("%s: invalid ROS scope", scope)
-		}
-		if rosScope == appconfig.ROS2ScopeApp {
-			return nil, nil, fmt.Errorf("%s: ROS scope app keeps the app off the managed robot bus; use scope device or peripherals", scope)
-		}
-		for _, entry := range env {
-			key, value, _ := strings.Cut(entry, "=")
-			switch key {
-			case "ROS_DOMAIN_ID":
-				if value != "0" {
-					return nil, nil, fmt.Errorf("%s: ROS_DOMAIN_ID conflicts with managed robot domain 0", scope)
-				}
-			case "RMW_IMPLEMENTATION":
-				if value != "rmw_cyclonedds_cpp" {
-					return nil, nil, fmt.Errorf("%s: RMW_IMPLEMENTATION conflicts with managed robot CycloneDDS", scope)
-				}
-			case "ROS_LOCALHOST_ONLY":
-				if value != "1" {
-					return nil, nil, fmt.Errorf("%s: ROS_LOCALHOST_ONLY must be 1 for managed robot applications", scope)
-				}
-			case "ROS_AUTOMATIC_DISCOVERY_RANGE":
-				if value != "LOCALHOST" {
-					return nil, nil, fmt.Errorf("%s: ROS_AUTOMATIC_DISCOVERY_RANGE must be LOCALHOST for managed robot applications", scope)
-				}
-			case "CYCLONEDDS_URI", "ROS_DISCOVERY_SERVER", "FASTRTPS_DEFAULT_PROFILES_FILE", "FASTDDS_DEFAULT_PROFILES_FILE", "ROS_STATIC_PEERS":
-				if value != "" {
-					return nil, nil, fmt.Errorf("%s: %s overrides managed robot loopback discovery", scope, key)
-				}
-			}
-		}
-		network := false
-		entitlements = append([]appconfig.Entitlement(nil), entitlements...)
-		for _, ent := range entitlements {
-			if ent.Type == appconfig.EntitlementNetwork {
-				network = true
-				if ent.Mode != "host" {
-					return nil, nil, fmt.Errorf("%s: managed robot ROS applications require network mode host inside the VM", scope)
-				}
-			}
-		}
-		if !network {
-			entitlements = append(entitlements, appconfig.Entitlement{Type: appconfig.EntitlementNetwork, Mode: "host"})
-		}
-		domain := 0
-		return &appconfig.FrameworksConfig{ROS2: &appconfig.ROS2Config{DomainID: &domain, Distro: "humble", RMW: "rmw_cyclonedds_cpp", Scope: appconfig.ROS2ScopeDevice}}, entitlements, nil
-	}
-	var err error
-	if cfg.GetROS2Config() != nil {
-		// Services resolve their own environment below. A non-ROS service's
-		// environment must not invalidate an inherited ROS framework elsewhere.
-		result.Frameworks, result.Entitlements, err = configure("frameworks.ros2", cfg.GetROS2Config(), cfg.Entitlements, mergeEnvEntries(expandServiceEnv(cfg, nil), overrides))
-		if err != nil {
-			return nil, err
-		}
-	}
-	if len(cfg.Services) != 0 {
-		result.Services = make(map[string]*appconfig.ServiceConfig, len(cfg.Services))
-		for name, service := range cfg.Services {
-			if service == nil {
-				return nil, fmt.Errorf("services.%s has no service configuration", name)
-			}
-			copy := *service
-			ros := cfg.ResolveROS2ConfigForService(name)
-			if ros != nil {
-				// Match the existing service entitlement inheritance rule.
-				entitlements := service.Entitlements
-				if len(entitlements) == 0 {
-					entitlements = cfg.Entitlements
-				}
-				copy.Frameworks, copy.Entitlements, err = configure("services."+name+".frameworks.ros2", ros, entitlements, mergeEnvEntries(expandServiceEnv(cfg, service), overrides))
-				if err != nil {
-					return nil, err
-				}
-			}
-			result.Services[name] = &copy
-		}
-	}
-	return &result, nil
+	return (projectports.Policy{Store: robotVMStore}).PrepareRobotAppConfig(conn, cfg, overrides)
 }
 
 type simulatorRobotInfo struct {

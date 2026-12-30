@@ -1,19 +1,13 @@
 package commands
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/internal/shared/appstore"
 )
 
 // defaultAppStoreAPIBase is the Wendy Cloud API that resolves AppStore app ids
@@ -23,15 +17,6 @@ import (
 // service once its DNS is live. Override with --api or the WENDY_APPSTORE_API
 // env var.
 const defaultAppStoreAPIBase = "https://wendy-cloud-services-114319063177.us-central1.run.app"
-
-// appImageResolution is the JSON returned by GET /v1/apps/{app_id}/image.
-type appImageResolution struct {
-	AppID      string `json:"app_id"`
-	Source     string `json:"source"`
-	Repository string `json:"repository"`
-	Tag        string `json:"tag"`
-	Reference  string `json:"reference"`
-}
 
 // resolveAppStoreAPIBase picks the AppStore API base, preferring the flag, then
 // the WENDY_APPSTORE_API env var, then the built-in default. The returned value
@@ -45,40 +30,6 @@ func resolveAppStoreAPIBase(flagVal string) string {
 		base = defaultAppStoreAPIBase
 	}
 	return strings.TrimRight(base, "/")
-}
-
-// resolveAppImage asks the AppStore API for the OCI image reference of an app id.
-func resolveAppImage(ctx context.Context, base, appID string) (appImageResolution, error) {
-	endpoint := fmt.Sprintf("%s/v1/apps/%s/image", base, url.PathEscape(appID))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return appImageResolution{}, err
-	}
-	req.Header.Set("Accept", "application/json")
-
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return appImageResolution{}, fmt.Errorf("contacting the AppStore: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusNotFound {
-		return appImageResolution{}, fmt.Errorf("app %q is not in the AppStore", appID)
-	}
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return appImageResolution{}, fmt.Errorf("AppStore returned status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-
-	var out appImageResolution
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return appImageResolution{}, fmt.Errorf("parsing AppStore response: %w", err)
-	}
-	if out.Reference == "" {
-		return appImageResolution{}, fmt.Errorf("AppStore returned no image reference for %q", appID)
-	}
-	return out, nil
 }
 
 func newAppsInstallCmd() *cobra.Command {
@@ -96,7 +47,7 @@ func newAppsInstallCmd() *cobra.Command {
 			appID := args[0]
 
 			base := resolveAppStoreAPIBase(apiBase)
-			res, err := resolveAppImage(ctx, base, appID)
+			res, err := appstore.Resolve(ctx, base, appID)
 			if err != nil {
 				return err
 			}
@@ -112,25 +63,15 @@ func newAppsInstallCmd() *cobra.Command {
 				return fmt.Errorf("selected device does not support installing apps")
 			}
 
-			req := &agentpb.CreateContainerRequest{
-				ImageName:     res.Reference,
-				AppName:       appID,
-				RestartPolicy: &agentpb.RestartPolicy{Mode: agentpb.RestartPolicyMode_UNLESS_STOPPED},
+			if err := appstore.Install(ctx, target.Agent.ContainerService, appID, res, appstore.InstallOptions{
+				NoStart: noStart,
+				Create:  createContainerWithProgress,
+			}); err != nil {
+				return err
 			}
-			if err := createContainerWithProgress(ctx, target.Agent.ContainerService, req); err != nil {
-				return fmt.Errorf("installing %s: %w", appID, err)
-			}
-
 			if noStart {
 				cliSuccess("Installed %s (not started).", appID)
 				return nil
-			}
-
-			if _, err := target.Agent.ContainerService.StartContainer(ctx, &agentpb.StartContainerRequest{
-				AppName:       appID,
-				RestartPolicy: &agentpb.RestartPolicy{Mode: agentpb.RestartPolicyMode_UNLESS_STOPPED},
-			}); err != nil {
-				return fmt.Errorf("starting %s: %w", appID, err)
 			}
 			cliSuccess("Installed and started %s.", appID)
 			return nil

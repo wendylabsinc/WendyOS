@@ -22,6 +22,24 @@ const (
 	maxRobotProfileBytes  = 64 << 10
 )
 
+// Reserved app IDs live beside the profiles so a deployment can enforce
+// ownership without linking the embedded robot runtime bundles.
+const (
+	Go2AppID   = "sh.wendy.simulator.go2"
+	G1AppID    = "sh.wendy.simulator.g1"
+	SO101AppID = "sh.wendy.simulator.so101"
+	R2AppID    = "sh.wendy.simulator.rosmaster-r2"
+)
+
+// IsRobotRuntime reports whether an ID is reserved for a managed runtime.
+func IsRobotRuntime(appID string) bool {
+	switch appID {
+	case Go2AppID, G1AppID, SO101AppID, R2AppID:
+		return true
+	}
+	return false
+}
+
 var (
 	ErrRobotProfileExists  = errors.New("VM already has a robot profile")
 	ErrRobotProfileMissing = errors.New("VM has no robot profile")

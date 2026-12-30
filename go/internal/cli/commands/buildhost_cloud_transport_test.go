@@ -219,6 +219,9 @@ func newFallbackTransportFixture(t *testing.T) *fallbackTransportFixture {
 	restoreDeviceGlobals(t)
 	stubNonInteractive(t)
 	setPinCache(t)
+	// Each fixture has its own CA and needs a full handshake. A background
+	// ticket write could recreate the temporary profile during cleanup.
+	t.Setenv("WENDY_TLS_SESSION_STORE", "off")
 	t.Setenv("WENDY_AGENT_SOCKET", "")
 	t.Setenv(runNoCloudFallbackEnv, "")
 	credential, serverTLS := fallbackTransportPKI(t)

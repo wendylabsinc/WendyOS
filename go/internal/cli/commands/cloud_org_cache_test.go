@@ -18,7 +18,7 @@ import (
 )
 
 func TestCloudOrganizationNameCacheRefreshAndOffline(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
 	auth := &config.AuthConfig{CloudGRPC: "prod:443", OAuthIssuer: "https://must-not-refresh.invalid", APIKey: "current-token", OAuthExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), Certificates: []config.CertificateInfo{{OrganizationID: 7}}}
 	dir, err := config.ConfigDir()
 	if err != nil {
@@ -122,7 +122,7 @@ func expireOrganizationNameCache(t *testing.T) {
 }
 
 func TestCloudOrganizationNameCacheIdentityScopeAndImmediateLabels(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
 	a := oidcEnrollmentAuth(t)
 	b := *a
 	b.CloudGRPC = "other-environment:443"
@@ -171,7 +171,7 @@ func TestCloudOrganizationNameCacheIdentityScopeAndImmediateLabels(t *testing.T)
 }
 
 func TestCloudOrganizationNameCacheCorruption(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
 	dir, err := config.ConfigDir()
 	if err != nil {
 		t.Fatal(err)

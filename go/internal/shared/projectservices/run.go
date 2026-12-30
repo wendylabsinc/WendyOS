@@ -275,13 +275,15 @@ func (p *Plan) deliver(ctx context.Context, conn *grpcclient.AgentConnection, ve
 		}
 		defer remote.Close()
 	}
-	work := func(job Input) error {
+	work := func(name string) error {
+		job := jobs[name]
 		if remote != nil {
+			defer projectcheck.InvalidateServiceFingerprint(p.AppID, name, projectcheck.DeviceFingerprintKey(version))
 			return remote.Build(ctx, job.Context, job.Repository, job.Dockerfile, out, out)
 		}
 		return opts.BuildAndPushImageForAgent(ctx, conn, port, agentOS, opts.Builder, job.Context, job.Repository, platform, job.Dockerfile, job.Arguments, job.Repository, out, out)
 	}
-	return port, buildGroup(ctx, names, opts.MaxConcurrency, func(name string) error { return work(jobs[name]) })
+	return port, buildGroup(ctx, names, opts.MaxConcurrency, work)
 }
 
 // All in-flight builds finish before the remote session or borrowed agent can

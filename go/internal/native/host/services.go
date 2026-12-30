@@ -1,17 +1,27 @@
-// Package host binds the product's remaining command adapters at process
-// startup. Keep this dependency out of reusable backends and standalone SDKs.
+// Package host composes native products from shared services. Each embedded
+// server owns its sessions and uses the same transport policy as the host.
 package host
 
 import (
 	"context"
+	"time"
 
 	"github.com/mark3labs/mcp-go/server"
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/shared/assets"
 	"github.com/wendylabsinc/wendy/go/internal/shared/browserlogin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudroster"
+	"github.com/wendylabsinc/wendy/go/internal/shared/deviceconnect"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/installjobs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
+	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
+	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/nearby"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectload"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectrun"
+	"github.com/wendylabsinc/wendy/go/internal/shared/usbsetup"
+	"github.com/wendylabsinc/wendy/go/project/validation"
 )
 
 // Services uses the existing saved-account, TLS and device-selection policy.
@@ -30,7 +40,25 @@ func (Services) Login(ctx context.Context, development bool, open func(string)) 
 }
 
 func (Services) EmbeddedMCP(ctx context.Context) (*server.MCPServer, func(), error) {
-	return commands.MCPServices().Embedded(ctx)
+	return embeddedServices().Embedded(ctx)
+}
+
+func embeddedServices() wendymcp.Services {
+	t := transport()
+	return wendymcp.Services{
+		Resources: assets.FS,
+		Connect:   t.MCPDevice, WiFiSetup: t.MCPWiFiDevice,
+		TransientConnectError: deviceconnect.TransientConnectError,
+		RenewLogin:            wendymcp.RenewConnectionLogin, StartLogin: wendymcp.StartLogin,
+		DiscoverLAN: func(ctx context.Context, timeout time.Duration) ([]models.LANDevice, error) {
+			vms := nearby.Simulators{Ask: t.Probes.SimulatorHostname}
+			return discovery.CollectLAN(ctx, nearby.LANOptions(t.Probes.Agent, vms.SimulatorFilter(ctx)), timeout)
+		},
+		USBSetupNotice: usbsetup.PendingNotice,
+		Installation:   installjobs.Backend(t.MCPDevice),
+		Simulator:      simulatorBackend(),
+		Project:        wendymcp.ProjectBackend{Run: projectrun.Runner{Connect: t.MCPDevice}.Run, Validate: validation.Check, WaitReadyUnsupported: projectload.WaitReadyUnsupported},
+	}
 }
 
 func (Services) ConnectTarget(ctx context.Context, selector string) (*grpcclient.AgentConnection, *liteclient.WendyLiteClient, error) {

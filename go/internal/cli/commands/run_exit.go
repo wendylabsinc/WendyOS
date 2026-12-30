@@ -6,6 +6,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectactivate"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectready"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -343,10 +344,7 @@ func appStoppable(c *agentpb.AppContainer) bool {
 // agentAppVersion is the app_version the agent records for a deployment of
 // appCfg: its wendy.json version, or "latest" when it sets none.
 func agentAppVersion(appCfg *appconfig.AppConfig) string {
-	if appCfg.Version == "" {
-		return "latest"
-	}
-	return appCfg.Version
+	return projectactivate.AppVersion(appCfg)
 }
 
 // attachedExitOutcome decides how an attached run ends once the app's output

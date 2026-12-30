@@ -15,6 +15,11 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("HOME", dir)        //nolint:errcheck
 	os.Setenv("USERPROFILE", dir) //nolint:errcheck — config.ConfigDir on Windows
+	// A profile override takes precedence over HOME and would let tests
+	// share a proof cache or replace a caller's cached proof.
+	if err := os.Unsetenv("WENDY_CONFIG_DIR"); err != nil {
+		panic(err)
+	}
 	code := m.Run()
 	os.RemoveAll(dir) //nolint:errcheck
 	os.Exit(code)

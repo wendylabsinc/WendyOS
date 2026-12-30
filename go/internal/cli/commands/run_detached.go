@@ -18,9 +18,6 @@ func detachedJSONRun(ctx context.Context) bool {
 }
 
 func runProgressWriter(ctx context.Context) io.Writer {
-	if writer, ok := ctx.Value(runProgressKey{}).(io.Writer); ok {
-		return writer
-	}
 	if detachedJSONRun(ctx) {
 		return os.Stderr
 	}
@@ -54,14 +51,6 @@ func (o runOptions) reportDetachedRun(ctx context.Context, conn *grpcclient.Agen
 	result, cloudNoRoute := runRoutes().Started(ctx, conn, appID, func(err error) {
 		cliNotice("App started, but its URL could not be determined: %v", err)
 	}, configs...)
-	if o.issueReceipt != nil {
-		receipt, err := result.Receipt()
-		if err != nil {
-			return err
-		}
-		o.issueReceipt(receipt)
-		return nil
-	}
 	if jsonOutput {
 		return printJSON(result)
 	}

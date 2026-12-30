@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildprogress"
 )
 
 const (
@@ -71,7 +71,7 @@ func (m *AppleContainerBuildContextMonitor) Write(p []byte) (int, error) {
 }
 
 func (m *AppleContainerBuildContextMonitor) observeLine(line string) {
-	bytes, ok := tui.ParseBuildContextTransferBytes(line)
+	bytes, ok := buildprogress.ParseBuildContextTransferBytes(line)
 	if !ok {
 		return
 	}
@@ -100,7 +100,7 @@ func (m *AppleContainerBuildContextMonitor) Diagnosis() string {
 	if m.Stats.truncated {
 		files = "at least " + files
 	}
-	return fmt.Sprintf("Apple Container transferred an empty build context (%s) even though %s contains %s. This matches a known apple-container issue with /tmp and /private/tmp paths; move the project to a non-/tmp directory and retry", tui.FormatBytes(m.contextBytes), m.ContextPath, files)
+	return fmt.Sprintf("Apple Container transferred an empty build context (%d B) even though %s contains %s. This matches a known apple-container issue with /tmp and /private/tmp paths; move the project to a non-/tmp directory and retry", m.contextBytes, m.ContextPath, files)
 }
 
 func scanAppleContainerBuildContext(contextPath string) AppleContainerContextStats {

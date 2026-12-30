@@ -8,19 +8,18 @@ import (
 )
 
 // StagefileBackendDockerfileValue and StagefileBackendLLBValue are the two
-// values --stagefile-backend and WENDY_STAGEFILE_BACKEND accept.
+// recognized Stagefile backends.
 const (
 	StagefileBackendDockerfileValue = "dockerfile"
 	StagefileBackendLLBValue        = "llb"
 )
 
-// StagefileBackendEnvVar is consulted when --stagefile-backend is not given
-// explicitly on the command line.
+// StagefileBackendEnvVar supplies the default when no backend is selected.
 const StagefileBackendEnvVar = "WENDY_STAGEFILE_BACKEND"
 
 type stagefileBackendContextKey struct{}
 
-// WithStagefileBackend carries the command-line value through the existing
+// WithStagefileBackend carries an explicit selection through the existing
 // build pipeline without adding a backend argument to every deploy helper.
 // Environment selection remains lazy so tests can exercise it independently.
 func WithStagefileBackend(ctx context.Context, value string) context.Context {
@@ -36,7 +35,7 @@ func StagefileBackendFromContext(ctx context.Context) string {
 }
 
 // ResolvedStagefileBackend returns the raw selected backend string — the
-// command-line value carried in ctx, else WENDY_STAGEFILE_BACKEND, else "" —
+// explicit value carried in ctx, else WENDY_STAGEFILE_BACKEND, else "" —
 // mirroring the flag-then-env order stagefileBackendLLB resolves. Build
 // fingerprints hash this so switching backends with no source change still
 // forces a rebuild instead of reusing the other backend's layout.
@@ -48,36 +47,12 @@ func ResolvedStagefileBackend(ctx context.Context) string {
 	return value
 }
 
-// StagefileBackendLLB decides whether a detected Stagefile should compile
-// through the LLB backend (stagefile.CompileToLLB, solved directly against a
-// buildkitd) rather than the default Dockerfile backend
-// (stagefile.CompileFile, whose output feeds the existing docker/buildkit
-// build path unchanged).
-//
-// Selection order, most explicit signal first:
-//
-//  1. flagValue — --stagefile-backend as given on the command line. Empty
-//     means the flag was not passed.
-//  2. WENDY_STAGEFILE_BACKEND.
-//  3. Neither set: the Dockerfile backend. The LLB backend is opt-in only —
-//     an absent flag and an absent env var must never select it, because
-//     every existing build (and every existing test) depends on the
-//     Dockerfile backend staying the silent default.
-//
-// builder is the --builder value the build is targeting, normalized the same
-// way normalizeImageBuilder normalizes it (imageBuilderDocker,
-// imageBuilderAppleContainer, or imageBuilderBuildkit). Apple Container has no
-// BuildKit daemon underneath it, so an explicit request for the LLB backend
-// combined with apple-container is a hard error rather than a silent fallback
-// to the Dockerfile backend: a fallback here would let the user believe they
-// exercised the new backend when the build actually took the old path.
-//
-// An unrecognised value for either the flag or the environment variable is a
-// hard error for the same reason: silently treating a typo as "dockerfile"
-// would hide that the requested backend was never used.
-func StagefileBackendLLB(flagValue, builder string) (bool, error) {
-	source := "--stagefile-backend"
-	value := strings.TrimSpace(flagValue)
+// StagefileBackendLLB selects an explicit backend first, then the environment,
+// defaulting to Dockerfile. Reject incompatible or unknown selections before
+// invoking a builder. Apple Container cannot solve BuildKit definitions.
+func StagefileBackendLLB(requested, builder string) (bool, error) {
+	source := "Stagefile backend"
+	value := strings.TrimSpace(requested)
 	if value == "" {
 		source = StagefileBackendEnvVar
 		value = strings.TrimSpace(os.Getenv(StagefileBackendEnvVar))
@@ -101,8 +76,7 @@ func StagefileBackendLLB(flagValue, builder string) (bool, error) {
 
 	if useLLB && builder == ImageBuilderAppleContainer {
 		return false, fmt.Errorf(
-			"--stagefile-backend=%s is incompatible with --builder=%s: Apple Container has no BuildKit daemon to solve an LLB definition against; pick a different builder or drop --stagefile-backend=%s",
-			StagefileBackendLLBValue, ImageBuilderAppleContainer, StagefileBackendLLBValue,
+			"Stagefile backend %s is incompatible with %s: Apple Container has no BuildKit daemon to solve an LLB definition", StagefileBackendLLBValue, ImageBuilderAppleContainer,
 		)
 	}
 	return useLLB, nil

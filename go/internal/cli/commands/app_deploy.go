@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/deployment"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
@@ -320,8 +321,8 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 	if err != nil {
 		return err
 	}
-	if len(keys.verified) == 0 && len(keys.blocked) > 0 {
-		return fmt.Errorf("None of the selected devices can receive this release yet.\n%w", keys.problems())
+	if len(keys.Verified) == 0 && len(keys.Blocked) > 0 {
+		return fmt.Errorf("None of the selected devices can receive this release yet.\n%w", keys.Problems())
 	}
 	if plan.moves, err = op.confirmMoves(ctx, a.app, "", plan.devices, assets, a.move, interactive); err != nil {
 		return err
@@ -389,7 +390,7 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 	// 6  Review
 	offline := 0
 	for _, id := range plan.devices {
-		if !online[id] && keys.verified[certs.DeviceSPIFFEURI(op.org, id)] != nil {
+		if !online[id] && keys.Verified[certs.DeviceSPIFFEURI(op.org, id)] != nil {
 			offline++
 		}
 	}
@@ -402,9 +403,9 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 	} else {
 		say("     Offline devices keep trying for %s.", keepTryingFor(plan.validity))
 	}
-	if len(keys.blocked) > 0 {
-		say("     Ready to send instructions to %s. %s will need a retry.", plural(len(keys.verified), "device"), plural(len(keys.blocked), "device"))
-		say("     %v", keys.problems())
+	if len(keys.Blocked) > 0 {
+		say("     Ready to send instructions to %s. %s will need a retry.", plural(len(keys.Verified), "device"), plural(len(keys.Blocked), "device"))
+		say("     %v", keys.Problems())
 	}
 	if len(plan.moves) > 0 {
 		say("     %s from another deployment of %s.", plural(len(plan.moves), "device moves", "devices move"), a.app)
@@ -419,7 +420,7 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 		usageErrorf("Not confirmed. Add --yes to deploy without a terminal."), errors.New("nothing was deployed")); err != nil {
 		return err
 	}
-	op.sent = make(map[string]sentStatement) // Follow only the instructions sent by this deploy.
+	op.sent = make(map[string]deployment.Statement) // Follow only the instructions sent by this deploy.
 	d, sendErr := op.deploy(ctx, plan, manifest, contentKey, keys)
 	if d == nil {
 		return sendErr
@@ -427,7 +428,7 @@ func runDeploy(ctx context.Context, op *registryOp, a deployAnswers, out io.Writ
 	if sendErr != nil {
 		sent := 0
 		for _, st := range op.sent {
-			if st.entry > 0 {
+			if st.Entry > 0 {
 				sent++
 			}
 		}
@@ -651,130 +652,62 @@ func emptyRequired(config string, required []string) (string, error) {
 // (above 0) has passed, which is an error naming the devices not done.
 // Ctrl-C leaves it: the deployment goes on. It returns how many devices
 // failed; whether that is a command failure is the caller's to say.
-func (op *registryOp) progress(ctx context.Context, d *cloudpb.Deployment, release string, online map[string]bool, sent map[string]sentStatement, follow bool, timeout time.Duration, say func(string, ...any)) (int, error) {
-	shown := map[string]string{}
-	deadline := time.Now().Add(timeout)
-	left := func(err error) (int, error) {
+func (op *registryOp) progress(ctx context.Context, d *cloudpb.Deployment, release string, online map[string]bool, sent map[string]deployment.Statement, follow bool, timeout time.Duration, say func(string, ...any)) (int, error) {
+	summary, err := op.deployments().Watch(ctx, d, deployment.WatchOptions{
+		Online: online, Sent: sent, Follow: follow, Timeout: timeout, Interval: deployPoll,
+		Changed: func(p deployment.Progress) {
+			line := fmt.Sprintf("     %-14s %-12s %s", p.Name, p.State, deviceDetail(p.Reason))
+			say("%s", strings.TrimRight(line, " "))
+		},
+	})
+	if err != nil {
 		if !interruptedByUser(ctx) {
 			return 0, err
 		}
 		say("Stopped following. The deployment continues; follow it with: wendy app deployment show %s/%s", d.GetAppId(), d.GetName())
 		return 0, nil
 	}
-	for {
-		rows, err := op.appDeviceStates(ctx, d.GetAppId(), d.GetId())
-		if err != nil {
-			return left(err)
-		}
-		counts := map[string]int{}
-		unreported := maps.Clone(sent)
-		total := 0
-		var notDone []string
-		for _, r := range rows {
-			uri := certs.DeviceSPIFFEURI(op.org, r.GetAssetId())
-			statement, wasSent := sent[uri]
-			if sent != nil && !wasSent {
-				continue
-			}
-			delete(unreported, uri)
-			total++
-			state, detail := deviceState(r.GetState(), online[r.GetAssetId()], statement.entry)
-			// Held by Cloud, so without an entry: only a report that carries its
-			// signed correlation id is about it.
-			if wasSent && statement.entry == 0 && r.GetState().GetCorrelationId() != statement.correlationID {
-				state, detail = "waiting", heldDetail
-			}
-			counts[state]++
-			if state != "running" && state != "installed" && state != "failed" {
-				notDone = append(notDone, r.GetAssetName())
-			}
-			if line := fmt.Sprintf("     %-14s %-12s %s", r.GetAssetName(), state, detail); shown[r.GetAssetId()] != line {
-				shown[r.GetAssetId()] = line
-				say("%s", strings.TrimRight(line, " "))
-			}
-		}
-		// Cloud may list the device after acknowledging its instruction.
-		for _, uri := range slices.Sorted(maps.Keys(unreported)) {
-			id := strings.TrimPrefix(uri, certs.DeviceSPIFFEURI(op.org, ""))
-			notDone = append(notDone, id)
-			counts["waiting"]++
-			total++
-		}
-		done := len(notDone) == 0
-		late := follow && timeout > 0 && !done && !time.Now().Before(deadline)
-		if !follow || done || late {
-			var parts []string
-			for _, s := range []string{"running", "installed", "downloading", "waiting", "failed"} {
-				if counts[s] > 0 {
-					parts = append(parts, fmt.Sprintf("%d %s", counts[s], s))
-				}
-			}
-			say("Deployed %s: %s %s to %s. %s.", d.GetName(), d.GetAppId(), release, plural(total, "device"), strings.Join(parts, ", "))
-			if late {
-				return counts["failed"], fmt.Errorf("stopped waiting after %s; still waiting: %s. The deployment continues: check it with wendy app deployment show %s/%s, or wait longer with --wait-timeout",
-					timeout, strings.Join(notDone, ", "), d.GetAppId(), d.GetName())
-			}
-			return counts["failed"], nil
-		}
-		wait := deployPoll
-		if timeout > 0 {
-			wait = min(wait, max(time.Until(deadline), 0))
-		}
-		select {
-		case <-ctx.Done():
-			return left(ctx.Err())
-		case <-time.After(wait):
+	var parts []string
+	for _, s := range []deployment.State{deployment.Running, deployment.Installed, deployment.Downloading, deployment.Waiting, deployment.Failed} {
+		if summary.Counts[s] > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", summary.Counts[s], s))
 		}
 	}
+	say("Deployed %s: %s %s to %s. %s.", d.GetName(), d.GetAppId(), release, plural(summary.Total, "device"), strings.Join(parts, ", "))
+	if summary.TimedOut {
+		return summary.Counts[deployment.Failed], fmt.Errorf("stopped waiting after %s; still waiting: %s. The deployment continues: check it with wendy app deployment show %s/%s, or wait longer with --wait-timeout",
+			timeout, strings.Join(summary.Pending, ", "), d.GetAppId(), d.GetName())
+	}
+	return summary.Counts[deployment.Failed], nil
 }
 
-// deviceState maps a device's report to the dashboard's per-device states
-// (running, installed, downloading, waiting, failed) and the reason with the
-// next step. Ruling 11 (sem via the orchestrator, 2026-11-13). sent is the
-// postbox entry this run sent the device (0: none): a report of an earlier
-// entry, or "applied" for another release, is not about the statement sent.
 func deviceState(s *cloudpb.AssetApp, isOnline bool, sent int64) (string, string) {
-	if s.GetStatementPending() || s.GetPostboxEntryId() < sent {
-		return waitingState(isOnline)
-	}
-	switch s.GetOutcome() {
-	case cloudpb.ApplyOutcome_APPLY_OUTCOME_APPLIED:
-		if s.GetReportedReleaseId() != s.GetAppReleaseId() {
-			if !isOnline {
-				return waitingState(false)
-			}
-			return "waiting", "Still runs an earlier release. It installs this one when it picks up its instruction."
-		}
-		if s.GetDesiredState() == cloudpb.Running_STOPPED {
-			return "installed", ""
-		}
-		return "running", ""
-	case cloudpb.ApplyOutcome_APPLY_OUTCOME_PULLING:
-		return "downloading", ""
-	case cloudpb.ApplyOutcome_APPLY_OUTCOME_NOT_STARTED:
-		return "downloading", "Installed. Starting it."
-	case cloudpb.ApplyOutcome_APPLY_OUTCOME_PULL_RETRYING:
-		return "waiting", "Can't reach the registry yet. It keeps trying."
-	case cloudpb.ApplyOutcome_APPLY_OUTCOME_APPLY_FAILED:
-		return "failed", "The app did not start on the device. Check the app's logs on the device, then deploy again."
-	case cloudpb.ApplyOutcome_APPLY_OUTCOME_PULL_REFUSED:
-		return "failed", "The device could not download the release in time. Deploy again."
-	case cloudpb.ApplyOutcome_APPLY_OUTCOME_REJECTED_SIGNATURE, cloudpb.ApplyOutcome_APPLY_OUTCOME_REJECTED_TARGET,
-		cloudpb.ApplyOutcome_APPLY_OUTCOME_REJECTED_STALE, cloudpb.ApplyOutcome_APPLY_OUTCOME_REJECTED_DIGEST,
-		cloudpb.ApplyOutcome_APPLY_OUTCOME_REJECTED_UNWRAP:
-		return "failed", "The device refused this deployment. Check the device's log, then deploy again."
-	}
-	return waitingState(isOnline)
+	state, reason := deployment.DeviceState(s, isOnline, sent)
+	return string(state), deviceDetail(reason)
 }
 
-// heldDetail is the state of an instruction Cloud holds.
-const heldDetail = "Not sent yet: Cloud is waiting for the device to report that it supports secrets."
-
-func waitingState(isOnline bool) (string, string) {
-	if !isOnline {
-		return "waiting", "Offline. It installs the app when it comes back online."
+func deviceDetail(reason deployment.Reason) string {
+	switch reason {
+	case deployment.EarlierRelease:
+		return "Still runs an earlier release. It installs this one when it picks up its instruction."
+	case deployment.Starting:
+		return "Installed. Starting it."
+	case deployment.Retrying:
+		return "Can't reach the registry yet. It keeps trying."
+	case deployment.StartFailed:
+		return "The app did not start on the device. Check the app's logs on the device, then deploy again."
+	case deployment.PullRefused:
+		return "The device could not download the release in time. Deploy again."
+	case deployment.Rejected:
+		return "The device refused this deployment. Check the device's log, then deploy again."
+	case deployment.Offline:
+		return "Offline. It installs the app when it comes back online."
+	case deployment.HeldForSecrets:
+		return heldDetail
+	case deployment.AwaitingInstruction:
+		return "Waiting for its instruction."
 	}
-	return "waiting", "Waiting for its instruction."
+	return ""
 }
 
 func countRows(rows []*cloudpb.AppDeviceState, match func(*cloudpb.AppDeviceState) bool) int {
@@ -861,19 +794,8 @@ func findSite(sites []*cloudpb.Site, nameOrID string) (*cloudpb.Site, error) {
 	return sites[i], nil
 }
 
-// otherDeployment is the device's row for appID when it holds a deployment
-// of it (a directly run app has no deployment).
-func otherDeployment(states []*cloudpb.AppDeviceState, device, appID string) *cloudpb.AssetApp {
-	for _, r := range states {
-		if r.GetAssetId() == device && r.GetState().GetAppId() == appID && r.GetState().GetDeploymentId() != "" && !r.GetState().GetUnassigned() {
-			return r.GetState()
-		}
-	}
-	return nil
-}
-
 func deviceNote(d *cloudpb.Asset, online map[string]bool, states []*cloudpb.AppDeviceState, appID string) string {
-	if otherDeployment(states, d.GetId(), appID) != nil {
+	if deployment.OtherDeployment(states, d.GetId(), appID) != nil {
 		return "Moves from another deployment"
 	}
 	if !online[d.GetId()] {
@@ -927,14 +849,7 @@ func (op *registryOp) devices(ctx context.Context) ([]*cloudpb.Asset, map[string
 }
 
 func (op *registryOp) appDeviceStates(ctx context.Context, appID, deploymentID string) ([]*cloudpb.AppDeviceState, error) {
-	out, err := pages(func(token string) ([]*cloudpb.AppDeviceState, string, error) {
-		resp, err := cloudpb.NewDeploymentServiceClient(op.conn).ListAppDeviceStates(ctx, &cloudpb.ListAppDeviceStatesRequest{OrganizationId: op.org, AppId: appID, DeploymentId: deploymentID, PageToken: token})
-		return resp.GetRows(), resp.GetNextPageToken(), err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("reading the devices of %s: %w", appID, err)
-	}
-	return out, nil
+	return op.deployments().DeviceStates(ctx, appID, deploymentID)
 }
 
 func (op *registryOp) deploymentName(ctx context.Context, id string) string {
@@ -961,7 +876,7 @@ func newAppDeploymentCmd() *cobra.Command {
 // with includeRemoved).
 func (op *registryOp) findDeployment(ctx context.Context, appID, name string, includeRemoved bool) (*cloudpb.Deployment, error) {
 	var found *cloudpb.Deployment
-	err := op.eachDeployment(ctx, appID, includeRemoved, func(d *cloudpb.Deployment) bool {
+	err := op.deployments().EachDeployment(ctx, appID, includeRemoved, func(d *cloudpb.Deployment) bool {
 		if d.GetName() == name {
 			found = d
 		}
@@ -971,37 +886,6 @@ func (op *registryOp) findDeployment(ctx context.Context, appID, name string, in
 		err = usageErrorf("%s has no deployment %s.", appID, name)
 	}
 	return found, err
-}
-
-// eachDeployment calls fn with appID's deployments in Cloud's order (newest
-// first) until fn returns true.
-func (op *registryOp) eachDeployment(ctx context.Context, appID string, includeRemoved bool, fn func(*cloudpb.Deployment) bool) error {
-	for offset := int32(0); ; {
-		stream, err := cloudpb.NewDeploymentServiceClient(op.conn).ListDeployments(ctx, &cloudpb.ListDeploymentsRequest{OrganizationId: op.org, AppId: appID, Offset: offset, IncludeRemoved: includeRemoved})
-		if err != nil {
-			return fmt.Errorf("reading the deployments of %s: %w", appID, err)
-		}
-		var seen, total int32
-		for {
-			page, err := stream.Recv()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return fmt.Errorf("reading the deployments of %s: %w", appID, err)
-			}
-			total = page.GetTotal()
-			for _, d := range page.GetDeployments() {
-				seen++
-				if d.GetAppId() == appID && (includeRemoved || d.GetRemovedAt() == nil) && fn(d) {
-					return nil
-				}
-			}
-		}
-		if offset += seen; seen == 0 || offset >= total {
-			return nil
-		}
-	}
 }
 
 func (op *registryOp) showDeployment(ctx context.Context, appID, name string, out io.Writer) error {
@@ -1033,3 +917,5 @@ func (op *registryOp) showDeployment(ctx context.Context, appID, name string, ou
 	_, err = op.progress(ctx, d, release, online, nil, false, 0, say)
 	return err
 }
+
+const heldDetail = "Not sent yet: Cloud is waiting for the device to report that it supports secrets."
