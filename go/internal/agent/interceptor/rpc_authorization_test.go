@@ -67,6 +67,9 @@ func TestRPCIdentityRefusalsAreLogged(t *testing.T) {
 // These strings intentionally do not use generated constants: this test is the
 // independently reviewed list of device capabilities, including the API version.
 var rpcTestDeviceMethods = []string{
+	"/wendy.agent.services.v2.WendyMeshTopologyService/GetFullLocalMeshTopology",
+	"/wendy.mesh.topology.v1.WendyTopologyCollectorService/GetGraph",
+	"/wendy.mesh.topology.v1.WendyTopologyReporterService/GetDirectLinks",
 	"/wendy.mesh.roles.v1.WendyLeadershipService/ConfirmRole",
 	"/wendy.agent.services.v1.WendyContainerService/QueryChunks",
 	"/wendy.agent.services.v1.WendyContainerService/QueryLayers",
