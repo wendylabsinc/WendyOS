@@ -11,6 +11,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/rpcauth"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
+	rolespb "github.com/wendylabsinc/wendy/go/proto/gen/meshrolespb/v1"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -24,6 +25,8 @@ import (
 // credentials until its device use case is explicitly reviewed here.
 func deviceRPCAllowed(method string) bool {
 	switch method {
+	case rolespb.WendyLeadershipService_ConfirmRole_FullMethodName:
+		return true
 	// A build host stages image content on a target. These methods do not
 	// create, run, remove or execute a container. Per-job delegation remains a
 	// separate authorization concern; device identity is not a build grant.

@@ -999,6 +999,7 @@ func main() {
 	// Local mesh administration is authorized against this device's own
 	// tenant, so the identity is re-read per call: enrollment can replace
 	// it while the agent runs.
+	roleRPC := new(roleService)
 	localMeshAdmin := services.NewLocalMeshAdminService(logger, configPath, func() (meshid.Tenant, meshid.Device) {
 		return deviceIdentity(provisioningSvc)
 	})
@@ -1119,6 +1120,9 @@ func main() {
 	registerAuthenticatedServices := func(srv *grpc.Server) {
 		// Both authenticated listeners retain the same service and interceptor policy.
 		registerAllServices(srv)
+		if !closedAccess {
+			roleRPC.register(srv)
+		}
 		// Robot pairing transfers keys and initiates LAN connections. Keep the
 		// service off the plaintext provisioning listener, even though its
 		// handlers also reject unauthenticated transports.
@@ -1451,6 +1455,8 @@ func main() {
 			// Sessions from a current direct LAN neighbour get the same startup
 			// profile the dialing side would choose.
 			sessionServer.SetRouteSnapshot(currentAppRoutes(appClient))
+			liteRoles := roleRPC.liteServer()
+			sessionServer.SetRoleRPC(liteRoles.Serve)
 			// Publish app capabilities only after both sockets have bound. A
 			// listener failure ends the carriers and their signed advertisement.
 			ready := make(chan struct{}, 2)
@@ -1481,7 +1487,7 @@ func main() {
 				runMeshSupervisor(meshCtx, 5*time.Second, func(ctx context.Context) error {
 					cloudName := func() string { return meshRoster.LocalCloudName(credentials.Device) }
 					return runConfiguredNetCarriers(ctx, configPath, localmesh.TCPIdentity{
-						Name: cloudName(), NameSource: cloudName, AgentPort: uint16(mtlsPortNum), RegistryPort: registryPort, TimePolicy: &meshTimePolicy,
+						StartRoles: roleRPC.start, Name: cloudName(), NameSource: cloudName, AgentPort: uint16(mtlsPortNum), RegistryPort: registryPort, TimePolicy: &meshTimePolicy,
 						Agent:               services.MeshAgentMetadata(),
 						AppEndpoints:        []localmesh.AppEndpoint{{Transport: localmesh.AppQUIC, Port: meshsession.Port}, {Transport: localmesh.AppTLS, Port: meshsession.TLSPort}},
 						PreparedCredentials: credentials,

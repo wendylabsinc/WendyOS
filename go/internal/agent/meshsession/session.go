@@ -219,6 +219,7 @@ type Server struct {
 	udpManager     *udpmessage.Manager
 	ownsUDPManager bool
 	routes         atomic.Pointer[func() localmesh.NodeSnapshot]
+	roleRPC        atomic.Pointer[roleRPCHandler]
 }
 
 // SetRouteSnapshot lets an incoming session from a current direct LAN

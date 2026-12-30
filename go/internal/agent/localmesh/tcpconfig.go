@@ -1,6 +1,7 @@
 package localmesh
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -48,6 +49,7 @@ type TCPPeer struct {
 }
 
 type TCPIdentity struct {
+	StartRoles func(context.Context, *Node) func() `json:"-" cbor:"-"`
 	// TimePolicy is runtime-only and applies solely to mesh carrier credentials.
 	TimePolicy              *certs.CertificateTimePolicy `json:"-" cbor:"-"`
 	NameSource              func() string                `json:"-"`

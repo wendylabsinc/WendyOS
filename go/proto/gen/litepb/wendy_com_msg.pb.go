@@ -7,6 +7,7 @@
 package litepb
 
 import (
+	v1 "github.com/wendylabsinc/wendy/go/proto/gen/meshrolespb/v1"
 	sensorlinkpb "github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -3535,6 +3536,7 @@ type WendyComCommand struct {
 	//	*WendyComCommand_HostedCompanionOtaBegin
 	//	*WendyComCommand_HostedCompanionOtaWrite
 	//	*WendyComCommand_HostedCompanionOtaEnd
+	//	*WendyComCommand_ConfirmRole
 	Params        isWendyComCommand_Params `protobuf_oneof:"params"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -3854,6 +3856,15 @@ func (x *WendyComCommand) GetHostedCompanionOtaEnd() *WendyComHostedCompanionOta
 	return nil
 }
 
+func (x *WendyComCommand) GetConfirmRole() *v1.ConfirmRoleRequest {
+	if x != nil {
+		if x, ok := x.Params.(*WendyComCommand_ConfirmRole); ok {
+			return x.ConfirmRole
+		}
+	}
+	return nil
+}
+
 type isWendyComCommand_Params interface {
 	isWendyComCommand_Params()
 }
@@ -3978,6 +3989,10 @@ type WendyComCommand_HostedCompanionOtaEnd struct {
 	HostedCompanionOtaEnd *WendyComHostedCompanionOtaEndParams `protobuf:"bytes,31,opt,name=hosted_companion_ota_end,json=hostedCompanionOtaEnd,proto3,oneof"`
 }
 
+type WendyComCommand_ConfirmRole struct {
+	ConfirmRole *v1.ConfirmRoleRequest `protobuf:"bytes,32,opt,name=confirm_role,json=confirmRole,proto3,oneof"`
+}
+
 func (*WendyComCommand_Ping) isWendyComCommand_Params() {}
 
 func (*WendyComCommand_Reboot) isWendyComCommand_Params() {}
@@ -4038,6 +4053,8 @@ func (*WendyComCommand_HostedCompanionOtaWrite) isWendyComCommand_Params() {}
 
 func (*WendyComCommand_HostedCompanionOtaEnd) isWendyComCommand_Params() {}
 
+func (*WendyComCommand_ConfirmRole) isWendyComCommand_Params() {}
+
 // Response to a WendyComCommand — request_id matches the request.
 type WendyComResponse struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
@@ -4056,6 +4073,7 @@ type WendyComResponse struct {
 	//	*WendyComResponse_BuildInfo
 	//	*WendyComResponse_HostedCompanion
 	//	*WendyComResponse_Ping
+	//	*WendyComResponse_ConfirmRole
 	Data          isWendyComResponse_Data `protobuf_oneof:"data"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -4211,6 +4229,15 @@ func (x *WendyComResponse) GetPing() *sensorlinkpb.Ping {
 	return nil
 }
 
+func (x *WendyComResponse) GetConfirmRole() *v1.ConfirmRoleResponse {
+	if x != nil {
+		if x, ok := x.Data.(*WendyComResponse_ConfirmRole); ok {
+			return x.ConfirmRole
+		}
+	}
+	return nil
+}
+
 type isWendyComResponse_Data interface {
 	isWendyComResponse_Data()
 }
@@ -4265,6 +4292,10 @@ type WendyComResponse_Ping struct {
 	Ping *sensorlinkpb.Ping `protobuf:"bytes,13,opt,name=ping,proto3,oneof"`
 }
 
+type WendyComResponse_ConfirmRole struct {
+	ConfirmRole *v1.ConfirmRoleResponse `protobuf:"bytes,14,opt,name=confirm_role,json=confirmRole,proto3,oneof"`
+}
+
 func (*WendyComResponse_DeviceIdentity) isWendyComResponse_Data() {}
 
 func (*WendyComResponse_DeviceInfo) isWendyComResponse_Data() {}
@@ -4286,6 +4317,8 @@ func (*WendyComResponse_BuildInfo) isWendyComResponse_Data() {}
 func (*WendyComResponse_HostedCompanion) isWendyComResponse_Data() {}
 
 func (*WendyComResponse_Ping) isWendyComResponse_Data() {}
+
+func (*WendyComResponse_ConfirmRole) isWendyComResponse_Data() {}
 
 // Unsolicited device -> host or host -> device message.
 type WendyComEvent struct {
@@ -4938,7 +4971,7 @@ var File_wendy_com_msg_proto protoreflect.FileDescriptor
 
 const file_wendy_com_msg_proto_rawDesc = "" +
 	"\n" +
-	"\x13wendy_com_msg.proto\x1a\x1dwendylite/v1/sensorlink.proto\"E\n" +
+	"\x13wendy_com_msg.proto\x1a$wendy/mesh/roles/v1/leadership.proto\x1a\x1dwendylite/v1/sensorlink.proto\"E\n" +
 	"\x17WendyComProtocolVersion\x12\x14\n" +
 	"\x05major\x18\x01 \x01(\rR\x05major\x12\x14\n" +
 	"\x05minor\x18\x02 \x01(\rR\x05minor\"\x98\x01\n" +
@@ -5181,7 +5214,7 @@ const file_wendy_com_msg_proto_rawDesc = "" +
 	"os_version\x18\x01 \x01(\tR\tosVersion\x12#\n" +
 	"\rbuild_profile\x18\x02 \x01(\tR\fbuildProfile\x12\x1d\n" +
 	"\n" +
-	"build_tool\x18\x03 \x01(\tR\tbuildTool\"\xb8\x11\n" +
+	"build_tool\x18\x03 \x01(\tR\tbuildTool\"\x86\x12\n" +
 	"\x0fWendyComCommand\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\rR\trequestId\x12)\n" +
@@ -5216,8 +5249,9 @@ const file_wendy_com_msg_proto_rawDesc = "" +
 	"\x14get_hosted_companion\x18\x1c \x01(\v2!.WendyComGetHostedCompanionParamsH\x00R\x12getHostedCompanion\x12e\n" +
 	"\x1ahosted_companion_ota_begin\x18\x1d \x01(\v2&.WendyComHostedCompanionOtaBeginParamsH\x00R\x17hostedCompanionOtaBegin\x12e\n" +
 	"\x1ahosted_companion_ota_write\x18\x1e \x01(\v2&.WendyComHostedCompanionOtaWriteParamsH\x00R\x17hostedCompanionOtaWrite\x12_\n" +
-	"\x18hosted_companion_ota_end\x18\x1f \x01(\v2$.WendyComHostedCompanionOtaEndParamsH\x00R\x15hostedCompanionOtaEndB\b\n" +
-	"\x06params\"\xa3\x06\n" +
+	"\x18hosted_companion_ota_end\x18\x1f \x01(\v2$.WendyComHostedCompanionOtaEndParamsH\x00R\x15hostedCompanionOtaEnd\x12L\n" +
+	"\fconfirm_role\x18  \x01(\v2'.wendy.mesh.roles.v1.ConfirmRoleRequestH\x00R\vconfirmRoleB\b\n" +
+	"\x06params\"\xf2\x06\n" +
 	"\x10WendyComResponse\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\rR\trequestId\x12'\n" +
@@ -5236,7 +5270,8 @@ const file_wendy_com_msg_proto_rawDesc = "" +
 	"\n" +
 	"build_info\x18\v \x01(\v2\x12.WendyComBuildInfoH\x00R\tbuildInfo\x12I\n" +
 	"\x10hosted_companion\x18\f \x01(\v2\x1c.WendyComHostedCompanionInfoH\x00R\x0fhostedCompanion\x12(\n" +
-	"\x04ping\x18\r \x01(\v2\x12.wendylite.v1.PingH\x00R\x04pingB\x06\n" +
+	"\x04ping\x18\r \x01(\v2\x12.wendylite.v1.PingH\x00R\x04ping\x12M\n" +
+	"\fconfirm_role\x18\x0e \x01(\v2(.wendy.mesh.roles.v1.ConfirmRoleResponseH\x00R\vconfirmRoleB\x06\n" +
 	"\x04data\"\xe3\x01\n" +
 	"\rWendyComEvent\x12\x19\n" +
 	"\bevent_id\x18\x01 \x01(\rR\aeventId\x12<\n" +
@@ -5407,9 +5442,11 @@ var file_wendy_com_msg_proto_goTypes = []any{
 	(*sensorlinkpb.GetSensorManifest)(nil),        // 67: wendylite.v1.GetSensorManifest
 	(*sensorlinkpb.Subscribe)(nil),                // 68: wendylite.v1.Subscribe
 	(*sensorlinkpb.Unsubscribe)(nil),              // 69: wendylite.v1.Unsubscribe
-	(*sensorlinkpb.SensorManifest)(nil),           // 70: wendylite.v1.SensorManifest
-	(*sensorlinkpb.Ping)(nil),                     // 71: wendylite.v1.Ping
-	(*sensorlinkpb.SensorData)(nil),               // 72: wendylite.v1.SensorData
+	(*v1.ConfirmRoleRequest)(nil),                 // 70: wendy.mesh.roles.v1.ConfirmRoleRequest
+	(*sensorlinkpb.SensorManifest)(nil),           // 71: wendylite.v1.SensorManifest
+	(*sensorlinkpb.Ping)(nil),                     // 72: wendylite.v1.Ping
+	(*v1.ConfirmRoleResponse)(nil),                // 73: wendy.mesh.roles.v1.ConfirmRoleResponse
+	(*sensorlinkpb.SensorData)(nil),               // 74: wendylite.v1.SensorData
 }
 var file_wendy_com_msg_proto_depIdxs = []int32{
 	9,  // 0: WendyComHandshake.version:type_name -> WendyComProtocolVersion
@@ -5466,39 +5503,41 @@ var file_wendy_com_msg_proto_depIdxs = []int32{
 	19, // 51: WendyComCommand.hosted_companion_ota_begin:type_name -> WendyComHostedCompanionOtaBeginParams
 	20, // 52: WendyComCommand.hosted_companion_ota_write:type_name -> WendyComHostedCompanionOtaWriteParams
 	21, // 53: WendyComCommand.hosted_companion_ota_end:type_name -> WendyComHostedCompanionOtaEndParams
-	7,  // 54: WendyComResponse.result:type_name -> WendyComResult
-	27, // 55: WendyComResponse.device_identity:type_name -> WendyComDeviceIdentity
-	53, // 56: WendyComResponse.device_info:type_name -> WendyComDeviceInfo
-	70, // 57: WendyComResponse.sensor_link_manifest:type_name -> wendylite.v1.SensorManifest
-	44, // 58: WendyComResponse.enrollment_challenge:type_name -> WendyComEnrollmentChallenge
-	47, // 59: WendyComResponse.sync_time:type_name -> WendyComSyncTimeResult
-	38, // 60: WendyComResponse.net_status:type_name -> WendyComNetStatus
-	41, // 61: WendyComResponse.net_topology:type_name -> WendyComNetTopologyPage
-	31, // 62: WendyComResponse.bluetooth_power:type_name -> WendyComBluetoothPowerStatus
-	55, // 63: WendyComResponse.build_info:type_name -> WendyComBuildInfo
-	22, // 64: WendyComResponse.hosted_companion:type_name -> WendyComHostedCompanionInfo
-	71, // 65: WendyComResponse.ping:type_name -> wendylite.v1.Ping
-	50, // 66: WendyComEvent.console_begin:type_name -> WendyComConsoleBegin
-	51, // 67: WendyComEvent.console_data:type_name -> WendyComConsoleData
-	52, // 68: WendyComEvent.console_end:type_name -> WendyComConsoleEnd
-	8,  // 69: WendyComChannelError.reason:type_name -> WendyComChannelErrorReason
-	61, // 70: WendyComChannelState.open:type_name -> WendyComChannelOpen
-	62, // 71: WendyComChannelState.close:type_name -> WendyComChannelClose
-	63, // 72: WendyComChannelState.error:type_name -> WendyComChannelError
-	59, // 73: WendyComService.open_channel:type_name -> WendyComOpenChannel
-	60, // 74: WendyComService.close_channel:type_name -> WendyComCloseChannel
-	64, // 75: WendyComService.channel_state:type_name -> WendyComChannelState
-	10, // 76: WendyComMessage.handshake:type_name -> WendyComHandshake
-	65, // 77: WendyComMessage.service:type_name -> WendyComService
-	56, // 78: WendyComMessage.command:type_name -> WendyComCommand
-	57, // 79: WendyComMessage.response:type_name -> WendyComResponse
-	58, // 80: WendyComMessage.event:type_name -> WendyComEvent
-	72, // 81: WendyComMessage.sensor_data:type_name -> wendylite.v1.SensorData
-	82, // [82:82] is the sub-list for method output_type
-	82, // [82:82] is the sub-list for method input_type
-	82, // [82:82] is the sub-list for extension type_name
-	82, // [82:82] is the sub-list for extension extendee
-	0,  // [0:82] is the sub-list for field type_name
+	70, // 54: WendyComCommand.confirm_role:type_name -> wendy.mesh.roles.v1.ConfirmRoleRequest
+	7,  // 55: WendyComResponse.result:type_name -> WendyComResult
+	27, // 56: WendyComResponse.device_identity:type_name -> WendyComDeviceIdentity
+	53, // 57: WendyComResponse.device_info:type_name -> WendyComDeviceInfo
+	71, // 58: WendyComResponse.sensor_link_manifest:type_name -> wendylite.v1.SensorManifest
+	44, // 59: WendyComResponse.enrollment_challenge:type_name -> WendyComEnrollmentChallenge
+	47, // 60: WendyComResponse.sync_time:type_name -> WendyComSyncTimeResult
+	38, // 61: WendyComResponse.net_status:type_name -> WendyComNetStatus
+	41, // 62: WendyComResponse.net_topology:type_name -> WendyComNetTopologyPage
+	31, // 63: WendyComResponse.bluetooth_power:type_name -> WendyComBluetoothPowerStatus
+	55, // 64: WendyComResponse.build_info:type_name -> WendyComBuildInfo
+	22, // 65: WendyComResponse.hosted_companion:type_name -> WendyComHostedCompanionInfo
+	72, // 66: WendyComResponse.ping:type_name -> wendylite.v1.Ping
+	73, // 67: WendyComResponse.confirm_role:type_name -> wendy.mesh.roles.v1.ConfirmRoleResponse
+	50, // 68: WendyComEvent.console_begin:type_name -> WendyComConsoleBegin
+	51, // 69: WendyComEvent.console_data:type_name -> WendyComConsoleData
+	52, // 70: WendyComEvent.console_end:type_name -> WendyComConsoleEnd
+	8,  // 71: WendyComChannelError.reason:type_name -> WendyComChannelErrorReason
+	61, // 72: WendyComChannelState.open:type_name -> WendyComChannelOpen
+	62, // 73: WendyComChannelState.close:type_name -> WendyComChannelClose
+	63, // 74: WendyComChannelState.error:type_name -> WendyComChannelError
+	59, // 75: WendyComService.open_channel:type_name -> WendyComOpenChannel
+	60, // 76: WendyComService.close_channel:type_name -> WendyComCloseChannel
+	64, // 77: WendyComService.channel_state:type_name -> WendyComChannelState
+	10, // 78: WendyComMessage.handshake:type_name -> WendyComHandshake
+	65, // 79: WendyComMessage.service:type_name -> WendyComService
+	56, // 80: WendyComMessage.command:type_name -> WendyComCommand
+	57, // 81: WendyComMessage.response:type_name -> WendyComResponse
+	58, // 82: WendyComMessage.event:type_name -> WendyComEvent
+	74, // 83: WendyComMessage.sensor_data:type_name -> wendylite.v1.SensorData
+	84, // [84:84] is the sub-list for method output_type
+	84, // [84:84] is the sub-list for method input_type
+	84, // [84:84] is the sub-list for extension type_name
+	84, // [84:84] is the sub-list for extension extendee
+	0,  // [0:84] is the sub-list for field type_name
 }
 
 func init() { file_wendy_com_msg_proto_init() }
@@ -5542,6 +5581,7 @@ func file_wendy_com_msg_proto_init() {
 		(*WendyComCommand_HostedCompanionOtaBegin)(nil),
 		(*WendyComCommand_HostedCompanionOtaWrite)(nil),
 		(*WendyComCommand_HostedCompanionOtaEnd)(nil),
+		(*WendyComCommand_ConfirmRole)(nil),
 	}
 	file_wendy_com_msg_proto_msgTypes[48].OneofWrappers = []any{
 		(*WendyComResponse_DeviceIdentity)(nil),
@@ -5555,6 +5595,7 @@ func file_wendy_com_msg_proto_init() {
 		(*WendyComResponse_BuildInfo)(nil),
 		(*WendyComResponse_HostedCompanion)(nil),
 		(*WendyComResponse_Ping)(nil),
+		(*WendyComResponse_ConfirmRole)(nil),
 	}
 	file_wendy_com_msg_proto_msgTypes[49].OneofWrappers = []any{
 		(*WendyComEvent_ConsoleBegin)(nil),

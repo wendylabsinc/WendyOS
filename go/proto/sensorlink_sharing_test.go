@@ -77,9 +77,21 @@ func TestWendyComSensorDataRoundTrips(t *testing.T) {
 	}
 }
 
-func TestWendyComSensorlinkImportResolves(t *testing.T) {
+func TestWendyComSharedImportsResolve(t *testing.T) {
 	imports := (&litepb.WendyComMessage{}).ProtoReflect().Descriptor().ParentFile().Imports()
-	if imports.Len() != 1 || imports.Get(0).IsPlaceholder() || imports.Get(0).Path() != "wendylite/v1/sensorlink.proto" {
-		t.Fatalf("sensorlink import did not resolve: %v", imports)
+	for _, path := range []string{
+		"wendylite/v1/sensorlink.proto",
+		"wendy/mesh/roles/v1/leadership.proto",
+	} {
+		found := false
+		for i := 0; i < imports.Len(); i++ {
+			if imp := imports.Get(i); !imp.IsPlaceholder() && imp.Path() == path {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("import %s did not resolve", path)
+		}
 	}
 }
