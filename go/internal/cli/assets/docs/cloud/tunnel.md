@@ -2,9 +2,9 @@
 
 The `wendy cloud tunnel` command forwards a local TCP or UDP port to an authorized
 service on a cloud-enrolled device. Cloud v2 authorizes each port through its
-service catalog; legacy sessions use the legacy broker. It listens on
-`127.0.0.1` on your development machine and reaches the remote service through
-the Cloud broker. Start with the
+service catalog and tries a direct connection before using the relay. The CLI
+reports the route on stderr once traffic flows.
+Start with the
 [Cloud v2 or Legacy tab](/docs/cloud) if you have not selected a session yet.
 
 ## Prerequisites

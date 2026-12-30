@@ -7,6 +7,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -64,9 +65,12 @@ func (e *TunnelClosedError) Is(target error) bool { return errors.Is(e.Reason, t
 type BrokerTunnelConn struct {
 	net.Conn
 
-	mu     sync.Mutex
-	reason error
+	mu            sync.Mutex
+	reason        error
+	onPayloadSent atomic.Pointer[func()]
 }
+
+func (c *BrokerTunnelConn) ObservePayloadSent(fn func()) { c.onPayloadSent.Store(&fn) }
 
 // NewBrokerTunnelConn wraps the local end of a tunnel pipe.
 func NewBrokerTunnelConn(c net.Conn) *BrokerTunnelConn {

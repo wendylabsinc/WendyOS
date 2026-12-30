@@ -59,7 +59,7 @@ func TestAgentServesMultiplexedForward(t *testing.T) {
 			if err := secured.HandshakeContext(ctx); err != nil {
 				return nil, err
 			}
-			mux, err := NewMuxClient(secured, expires)
+			mux, err := NewMuxClient(secured, expires, RouteOf(conn))
 			if err != nil {
 				return nil, err
 			}
@@ -109,7 +109,7 @@ func TestMuxStalledStreamLeavesOthersMoving(t *testing.T) {
 	go muxServer(64).ServeConn(device, &http2.ServeConnOpts{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		forwardStream(w, r, "127.0.0.1", port, zap.NewNop())
 	})})
-	m, err := NewMuxClient(caller, time.Now().Add(time.Hour))
+	m, err := NewMuxClient(caller, time.Now().Add(time.Hour), RouteRelay)
 	if err != nil {
 		t.Fatal(err)
 	}

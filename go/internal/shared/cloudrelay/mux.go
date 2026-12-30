@@ -3,12 +3,15 @@ package cloudrelay
 import (
 	"context"
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/relaypb"
@@ -20,6 +23,15 @@ import (
 // TCPMuxFeature is advertised by agents that carry many TCP connections to
 // one authorized port in a single relay session (OpenTCPMux).
 const TCPMuxFeature = "cloud-relay-tcp-mux"
+
+// Peers that echo this header use length-prefixed response data and in-band
+// half-close and upload confirmation. Older peers keep the raw HTTP body.
+const muxResponseFrames = "Wendy-Tunnel-Response-Frames"
+
+const (
+	muxResponseFIN = 0
+	muxUploadSent  = ^uint32(0)
+)
 
 // muxPreamble is a multiplexed session's first caller frame. The agent then
 // runs the endpoint mTLS handshake and serves each HTTP/2 stream as one
@@ -66,23 +78,24 @@ func OpenTCPMux(ctx, authCtx context.Context, cloudConn *grpc.ClientConn, verifi
 		return nil, time.Time{}, err
 	}
 	expires, _ := s.ctx.Deadline()
-	return s.Conn(), expires, nil
+	return s.tcpConn(false), expires, nil
 }
 
 // MuxClient opens connections inside one multiplexed relay session.
 type MuxClient struct {
 	cc      *http2.ClientConn
 	expires time.Time
+	route   Route
 }
 
 // NewMuxClient starts HTTP/2 over conn, the secured stream of OpenTCPMux.
-func NewMuxClient(conn net.Conn, expires time.Time) (*MuxClient, error) {
+func NewMuxClient(conn net.Conn, expires time.Time, route Route) (*MuxClient, error) {
 	cc, err := new(http2.Transport).NewClientConn(conn)
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
-	return &MuxClient{cc: cc, expires: expires}, nil
+	return &MuxClient{cc: cc, expires: expires, route: route}, nil
 }
 
 // Usable reports whether a new connection may start in this session: it is
@@ -102,29 +115,109 @@ func (m *MuxClient) Shutdown() { go func() { _ = m.cc.Shutdown(context.Backgroun
 func (m *MuxClient) Dial(ctx context.Context) (net.Conn, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	body, toDevice := io.Pipe()
+	c := &muxConn{toDevice: toDevice, cancel: cancel, route: m.route, done: make(chan struct{})}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://wendy-forward/", body)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
+	req.Header.Set(muxResponseFrames, "1")
 	resp, err := m.cc.RoundTrip(req)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	return &muxConn{ReadCloser: resp.Body, toDevice: toDevice, cancel: cancel}, nil
+	c.ReadCloser = resp.Body
+	if resp.Header.Get(muxResponseFrames) == "1" {
+		c.framed = true
+		reader, writer := io.Pipe()
+		c.ReadCloser = reader
+		go c.readFrames(resp.Body, writer)
+	}
+	return c, nil
 }
 
 // muxConn is one stream. CloseWrite ends the request body: the device sees
 // EOF and the response keeps flowing.
 type muxConn struct {
 	io.ReadCloser
-	toDevice *io.PipeWriter
-	cancel   context.CancelFunc
+	toDevice      *io.PipeWriter
+	cancel        context.CancelFunc
+	route         Route
+	done          chan struct{}
+	framed        bool
+	onPayloadSent atomic.Pointer[func()]
+	cleanEnd      atomic.Bool
 }
 
-func (c *muxConn) Write(p []byte) (int, error) { return c.toDevice.Write(p) }
-func (c *muxConn) CloseWrite() error           { return c.toDevice.Close() }
+func (c *muxConn) Write(p []byte) (int, error) {
+	return c.toDevice.Write(p)
+}
+func (c *muxConn) CloseWrite() error            { return c.toDevice.Close() }
+func (c *muxConn) Route() Route                 { return c.route }
+func (c *muxConn) Done() <-chan struct{}        { return c.done }
+func (c *muxConn) ObservePayloadSent(fn func()) { c.onPayloadSent.Store(&fn) }
+func (c *muxConn) DirectionalReadEOF() bool     { return c.framed }
+func (c *muxConn) cleanReadEnd() bool           { return c.cleanEnd.Load() }
+
+func (c *muxConn) waitForForwardEnd(ctx context.Context) {
+	if c.framed {
+		select {
+		case <-ctx.Done():
+		case <-c.done:
+		}
+	}
+}
+
+func (c *muxConn) payloadSent() {
+	if observe := c.onPayloadSent.Load(); observe != nil {
+		(*observe)()
+	}
+}
+
+func (c *muxConn) readFrames(body io.ReadCloser, toLocal *io.PipeWriter) {
+	defer body.Close()
+	defer close(c.done)
+	defer c.toDevice.Close()
+	fin := false
+	for {
+		var header [4]byte
+		if _, err := io.ReadFull(body, header[:]); err != nil {
+			if err == io.EOF {
+				if fin {
+					c.cleanEnd.Store(true)
+				} else {
+					err = io.ErrUnexpectedEOF
+				}
+			}
+			_ = toLocal.CloseWithError(err)
+			return
+		}
+		switch n := binary.BigEndian.Uint32(header[:]); n {
+		case muxResponseFIN:
+			if fin {
+				return
+			}
+			fin = true
+			_ = toLocal.Close()
+		case muxUploadSent:
+			c.payloadSent()
+		default:
+			if fin || n > 65536 {
+				_ = toLocal.CloseWithError(fmt.Errorf("invalid multiplexed tunnel response frame"))
+				return
+			}
+			if _, err := io.CopyN(toLocal, body, int64(n)); err != nil {
+				if err == io.EOF {
+					err = io.ErrUnexpectedEOF
+				}
+				_ = toLocal.CloseWithError(err)
+				return
+			}
+		}
+	}
+}
+
 func (c *muxConn) Close() error {
 	c.cancel()
 	_ = c.toDevice.Close()
@@ -150,7 +243,7 @@ func (a *Agent) serveMux(session *Session, c claims, d *pb.DialInstruction) erro
 	if err != nil {
 		return err
 	}
-	conn := tls.Server(session.Conn(), cfg)
+	conn := tls.Server(session.tcpConn(false), cfg)
 	defer conn.Close()
 	handshakeCtx, cancel := context.WithTimeout(session.ctx, 30*time.Second)
 	err = conn.HandshakeContext(handshakeCtx)
@@ -188,19 +281,89 @@ func forwardStream(w http.ResponseWriter, r *http.Request, host, port string, lo
 	stop := context.AfterFunc(r.Context(), func() { _ = local.Close() })
 	defer stop()
 	rc := http.NewResponseController(w)
+	framed := r.Header.Get(muxResponseFrames) == "1"
+	if framed {
+		w.Header().Set(muxResponseFrames, "1")
+	}
 	w.WriteHeader(http.StatusOK)
 	if err := rc.Flush(); err != nil {
 		log.Info("cloud relay forwarded connection", zap.Error(err))
 		return
 	}
+	reply := &muxResponseWriter{out: flushWriter{w, rc}}
+	uploaded := make(chan error, 1)
 	go func() {
-		_, _ = io.Copy(local, r.Body)
+		var dst io.Writer = local
+		if framed {
+			dst = &muxUploadWriter{Writer: local, reply: reply}
+		}
+		_, err := io.Copy(dst, r.Body)
 		if tcp, ok := local.(*net.TCPConn); ok {
 			_ = tcp.CloseWrite()
 		}
+		uploaded <- err
+		if err != nil {
+			_ = local.Close()
+		}
 	}()
-	n, err := io.Copy(flushWriter{w, rc}, local)
+	var dst io.Writer = flushWriter{w, rc}
+	if framed {
+		dst = reply
+	}
+	n, err := io.Copy(dst, local)
+	if framed {
+		if err == nil {
+			err = reply.send(muxResponseFIN, nil)
+		}
+		if err != nil {
+			_ = r.Body.Close()
+			_ = local.Close()
+		}
+		if uploadErr := <-uploaded; err == nil {
+			err = uploadErr
+		}
+	}
 	log.Info("cloud relay forwarded connection", zap.Int64("bytes_to_caller", n), zap.Error(err))
+}
+
+type muxResponseWriter struct {
+	mu  sync.Mutex
+	out io.Writer
+}
+
+func (w *muxResponseWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if err := w.send(uint32(len(p)), p); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (w *muxResponseWriter) send(size uint32, payload []byte) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	record := binary.BigEndian.AppendUint32(make([]byte, 0, 4+len(payload)), size)
+	_, err := w.out.Write(append(record, payload...))
+	return err
+}
+
+type muxUploadWriter struct {
+	io.Writer
+	reply *muxResponseWriter
+}
+
+func (w *muxUploadWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	if n > 0 && w.reply != nil {
+		ackErr := w.reply.send(muxUploadSent, nil)
+		w.reply = nil
+		if err == nil {
+			err = ackErr
+		}
+	}
+	return n, err
 }
 
 type flushWriter struct {

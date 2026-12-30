@@ -19,7 +19,7 @@ Non-interactive and `--json` invocations require an explicit port mapping.
 
 `wendy cloud tunnel` fetches the list of **online** compute devices from Wendy Cloud and either connects directly when only one device is available, selects the device named or identified by `--device`, or prompts you to choose one interactively.
 
-The local listener binds to `127.0.0.1`. Traffic is forwarded through the cloud broker to `127.0.0.1:<remote-port>` on the device. The remote service must be listening on that address or on all device interfaces.
+The local listener binds to `127.0.0.1` and forwards traffic to `127.0.0.1:<remote-port>` on the device. The remote service must be listening on that address or on all device interfaces.
 
 The protocol defaults to TCP. Append `/udp` to forward UDP datagrams, or `/tcp`
 to select TCP explicitly. A single port uses the same port locally and remotely.

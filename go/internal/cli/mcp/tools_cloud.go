@@ -1063,18 +1063,7 @@ func mcpServeTunnelConn(ctx context.Context, tcpConn net.Conn, dial func(context
 	if err != nil {
 		return
 	}
-	defer tunnelConn.Close()
-	done := make(chan struct{}, 2)
-	relay := func(dst io.Writer, src io.Reader) {
-		defer func() { done <- struct{}{} }()
-		_, _ = io.Copy(dst, src)
-	}
-	go relay(tunnelConn, tcpConn)
-	go relay(tcpConn, tunnelConn)
-	select {
-	case <-done:
-	case <-ctx.Done():
-	}
+	cloudrelay.ForwardTCP(ctx, tcpConn, tunnelConn, nil)
 }
 
 func cloudAssetToMap(a *cloudpb.Asset) map[string]any {

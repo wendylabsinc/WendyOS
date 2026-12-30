@@ -386,7 +386,14 @@ func proof(key *ecdsa.PrivateKey, domain, audience, id, jti, artifact, role stri
 	if err != nil {
 		return nil, fmt.Errorf("expired or excessive broker challenge: %w", err)
 	}
-	input := canonical([]byte("wendycloud.tunnel.v1/"+domain+"-proof/1"), []byte(audience), []byte(id), []byte(jti), digest([]byte(artifact)), []byte(role), ch.ChallengeId, ch.Nonce)
+	return signProof(key, proofInput(domain, audience, id, jti, artifact, role, ch))
+}
+
+func proofInput(domain, audience, id, jti, artifact, role string, ch *pb.BrokerChallenge) []byte {
+	return canonical([]byte("wendycloud.tunnel.v1/"+domain+"-proof/1"), []byte(audience), []byte(id), []byte(jti), digest([]byte(artifact)), []byte(role), ch.ChallengeId, ch.Nonce)
+}
+
+func signProof(key *ecdsa.PrivateKey, input []byte) ([]byte, error) {
 	r, s, err := ecdsa.Sign(rand.Reader, key, digest(input))
 	if err != nil {
 		return nil, err

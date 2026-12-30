@@ -162,3 +162,71 @@ func TestRelayTCPFramedResponseCompatibility(t *testing.T) {
 		})
 	}
 }
+
+func TestNegotiatedRawCrossedFINsReleaseSlot(t *testing.T) {
+	hold := make(chan struct{})
+	callerReceipt, agentReceipt := make(chan struct{}), make(chan struct{})
+	deviceSent, deviceRead := make(chan struct{}), make(chan struct{})
+	var callerClosed <-chan struct{}
+	testAuthorizedRelay(t, "tcp", false, &relayLifecycle{
+		tcpHalfClose: true,
+		configure: func(r *testRelay, _ *Agent) {
+			r.directFallback = true
+			r.holdCallerFrames = hold
+			r.callerReceipt, r.agentReceipt = callerReceipt, agentReceipt
+			r.callerClosed, r.agentClosed = make(chan struct{}), make(chan struct{})
+			callerClosed = r.callerClosed
+		},
+		tcpService: func(conn net.Conn) {
+			if _, err := io.WriteString(conn, "device payload"); err != nil {
+				t.Error(err)
+				return
+			}
+			if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
+				t.Error(err)
+				return
+			}
+			close(deviceSent)
+			data, err := io.ReadAll(conn)
+			if err != nil || string(data) != "caller payload" {
+				t.Errorf("device read %q, %v", data, err)
+			}
+			close(deviceRead)
+		},
+		tcpExercise: func(conn net.Conn, agent *Agent) {
+			awaitRelayPhase(t, deviceSent, "device did not half-close")
+			if err := conn.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(conn, "caller payload"); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.(interface{ CloseWrite() error }).CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(conn)
+			if err != nil || string(data) != "device payload" {
+				t.Fatalf("caller read %q, %v", data, err)
+			}
+			awaitRelayPhase(t, callerReceipt, "caller did not acknowledge the device FIN")
+			select {
+			case <-agentReceipt:
+				t.Fatal("agent acknowledged data that the broker still held")
+			case <-callerClosed:
+				t.Fatal("caller join closed before the agent could receive the payload")
+			default:
+			}
+			close(hold)
+			awaitRelayPhase(t, deviceRead, "caller payload or FIN was discarded")
+			awaitRelayPhase(t, agentReceipt, "agent did not acknowledge the caller FIN")
+			awaitRelayPhase(t, callerClosed, "broker did not close the join after both receipts")
+			deadline := time.Now().Add(time.Second)
+			for len(agent.slots) != 0 {
+				if time.Now().After(deadline) {
+					t.Fatal("agent did not release its relay slot")
+				}
+				time.Sleep(time.Millisecond)
+			}
+		},
+	})
+}

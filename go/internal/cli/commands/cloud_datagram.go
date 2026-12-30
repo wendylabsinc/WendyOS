@@ -127,6 +127,7 @@ func serveUDPForward(ctx context.Context, pc *net.UDPConn, session datagramSende
 	defer close(done)
 
 	// Session → local peers.
+	forwarded := forwardedVia(ctx, session)
 	go func() {
 		for {
 			msg, err := session.recv()
@@ -146,7 +147,9 @@ func serveUDPForward(ctx context.Context, pc *net.UDPConn, session datagramSende
 			}
 			mu.Unlock()
 			if entry != nil {
-				_, _ = pc.WriteToUDP(d.GetPayload(), entry.addr)
+				if _, err := pc.WriteToUDP(d.GetPayload(), entry.addr); err == nil && forwarded != nil {
+					forwarded()
+				}
 			}
 		}
 	}()
@@ -199,6 +202,9 @@ func serveUDPForward(ctx context.Context, pc *net.UDPConn, session datagramSende
 			setLifeErr(err)
 			break
 		}
+		if forwarded != nil {
+			forwarded()
+		}
 	}
 
 	if ctx.Err() != nil {
@@ -250,7 +256,8 @@ type v2DatagramSession struct {
 	port    uint32
 }
 
-func (s *v2DatagramSession) close() { _ = s.session.Close() }
+func (s *v2DatagramSession) close()                  { _ = s.session.Close() }
+func (s *v2DatagramSession) Route() cloudrelay.Route { return s.session.Route() }
 func (s *v2DatagramSession) sendDatagram(flowID, port uint32, payload []byte) error {
 	if port != s.port {
 		return fmt.Errorf("UDP port differs from authorized service")

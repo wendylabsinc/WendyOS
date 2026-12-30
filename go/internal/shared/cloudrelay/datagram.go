@@ -40,6 +40,7 @@ func OpenUDP(ctx, authCtx context.Context, cloudConn *grpc.ClientConn, verifier 
 }
 
 func (s *DatagramSession) Close() error { return s.session.Close() }
+func (s *DatagramSession) Route() Route { return s.session.route() }
 
 func (s *DatagramSession) Send(flowID uint32, payload []byte) error {
 	return s.session.sendDatagram(&pb.TunnelDatagram{FlowId: flowID, DestinationId: 1, Payload: payload})
@@ -59,17 +60,15 @@ func (s *Session) sendDatagram(d *pb.TunnelDatagram) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.stream.Send(&pb.JoinSessionRequest{Message: &pb.JoinSessionRequest_Frame{
-		Frame: &pb.TunnelFrame{Frame: &pb.TunnelFrame_Datagram{Datagram: d}},
-	}})
+	return s.sendFrame(&pb.TunnelFrame{Frame: &pb.TunnelFrame_Datagram{Datagram: d}})
 }
 
 func (s *Session) recvDatagram() (*pb.TunnelDatagram, error) {
-	msg, err := s.stream.Recv()
+	f, err := s.recvFrame()
 	if err != nil {
 		return nil, err
 	}
-	d := msg.GetFrame().GetDatagram()
+	d := f.GetDatagram()
 	if !validDatagram(d) {
 		return nil, status.Error(codes.InvalidArgument, "invalid authorized datagram")
 	}
