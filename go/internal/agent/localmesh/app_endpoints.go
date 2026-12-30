@@ -1,6 +1,9 @@
 package localmesh
 
-import "errors"
+import (
+	"errors"
+	"maps"
+)
 
 const AppQUIC = "quic-v1"
 const AppTLS = "tls-v1"
@@ -43,6 +46,7 @@ func validateAppEndpoints(endpoints []AppEndpoint) error {
 	return nil
 }
 func cloneManifest(m Manifest) Manifest {
+	m.Roles = maps.Clone(m.Roles)
 	if m.Agent != nil {
 		agent := *m.Agent
 		m.Agent = &agent

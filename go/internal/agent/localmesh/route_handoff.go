@@ -58,9 +58,13 @@ func (d *Directory) restrictEntryCertificate(e directoryEntry, id Identity, now 
 }
 
 func routeContinuity(m Manifest) ([32]byte, bool) {
-	if m.Version != ManifestVersionRoute || m.Withdraw || m.Route == nil {
+	if m.Version != ManifestVersionRoute || m.Withdraw || m.Route == nil || m.unprojectedRoles {
 		return [32]byte{}, false
 	}
+	// Valid role records describe worker state only. A role transition must
+	// not interrupt forwarding on a separately verified old sequence. Only
+	// the newest manifest ever supplies roles to the election.
+	m.Roles = nil
 	m = cloneManifest(m)
 	m.Revision, m.Issued, m.Expires = 0, 0, 0
 	m.AdmittedUntil = time.Time{}

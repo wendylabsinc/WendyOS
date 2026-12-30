@@ -76,6 +76,8 @@ func DecodeManifest(body []byte) (Manifest, error) {
 	optionalDeviceEntries := manifestHasEntries(fields[netwire.Key("appEndpoints")]) || manifestHasEntries(fields["s"])
 	delete(fields, netwire.Key("appEndpoints"))
 	delete(fields, "s")
+	roleBody := fields["h"]
+	delete(fields, "h")
 	projection, err := netwire.Marshal(fields)
 	if err != nil {
 		return m, err
@@ -86,6 +88,10 @@ func DecodeManifest(body []byte) (Manifest, error) {
 	if m.Owner != nil && optionalDeviceEntries {
 		return m, errors.New("operator origin does not advertise device capabilities")
 	}
+	if m.Owner == nil && !m.Withdraw {
+		m.Roles = projectRoles(roleBody)
+	}
+	m.unprojectedRoles = len(roleBody) != 0 && len(m.Roles) == 0
 	m.AppEndpoints, m.Services = endpoints, services
 	if err := validateNativeAgentMetadata(m.Platform, m.Caps); err != nil {
 		return m, err
