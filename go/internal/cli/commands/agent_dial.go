@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -13,8 +12,8 @@ import (
 
 var cliDial = func() *agentdial.Dialer {
 	d := agentdial.New()
-	d.WarnLocalKey = func(ctx context.Context, err error) {
-		if !isNativeDial(ctx) && !jsonOutput {
+	d.WarnLocalKey = func(err error) {
+		if !jsonOutput {
 			fmt.Fprintf(os.Stderr, "Warning: this computer's local key was not used: %v\n", err)
 		}
 	}

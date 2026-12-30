@@ -144,3 +144,23 @@ func ConfinedDockerfilePath(base, dockerfile string) (string, error) {
 
 	return resolved, nil
 }
+
+// HasContainerBuildFile reports whether dir holds any docker build source
+// (Stagefile, Dockerfile/Containerfile, or a variant of either) without the
+// compile / write side effects resolveDockerfile now has — for callers that
+// only need existence, not a build-ready filename.
+func HasContainerBuildFile(dir string) bool {
+	if len(stagefile.SourceNames(dir)) > 0 {
+		return true
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() && IsContainerBuildFileName(e.Name()) {
+			return true
+		}
+	}
+	return false
+}

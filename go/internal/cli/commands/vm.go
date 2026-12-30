@@ -16,7 +16,6 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/osimage"
@@ -162,26 +161,8 @@ func createVM(out io.Writer, name, image, version string, diskGiB int, nightly b
 	return createVMContext(context.Background(), out, name, image, version, diskGiB, nightly, pr, archFlag)
 }
 
-// resolveCreateArch is the guest architecture a new simulator gets: the flag
-// when given, ARM64 for a local image without it (existing scripts pass ARM64
-// images), and this host's default otherwise. Native Windows runs only the
-// ARM64 guest.
 func resolveCreateArch(flag, image, goos string) (vm.Arch, error) {
-	arch := defaultGuestArchFn()
-	switch {
-	case flag != "":
-		parsed, err := vm.ParseArch(flag)
-		if err != nil {
-			return "", err
-		}
-		arch = parsed
-	case image != "":
-		arch = vm.ArchARM64
-	}
-	if arch == vm.ArchAMD64 && goos == "windows" {
-		return "", errors.New("--arch amd64 is not available on native Windows: the simulator there runs the ARM64 guest")
-	}
-	return arch, nil
+	return managedvm.CreateArch(flag, image, goos, defaultGuestArchFn())
 }
 
 func createVMContext(ctx context.Context, out io.Writer, name, image, version string, diskGiB int, nightly bool, pr int, archFlag string) error {
@@ -211,7 +192,7 @@ func createVMContext(ctx context.Context, out io.Writer, name, image, version st
 	if image != "" && archFlag == "" {
 		fmt.Fprintln(out, "Treating the local image as ARM64; pass --arch amd64 for an x86-64 image.")
 	}
-	diskBytes, err := vmDiskBytes(diskGiB)
+	diskBytes, err := managedvm.DiskBytes(diskGiB)
 	if err != nil {
 		return err
 	}
@@ -236,20 +217,9 @@ func createVMContext(ctx context.Context, out io.Writer, name, image, version st
 		return err
 	}
 
-	// Published images and cached copies are compressed; sniff rather than trust
-	// the extension, exactly as os install does for the same artifacts.
-	stream, err := diskimage.Open(path)
-	if err != nil {
-		return err
-	}
-	defer stream.Close()
-	if err := checkVMImageSpace(store.DiskPath(name), stream.UncompressedSize); err != nil {
-		return err
-	}
-
 	meta := vm.Meta{Arch: arch, ImageVersion: resolvedVersion, ImageSource: vmImageSource(image, nightly, pr)}
-	if err := store.CreateFromContext(ctx, name, stream, stream.UncompressedSize, diskBytes, meta); err != nil {
-		return vmStorageError(err, store.DiskPath(name), stream.UncompressedSize, diskBytes)
+	if err := vmDiskAvailBytes.CreateDisk(ctx, store, name, path, diskBytes, meta, nil); err != nil {
+		return err
 	}
 	fmt.Fprintf(out, "Created VM %q. Start it with 'wendy vm start %s'.\n", name, name)
 	return nil
@@ -819,7 +789,7 @@ func pickVMName(action string) (string, error) {
 // The VM's manifest key is its WENDYOS_BOARD_ID (vm.Arch.BoardID), the same
 // string the image bakes into /etc/wendyos/device-type. Every board is keyed
 // that way, so it is not a name to choose freely.
-const vmStorageKey = "disk"
+const vmStorageKey = managedvm.StorageKey
 
 // fetchPublishedVMImage resolves the published VM image, downloading it if the
 // cache does not already hold it. It returns the local path and the version tag

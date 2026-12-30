@@ -2142,39 +2142,3 @@ func isCommandAvailable(name string) bool {
 	_, err := exec.LookPath(name)
 	return err == nil
 }
-
-// defaultEntitlements returns sensible default entitlements based on project type and template.
-// Used by helpers.go when auto-generating a wendy.json during build.
-func defaultEntitlements(projectType, template string) []appconfig.Entitlement {
-	// ESP-IDF targets run on bare-metal microcontrollers, which don't support
-	// the entitlement-gated capabilities (network, audio, GPU, Bluetooth).
-	if projectType == "esp-idf" {
-		return nil
-	}
-
-	entitlements := []appconfig.Entitlement{
-		{Type: appconfig.EntitlementNetwork},
-	}
-
-	switch template {
-	case "voice-assistant":
-		entitlements = append(entitlements,
-			appconfig.Entitlement{Type: appconfig.EntitlementAudio},
-			appconfig.Entitlement{Type: appconfig.EntitlementGPU},
-			appconfig.Entitlement{Type: appconfig.EntitlementBluetooth},
-		)
-	case "speech-to-text":
-		entitlements = append(entitlements,
-			appconfig.Entitlement{Type: appconfig.EntitlementAudio},
-			appconfig.Entitlement{Type: appconfig.EntitlementGPU},
-		)
-	default:
-		if projectType == "python" {
-			entitlements = append(entitlements,
-				appconfig.Entitlement{Type: appconfig.EntitlementGPU},
-			)
-		}
-	}
-
-	return entitlements
-}

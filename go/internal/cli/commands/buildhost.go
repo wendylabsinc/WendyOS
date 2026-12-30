@@ -12,13 +12,13 @@ import (
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectload"
 	"github.com/wendylabsinc/wendy/go/remotebuild"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
@@ -44,11 +44,7 @@ var errBuilderWithBuildHost = errors.New("--builder selects a local image builde
 var loadBuildHostDefault = configBuildHostDefault
 
 func configBuildHostDefault() (string, error) {
-	cfg, err := config.Load()
-	if err != nil {
-		return "", fmt.Errorf("loading config: %w", err)
-	}
-	return strings.TrimSpace(cfg.DefaultBuildHost), nil
+	return projectload.DefaultBuildHost()
 }
 
 // resolveBuildHostName returns the device that should build, most explicit
@@ -91,17 +87,8 @@ func resolveAndValidateRunBuildHost(flagValue, builder string) (string, error) {
 	return host, nil
 }
 
-// rejectUnsupportedBuildHostProject refuses --build-host for a project shape the
-// remote path cannot build. What is left after WDY-3120 is the set that never
-// produces a container image from a build context: Compose, provider targets,
-// Xcode, and host-toolchain Swift. Multi-service projects are NOT in it —
-// each service is an ordinary container image build and goes remote like any
-// other (see buildServicesRemote).
 func rejectUnsupportedBuildHostProject(host, project string) error {
-	if strings.TrimSpace(host) == "" {
-		return nil
-	}
-	return fmt.Errorf("build host %s cannot build %s; remote builds support Dockerfile/Stagefile container image projects only (remove --build-host or clear defaultBuildHost to build locally)", host, project)
+	return projectload.CheckBuildHost(host, project)
 }
 
 // rejectMultiServiceFleetRun refuses a fleet deploy of a service group.

@@ -138,18 +138,6 @@ func (r Robots) Reconcile(ctx context.Context, conn *grpcclient.AgentConnection,
 // runtime is absent without recursively taking the same lock.
 func (r Robots) reconcileLocked(ctx context.Context, conn *grpcclient.AgentConnection, store *vm.Store, update bool) error {
 	name := conn.SimulatorName
-	if update {
-		if err := store.UpdateRobotProfile(name, func(p *vm.RobotProfile) error {
-			runtime, err := RuntimeForKind(p.Kind)
-			if err != nil {
-				return err
-			}
-			p.SourceDigest, p.PolicyBundle, p.RuntimeDigest = runtime.SourceDigest(), runtime.PolicyBundle, ""
-			return nil
-		}); err != nil {
-			return err
-		}
-	}
 	profile, exists, err := store.ReadRobotProfile(name)
 	if err != nil {
 		return err
@@ -161,14 +149,36 @@ func (r Robots) reconcileLocked(ctx context.Context, conn *grpcclient.AgentConne
 	if err != nil {
 		return err
 	}
-	if err := runtime.validateSource(name, profile); err != nil {
-		return err
+	if !update {
+		if err := runtime.validateSource(name, profile); err != nil {
+			return err
+		}
 	}
 	if err := r.ValidateResources(conn, profile); err != nil {
 		return err
 	}
 	if err := RequireCapability(ctx, conn, profile.Kind); err != nil {
 		return err
+	}
+	if update {
+		// Do not replace a pin for an unverified target or overwrite an edit
+		// made while checking the running guest.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, err := MatchingVM(conn, r.Statuses); err != nil {
+			return err
+		}
+		if err := store.UpdateRobotProfile(name, func(p *vm.RobotProfile) error {
+			if *p != profile {
+				return fmt.Errorf("VM %q profile changed during verification; retry the runtime update", name)
+			}
+			p.SourceDigest, p.PolicyBundle, p.RuntimeDigest = runtime.SourceDigest(), runtime.PolicyBundle, ""
+			profile = *p
+			return nil
+		}); err != nil {
+			return err
+		}
 	}
 	port, err := r.SandboxPort(store, ctx, name)
 	if err != nil {

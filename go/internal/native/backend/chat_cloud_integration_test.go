@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/chat"
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/assets"
+	"github.com/wendylabsinc/wendy/go/internal/shared/deviceconnect"
 )
 
 // Explicit opt-in: this test sends a short inference request to a real device.
@@ -24,7 +24,7 @@ func TestCloudChatIntegration(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	conn, err := commands.DesktopConnect(ctx, selector)
+	conn, err := deviceconnect.New(nil).ConnectAgent(ctx, selector)
 	if err != nil {
 		t.Fatal(err)
 	}

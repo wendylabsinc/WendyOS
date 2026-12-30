@@ -1942,7 +1942,7 @@ jobs:
         with:
           persist-credentials: false
       - name: shellcheck install scripts
-        run: shellcheck go/internal/cli/assets/docs/agent.sh go/internal/cli/assets/docs/cli.sh
+        run: shellcheck go/internal/shared/assets/docs/agent.sh go/internal/shared/assets/docs/cli.sh
       - name: shellcheck agent package scripts
         run: shellcheck packaging/linux/fpm/wendy-agent-*.sh .github/scripts/agent-package-scripts_test.sh
       - name: resolver + deferral tests

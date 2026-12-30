@@ -1558,11 +1558,11 @@ func TestLockFallbackWarningNamesWhatWasNotRecorded(t *testing.T) {
 				DevicePins: mxCopyPins(tc.start),
 			}
 			before := mxCopyPins(cfg.DevicePins)
-			changed, refusal := applyDeviceIdentity(cfg, "vm:dev", "127.0.0.1", assetObs("42"))
+			changed, refusal := agentdial.ApplyDeviceIdentity(cfg, "vm:dev", "127.0.0.1", assetObs("42"))
 			if refusal != nil || !changed {
 				t.Fatalf("applyDeviceIdentity = (%v, %v), want a change to record", changed, refusal)
 			}
-			keys := unrecordedPinKeys(before, cfg.DevicePins)
+			keys := agentdial.UnrecordedPinKeys(before, cfg.DevicePins)
 			if !reflect.DeepEqual(keys, tc.want) {
 				t.Fatalf("unrecorded keys = %q, want %q", keys, tc.want)
 			}

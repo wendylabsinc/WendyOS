@@ -3,7 +3,6 @@ package commands
 import (
 	"context"
 	"errors"
-	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 	"io"
 	"net"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -150,7 +150,7 @@ func TestCloudTunnelOnlyKeepsTunnelForLANDevice(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if existing, err := desktopExistingCloudConnection(tunnelCtx, auth, selector); existing != nil || err != nil {
+			if existing, err := tunnelsession.Existing(tunnelCtx, auth, selector); existing != nil || err != nil {
 				t.Fatalf("tunnel-only lookup reused %v, %v", existing, err)
 			}
 			conn, err := connectCloudDiscoveryDevice(tunnelCtx, auth, asset, "")

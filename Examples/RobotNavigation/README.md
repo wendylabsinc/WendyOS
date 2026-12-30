@@ -68,7 +68,7 @@ because the graph is discoverable. For battery information, Wendy's `device_info
 can use native device telemetry independently of any ROS 2 app.
 
 If RobotNavigation is deployed with its `frameworks.ros2` declaration, normal
-app-scoped inspection works too. See the [robotics diagnostics guide](../../go/internal/cli/assets/docs/integrations/robot-diagnostics.mdx).
+app-scoped inspection works too. See the [robotics diagnostics guide](../../go/internal/shared/assets/docs/integrations/robot-diagnostics.mdx).
 
 ## Required device inputs
 

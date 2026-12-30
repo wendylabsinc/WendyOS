@@ -27,7 +27,7 @@ func stubDockerRuntimePrompt(t *testing.T, action string) {
 		if err := os.Mkdir(appPath, 0700); err != nil {
 			t.Fatal(err)
 		}
-		darwinDockerRuntimes = []dockerRuntime{{name: "Docker Desktop", app: appPath}}
+		darwinDockerRuntimes = []dockerRuntime{{Name: "Docker Desktop", App: appPath}}
 		dockerLookPathFn = func(string) (string, error) { return "/usr/local/bin/docker", nil }
 	}
 	dockerInstallRuntimeFn = func(context.Context) error {

@@ -18,7 +18,7 @@ import (
 type Services struct{}
 
 func (Services) Nearby(ctx context.Context) ([]discovery.Target, error) {
-	return commands.Transport().Nearby(ctx)
+	return transport().Nearby(ctx)
 }
 
 func (Services) Cloud(ctx context.Context) ([]discovery.Target, error) {
@@ -34,17 +34,17 @@ func (Services) EmbeddedMCP(ctx context.Context) (*server.MCPServer, func(), err
 }
 
 func (Services) ConnectTarget(ctx context.Context, selector string) (*grpcclient.AgentConnection, *liteclient.WendyLiteClient, error) {
-	return commands.Transport().ConnectTarget(ctx, selector)
+	return transport().ConnectTarget(ctx, selector)
 }
 
 func (Services) ConnectSecureLAN(ctx context.Context, selector string) (*grpcclient.AgentConnection, error) {
-	return commands.Transport().ConnectSecureLAN(ctx, selector)
+	return transport().ConnectSecureLAN(ctx, selector)
 }
 
 func (Services) ConnectTunnel(ctx context.Context, selector string) (*grpcclient.AgentConnection, error) {
-	return commands.Transport().ConnectTunnel(ctx, selector)
+	return transport().ConnectTunnel(ctx, selector)
 }
 
 func (Services) RecordingConnect(ctx context.Context, selector string, secure bool) (*grpcclient.AgentConnection, error) {
-	return commands.Transport().RecordingConnect(ctx, selector, secure)
+	return transport().RecordingConnect(ctx, selector, secure)
 }

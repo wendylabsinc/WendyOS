@@ -13,6 +13,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/deviceconnect"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/dialfailure"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
@@ -48,7 +49,7 @@ func TestDesktopSecureLANRequiresAuthenticationWithoutTryingPlaintext(t *testing
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			setTempConfig(t, tt.cfg)
-			if _, err := DesktopConnectSecureLAN(context.Background(), secure.Selector); err == nil || !strings.Contains(err.Error(), tt.want) {
+			if _, err := deviceconnect.New(nil).ConnectSecureLAN(context.Background(), secure.Selector); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("got %v, want %q", err, tt.want)
 			}
 		})
@@ -58,7 +59,7 @@ func TestDesktopSecureLANRequiresAuthenticationWithoutTryingPlaintext(t *testing
 		setTempConfig(t, &config.Config{Auth: []config.AuthConfig{*auth}})
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
-		if conn, err := DesktopConnectSecureLAN(ctx, deadAgentAddr(t)); err == nil || conn != nil {
+		if conn, err := deviceconnect.New(nil).ConnectSecureLAN(ctx, deadAgentAddr(t)); err == nil || conn != nil {
 			t.Fatal("secure target unexpectedly connected")
 		}
 	})
@@ -81,7 +82,7 @@ func TestDesktopSecureLANAuthenticatesSelectedAccountAtAdvertisedPort(t *testing
 	t.Cleanup(server.Stop)
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	conn, err := DesktopConnectSecureLAN(ctx, listener.Addr().String())
+	conn, err := deviceconnect.New(nil).ConnectSecureLAN(ctx, listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +98,7 @@ func TestDesktopSecureLANAuthenticatesSelectedAccountAtAdvertisedPort(t *testing
 	if err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if wrong, err := DesktopConnectSecureLAN(ctx, listener.Addr().String()); err == nil || wrong != nil {
+	if wrong, err := deviceconnect.New(nil).ConnectSecureLAN(ctx, listener.Addr().String()); err == nil || wrong != nil {
 		t.Fatal("used another account's certificate after switching accounts")
 	}
 }
@@ -185,7 +186,7 @@ func TestDesktopSecureLANReachesMTLSListenerAbovePlaintextPort(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	conn, err := DesktopConnectSecureLAN(ctx, device.Selector)
+	conn, err := deviceconnect.New(nil).ConnectSecureLAN(ctx, device.Selector)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +244,7 @@ func TestDesktopSecureLANRenewsExpiredSelectedAccount(t *testing.T) {
 			t.Cleanup(server.Stop)
 			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 			defer cancel()
-			transport := Transport()
+			transport := deviceconnect.New(nil)
 			transport.PrepareCertificate = prepareDefaultCloudCertificate
 			conn, err := transport.ConnectSecureLAN(ctx, listener.Addr().String())
 			if calls != 1 {

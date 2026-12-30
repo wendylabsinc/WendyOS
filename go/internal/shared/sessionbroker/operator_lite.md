@@ -54,4 +54,4 @@ The local broker supports Unix sockets on macOS/Linux and per-user named pipes
 on Windows. Host BLE support is available on macOS and Linux; Windows TCP code
 builds, but physical Windows device interoperability is not established.
 For user commands, see the
-[CLI mesh guide](../../cli/assets/docs/development/local-mesh-radio.md).
+[CLI mesh guide](../assets/docs/development/local-mesh-radio.md).

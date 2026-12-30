@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
@@ -99,7 +100,7 @@ func TestDesktopMeshLANUpgradeOwnsRoutesAndReconnect(t *testing.T) {
 		}
 		return &grpcclient.AgentConnection{Host: "192.0.2.1", IsMTLS: true, ExtraClosers: []io.Closer{meshLANCloser(func() error { localClosed.Add(1); return nil })}}, nil
 	}
-	one, err := connectDesktopMeshAgent(f.ctx, f.selector)
+	one, err := meshConnector().Agent(f.ctx, f.selector)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +112,7 @@ func TestDesktopMeshLANUpgradeOwnsRoutesAndReconnect(t *testing.T) {
 	if f.appCalls.Load() != 1 || f.registryCalls.Load() != 1 {
 		t.Fatal("auxiliary mesh routes replaced")
 	}
-	two, err := connectDesktopMeshAgent(f.ctx, f.selector)
+	two, err := meshConnector().Agent(f.ctx, f.selector)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +187,7 @@ func TestDesktopMeshLANFallbackAndScope(t *testing.T) {
 				}
 				return nil, errors.New("unreachable")
 			}
-			c, err := connectDesktopMeshAgent(ctx, f.selector)
+			c, err := meshConnector().Agent(ctx, f.selector)
 			refused := mode == "wrong credential" || mode == "wrong target" || mode == "account changed" || mode == "certificate changed" || mode == "generation changed"
 			if refused {
 				if err == nil || c != nil {
@@ -217,7 +218,7 @@ func TestDesktopMeshLANClosesCancelledWinner(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		c, e := connectDesktopMeshAgent(f.ctx, f.selector)
+		c, e := meshConnector().Agent(f.ctx, f.selector)
 		if c != nil {
 			c.Close()
 		}
@@ -243,12 +244,12 @@ func TestDesktopMeshLANStaleHintHasBoundedFallback(t *testing.T) {
 		return nil, ctx.Err()
 	}
 	start := time.Now()
-	c, err := connectDesktopMeshAgent(f.ctx, f.selector)
+	c, err := meshConnector().Agent(f.ctx, f.selector)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if c.Host != f.selector || time.Since(start) > cloudLANBudget+time.Second {
+	if c.Host != f.selector || time.Since(start) > agentroute.LANBudget+time.Second {
 		t.Fatal("stale LAN hint blocked authenticated mesh fallback")
 	}
 	f.auth.Name = "other-profile"
@@ -290,7 +291,7 @@ func TestDesktopMeshLANAuthenticatesExactDeviceAndPins(t *testing.T) {
 			}
 			desktopMeshLocalCandidates = func(meshid.Device) []string { return []string{listener.Addr().String()} }
 			desktopLocalDial = dialDesktopLocal
-			c, err := connectDesktopMeshAgent(f.ctx, f.selector)
+			c, err := meshConnector().Agent(f.ctx, f.selector)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -111,7 +111,7 @@ jobs:
           if not diff.strip():
               print('Empty diff — skipping')
               raise SystemExit(0)
-          docs_prefix = 'go/internal/cli/assets/docs/'
+          docs_prefix = 'go/internal/shared/assets/docs/'
           docs_root = pathlib.Path(docs_prefix).resolve()
           changed_paths = [path.decode('utf-8') for path in pathlib.Path('pr.paths').read_bytes().split(b'\0') if path]
           try:

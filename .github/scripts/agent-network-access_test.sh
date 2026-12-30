@@ -4,7 +4,7 @@
 # shellcheck disable=SC1091,SC2034,SC2329
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-AGENT="${REPO_ROOT}/go/internal/cli/assets/docs/agent.sh"
+AGENT="${REPO_ROOT}/go/internal/shared/assets/docs/agent.sh"
 TEST_DIR="$(mktemp -d)"
 trap 'rm -rf "$TEST_DIR"' EXIT
 

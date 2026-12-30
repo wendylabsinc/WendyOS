@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -950,16 +951,16 @@ func TestEnsureDockerDaemon_DarwinUsesBundledCLIWhenRuntimeInstalledButDockerMis
 	}
 
 	darwinDockerRuntimes = []dockerRuntime{{
-		name:        "Docker Desktop",
-		app:         appPath,
-		cliPaths:    []string{cliPath},
-		cliLinkHint: "link Docker Desktop CLI tools",
+		Name:        "Docker Desktop",
+		App:         appPath,
+		CLIPaths:    []string{cliPath},
+		CLILinkHint: "link Docker Desktop CLI tools",
 	}}
 	t.Setenv("PATH", filepath.Join(dir, "no-docker-on-path"))
 	cliDir := filepath.Dir(cliPath)
 
 	dockerLookPathFn = func(file string) (string, error) {
-		if file == "docker" && pathHasDir(os.Getenv("PATH"), cliDir) {
+		if file == "docker" && slices.Contains(filepath.SplitList(os.Getenv("PATH")), cliDir) {
 			return cliPath, nil
 		}
 		return "", errors.New("not found")
@@ -967,7 +968,7 @@ func TestEnsureDockerDaemon_DarwinUsesBundledCLIWhenRuntimeInstalledButDockerMis
 	versionChecks := 0
 	dockerVersionOKFn = func(context.Context) bool {
 		versionChecks++
-		return pathHasDir(os.Getenv("PATH"), cliDir)
+		return slices.Contains(filepath.SplitList(os.Getenv("PATH")), cliDir)
 	}
 	dockerOpenRuntimeFn = func(context.Context, string) error {
 		t.Fatal("should not open Docker Desktop once bundled CLI works")
@@ -982,7 +983,7 @@ func TestEnsureDockerDaemon_DarwinUsesBundledCLIWhenRuntimeInstalledButDockerMis
 	if err := ensureDockerDaemonForHostOS(context.Background(), dockerHostOSDarwin); err != nil {
 		t.Fatalf("ensureDockerDaemonForHostOS: %v", err)
 	}
-	if !pathHasDir(os.Getenv("PATH"), cliDir) {
+	if !slices.Contains(filepath.SplitList(os.Getenv("PATH")), cliDir) {
 		t.Fatalf("PATH = %q, want bundled CLI dir %q", os.Getenv("PATH"), cliDir)
 	}
 	if versionChecks < 2 {
@@ -1013,10 +1014,10 @@ func TestEnsureDockerDaemon_DarwinRuntimeInstalledButDockerCLIMissingDiagnostic(
 	}
 
 	darwinDockerRuntimes = []dockerRuntime{{
-		name:        "Docker Desktop",
-		app:         appPath,
-		cliPaths:    []string{filepath.Join(appPath, "Contents", "Resources", "bin", "docker")},
-		cliLinkHint: "link Docker Desktop CLI tools",
+		Name:        "Docker Desktop",
+		App:         appPath,
+		CLIPaths:    []string{filepath.Join(appPath, "Contents", "Resources", "bin", "docker")},
+		CLILinkHint: "link Docker Desktop CLI tools",
 	}}
 	t.Setenv("PATH", filepath.Join(dir, "no-docker-on-path"))
 	dockerLookPathFn = func(string) (string, error) { return "", errors.New("not found") }
@@ -1067,16 +1068,16 @@ func TestEnsureDockerDaemon_WindowsUsesBundledCLIWhenDockerDesktopInstalledButDo
 	}
 
 	windowsDockerRuntimes = []dockerRuntime{{
-		name:        "Docker Desktop",
-		app:         appPath,
-		cliPaths:    []string{cliPath},
-		cliLinkHint: "add Docker Desktop CLI tools to PATH",
+		Name:        "Docker Desktop",
+		App:         appPath,
+		CLIPaths:    []string{cliPath},
+		CLILinkHint: "add Docker Desktop CLI tools to PATH",
 	}}
 	t.Setenv("PATH", filepath.Join(dir, "no-docker-on-path"))
 	cliDir := filepath.Dir(cliPath)
 
 	dockerLookPathFn = func(file string) (string, error) {
-		if file == "docker" && pathHasDir(os.Getenv("PATH"), cliDir) {
+		if file == "docker" && slices.Contains(filepath.SplitList(os.Getenv("PATH")), cliDir) {
 			return cliPath, nil
 		}
 		return "", errors.New("not found")
@@ -1084,13 +1085,13 @@ func TestEnsureDockerDaemon_WindowsUsesBundledCLIWhenDockerDesktopInstalledButDo
 	versionChecks := 0
 	dockerVersionOKFn = func(context.Context) bool {
 		versionChecks++
-		return pathHasDir(os.Getenv("PATH"), cliDir)
+		return slices.Contains(filepath.SplitList(os.Getenv("PATH")), cliDir)
 	}
 
 	if err := ensureDockerDaemonForHostOS(context.Background(), dockerHostOSWindows); err != nil {
 		t.Fatalf("ensureDockerDaemonForHostOS: %v", err)
 	}
-	if !pathHasDir(os.Getenv("PATH"), cliDir) {
+	if !slices.Contains(filepath.SplitList(os.Getenv("PATH")), cliDir) {
 		t.Fatalf("PATH = %q, want bundled CLI dir %q", os.Getenv("PATH"), cliDir)
 	}
 	if versionChecks < 2 {
@@ -1115,10 +1116,10 @@ func TestEnsureDockerDaemon_WindowsRuntimeInstalledButDockerCLIMissingDiagnostic
 	}
 
 	windowsDockerRuntimes = []dockerRuntime{{
-		name:        "Docker Desktop",
-		app:         appPath,
-		cliPaths:    []string{filepath.Join(dir, "resources", "bin", "docker.exe")},
-		cliLinkHint: "repair Docker Desktop CLI tools",
+		Name:        "Docker Desktop",
+		App:         appPath,
+		CLIPaths:    []string{filepath.Join(dir, "resources", "bin", "docker.exe")},
+		CLILinkHint: "repair Docker Desktop CLI tools",
 	}}
 	t.Setenv("PATH", filepath.Join(dir, "no-docker-on-path"))
 	dockerLookPathFn = func(string) (string, error) { return "", errors.New("not found") }

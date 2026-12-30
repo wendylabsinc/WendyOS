@@ -12,5 +12,5 @@ Edit `scene.json` or `assets/ramp.obj` in your editor or with a coding agent.
 Successful changes reset and pause the same sandbox. Resume and acquire control
 again in the browser. Stop watch with Ctrl+C; the VM and last scene keep running.
 Keep `.wendy-simulation.json` local (add it to your Git ignore file).
-See the [full workflow](../../go/internal/cli/assets/docs/installation/live-simulation-projects.mdx)
+See the [full workflow](../../go/internal/shared/assets/docs/installation/live-simulation-projects.mdx)
 for limits, lifecycle behavior, and recovery.
