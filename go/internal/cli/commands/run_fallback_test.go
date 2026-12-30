@@ -11,8 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -173,7 +174,7 @@ func TestRunRegistryFallbackPreservesMissingChunkCapability(t *testing.T) {
 				}
 			}
 			cfg := &appconfig.AppConfig{AppID: "fallback-fixture"}
-			opts := runOptions{builder: imageBuilderAppleContainer, chunking: tc.mode, managedRobot: true, yes: true}
+			opts := runOptions{builder: imagebuild.ImageBuilderAppleContainer, chunking: tc.mode, managedRobot: true, yes: true}
 			err := runWithAgentRecorded(t.Context(), conn, dir, cfg, opts, newDeployMetrics(opts))
 			if tc.wantRegistry {
 				if registry.calls != 1 || !errors.Is(err, errRegistryAuth) {
@@ -207,19 +208,19 @@ func (c *fallbackProvisioningClient) IsProvisioned(context.Context, *agentpb.IsP
 func setupCloudRunFixture(t *testing.T) {
 	t.Helper()
 
-	oldCommand, oldLookPath := imageBuilderCommandContext, imageBuilderLookPath
-	oldGOOS, oldGOARCH := imageBuilderHostGOOS, imageBuilderHostGOARCH
+	oldCommand, oldLookPath := imagebuild.ImageBuilderCommandContext, imagebuild.ImageBuilderLookPath
+	oldGOOS, oldGOARCH := imagebuild.ImageBuilderHostGOOS, imagebuild.ImageBuilderHostGOARCH
 	t.Cleanup(func() {
-		imageBuilderCommandContext, imageBuilderLookPath = oldCommand, oldLookPath
-		imageBuilderHostGOOS, imageBuilderHostGOARCH = oldGOOS, oldGOARCH
+		imagebuild.ImageBuilderCommandContext, imagebuild.ImageBuilderLookPath = oldCommand, oldLookPath
+		imagebuild.ImageBuilderHostGOOS, imagebuild.ImageBuilderHostGOARCH = oldGOOS, oldGOARCH
 	})
 	t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
 	t.Setenv("WENDY_AGENT_SOCKET", "")
-	imageBuilderHostGOOS = func() string { return "darwin" }
-	imageBuilderHostGOARCH = func() string { return "arm64" }
-	imageBuilderLookPath = func(string) (string, error) { return "/fixture/container", nil }
+	imagebuild.ImageBuilderHostGOOS = func() string { return "darwin" }
+	imagebuild.ImageBuilderHostGOARCH = func() string { return "arm64" }
+	imagebuild.ImageBuilderLookPath = func(string) (string, error) { return "/fixture/container", nil }
 	fakeCommand := fakeImageBuilderCommandContext(filepath.Join(t.TempDir(), "builder.log"))
-	imageBuilderCommandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+	imagebuild.ImageBuilderCommandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
 		if len(args) >= 2 && args[0] == "image" && args[1] == "save" {
 			for i := 2; i+1 < len(args); i++ {
 				if args[i] == "-o" {
@@ -284,7 +285,7 @@ func TestCloudRunConnectionDropBeforeStarted(t *testing.T) {
 			registry := &fallbackProvisioningClient{}
 			conn := &grpcclient.AgentConnection{Host: "jetson", IsCloudV2: true, ContainerService: client, ProvisioningService: registry}
 			conn.CacheAgentVersion(&agentpb.GetAgentVersionResponse{Os: "linux", CpuArchitecture: "arm64"})
-			opts := runOptions{builder: imageBuilderAppleContainer, chunking: chunkingAuto, managedRobot: true, yes: true}
+			opts := runOptions{builder: imagebuild.ImageBuilderAppleContainer, chunking: chunkingAuto, managedRobot: true, yes: true}
 			err := runWithAgentRecorded(t.Context(), conn, dir, &appconfig.AppConfig{AppID: "cloud-start-fixture"}, opts, newDeployMetrics(opts))
 			if !errors.Is(err, cause) || registry.calls != 0 {
 				t.Fatalf("err=%v registry calls=%d", err, registry.calls)

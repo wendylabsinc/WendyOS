@@ -18,6 +18,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
@@ -255,7 +256,7 @@ func TestDetachedRunFastPathStillReportsURL(t *testing.T) {
 			isolateFingerprintCache(t)
 			const layer = "sha256:detached-test"
 			cfg := &appconfig.AppConfig{AppID: "app", Entitlements: []appconfig.Entitlement{{Type: "http", Port: 8080}}}
-			saveDeployFingerprint(cfg.AppID, "device", deployFingerprint{InputHash: "input", LayerDiffIDs: []string{layer}})
+			imagebuild.SaveDeployFingerprint(cfg.AppID, "device", imagebuild.DeployFingerprint{InputHash: "input", LayerDiffIDs: []string{layer}})
 			client := &fastPathContainerClient{appName: cfg.AppID, state: state, presentLayers: map[string]bool{layer: true}}
 			conn := &grpcclient.AgentConnection{Host: "192.0.2.5", Addr: "192.0.2.5:50051", ContainerService: client}
 			stdout, _ := captureBoth(t, func() {
@@ -315,7 +316,7 @@ func TestDetachedJSONChunkPushHeartbeatStaysOnStderr(t *testing.T) {
 			return &agentpb.QueryLayersResponse{Present: []*agentpb.PresentLayer{{DiffId: diffID, Size: 4096}}}
 		},
 	}
-	layers := []localLayer{{
+	layers := []imagebuild.LocalLayer{{
 		Digest:    "sha256:" + sha256Hex([]byte("compressed-bytes")),
 		DiffID:    diffID,
 		MediaType: "application/vnd.oci.image.layer.v1.tar+gzip",

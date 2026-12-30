@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 )
 
 func TestGeneratedPythonRuntimeRequirement(t *testing.T) {
@@ -20,7 +22,7 @@ func TestGeneratedPythonRuntimeRequirement(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "pyproject.toml"), []byte("[project]\nrequires-python = '"+tc.requirement+"'\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			file, err := generatePythonDockerfile(dir, false)
+			file, err := imagebuild.GeneratePythonDockerfile(dir, false)
 			if tc.want == "" {
 				if err == nil {
 					t.Fatal("incompatible/unsupported requirement accepted")
@@ -49,7 +51,7 @@ func TestPythonRuntimeInvalidTOML(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "pyproject.toml"), []byte("[project"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := generatePythonDockerfile(dir, false); err == nil {
+	if _, err := imagebuild.GeneratePythonDockerfile(dir, false); err == nil {
 		t.Fatal("invalid TOML accepted")
 	}
 }

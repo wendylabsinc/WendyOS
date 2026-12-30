@@ -12,8 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 )
 
 // The registry trusts only the root. It must receive the operator's issuer
@@ -51,22 +52,22 @@ func TestRegistryClientIntermediateChain(t *testing.T) {
 				url := ""
 				switch mode {
 				case "http-proxy":
-					proxy, err := startMTLSRegistryHTTPProxy(target, leafPEM, keyPEM, chainPEM)
+					proxy, err := cliBuilder.StartMTLSRegistryHTTPProxy(target, leafPEM, keyPEM, chainPEM)
 					if err != nil {
 						t.Fatal(err)
 					}
 					defer proxy.Close()
 					url = "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(proxy.Port()))
 				case "tcp-proxy", "tunnel":
-					var proxy *registryProxy
+					var proxy *imagebuild.RegistryProxy
 					if mode == "tcp-proxy" {
 						proxy, err = startMTLSRegistryProxy(ctx, target)
 					} else {
-						dial, dialErr := tlsClientDialer(leafPEM, keyPEM, chainPEM, func(ctx context.Context) (net.Conn, error) { return (&net.Dialer{}).DialContext(ctx, "tcp", target) })
+						dial, dialErr := imagebuild.TlsClientDialer(leafPEM, keyPEM, chainPEM, func(ctx context.Context) (net.Conn, error) { return (&net.Dialer{}).DialContext(ctx, "tcp", target) })
 						if dialErr != nil {
 							t.Fatal(dialErr)
 						}
-						proxy, err = startRegistryProxyWithDialer(ctx, "127.0.0.1:0", dial)
+						proxy, err = imagebuild.StartRegistryProxyWithDialer(ctx, "127.0.0.1:0", dial)
 					}
 					if err != nil {
 						t.Fatal(err)
@@ -78,7 +79,7 @@ func TestRegistryClientIntermediateChain(t *testing.T) {
 					// BuildKit and use it in a real mutual-TLS exchange instead.
 					t.Setenv("PATH", t.TempDir())
 					dir := t.TempDir()
-					if _, err := ensureMTLSBuilder(ctx, dir, target, "/certs", io.Discard); err == nil {
+					if _, err := cliBuilder.EnsureMTLSBuilder(ctx, dir, target, "/certs", io.Discard); err == nil {
 						t.Fatal("expected unavailable Docker")
 					}
 					cert, err := tls.LoadX509KeyPair(filepath.Join(dir, "certs", "client-cert.pem"), filepath.Join(dir, "certs", "client-key.pem"))
@@ -148,7 +149,7 @@ func TestRegistryProxyUsesConnectedOrganization(t *testing.T) {
 					return (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
 				}
 			}
-			addr, _, closeProxy, lastDialErr, err := resolveRegistryForSwiftAgent(t.Context(), conn, port)
+			addr, _, closeProxy, lastDialErr, err := cliBuilder.ResolveRegistryForSwiftAgent(t.Context(), conn, port)
 			if err != nil {
 				t.Fatal(err)
 			}

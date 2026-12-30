@@ -12,13 +12,14 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 )
 
 func TestVMRegistryRoutesEveryBuilderToSelectedVM(t *testing.T) {
 	stubVMStatuses(t, runningVM("one", vm.NetUser, 50051), runningVM("two", vm.NetUser, 50053))
-	old := vmRegistryPort
-	t.Cleanup(func() { vmRegistryPort = old })
+	old := imagebuild.VMRegistryPort
+	t.Cleanup(func() { imagebuild.VMRegistryPort = old })
 	ports := map[string]int{}
 	for _, name := range []string{"one", "two"} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, name) }))
@@ -26,7 +27,7 @@ func TestVMRegistryRoutesEveryBuilderToSelectedVM(t *testing.T) {
 		_, port, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
 		ports[name], _ = strconv.Atoi(port)
 	}
-	vmRegistryPort = func(_ context.Context, name string) (int, error) { return ports[name], nil }
+	imagebuild.VMRegistryPort = func(_ context.Context, name string) (int, error) { return ports[name], nil }
 	for _, builder := range []string{"swift", "docker", "apple"} {
 		for i, name := range []string{"one", "two"} {
 			conn := &grpcclient.AgentConnection{Host: "127.0.0.1", Addr: fmt.Sprintf("127.0.0.1:%d", 50051+2*i)}
@@ -35,11 +36,11 @@ func TestVMRegistryRoutesEveryBuilderToSelectedVM(t *testing.T) {
 			var err error
 			switch builder {
 			case "swift":
-				addr, _, done, _, err = resolveRegistryForSwiftAgent(context.Background(), conn, 5000)
+				addr, _, done, _, err = cliBuilder.ResolveRegistryForSwiftAgent(context.Background(), conn, 5000)
 			case "docker":
-				addr, done, _, err = resolveRegistryForAgent(context.Background(), conn, 5000)
+				addr, done, _, err = cliBuilder.ResolveRegistryForAgent(context.Background(), conn, 5000)
 			case "apple":
-				addr, done, _, _, err = resolveRegistryForAppleContainer(context.Background(), conn, 5000)
+				addr, done, _, _, err = cliBuilder.ResolveRegistryForAppleContainer(context.Background(), conn, 5000)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -61,9 +62,9 @@ func TestVMRegistryRoutesEveryBuilderToSelectedVM(t *testing.T) {
 			}
 		}
 	}
-	vmRegistryPort = func(context.Context, string) (int, error) { return 0, fmt.Errorf("monitor unavailable") }
+	imagebuild.VMRegistryPort = func(context.Context, string) (int, error) { return 0, fmt.Errorf("monitor unavailable") }
 	conn := &grpcclient.AgentConnection{Host: "127.0.0.1", Addr: "127.0.0.1:50053"}
-	if _, _, _, _, err := resolveRegistryForSwiftAgent(context.Background(), conn, 5000); err == nil {
+	if _, _, _, _, err := cliBuilder.ResolveRegistryForSwiftAgent(context.Background(), conn, 5000); err == nil {
 		t.Fatal("fell back to another VM's registry")
 	}
 }
@@ -86,19 +87,19 @@ func TestNamedVMRegistryFailsClosedWhenTargetChanges(t *testing.T) {
 				conn.Addr = "localhost:bad"
 			}
 			stubVMStatuses(t, statuses...)
-			old := vmRegistryPort
-			t.Cleanup(func() { vmRegistryPort = old })
-			vmRegistryPort = func(context.Context, string) (int, error) {
+			old := imagebuild.VMRegistryPort
+			t.Cleanup(func() { imagebuild.VMRegistryPort = old })
+			imagebuild.VMRegistryPort = func(context.Context, string) (int, error) {
 				t.Fatal("attempted registry forwarding for a lost or replaced VM")
 				return 0, nil
 			}
-			if _, _, _, _, err := resolveRegistryForSwiftAgent(context.Background(), conn, 5000); err == nil {
+			if _, _, _, _, err := cliBuilder.ResolveRegistryForSwiftAgent(context.Background(), conn, 5000); err == nil {
 				t.Fatal("Swift fell back to localhost")
 			}
-			if _, _, _, err := resolveRegistryForAgent(context.Background(), conn, 5000); err == nil {
+			if _, _, _, err := cliBuilder.ResolveRegistryForAgent(context.Background(), conn, 5000); err == nil {
 				t.Fatal("Docker fell back to localhost")
 			}
-			if _, _, _, _, err := resolveRegistryForAppleContainer(context.Background(), conn, 5000); err == nil {
+			if _, _, _, _, err := cliBuilder.ResolveRegistryForAppleContainer(context.Background(), conn, 5000); err == nil {
 				t.Fatal("Apple Container fell back to localhost")
 			}
 		})
@@ -109,14 +110,14 @@ func TestNamedVMEndpointMatchRetainsIdentityForPlaintextAndTLS(t *testing.T) {
 	stubVMStatuses(t, runningVM("one", vm.NetUser, 50051), runningVM("two", vm.NetUser, 50053))
 	for _, port := range []int{50053, 50054} {
 		conn := &grpcclient.AgentConnection{Host: "127.0.0.1", Addr: fmt.Sprintf("127.0.0.1:%d", port), SimulatorName: "two"}
-		name, err := userVMForConnection(conn)
+		name, err := cliBuilder.UserVMForConnection(conn)
 		if err != nil || name != "two" {
 			t.Fatalf("named endpoint %d = %q: %v", port, name, err)
 		}
 	}
 	// Native loopback agents still use the ordinary registry path.
 	conn := &grpcclient.AgentConnection{Host: "127.0.0.1", Addr: "127.0.0.1:50100"}
-	if port, err := registryHostPortForAgent(context.Background(), conn, 5000); err != nil || port != 5000 {
+	if port, err := cliBuilder.RegistryHostPortForAgent(context.Background(), conn, 5000); err != nil || port != 5000 {
 		t.Fatalf("native registry = %d: %v", port, err)
 	}
 }

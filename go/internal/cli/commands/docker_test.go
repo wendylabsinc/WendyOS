@@ -30,6 +30,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 )
 
@@ -43,27 +44,27 @@ func mustDetectProjectType(t *testing.T, dir string) string {
 }
 
 func TestBuildAndPushImageWithAppleContainerUsesContainerCLI(t *testing.T) {
-	oldCommand := imageBuilderCommandContext
-	oldLookPath := imageBuilderLookPath
-	oldGOOS := imageBuilderHostGOOS
-	oldGOARCH := imageBuilderHostGOARCH
+	oldCommand := imagebuild.ImageBuilderCommandContext
+	oldLookPath := imagebuild.ImageBuilderLookPath
+	oldGOOS := imagebuild.ImageBuilderHostGOOS
+	oldGOARCH := imagebuild.ImageBuilderHostGOARCH
 	t.Cleanup(func() {
-		imageBuilderCommandContext = oldCommand
-		imageBuilderLookPath = oldLookPath
-		imageBuilderHostGOOS = oldGOOS
-		imageBuilderHostGOARCH = oldGOARCH
+		imagebuild.ImageBuilderCommandContext = oldCommand
+		imagebuild.ImageBuilderLookPath = oldLookPath
+		imagebuild.ImageBuilderHostGOOS = oldGOOS
+		imagebuild.ImageBuilderHostGOARCH = oldGOARCH
 	})
 
 	logFile := filepath.Join(t.TempDir(), "commands.log")
-	imageBuilderCommandContext = fakeImageBuilderCommandContext(logFile)
-	imageBuilderLookPath = func(file string) (string, error) {
+	imagebuild.ImageBuilderCommandContext = fakeImageBuilderCommandContext(logFile)
+	imagebuild.ImageBuilderLookPath = func(file string) (string, error) {
 		if file == "container" {
 			return "/usr/local/bin/container", nil
 		}
 		return "", errors.New("not found")
 	}
-	imageBuilderHostGOOS = func() string { return "darwin" }
-	imageBuilderHostGOARCH = func() string { return "arm64" }
+	imagebuild.ImageBuilderHostGOOS = func() string { return "darwin" }
+	imagebuild.ImageBuilderHostGOARCH = func() string { return "arm64" }
 
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM scratch\nCOPY app.py .\n"), 0o644); err != nil {
@@ -73,9 +74,9 @@ func TestBuildAndPushImageWithAppleContainerUsesContainerCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err := buildAndPushImageWithBuilder(
+	err := cliBuilder.BuildAndPushImageWithBuilder(
 		context.Background(),
-		imageBuilderAppleContainer,
+		imagebuild.ImageBuilderAppleContainer,
 		dir,
 		"127.0.0.1:5000",
 		"127.0.0.1:5000/test-app:latest",
@@ -92,11 +93,11 @@ func TestBuildAndPushImageWithAppleContainerUsesContainerCLI(t *testing.T) {
 		t.Fatalf("buildAndPushImageWithBuilder: %v", err)
 	}
 
-	resolvedDockerfile, err := appleContainerBuildFilePath(dir, "Dockerfile")
+	resolvedDockerfile, err := cliBuilder.AppleContainerBuildFilePath(dir, "Dockerfile")
 	if err != nil {
 		t.Fatal(err)
 	}
-	buildContext, err := appleContainerBuildContextPath(dir)
+	buildContext, err := imagebuild.AppleContainerBuildContextPath(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,20 +123,20 @@ func TestBuildImageToOCILayoutWithAppleContainer(t *testing.T) {
 	// Model a Docker deployment in another process holding the shared builder
 	// lock. Apple Container has independent scheduler/cache state and must not
 	// queue behind it.
-	holder := &processBuildLock{}
-	releaseHolder, err := holder.acquire(context.Background(), io.Discard)
+	holder := &imagebuild.ProcessBuildLock{}
+	releaseHolder, err := holder.Acquire(context.Background(), io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer releaseHolder()
-	originalBuildLock := buildLock
-	buildLock = &processBuildLock{}
-	defer func() { buildLock = originalBuildLock }()
+	originalBuildLock := imagebuild.BuildLock
+	imagebuild.BuildLock = &imagebuild.ProcessBuildLock{}
+	defer func() { imagebuild.BuildLock = originalBuildLock }()
 
-	oldCommand := imageBuilderCommandContext
-	t.Cleanup(func() { imageBuilderCommandContext = oldCommand })
+	oldCommand := imagebuild.ImageBuilderCommandContext
+	t.Cleanup(func() { imagebuild.ImageBuilderCommandContext = oldCommand })
 	logFile := filepath.Join(t.TempDir(), "commands.log")
-	imageBuilderCommandContext = fakeImageBuilderCommandContext(logFile)
+	imagebuild.ImageBuilderCommandContext = fakeImageBuilderCommandContext(logFile)
 
 	cwd := t.TempDir()
 	if err := os.WriteFile(filepath.Join(cwd, "Dockerfile"), []byte("FROM scratch\n"), 0o644); err != nil {
@@ -152,8 +153,8 @@ func TestBuildImageToOCILayoutWithAppleContainer(t *testing.T) {
 	// benchmark process startup.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	err = buildImageToOCILayout(ctx, cwd, "Dockerfile", "linux/arm64",
-		map[string]string{"A": "1"}, imageBuilderAppleContainer, dest, io.Discard, io.Discard)
+	err = cliBuilder.BuildImageToOCILayout(ctx, cwd, "Dockerfile", "linux/arm64",
+		map[string]string{"A": "1"}, imagebuild.ImageBuilderAppleContainer, dest, io.Discard, io.Discard)
 	if err != nil {
 		t.Fatalf("buildImageToOCILayout(apple-container): %v", err)
 	}
@@ -183,7 +184,7 @@ func TestRedactBuildArgsForLog(t *testing.T) {
 		"--build-arg", "WENDY_DEBUG=false",
 		".",
 	}
-	got := strings.Join(redactBuildArgsForLog(in), " ")
+	got := strings.Join(imagebuild.RedactBuildArgsForLog(in), " ")
 	if strings.Contains(got, "s3cr3t") {
 		t.Fatalf("redacted command still contains secret value: %s", got)
 	}
@@ -207,7 +208,7 @@ func TestOCILayoutBuildWaitNoticeNonInteractiveGoesToStderr(t *testing.T) {
 
 	var logOutput bytes.Buffer
 	out := captureStderr(t, func() {
-		ociLayoutBuildWaitNotice(context.Background(), "app", &logOutput)()
+		cliBuilder.OCILayoutBuildWaitNotice(context.Background(), "app", &logOutput)()
 	})
 	if !strings.Contains(out, "Waiting for another wendy run of app to release the build cache") {
 		t.Fatalf("missing wait notice on stderr: %q", out)
@@ -226,7 +227,7 @@ func TestOCILayoutBuildWaitNoticeInteractiveGoesToLogOutput(t *testing.T) {
 
 	var logOutput bytes.Buffer
 	out := captureStderr(t, func() {
-		ociLayoutBuildWaitNotice(context.Background(), "app", &logOutput)()
+		cliBuilder.OCILayoutBuildWaitNotice(context.Background(), "app", &logOutput)()
 	})
 	if out != "" {
 		t.Fatalf("interactive notice unexpectedly wrote to stderr: %q", out)
@@ -251,7 +252,7 @@ func TestOCILayoutBuildWaitNoticeQuietInteractiveGoesToStderr(t *testing.T) {
 	ctx := contextWithQuietBuildLog(context.Background(), true)
 	var logOutput bytes.Buffer
 	out := captureStderr(t, func() {
-		ociLayoutBuildWaitNotice(ctx, "app", &logOutput)()
+		cliBuilder.OCILayoutBuildWaitNotice(ctx, "app", &logOutput)()
 	})
 	if !strings.Contains(out, "Waiting for another wendy run of app to release the build cache") {
 		t.Fatalf("missing wait notice on stderr: %q", out)
@@ -274,7 +275,7 @@ func TestOCILayoutBuildWaitNoticeInteractiveNotQuietKnownGapStillUsesLogOutput(t
 	ctx := contextWithQuietBuildLog(context.Background(), false)
 	var logOutput bytes.Buffer
 	out := captureStderr(t, func() {
-		ociLayoutBuildWaitNotice(ctx, "app", &logOutput)()
+		cliBuilder.OCILayoutBuildWaitNotice(ctx, "app", &logOutput)()
 	})
 	if out != "" {
 		t.Fatalf("interactive non-quiet notice unexpectedly wrote to stderr: %q", out)
@@ -293,7 +294,7 @@ func TestAppleContainerPushSchemeRequiresLoopbackRegistry(t *testing.T) {
 		"[::ffff:127.0.0.1]:5000/test-app:latest",
 		"[::ffff:7f00:1]:5000/test-app:latest",
 	} {
-		scheme, err := appleContainerPushScheme(image)
+		scheme, err := imagebuild.AppleContainerPushScheme(image)
 		if err != nil {
 			t.Fatalf("appleContainerPushScheme(%q): %v", image, err)
 		}
@@ -310,7 +311,7 @@ func TestAppleContainerPushSchemeRequiresLoopbackRegistry(t *testing.T) {
 		"my-wendy.local:5000/test-app:latest",
 		"host.docker.internal:5000/test-app:latest",
 	} {
-		if _, err := appleContainerPushScheme(image); err == nil {
+		if _, err := imagebuild.AppleContainerPushScheme(image); err == nil {
 			t.Fatalf("appleContainerPushScheme(%q) = nil, want error", image)
 		}
 	}
@@ -318,7 +319,7 @@ func TestAppleContainerPushSchemeRequiresLoopbackRegistry(t *testing.T) {
 
 func TestLogAppleContainerFallbackOmitsRawError(t *testing.T) {
 	var buf bytes.Buffer
-	logAppleContainerFallback(&buf, errors.New("secret path /tmp/wendy/project"))
+	imagebuild.LogAppleContainerFallback(&buf, errors.New("secret path /tmp/wendy/project"))
 	got := buf.String()
 	if !strings.Contains(got, "[WARN] Apple Container unavailable or failed; falling back to Docker") {
 		t.Fatalf("fallback log = %q, want warning", got)
@@ -329,29 +330,29 @@ func TestLogAppleContainerFallbackOmitsRawError(t *testing.T) {
 }
 
 func TestBuildDockerProjectWithBuilderDefaultsToAppleContainerOnAppleSilicon(t *testing.T) {
-	oldCommand := imageBuilderCommandContext
-	oldLookPath := imageBuilderLookPath
-	oldGOOS := imageBuilderHostGOOS
-	oldGOARCH := imageBuilderHostGOARCH
+	oldCommand := imagebuild.ImageBuilderCommandContext
+	oldLookPath := imagebuild.ImageBuilderLookPath
+	oldGOOS := imagebuild.ImageBuilderHostGOOS
+	oldGOARCH := imagebuild.ImageBuilderHostGOARCH
 	oldDockerBuild := buildDockerProjectWithDocker
 	t.Cleanup(func() {
-		imageBuilderCommandContext = oldCommand
-		imageBuilderLookPath = oldLookPath
-		imageBuilderHostGOOS = oldGOOS
-		imageBuilderHostGOARCH = oldGOARCH
+		imagebuild.ImageBuilderCommandContext = oldCommand
+		imagebuild.ImageBuilderLookPath = oldLookPath
+		imagebuild.ImageBuilderHostGOOS = oldGOOS
+		imagebuild.ImageBuilderHostGOARCH = oldGOARCH
 		buildDockerProjectWithDocker = oldDockerBuild
 	})
 
 	logFile := filepath.Join(t.TempDir(), "commands.log")
-	imageBuilderCommandContext = fakeImageBuilderCommandContext(logFile)
-	imageBuilderLookPath = func(file string) (string, error) {
+	imagebuild.ImageBuilderCommandContext = fakeImageBuilderCommandContext(logFile)
+	imagebuild.ImageBuilderLookPath = func(file string) (string, error) {
 		if file == "container" {
 			return "/usr/local/bin/container", nil
 		}
 		return "", errors.New("not found")
 	}
-	imageBuilderHostGOOS = func() string { return "darwin" }
-	imageBuilderHostGOARCH = func() string { return "arm64" }
+	imagebuild.ImageBuilderHostGOOS = func() string { return "darwin" }
+	imagebuild.ImageBuilderHostGOARCH = func() string { return "arm64" }
 	buildDockerProjectWithDocker = func(dir, imageName, platform, dockerfile string) error {
 		t.Fatal("Docker fallback should not run when Apple Container succeeds")
 		return nil
@@ -366,11 +367,11 @@ func TestBuildDockerProjectWithBuilderDefaultsToAppleContainerOnAppleSilicon(t *
 		t.Fatalf("buildDockerProjectWithBuilder: %v", err)
 	}
 
-	resolvedBuildFile, err := appleContainerBuildFilePath(dir, "Containerfile")
+	resolvedBuildFile, err := cliBuilder.AppleContainerBuildFilePath(dir, "Containerfile")
 	if err != nil {
 		t.Fatal(err)
 	}
-	buildContext, err := appleContainerBuildContextPath(dir)
+	buildContext, err := imagebuild.AppleContainerBuildContextPath(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,32 +386,32 @@ func TestBuildDockerProjectWithBuilderDefaultsToAppleContainerOnAppleSilicon(t *
 }
 
 func TestBuildDockerProjectWithBuilderFallsBackToDockerWhenAutoAppleContainerSystemStoppedDoesNotPrompt(t *testing.T) {
-	oldCommand := imageBuilderCommandContext
-	oldLookPath := imageBuilderLookPath
-	oldGOOS := imageBuilderHostGOOS
-	oldGOARCH := imageBuilderHostGOARCH
+	oldCommand := imagebuild.ImageBuilderCommandContext
+	oldLookPath := imagebuild.ImageBuilderLookPath
+	oldGOOS := imagebuild.ImageBuilderHostGOOS
+	oldGOARCH := imagebuild.ImageBuilderHostGOARCH
 	oldDockerBuild := buildDockerProjectWithDocker
 	oldPrompt := confirmFn
 	t.Cleanup(func() {
-		imageBuilderCommandContext = oldCommand
-		imageBuilderLookPath = oldLookPath
-		imageBuilderHostGOOS = oldGOOS
-		imageBuilderHostGOARCH = oldGOARCH
+		imagebuild.ImageBuilderCommandContext = oldCommand
+		imagebuild.ImageBuilderLookPath = oldLookPath
+		imagebuild.ImageBuilderHostGOOS = oldGOOS
+		imagebuild.ImageBuilderHostGOARCH = oldGOARCH
 		buildDockerProjectWithDocker = oldDockerBuild
 		confirmFn = oldPrompt
 	})
 
 	logFile := filepath.Join(t.TempDir(), "commands.log")
 	t.Setenv("IMAGE_BUILDER_FAIL_STATUS", "1")
-	imageBuilderCommandContext = fakeImageBuilderCommandContext(logFile)
-	imageBuilderLookPath = func(file string) (string, error) {
+	imagebuild.ImageBuilderCommandContext = fakeImageBuilderCommandContext(logFile)
+	imagebuild.ImageBuilderLookPath = func(file string) (string, error) {
 		if file == "container" {
 			return "/usr/local/bin/container", nil
 		}
 		return "", errors.New("not found")
 	}
-	imageBuilderHostGOOS = func() string { return "darwin" }
-	imageBuilderHostGOARCH = func() string { return "arm64" }
+	imagebuild.ImageBuilderHostGOOS = func() string { return "darwin" }
+	imagebuild.ImageBuilderHostGOARCH = func() string { return "arm64" }
 	confirmFn = func(string) bool {
 		t.Fatal("auto Apple Container fallback must not prompt")
 		return false
@@ -436,30 +437,30 @@ func TestBuildDockerProjectWithBuilderFallsBackToDockerWhenAutoAppleContainerSys
 }
 
 func TestBuildDockerProjectWithBuilderFallsBackToDockerWhenAutoAppleContainerFails(t *testing.T) {
-	oldCommand := imageBuilderCommandContext
-	oldLookPath := imageBuilderLookPath
-	oldGOOS := imageBuilderHostGOOS
-	oldGOARCH := imageBuilderHostGOARCH
+	oldCommand := imagebuild.ImageBuilderCommandContext
+	oldLookPath := imagebuild.ImageBuilderLookPath
+	oldGOOS := imagebuild.ImageBuilderHostGOOS
+	oldGOARCH := imagebuild.ImageBuilderHostGOARCH
 	oldDockerBuild := buildDockerProjectWithDocker
 	t.Cleanup(func() {
-		imageBuilderCommandContext = oldCommand
-		imageBuilderLookPath = oldLookPath
-		imageBuilderHostGOOS = oldGOOS
-		imageBuilderHostGOARCH = oldGOARCH
+		imagebuild.ImageBuilderCommandContext = oldCommand
+		imagebuild.ImageBuilderLookPath = oldLookPath
+		imagebuild.ImageBuilderHostGOOS = oldGOOS
+		imagebuild.ImageBuilderHostGOARCH = oldGOARCH
 		buildDockerProjectWithDocker = oldDockerBuild
 	})
 
 	logFile := filepath.Join(t.TempDir(), "commands.log")
 	t.Setenv("IMAGE_BUILDER_FAIL_CONTAINER_BUILD", "1")
-	imageBuilderCommandContext = fakeImageBuilderCommandContext(logFile)
-	imageBuilderLookPath = func(file string) (string, error) {
+	imagebuild.ImageBuilderCommandContext = fakeImageBuilderCommandContext(logFile)
+	imagebuild.ImageBuilderLookPath = func(file string) (string, error) {
 		if file == "container" {
 			return "/usr/local/bin/container", nil
 		}
 		return "", errors.New("not found")
 	}
-	imageBuilderHostGOOS = func() string { return "darwin" }
-	imageBuilderHostGOARCH = func() string { return "arm64" }
+	imagebuild.ImageBuilderHostGOOS = func() string { return "darwin" }
+	imagebuild.ImageBuilderHostGOARCH = func() string { return "arm64" }
 
 	var dockerFallbackCalled bool
 	buildDockerProjectWithDocker = func(dir, imageName, platform, dockerfile string) error {
@@ -660,10 +661,10 @@ func (s *signalingWriter) Write(p []byte) (int, error) {
 // container must not take the fast path: this user's `--builder` would fail
 // with `no builder "<name>" found` (seen with root and wendy sharing a daemon).
 func TestOCIBuilderFastPathNeedsThisUsersRegistration(t *testing.T) {
-	oldCommand := imageBuilderCommandContext
-	t.Cleanup(func() { imageBuilderCommandContext = oldCommand })
+	oldCommand := imagebuild.ImageBuilderCommandContext
+	t.Cleanup(func() { imagebuild.ImageBuilderCommandContext = oldCommand })
 	inspects := 0
-	imageBuilderCommandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+	imagebuild.ImageBuilderCommandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
 		inspects++
 		return exec.CommandContext(ctx, "echo", "true") // the container is running
 	}
@@ -672,7 +673,7 @@ func TestOCIBuilderFastPathNeedsThisUsersRegistration(t *testing.T) {
 	t.Setenv("DOCKER_CONFIG", "")
 	t.Setenv("BUILDX_CONFIG", "")
 
-	if ociBuilderRunningForUser(context.Background(), "wendy-oci") {
+	if imagebuild.OCIBuilderRunningForUser(context.Background(), "wendy-oci") {
 		t.Fatal("took the fast path for a builder this user never created")
 	}
 	if inspects != 0 {
@@ -686,7 +687,7 @@ func TestOCIBuilderFastPathNeedsThisUsersRegistration(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(instances, "wendy-oci"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if !ociBuilderRunningForUser(context.Background(), "wendy-oci") {
+	if !imagebuild.OCIBuilderRunningForUser(context.Background(), "wendy-oci") {
 		t.Fatal("a registered, running builder missed the fast path")
 	}
 }
@@ -697,18 +698,18 @@ func TestOCIBuilderFastPathNeedsThisUsersRegistration(t *testing.T) {
 // returned error must say so, well within the test's own budget.
 func TestBootstrapOCIBuilderTimesOut(t *testing.T) {
 	logFile := filepath.Join(t.TempDir(), "helper.log")
-	oldExec := imageBuilderCommandContext
-	imageBuilderCommandContext = fakeImageBuilderCommandContext(logFile)
-	t.Cleanup(func() { imageBuilderCommandContext = oldExec })
+	oldExec := imagebuild.ImageBuilderCommandContext
+	imagebuild.ImageBuilderCommandContext = fakeImageBuilderCommandContext(logFile)
+	t.Cleanup(func() { imagebuild.ImageBuilderCommandContext = oldExec })
 	t.Setenv("IMAGE_BUILDER_HELPER_SLEEP_MS", "2000")
 
-	oldTimeout := ociBuilderBootstrapTimeout
-	ociBuilderBootstrapTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { ociBuilderBootstrapTimeout = oldTimeout })
+	oldTimeout := imagebuild.OCIBuilderBootstrapTimeout
+	imagebuild.OCIBuilderBootstrapTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { imagebuild.OCIBuilderBootstrapTimeout = oldTimeout })
 
 	var out bytes.Buffer
 	start := time.Now()
-	err := bootstrapOCIBuilder(context.Background(), "wendy-oci", &out)
+	err := imagebuild.BootstrapOCIBuilder(context.Background(), "wendy-oci", &out)
 	elapsed := time.Since(start)
 
 	if err == nil {
@@ -732,9 +733,9 @@ func TestBootstrapOCIBuilderTimesOut(t *testing.T) {
 // on the success path.
 func TestBootstrapOCIBuilderStreamsOutputLive(t *testing.T) {
 	logFile := filepath.Join(t.TempDir(), "helper.log")
-	oldExec := imageBuilderCommandContext
-	imageBuilderCommandContext = fakeImageBuilderCommandContext(logFile)
-	t.Cleanup(func() { imageBuilderCommandContext = oldExec })
+	oldExec := imagebuild.ImageBuilderCommandContext
+	imagebuild.ImageBuilderCommandContext = fakeImageBuilderCommandContext(logFile)
+	t.Cleanup(func() { imagebuild.ImageBuilderCommandContext = oldExec })
 	// Long enough that, once the marker is observed, the non-blocking check
 	// below is reliably still before completion; short enough to keep the
 	// test fast.
@@ -744,7 +745,7 @@ func TestBootstrapOCIBuilderStreamsOutputLive(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- bootstrapOCIBuilder(context.Background(), "wendy-oci", w)
+		done <- imagebuild.BootstrapOCIBuilder(context.Background(), "wendy-oci", w)
 	}()
 
 	select {
@@ -782,14 +783,14 @@ func TestBootstrapOCIBuilderStreamsOutputLive(t *testing.T) {
 // ctx itself is not yet done before claiming the bootstrap-specific timeout.
 func TestBootstrapOCIBuilderParentDeadlineIsNotMisattributed(t *testing.T) {
 	logFile := filepath.Join(t.TempDir(), "helper.log")
-	oldExec := imageBuilderCommandContext
-	imageBuilderCommandContext = fakeImageBuilderCommandContext(logFile)
-	t.Cleanup(func() { imageBuilderCommandContext = oldExec })
+	oldExec := imagebuild.ImageBuilderCommandContext
+	imagebuild.ImageBuilderCommandContext = fakeImageBuilderCommandContext(logFile)
+	t.Cleanup(func() { imagebuild.ImageBuilderCommandContext = oldExec })
 	t.Setenv("IMAGE_BUILDER_HELPER_SLEEP_MS", "2000")
 
-	oldTimeout := ociBuilderBootstrapTimeout
-	ociBuilderBootstrapTimeout = 5 * time.Second // longer than the parent deadline below
-	t.Cleanup(func() { ociBuilderBootstrapTimeout = oldTimeout })
+	oldTimeout := imagebuild.OCIBuilderBootstrapTimeout
+	imagebuild.OCIBuilderBootstrapTimeout = 5 * time.Second // longer than the parent deadline below
+	t.Cleanup(func() { imagebuild.OCIBuilderBootstrapTimeout = oldTimeout })
 
 	// Parent deadline is shorter than both the shrunk-but-still-long
 	// ociBuilderBootstrapTimeout and the helper's sleep, so the parent fires
@@ -799,7 +800,7 @@ func TestBootstrapOCIBuilderParentDeadlineIsNotMisattributed(t *testing.T) {
 
 	var out bytes.Buffer
 	start := time.Now()
-	err := bootstrapOCIBuilder(parentCtx, "wendy-oci", &out)
+	err := imagebuild.BootstrapOCIBuilder(parentCtx, "wendy-oci", &out)
 	elapsed := time.Since(start)
 
 	if err == nil {
@@ -818,19 +819,19 @@ func TestBootstrapOCIBuilderParentDeadlineIsNotMisattributed(t *testing.T) {
 // returns the path to the recorded command log.
 func setupAppleContainerEnsureSeams(t *testing.T) string {
 	t.Helper()
-	oldCommand := imageBuilderCommandContext
-	oldLookPath := imageBuilderLookPath
-	oldGOOS := imageBuilderHostGOOS
-	oldGOARCH := imageBuilderHostGOARCH
+	oldCommand := imagebuild.ImageBuilderCommandContext
+	oldLookPath := imagebuild.ImageBuilderLookPath
+	oldGOOS := imagebuild.ImageBuilderHostGOOS
+	oldGOARCH := imagebuild.ImageBuilderHostGOARCH
 	oldInteractive := isInteractiveTerminalFn
 	oldPrompt := confirmFn
 	oldTimeout := appleContainerStartTimeout
 	oldPoll := appleContainerStatusPollInterval
 	t.Cleanup(func() {
-		imageBuilderCommandContext = oldCommand
-		imageBuilderLookPath = oldLookPath
-		imageBuilderHostGOOS = oldGOOS
-		imageBuilderHostGOARCH = oldGOARCH
+		imagebuild.ImageBuilderCommandContext = oldCommand
+		imagebuild.ImageBuilderLookPath = oldLookPath
+		imagebuild.ImageBuilderHostGOOS = oldGOOS
+		imagebuild.ImageBuilderHostGOARCH = oldGOARCH
 		isInteractiveTerminalFn = oldInteractive
 		confirmFn = oldPrompt
 		appleContainerStartTimeout = oldTimeout
@@ -838,15 +839,15 @@ func setupAppleContainerEnsureSeams(t *testing.T) string {
 	})
 
 	logFile := filepath.Join(t.TempDir(), "commands.log")
-	imageBuilderCommandContext = fakeImageBuilderCommandContext(logFile)
-	imageBuilderLookPath = func(file string) (string, error) {
+	imagebuild.ImageBuilderCommandContext = fakeImageBuilderCommandContext(logFile)
+	imagebuild.ImageBuilderLookPath = func(file string) (string, error) {
 		if file == "container" {
 			return "/usr/local/bin/container", nil
 		}
 		return "", errors.New("not found")
 	}
-	imageBuilderHostGOOS = func() string { return "darwin" }
-	imageBuilderHostGOARCH = func() string { return "arm64" }
+	imagebuild.ImageBuilderHostGOOS = func() string { return "darwin" }
+	imagebuild.ImageBuilderHostGOARCH = func() string { return "arm64" }
 	appleContainerStartTimeout = 300 * time.Millisecond
 	appleContainerStatusPollInterval = 20 * time.Millisecond
 	return logFile
@@ -1510,7 +1511,7 @@ func TestResolveRunDockerfile_SingleDockerfile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := resolveDockerfile(dir, "", false, "")
+	got, err := cliBuilder.ResolveDockerfile(dir, "", false, "")
 	if err != nil {
 		t.Fatalf("resolveDockerfile: %v", err)
 	}
@@ -1527,7 +1528,7 @@ func TestResolveRunDockerfile_ExplicitFlag(t *testing.T) {
 		}
 	}
 
-	got, err := resolveDockerfile(dir, "Dockerfile.prod", false, "")
+	got, err := cliBuilder.ResolveDockerfile(dir, "Dockerfile.prod", false, "")
 	if err != nil {
 		t.Fatalf("resolveDockerfile: %v", err)
 	}
@@ -1544,7 +1545,7 @@ func TestResolveRunDockerfile_MultipleNonInteractivePrefersBase(t *testing.T) {
 		}
 	}
 
-	got, err := resolveDockerfile(dir, "", false, "")
+	got, err := cliBuilder.ResolveDockerfile(dir, "", false, "")
 	if err != nil {
 		t.Fatalf("resolveDockerfile: %v", err)
 	}
@@ -1624,7 +1625,7 @@ func TestResolveRegistryForAgentUsesConnectionDialer(t *testing.T) {
 		},
 	}
 
-	registryAddr, cleanup, dialErr, err := resolveRegistryForAgent(ctx, conn, 5000)
+	registryAddr, cleanup, dialErr, err := cliBuilder.ResolveRegistryForAgent(ctx, conn, 5000)
 	if err != nil {
 		t.Fatalf("resolveRegistryForAgent: %v", err)
 	}
@@ -1711,7 +1712,7 @@ func TestGeneratePythonDockerfile_WithRequirements(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	path, err := generatePythonDockerfile(dir, false)
+	path, err := imagebuild.GeneratePythonDockerfile(dir, false)
 	if err != nil {
 		t.Fatalf("generatePythonDockerfile: %v", err)
 	}
@@ -1744,7 +1745,7 @@ func TestGeneratePythonDockerfile_WithoutRequirements_MainPy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	path, err := generatePythonDockerfile(dir, false)
+	path, err := imagebuild.GeneratePythonDockerfile(dir, false)
 	if err != nil {
 		t.Fatalf("generatePythonDockerfile: %v", err)
 	}
@@ -1767,7 +1768,7 @@ func TestGeneratePythonDockerfile_FallbackEntrypoint(t *testing.T) {
 	dir := t.TempDir()
 	// No app.py or main.py; should fall back to app.py as default.
 
-	_, err := generatePythonDockerfile(dir, false)
+	_, err := imagebuild.GeneratePythonDockerfile(dir, false)
 	if err != nil {
 		t.Fatalf("generatePythonDockerfile: %v", err)
 	}
@@ -1811,7 +1812,7 @@ func TestRegistryHost_IPv6LinkLocalNoZone(t *testing.T) {
 }
 
 func TestSplitIPv6RegistryAddr_IPv6WithZone(t *testing.T) {
-	eff, ip := splitIPv6RegistryAddr("[fe80::1%en0]:5000")
+	eff, ip := imagebuild.SplitIPv6RegistryAddr("[fe80::1%en0]:5000")
 	if eff != "wendy-registry:5000" {
 		t.Errorf("effectiveAddr = %q, want %q", eff, "wendy-registry:5000")
 	}
@@ -1821,7 +1822,7 @@ func TestSplitIPv6RegistryAddr_IPv6WithZone(t *testing.T) {
 }
 
 func TestSplitIPv6RegistryAddr_IPv6NoZone(t *testing.T) {
-	eff, ip := splitIPv6RegistryAddr("[2001:db8::1]:5000")
+	eff, ip := imagebuild.SplitIPv6RegistryAddr("[2001:db8::1]:5000")
 	if eff != "wendy-registry:5000" {
 		t.Errorf("effectiveAddr = %q, want %q", eff, "wendy-registry:5000")
 	}
@@ -1831,7 +1832,7 @@ func TestSplitIPv6RegistryAddr_IPv6NoZone(t *testing.T) {
 }
 
 func TestSplitIPv6RegistryAddr_IPv4Passthrough(t *testing.T) {
-	eff, ip := splitIPv6RegistryAddr("192.168.1.5:5000")
+	eff, ip := imagebuild.SplitIPv6RegistryAddr("192.168.1.5:5000")
 	if eff != "192.168.1.5:5000" {
 		t.Errorf("effectiveAddr = %q, want unchanged", eff)
 	}
@@ -1841,7 +1842,7 @@ func TestSplitIPv6RegistryAddr_IPv4Passthrough(t *testing.T) {
 }
 
 func TestSplitIPv6RegistryAddr_HostnamePassthrough(t *testing.T) {
-	eff, ip := splitIPv6RegistryAddr("wendy-registry:5000")
+	eff, ip := imagebuild.SplitIPv6RegistryAddr("wendy-registry:5000")
 	if eff != "wendy-registry:5000" {
 		t.Errorf("effectiveAddr = %q, want unchanged", eff)
 	}
@@ -1851,14 +1852,14 @@ func TestSplitIPv6RegistryAddr_HostnamePassthrough(t *testing.T) {
 }
 
 func TestResolveRegistryIP_StripZone(t *testing.T) {
-	got := resolveRegistryIP("fe80::1%eth0")
+	got := cliBuilder.ResolveRegistryIP("fe80::1%eth0")
 	if got != "fe80::1" {
 		t.Errorf("resolveRegistryIP zone = %q, want %q", got, "fe80::1")
 	}
 }
 
 func TestResolveRegistryIP_IPv4Passthrough(t *testing.T) {
-	got := resolveRegistryIP("10.0.0.1")
+	got := cliBuilder.ResolveRegistryIP("10.0.0.1")
 	if got != "10.0.0.1" {
 		t.Errorf("resolveRegistryIP IPv4 = %q, want %q", got, "10.0.0.1")
 	}
@@ -1879,7 +1880,7 @@ func TestIsLinkLocalIP(t *testing.T) {
 		{"not-an-ip", false},
 	}
 	for _, tt := range tests {
-		if got := isLinkLocalIP(tt.ip); got != tt.want {
+		if got := imagebuild.IsLinkLocalIP(tt.ip); got != tt.want {
 			t.Errorf("isLinkLocalIP(%q) = %v, want %v", tt.ip, got, tt.want)
 		}
 	}
@@ -1908,7 +1909,7 @@ func TestStartRegistryProxy(t *testing.T) {
 	// Start the proxy pointing at the fake registry.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	proxy, err := startRegistryProxy(ctx, "127.0.0.1:0", ln.Addr().String())
+	proxy, err := cliBuilder.StartRegistryProxy(ctx, "127.0.0.1:0", ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1949,13 +1950,13 @@ func TestRegistryProxyBindsLoopback(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	proxy, err := startRegistryProxy(ctx, registryProxyListenAddr, target.Addr().String())
+	proxy, err := cliBuilder.StartRegistryProxy(ctx, imagebuild.RegistryProxyListenAddr, target.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer proxy.Close()
 
-	ip := proxy.listener.Addr().(*net.TCPAddr).IP
+	ip := proxy.Listener.Addr().(*net.TCPAddr).IP
 	if !ip.IsLoopback() {
 		t.Fatalf("registry proxy bound to %s, want a loopback address", ip)
 	}
@@ -1972,17 +1973,17 @@ func TestRegistryProxyBindsLoopback(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestIsDialRefused(t *testing.T) {
-	if isDialRefused(nil) {
+	if imagebuild.IsDialRefused(nil) {
 		t.Error("isDialRefused(nil) = true; want false")
 	}
-	if isDialRefused(errors.New("some other failure")) {
+	if imagebuild.IsDialRefused(errors.New("some other failure")) {
 		t.Error("isDialRefused(unrelated error) = true; want false")
 	}
 	refused := fmt.Errorf("dial tcp 192.168.0.200:5555: connect: %w", syscall.ECONNREFUSED)
-	if !isDialRefused(refused) {
+	if !imagebuild.IsDialRefused(refused) {
 		t.Errorf("isDialRefused(%v) = false; want true", refused)
 	}
-	if !isDialRefused(errors.New("dial tcp 127.0.0.1:5555: connect: connection refused")) {
+	if !imagebuild.IsDialRefused(errors.New("dial tcp 127.0.0.1:5555: connect: connection refused")) {
 		t.Error("isDialRefused should match on the 'connection refused' message even without a wrapped errno")
 	}
 }
@@ -1999,7 +2000,7 @@ func TestRegistryProxy_RecordsDialError(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	proxy, err := startRegistryProxy(ctx, "127.0.0.1:0", target)
+	proxy, err := cliBuilder.StartRegistryProxy(ctx, "127.0.0.1:0", target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2021,7 +2022,7 @@ func TestRegistryProxy_RecordsDialError(t *testing.T) {
 	deadline := time.After(2 * time.Second)
 	for {
 		if dialErr := proxy.LastDialError(); dialErr != nil {
-			if !isDialRefused(dialErr) {
+			if !imagebuild.IsDialRefused(dialErr) {
 				t.Errorf("LastDialError = %v; want a connection-refused error", dialErr)
 			}
 			return
@@ -2046,7 +2047,7 @@ func TestMTLSRegistryHTTPProxy_RecordsDialError(t *testing.T) {
 	target := ln.Addr().String()
 	ln.Close()
 
-	proxy, err := startMTLSRegistryHTTPProxy(target, clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), ca.pemStr)
+	proxy, err := cliBuilder.StartMTLSRegistryHTTPProxy(target, clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), ca.pemStr)
 	if err != nil {
 		t.Fatalf("startMTLSRegistryHTTPProxy: %v", err)
 	}
@@ -2069,7 +2070,7 @@ func TestMTLSRegistryHTTPProxy_RecordsDialError(t *testing.T) {
 	if dialErr == nil {
 		t.Fatal("LastDialError = nil after a refused request; want a recorded error")
 	}
-	if !isDialRefused(dialErr) {
+	if !imagebuild.IsDialRefused(dialErr) {
 		t.Errorf("LastDialError = %v; want a connection-refused error", dialErr)
 	}
 }
@@ -2079,8 +2080,8 @@ func TestMaybeRegistryUnavailable(t *testing.T) {
 	buildErr := errors.New("docker buildx build failed: exit status 1")
 
 	t.Run("darwin refused converts", func(t *testing.T) {
-		err := maybeRegistryUnavailable("darwin", "wendys-mac.local", func() error { return refused }, buildErr)
-		if !isRegistryUnavailable(err) {
+		err := imagebuild.MaybeRegistryUnavailable("darwin", "wendys-mac.local", func() error { return refused }, buildErr)
+		if !imagebuild.IsRegistryUnavailable(err) {
 			t.Fatalf("err = %v; want registryUnavailableError", err)
 		}
 		msg := err.Error()
@@ -2099,18 +2100,18 @@ func TestMaybeRegistryUnavailable(t *testing.T) {
 		}
 	})
 	t.Run("linux refused passes through", func(t *testing.T) {
-		if err := maybeRegistryUnavailable("linux", "device.local", func() error { return refused }, buildErr); err != buildErr {
+		if err := imagebuild.MaybeRegistryUnavailable("linux", "device.local", func() error { return refused }, buildErr); err != buildErr {
 			t.Fatalf("err = %v; want original build error", err)
 		}
 	})
 	t.Run("darwin nil accessor passes through", func(t *testing.T) {
-		if err := maybeRegistryUnavailable("darwin", "device.local", nil, buildErr); err != buildErr {
+		if err := imagebuild.MaybeRegistryUnavailable("darwin", "device.local", nil, buildErr); err != buildErr {
 			t.Fatalf("err = %v; want original build error", err)
 		}
 	})
 	t.Run("darwin non-refused dial error passes through", func(t *testing.T) {
 		timeout := errors.New("dial tcp: i/o timeout")
-		if err := maybeRegistryUnavailable("darwin", "device.local", func() error { return timeout }, buildErr); err != buildErr {
+		if err := imagebuild.MaybeRegistryUnavailable("darwin", "device.local", func() error { return timeout }, buildErr); err != buildErr {
 			t.Fatalf("err = %v; want original build error", err)
 		}
 	})
@@ -2121,7 +2122,7 @@ func TestRegistryProxy_ClearsDialErrorOnSuccess(t *testing.T) {
 	defer cancel()
 
 	var dials atomic.Int32
-	proxy, err := startRegistryProxyWithDialer(ctx, "127.0.0.1:0", func(context.Context) (net.Conn, error) {
+	proxy, err := imagebuild.StartRegistryProxyWithDialer(ctx, "127.0.0.1:0", func(context.Context) (net.Conn, error) {
 		if dials.Add(1) == 1 {
 			return nil, fmt.Errorf("dial tcp: connect: %w", syscall.ECONNREFUSED)
 		}
@@ -2150,7 +2151,7 @@ func TestRegistryProxy_ClearsDialErrorOnSuccess(t *testing.T) {
 	buf := make([]byte, 1)
 	_, _ = c1.Read(buf) // proxy closes the conn on dial failure
 	c1.Close()
-	waitFor(t, "refused dial recorded", func() bool { return isDialRefused(proxy.LastDialError()) })
+	waitFor(t, "refused dial recorded", func() bool { return imagebuild.IsDialRefused(proxy.LastDialError()) })
 
 	// Second connection succeeds: the recorded error must clear.
 	c2, err := net.Dial("tcp", addr)
@@ -2195,7 +2196,7 @@ func TestResolveRegistryForAgent_DialErrAccessorAndCacheHit(t *testing.T) {
 		},
 	}
 
-	addr1, cleanup1, dialErr1, err := resolveRegistryForAgent(ctx, conn, 5555)
+	addr1, cleanup1, dialErr1, err := cliBuilder.ResolveRegistryForAgent(ctx, conn, 5555)
 	if err != nil {
 		t.Fatalf("resolveRegistryForAgent: %v", err)
 	}
@@ -2218,10 +2219,10 @@ func TestResolveRegistryForAgent_DialErrAccessorAndCacheHit(t *testing.T) {
 	buf := make([]byte, 1)
 	_, _ = c.Read(buf)
 	c.Close()
-	waitFor(t, "refused dial visible via accessor", func() bool { return isDialRefused(dialErr1()) })
+	waitFor(t, "refused dial visible via accessor", func() bool { return imagebuild.IsDialRefused(dialErr1()) })
 
 	// Cache hit: same address, and the accessor still reports the failure.
-	addr2, cleanup2, dialErr2, err := resolveRegistryForAgent(ctx, conn, 5555)
+	addr2, cleanup2, dialErr2, err := cliBuilder.ResolveRegistryForAgent(ctx, conn, 5555)
 	if err != nil {
 		t.Fatalf("resolveRegistryForAgent (cache hit): %v", err)
 	}
@@ -2229,7 +2230,7 @@ func TestResolveRegistryForAgent_DialErrAccessorAndCacheHit(t *testing.T) {
 	if addr2 != addr1 {
 		t.Fatalf("cache hit addr = %q; want %q", addr2, addr1)
 	}
-	if dialErr2 == nil || !isDialRefused(dialErr2()) {
+	if dialErr2 == nil || !imagebuild.IsDialRefused(dialErr2()) {
 		t.Fatal("cache hit accessor does not report the recorded refusal")
 	}
 }
@@ -2254,7 +2255,7 @@ func TestResolveRegistryForAppleContainer_RecordsDialRefused(t *testing.T) {
 	ln.Close()
 
 	conn := &grpcclient.AgentConnection{Host: "127.0.0.1"}
-	addr, cleanup, useMTLS, dialErr, err := resolveRegistryForAppleContainer(ctx, conn, deadPort)
+	addr, cleanup, useMTLS, dialErr, err := cliBuilder.ResolveRegistryForAppleContainer(ctx, conn, deadPort)
 	if err != nil {
 		t.Fatalf("resolveRegistryForAppleContainer: %v", err)
 	}
@@ -2273,7 +2274,7 @@ func TestResolveRegistryForAppleContainer_RecordsDialRefused(t *testing.T) {
 	buf := make([]byte, 1)
 	_, _ = c.Read(buf)
 	c.Close()
-	waitFor(t, "refused dial recorded", func() bool { return isDialRefused(dialErr()) })
+	waitFor(t, "refused dial recorded", func() bool { return imagebuild.IsDialRefused(dialErr()) })
 }
 
 func TestFindIPv4ViaNeighborTable_UnknownAddress(t *testing.T) {
@@ -2464,7 +2465,7 @@ func TestStartMTLSRegistryHTTPProxy_DirectCA(t *testing.T) {
 	}
 	addr := startTestTLSServer(t, serverTLSCert, ca)
 
-	proxy, err := startMTLSRegistryHTTPProxy(addr, clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), ca.pemStr)
+	proxy, err := cliBuilder.StartMTLSRegistryHTTPProxy(addr, clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), ca.pemStr)
 	if err != nil {
 		t.Fatalf("startMTLSRegistryHTTPProxy: %v", err)
 	}
@@ -2495,7 +2496,7 @@ func TestStartMTLSRegistryHTTPProxy_IntermediateChain(t *testing.T) {
 	}
 	addr := startTestTLSServer(t, serverTLSCert, root)
 
-	proxy, err := startMTLSRegistryHTTPProxy(addr, clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), root.pemStr)
+	proxy, err := cliBuilder.StartMTLSRegistryHTTPProxy(addr, clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), root.pemStr)
 	if err != nil {
 		t.Fatalf("startMTLSRegistryHTTPProxy: %v", err)
 	}
@@ -2526,7 +2527,7 @@ func TestStartMTLSRegistryHTTPProxy_WrongCA(t *testing.T) {
 	// Don't require client certs on the server side so we test the proxy's cert verification.
 	addr := startTestTLSServer(t, serverTLSCert, nil)
 
-	proxy, err := startMTLSRegistryHTTPProxy(addr, clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), trustedCA.pemStr)
+	proxy, err := cliBuilder.StartMTLSRegistryHTTPProxy(addr, clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), trustedCA.pemStr)
 	if err != nil {
 		t.Fatalf("startMTLSRegistryHTTPProxy: %v", err)
 	}
@@ -2560,7 +2561,7 @@ func TestStartMTLSRegistryHTTPProxy_ClientAuthOnlyServerCert(t *testing.T) {
 	}
 	addr := startTestTLSServer(t, serverTLSCert, ca)
 
-	proxy, err := startMTLSRegistryHTTPProxy(addr, clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), ca.pemStr)
+	proxy, err := cliBuilder.StartMTLSRegistryHTTPProxy(addr, clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), ca.pemStr)
 	if err != nil {
 		t.Fatalf("startMTLSRegistryHTTPProxy: %v", err)
 	}
@@ -2593,7 +2594,7 @@ func TestStartMTLSRegistryHTTPProxy_RejectsNonAuthCert(t *testing.T) {
 	// Don't require client certs so we isolate the proxy's server-cert check.
 	addr := startTestTLSServer(t, serverTLSCert, nil)
 
-	proxy, err := startMTLSRegistryHTTPProxy(addr, clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), ca.pemStr)
+	proxy, err := cliBuilder.StartMTLSRegistryHTTPProxy(addr, clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), ca.pemStr)
 	if err != nil {
 		t.Fatalf("startMTLSRegistryHTTPProxy: %v", err)
 	}
@@ -2624,7 +2625,7 @@ func TestStartMTLSRegistryHTTPProxy_NoSAN(t *testing.T) {
 	}
 	addr := startTestTLSServer(t, serverTLSCert, ca)
 
-	proxy, err := startMTLSRegistryHTTPProxy(addr, clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), ca.pemStr)
+	proxy, err := cliBuilder.StartMTLSRegistryHTTPProxy(addr, clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), ca.pemStr)
 	if err != nil {
 		t.Fatalf("startMTLSRegistryHTTPProxy: %v", err)
 	}
@@ -2657,7 +2658,7 @@ func TestStartMTLSRegistryHTTPProxy_UntrustedClientCert(t *testing.T) {
 	// Server requires client certs signed by trustedCA.
 	addr := startTestTLSServer(t, serverTLSCert, trustedCA)
 
-	proxy, err := startMTLSRegistryHTTPProxy(addr, clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), trustedCA.pemStr)
+	proxy, err := cliBuilder.StartMTLSRegistryHTTPProxy(addr, clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), trustedCA.pemStr)
 	if err != nil {
 		t.Fatalf("startMTLSRegistryHTTPProxy: %v", err)
 	}
@@ -2678,7 +2679,7 @@ func TestStartMTLSRegistryHTTPProxy_UntrustedClientCert(t *testing.T) {
 
 func TestResolveDockerfile_NoDockerfiles(t *testing.T) {
 	dir := t.TempDir()
-	got, err := resolveDockerfile(dir, "", false, "")
+	got, err := cliBuilder.ResolveDockerfile(dir, "", false, "")
 	if err != nil {
 		t.Fatalf("resolveDockerfile: %v", err)
 	}
@@ -2694,7 +2695,7 @@ func TestResolveDockerfile_RequestedPassthrough(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := resolveDockerfile(dir, "Dockerfile.prod", false, "")
+	got, err := cliBuilder.ResolveDockerfile(dir, "Dockerfile.prod", false, "")
 	if err != nil {
 		t.Fatalf("resolveDockerfile: %v", err)
 	}
@@ -2708,7 +2709,7 @@ func TestResolveDockerfile_SingleVariant(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "Dockerfile.dev"), []byte("FROM scratch"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got, err := resolveDockerfile(dir, "", false, "")
+	got, err := cliBuilder.ResolveDockerfile(dir, "", false, "")
 	if err != nil {
 		t.Fatalf("resolveDockerfile: %v", err)
 	}
@@ -2722,7 +2723,7 @@ func TestResolveDockerfile_Containerfile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "Containerfile"), []byte("FROM scratch"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got, err := resolveDockerfile(dir, "", false, "")
+	got, err := cliBuilder.ResolveDockerfile(dir, "", false, "")
 	if err != nil {
 		t.Fatalf("resolveDockerfile: %v", err)
 	}
@@ -2738,7 +2739,7 @@ func TestResolveDockerfile_MultipleNonInteractivePrefersBase(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := resolveDockerfile(dir, "", false, "")
+	got, err := cliBuilder.ResolveDockerfile(dir, "", false, "")
 	if err != nil {
 		t.Fatalf("resolveDockerfile: %v", err)
 	}
@@ -2754,7 +2755,7 @@ func TestResolveDockerfile_MultipleNonInteractiveVariantOnlyPrefersFirst(t *test
 			t.Fatal(err)
 		}
 	}
-	got, err := resolveDockerfile(dir, "", false, "")
+	got, err := cliBuilder.ResolveDockerfile(dir, "", false, "")
 	if err != nil {
 		t.Fatalf("resolveDockerfile: %v", err)
 	}
@@ -2766,13 +2767,13 @@ func TestResolveDockerfile_MultipleNonInteractiveVariantOnlyPrefersFirst(t *test
 func TestValidateDockerfileName(t *testing.T) {
 	valid := []string{"Dockerfile", "Dockerfile.prod", "Dockerfile.dev", "Dockerfile-prod", "Dockerfile.my.variant", "./Dockerfile.prod", "Containerfile", "Containerfile.prod", "Containerfile-dev"}
 	for _, name := range valid {
-		if err := validateDockerfileName(name); err != nil {
+		if err := cliBuilder.ValidateDockerfileName(name); err != nil {
 			t.Errorf("validateDockerfileName(%q) unexpected error: %v", name, err)
 		}
 	}
 	invalid := []string{"-flag", "dockerfile", "containerfile", "DOCKERFILE", "CONTAINERFILE", "not-a-dockerfile", "Dockerfile/evil", "subdir/Dockerfile.prod", "../Dockerfile", ".hidden", "Dockerfile.dockerignore", "Dockerfile.prod.dockerignore", "Containerfile.dockerignore", "Dockerfile.-prod", "Dockerfile..hidden", "Dockerfile-.prod", "Containerfile.-prod"}
 	for _, name := range invalid {
-		if err := validateDockerfileName(name); err == nil {
+		if err := cliBuilder.ValidateDockerfileName(name); err == nil {
 			t.Errorf("validateDockerfileName(%q) expected error, got nil", name)
 		}
 	}
@@ -2804,7 +2805,7 @@ func TestValidateBuildArgPair(t *testing.T) {
 		"EMPTY":     "",
 	}
 	for k, v := range valid {
-		if err := validateBuildArgPair(k, v); err != nil {
+		if err := imagebuild.ValidateBuildArgPair(k, v); err != nil {
 			t.Fatalf("validateBuildArgPair(%q, %q): %v", k, v, err)
 		}
 	}
@@ -2823,7 +2824,7 @@ func TestValidateBuildArgPair(t *testing.T) {
 		"TAB":      "bad\tvalue",       // tab is a control char
 	}
 	for k, v := range invalid {
-		if err := validateBuildArgPair(k, v); err == nil {
+		if err := imagebuild.ValidateBuildArgPair(k, v); err == nil {
 			t.Fatalf("validateBuildArgPair(%q, %q) = nil, want error", k, v)
 		}
 	}
@@ -2831,14 +2832,14 @@ func TestValidateBuildArgPair(t *testing.T) {
 
 func TestConfinedDockerfilePath_Traversal(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := confinedDockerfilePath(dir, "../../etc/passwd"); err == nil {
+	if _, err := cliBuilder.ConfinedDockerfilePath(dir, "../../etc/passwd"); err == nil {
 		t.Fatal("expected error for path traversal, got nil")
 	}
 }
 
 func TestConfinedDockerfilePath_NotExist(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := confinedDockerfilePath(dir, "Dockerfile.notexist"); err == nil {
+	if _, err := cliBuilder.ConfinedDockerfilePath(dir, "Dockerfile.notexist"); err == nil {
 		t.Fatal("expected error for non-existent file, got nil")
 	}
 }
@@ -2849,7 +2850,7 @@ func TestConfinedDockerfilePath_Valid(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, name), []byte("FROM scratch"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got, err := confinedDockerfilePath(dir, name)
+	got, err := cliBuilder.ConfinedDockerfilePath(dir, name)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2859,11 +2860,11 @@ func TestConfinedDockerfilePath_Valid(t *testing.T) {
 }
 
 func TestAppleContainerBuildFilePathUsesTmpAliasWhenAvailable(t *testing.T) {
-	oldGOOS := imageBuilderHostGOOS
+	oldGOOS := imagebuild.ImageBuilderHostGOOS
 	t.Cleanup(func() {
-		imageBuilderHostGOOS = oldGOOS
+		imagebuild.ImageBuilderHostGOOS = oldGOOS
 	})
-	imageBuilderHostGOOS = func() string { return "darwin" }
+	imagebuild.ImageBuilderHostGOOS = func() string { return "darwin" }
 
 	dir, err := os.MkdirTemp("/tmp", "wendy-apple-buildfile.")
 	if err != nil {
@@ -2883,7 +2884,7 @@ func TestAppleContainerBuildFilePathUsesTmpAliasWhenAvailable(t *testing.T) {
 		t.Skip("/private/tmp is not an alias for /tmp on this host")
 	}
 
-	got, err := appleContainerBuildFilePath(privateDir, "Dockerfile")
+	got, err := cliBuilder.AppleContainerBuildFilePath(privateDir, "Dockerfile")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2905,7 +2906,7 @@ func TestConfinedDockerfilePath_DoubleDotPrefixDirAllowed(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sub, "Dockerfile"), []byte("FROM scratch"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got, err := confinedDockerfilePath(dir, filepath.Join("..cache", "Dockerfile"))
+	got, err := cliBuilder.ConfinedDockerfilePath(dir, filepath.Join("..cache", "Dockerfile"))
 	if err != nil {
 		t.Fatalf("confinedDockerfilePath: %v", err)
 	}
@@ -2926,7 +2927,7 @@ func TestConfinedDockerfilePath_SymlinkEscape(t *testing.T) {
 	if err := os.Symlink(target, linkPath); err != nil {
 		t.Skip("symlinks not supported:", err)
 	}
-	if _, err := confinedDockerfilePath(dir, "link/Dockerfile"); err == nil {
+	if _, err := cliBuilder.ConfinedDockerfilePath(dir, "link/Dockerfile"); err == nil {
 		t.Fatal("expected error for symlink escape, got nil")
 	}
 }
@@ -2946,7 +2947,7 @@ func TestResolveDockerfile_AutoSelectionRejectsSymlinkEscape(t *testing.T) {
 	if err := os.Symlink(outside, link); err != nil {
 		t.Skip("symlinks not supported:", err)
 	}
-	if _, err := resolveDockerfile(dir, "", false, ""); err == nil {
+	if _, err := cliBuilder.ResolveDockerfile(dir, "", false, ""); err == nil {
 		t.Fatal("expected error for auto-selected symlink escape, got nil")
 	}
 }
@@ -2973,12 +2974,12 @@ func TestTLSClientDialer_TunneledRegistry(t *testing.T) {
 	rawDial := func(ctx context.Context) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 	}
-	dial, err := tlsClientDialer(clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), ca.pemStr, rawDial)
+	dial, err := imagebuild.TlsClientDialer(clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), ca.pemStr, rawDial)
 	if err != nil {
 		t.Fatalf("tlsClientDialer: %v", err)
 	}
 
-	proxy, err := startRegistryProxyWithDialer(context.Background(), "127.0.0.1:0", dial)
+	proxy, err := imagebuild.StartRegistryProxyWithDialer(context.Background(), "127.0.0.1:0", dial)
 	if err != nil {
 		t.Fatalf("startRegistryProxyWithDialer: %v", err)
 	}
@@ -3014,7 +3015,7 @@ func TestTLSClientDialer_RejectsWrongCA(t *testing.T) {
 	rawDial := func(ctx context.Context) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 	}
-	dial, err := tlsClientDialer(clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), trustedCA.pemStr, rawDial)
+	dial, err := imagebuild.TlsClientDialer(clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), trustedCA.pemStr, rawDial)
 	if err != nil {
 		t.Fatalf("tlsClientDialer: %v", err)
 	}
@@ -3100,7 +3101,7 @@ func TestResolveDockerfile_CompilesStagefile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := resolveDockerfile(dir, "", false, "")
+	got, err := cliBuilder.ResolveDockerfile(dir, "", false, "")
 	if err != nil {
 		t.Fatalf("resolveDockerfile: %v", err)
 	}
@@ -3114,8 +3115,8 @@ func TestResolveDockerfile_CompilesStagefile(t *testing.T) {
 	if !strings.Contains(string(data), "sha256:fakepindigest") {
 		t.Fatalf("generated Dockerfile missing the pinned digest:\n%s", data)
 	}
-	if _, err := os.Stat(filepath.Join(dir, generatedDockerignoreName)); err != nil {
-		t.Fatalf("expected %s to be written: %v", generatedDockerignoreName, err)
+	if _, err := os.Stat(filepath.Join(dir, imagebuild.GeneratedDockerignoreName)); err != nil {
+		t.Fatalf("expected %s to be written: %v", imagebuild.GeneratedDockerignoreName, err)
 	}
 	// A user-authored .dockerignore must never be touched — the derived
 	// allowlist rides along via BuildKit's per-Dockerfile precedence.
@@ -3148,7 +3149,7 @@ func TestApplySafeOptimizeFixes_AppliesAdditiveFixesInMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := applySafeOptimizeFixes(dir, "Dockerfile")
+	got, err := imagebuild.ApplySafeOptimizeFixes(dir, "Dockerfile")
 	if err != nil {
 		t.Fatalf("applySafeOptimizeFixes: %v", err)
 	}
@@ -3197,7 +3198,7 @@ func TestApplySafeOptimizeFixes_NeverAutoAppliesNpmCiOrReleaseFlag(t *testing.T)
 		t.Fatal(err)
 	}
 
-	got, err := applySafeOptimizeFixes(dir, "Dockerfile")
+	got, err := imagebuild.ApplySafeOptimizeFixes(dir, "Dockerfile")
 	if err != nil {
 		t.Fatalf("applySafeOptimizeFixes: %v", err)
 	}
@@ -3229,7 +3230,7 @@ func TestApplySafeOptimizeFixes_NoOpWhenNothingToFix(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := applySafeOptimizeFixes(dir, "Dockerfile")
+	got, err := imagebuild.ApplySafeOptimizeFixes(dir, "Dockerfile")
 	if err != nil {
 		t.Fatalf("applySafeOptimizeFixes: %v", err)
 	}
@@ -3248,7 +3249,7 @@ func TestApplySafeOptimizeFixes_IgnoresNamedVariant(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := applySafeOptimizeFixes(dir, "Dockerfile.prod")
+	got, err := imagebuild.ApplySafeOptimizeFixes(dir, "Dockerfile.prod")
 	if err != nil {
 		t.Fatalf("applySafeOptimizeFixes: %v", err)
 	}
@@ -3268,7 +3269,7 @@ func TestPrepareDockerBuildFile_DispatchesToStagefileOrOptimizeFix(t *testing.T)
 		if err := os.WriteFile(filepath.Join(dir, "build.stagefile.lock.yaml"), []byte(lockContent), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		got, err := prepareDockerBuildFile(dir, "build.stagefile.yaml", "")
+		got, err := cliBuilder.PrepareDockerBuildFile(dir, "build.stagefile.yaml", "")
 		if err != nil {
 			t.Fatalf("prepareDockerBuildFile: %v", err)
 		}
@@ -3283,7 +3284,7 @@ func TestPrepareDockerBuildFile_DispatchesToStagefileOrOptimizeFix(t *testing.T)
 			[]byte("FROM python:3.11-slim\nRUN pip install -r requirements.txt\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		got, err := prepareDockerBuildFile(dir, "Dockerfile", "")
+		got, err := cliBuilder.PrepareDockerBuildFile(dir, "Dockerfile", "")
 		if err != nil {
 			t.Fatalf("prepareDockerBuildFile: %v", err)
 		}
@@ -3295,8 +3296,8 @@ func TestPrepareDockerBuildFile_DispatchesToStagefileOrOptimizeFix(t *testing.T)
 
 func TestWriteGeneratedFile_SkipsUnchangedWrites(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, generatedDockerfileName)
-	if err := writeGeneratedFile(path, []byte("FROM a\n")); err != nil {
+	path := filepath.Join(dir, imagebuild.GeneratedDockerfileName)
+	if err := imagebuild.WriteGeneratedFile(path, []byte("FROM a\n")); err != nil {
 		t.Fatal(err)
 	}
 	before, err := os.Stat(path)
@@ -3305,7 +3306,7 @@ func TestWriteGeneratedFile_SkipsUnchangedWrites(t *testing.T) {
 	}
 	// Same content: the file must not be rewritten (no mtime churn — a
 	// rewrite would re-trigger `wendy watch` mid-deploy).
-	if err := writeGeneratedFile(path, []byte("FROM a\n")); err != nil {
+	if err := imagebuild.WriteGeneratedFile(path, []byte("FROM a\n")); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.Stat(path)
@@ -3315,7 +3316,7 @@ func TestWriteGeneratedFile_SkipsUnchangedWrites(t *testing.T) {
 	if !after.ModTime().Equal(before.ModTime()) {
 		t.Fatal("unchanged content still rewrote the file")
 	}
-	if err := writeGeneratedFile(path, []byte("FROM b\n")); err != nil {
+	if err := imagebuild.WriteGeneratedFile(path, []byte("FROM b\n")); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
@@ -3352,16 +3353,16 @@ func TestCompileStagefile_NoIgnoreFileWhenContextRootIsCopied(t *testing.T) {
 	// A sidecar left by an earlier build must not survive: absence is what puts
 	// the project's .dockerignore back in charge, so a stale file is as bad as
 	// writing a new one.
-	stale := filepath.Join(dir, generatedDockerignoreName)
+	stale := filepath.Join(dir, imagebuild.GeneratedDockerignoreName)
 	mustWrite(t, stale, "*\n!.\n!./\n!./**\n")
 
-	if _, err := compileStagefile(dir, stagefileSourceName, ""); err != nil {
+	if _, err := cliBuilder.CompileStagefile(dir, imagebuild.StagefileSourceName, ""); err != nil {
 		t.Fatalf("compileStagefile: %v", err)
 	}
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		b, _ := os.ReadFile(stale)
 		t.Fatalf("%s should not exist for a whole-context copy; stat err = %v, content:\n%s",
-			generatedDockerignoreName, err, b)
+			imagebuild.GeneratedDockerignoreName, err, b)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, ".dockerignore")); err != nil || string(b) != ".build/\n" {
 		t.Fatalf("the project .dockerignore must be left alone: %q, err = %v", b, err)
@@ -3377,10 +3378,10 @@ func TestCompileStagefile_WritesIgnoreFileForNamedPaths(t *testing.T) {
 	mustWrite(t, filepath.Join(dir, "build.stagefile.lock.yaml"),
 		"version: 1\nsourceHash: sha256:irrelevant\nimages:\n  debian:12: sha256:fakepindigest\n")
 
-	if _, err := compileStagefile(dir, stagefileSourceName, ""); err != nil {
+	if _, err := cliBuilder.CompileStagefile(dir, imagebuild.StagefileSourceName, ""); err != nil {
 		t.Fatalf("compileStagefile: %v", err)
 	}
-	b, err := os.ReadFile(filepath.Join(dir, generatedDockerignoreName))
+	b, err := os.ReadFile(filepath.Join(dir, imagebuild.GeneratedDockerignoreName))
 	if err != nil {
 		t.Fatalf("expected an allowlist for a named path: %v", err)
 	}

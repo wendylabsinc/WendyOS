@@ -11,6 +11,8 @@ import (
 	"sort"
 	"testing"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 )
 
 // TestStagefileDirectLLBIntegration is an opt-in live BuildKit check and
@@ -46,7 +48,7 @@ stages:
 		if err := os.WriteFile(filepath.Join(dir, "app.txt"), []byte("initial\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		generated, err := compileStagefile(dir, "build.stagefile.yaml", "")
+		generated, err := cliBuilder.CompileStagefile(dir, "build.stagefile.yaml", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -57,8 +59,8 @@ stages:
 	dockerDir, dockerfile := makeProject("dockerfile")
 	llbLayout := filepath.Join(t.TempDir(), "layout")
 	dockerLayout := filepath.Join(t.TempDir(), "layout")
-	llbCtx := withStagefileBackend(context.Background(), stagefileBackendLLBValue)
-	dockerCtx := withStagefileBackend(context.Background(), stagefileBackendDockerfileValue)
+	llbCtx := imagebuild.WithStagefileBackend(context.Background(), imagebuild.StagefileBackendLLBValue)
+	dockerCtx := imagebuild.WithStagefileBackend(context.Background(), imagebuild.StagefileBackendDockerfileValue)
 
 	build := func(ctx context.Context, dir, file, layout string) time.Duration {
 		t.Helper()
@@ -67,7 +69,7 @@ stages:
 		if testing.Verbose() {
 			progress = os.Stderr
 		}
-		if err := buildImageToOCILayoutDirWithDocker(ctx, dir, file, "linux/arm64", nil, layout, progress, progress); err != nil {
+		if err := cliBuilder.BuildImageToOCILayoutDirWithDocker(ctx, dir, file, "linux/arm64", nil, layout, progress, progress); err != nil {
 			t.Fatal(err)
 		}
 		return time.Since(start)
@@ -94,11 +96,11 @@ stages:
 		}
 	}
 
-	_, llbConfig, err := readOCILayoutDirLayers(llbLayout, "linux/arm64")
+	_, llbConfig, err := imagebuild.ReadOCILayoutDirLayers(llbLayout, "linux/arm64")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, dockerConfig, err := readOCILayoutDirLayers(dockerLayout, "linux/arm64")
+	_, dockerConfig, err := imagebuild.ReadOCILayoutDirLayers(dockerLayout, "linux/arm64")
 	if err != nil {
 		t.Fatal(err)
 	}

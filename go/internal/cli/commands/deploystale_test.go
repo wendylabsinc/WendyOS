@@ -4,8 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -72,7 +73,7 @@ func TestTryDeployFastPath_StaleImageForcesRebuild(t *testing.T) {
 		inputHash = "sha256:deadbeef"
 		layerID   = "sha256:layer0"
 	)
-	saveDeployFingerprint(appID, deviceKey, deployFingerprint{InputHash: inputHash, LayerDiffIDs: []string{layerID}})
+	imagebuild.SaveDeployFingerprint(appID, deviceKey, imagebuild.DeployFingerprint{InputHash: inputHash, LayerDiffIDs: []string{layerID}})
 
 	appCfg := &appconfig.AppConfig{AppID: appID}
 
@@ -104,7 +105,7 @@ func TestTryDeployFastPath_NoRecordedLayersForcesRebuild(t *testing.T) {
 		deviceKey = "testdevice"
 		inputHash = "sha256:deadbeef"
 	)
-	saveDeployFingerprint(appID, deviceKey, deployFingerprint{InputHash: inputHash})
+	imagebuild.SaveDeployFingerprint(appID, deviceKey, imagebuild.DeployFingerprint{InputHash: inputHash})
 
 	appCfg := &appconfig.AppConfig{AppID: appID}
 	fake := &fastPathContainerClient{appName: appID, state: agentpb.AppRunningState_RUNNING, presentLayers: map[string]bool{}}

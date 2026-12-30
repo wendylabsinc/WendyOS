@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 )
 
@@ -13,9 +14,9 @@ import (
 // a caller decided against hashing before reading a single context file.
 func forbidBuildInputHashing(t *testing.T) {
 	t.Helper()
-	orig := buildInputHasher
-	t.Cleanup(func() { buildInputHasher = orig })
-	buildInputHasher = func(cwd, _, _, _ string, _ map[string]string, _ []string) (string, error) {
+	orig := cliBuilder.Hash
+	t.Cleanup(func() { cliBuilder.Hash = orig })
+	cliBuilder.Hash = func(cwd, _, _, _ string, _ map[string]string, _ []string) (string, error) {
 		t.Errorf("hashed the build context of %s; its bases are not pinned", cwd)
 		return "", errors.New("hashing forbidden")
 	}
@@ -29,7 +30,7 @@ func TestPinnedBuildInputHashSkipsUnpinnedContext(t *testing.T) {
 	writeFile(t, dir, "app.py", "print('hi')\n")
 	forbidBuildInputHashing(t)
 
-	hash, pinned, err := pinnedBuildInputHash(dir, "", "linux/arm64", "", nil, nil)
+	hash, pinned, err := cliBuilder.PinnedBuildInputHash(dir, "", "linux/arm64", "", nil, nil)
 	if err != nil || pinned || hash != "" {
 		t.Fatalf("got (%q, %v, %v), want (\"\", false, nil)", hash, pinned, err)
 	}
@@ -42,11 +43,11 @@ func TestPinnedBuildInputHashMatchesComputeBuildInputHash(t *testing.T) {
 	args := map[string]string{"WENDY_DEBUG": "false"}
 	env := []string{"MODE=prod"}
 
-	want, err := computeBuildInputHash(dir, "", "linux/arm64", "llb", args, env)
+	want, err := cliBuilder.ComputeBuildInputHash(dir, "", "linux/arm64", "llb", args, env)
 	if err != nil {
 		t.Fatal(err)
 	}
-	hash, pinned, err := pinnedBuildInputHash(dir, "", "linux/arm64", "llb", args, env)
+	hash, pinned, err := cliBuilder.PinnedBuildInputHash(dir, "", "linux/arm64", "llb", args, env)
 	if err != nil || !pinned || hash != want {
 		t.Fatalf("got (%q, %v, %v), want (%q, true, nil)", hash, pinned, err, want)
 	}
@@ -54,7 +55,7 @@ func TestPinnedBuildInputHashMatchesComputeBuildInputHash(t *testing.T) {
 
 func TestPinnedBuildInputHashReportsAMissingDockerfile(t *testing.T) {
 	forbidBuildInputHashing(t)
-	if _, _, err := pinnedBuildInputHash(t.TempDir(), "", "linux/arm64", "", nil, nil); err == nil {
+	if _, _, err := cliBuilder.PinnedBuildInputHash(t.TempDir(), "", "linux/arm64", "", nil, nil); err == nil {
 		t.Fatal("a missing Dockerfile returned no error")
 	}
 }
@@ -70,15 +71,15 @@ func TestSingleServiceDesiredHash(t *testing.T) {
 		t.Fatalf("unpinned error = %v, want errBasesNotPinned", err)
 	}
 
-	buildInputHasher = computeBuildInputHash
+	cliBuilder.Hash = cliBuilder.ComputeBuildInputHash
 	pinned := t.TempDir()
 	writeFile(t, pinned, "Dockerfile", "FROM scratch\n")
 	env := []string{"MODE=prod"}
-	inputHash, err := computeBuildInputHash(pinned, "", "linux/arm64", "", nil, env)
+	inputHash, err := cliBuilder.ComputeBuildInputHash(pinned, "", "linux/arm64", "", nil, env)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := computeDeployDesiredHash(inputHash, appCfg, opts.userArgs, env, resolveRestartPolicy(opts))
+	want, err := imagebuild.ComputeDeployDesiredHash(inputHash, appCfg, opts.userArgs, env, resolveRestartPolicy(opts))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,23 +98,23 @@ func TestComputeServicePlansSkipsHashingUnpinnedServices(t *testing.T) {
 
 	orig := planResolveDockerfile
 	defer func() { planResolveDockerfile = orig }()
-	planResolveDockerfile = func(string, string, bool, string, ...stagefile.Option) (string, error) {
+	planResolveDockerfile = func(*imagebuild.Builder, string, string, bool, string, ...stagefile.Option) (string, error) {
 		return "Dockerfile", nil
 	}
-	origHasher := buildInputHasher
-	defer func() { buildInputHasher = origHasher }()
+	origHasher := cliBuilder.Hash
+	defer func() { cliBuilder.Hash = origHasher }()
 	var (
 		mu     sync.Mutex
 		hashed []string
 	)
-	buildInputHasher = func(cwd, dockerfile, platform, backend string, args map[string]string, env []string) (string, error) {
+	cliBuilder.Hash = func(cwd, dockerfile, platform, backend string, args map[string]string, env []string) (string, error) {
 		mu.Lock()
 		hashed = append(hashed, cwd)
 		mu.Unlock()
-		return computeBuildInputHash(cwd, dockerfile, platform, backend, args, env)
+		return cliBuilder.ComputeBuildInputHash(cwd, dockerfile, platform, backend, args, env)
 	}
 
-	plans := computeServicePlans(root, "linux/arm64", "", "", nil, services, nil)
+	plans := computeServicePlans(t.Context(), root, "linux/arm64", "", "", nil, services, nil)
 
 	if p, ok := plans["svc00"]; !ok || !p.contentPinned || p.inputHash == "" {
 		t.Fatalf("pinned svc00 plan = %+v (ok=%v), want a hash", p, ok)

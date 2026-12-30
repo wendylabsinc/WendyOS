@@ -8,10 +8,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc"
 )
@@ -156,7 +158,7 @@ func TestInvalidateRemoteServiceDeployFingerprints(t *testing.T) {
 		"preserved": {},
 	}
 	for _, name := range []string{"delivered", "failed", "preserved"} {
-		saveDeployFingerprint(serviceFingerprintKey(appID, name), deviceKey, deployFingerprint{
+		imagebuild.SaveDeployFingerprint(serviceFingerprintKey(appID, name), deviceKey, imagebuild.DeployFingerprint{
 			InputHash:    name + "-hash",
 			LayerDiffIDs: []string{"sha256:" + name},
 		})
@@ -170,12 +172,12 @@ func TestInvalidateRemoteServiceDeployFingerprints(t *testing.T) {
 	)
 
 	for _, name := range []string{"delivered", "failed"} {
-		if _, ok := loadDeployFingerprint(serviceFingerprintKey(appID, name), deviceKey); ok {
+		if _, ok := imagebuild.LoadDeployFingerprint(serviceFingerprintKey(appID, name), deviceKey); ok {
 			t.Fatalf("remote build attempt for %s retained the preceding local fingerprint", name)
 		}
 	}
 	for _, name := range []string{"preserved"} {
-		fp, ok := loadDeployFingerprint(serviceFingerprintKey(appID, name), deviceKey)
+		fp, ok := imagebuild.LoadDeployFingerprint(serviceFingerprintKey(appID, name), deviceKey)
 		if !ok || fp.InputHash != name+"-hash" || !slices.Equal(fp.LayerDiffIDs, []string{"sha256:" + name}) {
 			t.Fatalf("%s fingerprint = %+v, present %v; want last known-good fingerprint retained", name, fp, ok)
 		}
@@ -205,9 +207,9 @@ func TestRunMultiServiceRemoteBuildErrorInvalidatesFingerprints(t *testing.T) {
 			for name := range appCfg.Services {
 				writeFile(t, cwd, name+"/Dockerfile", "FROM scratch\n")
 			}
-			originalHasher := buildInputHasher
-			t.Cleanup(func() { buildInputHasher = originalHasher })
-			buildInputHasher = func(_, _, _, _ string, _ map[string]string, _ []string) (string, error) {
+			originalHasher := cliBuilder.Hash
+			t.Cleanup(func() { cliBuilder.Hash = originalHasher })
+			cliBuilder.Hash = func(_, _, _, _ string, _ map[string]string, _ []string) (string, error) {
 				return "current-build-input", nil
 			}
 
@@ -223,7 +225,7 @@ func TestRunMultiServiceRemoteBuildErrorInvalidatesFingerprints(t *testing.T) {
 			}
 			conn.CacheAgentVersion(version)
 			for name := range appCfg.Services {
-				saveDeployFingerprint(serviceFingerprintKey(appID, name), deviceKey, deployFingerprint{
+				imagebuild.SaveDeployFingerprint(serviceFingerprintKey(appID, name), deviceKey, imagebuild.DeployFingerprint{
 					InputHash:    name + "-previous-input",
 					LayerDiffIDs: []string{"sha256:" + name},
 				})
@@ -262,11 +264,11 @@ func TestRunMultiServiceRemoteBuildErrorInvalidatesFingerprints(t *testing.T) {
 			if !attempted {
 				t.Fatal("run did not attempt the remote build")
 			}
-			if _, ok := loadDeployFingerprint(serviceFingerprintKey(appID, "selected"), deviceKey); ok {
+			if _, ok := imagebuild.LoadDeployFingerprint(serviceFingerprintKey(appID, "selected"), deviceKey); ok {
 				t.Fatal("fatal remote build error retained the selected service's old fingerprint")
 			}
 			for _, name := range []string{"preserved", "unselected"} {
-				fp, ok := loadDeployFingerprint(serviceFingerprintKey(appID, name), deviceKey)
+				fp, ok := imagebuild.LoadDeployFingerprint(serviceFingerprintKey(appID, name), deviceKey)
 				if !ok || fp.InputHash != name+"-previous-input" || !slices.Equal(fp.LayerDiffIDs, []string{"sha256:" + name}) {
 					t.Fatalf("%s fingerprint = %+v, present %v; want previous fingerprint retained", name, fp, ok)
 				}

@@ -1,6 +1,8 @@
 package commands
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -8,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -24,7 +27,7 @@ func writeFile(t *testing.T, dir, rel, content string) {
 
 func hashOrFatal(t *testing.T, dir string, args map[string]string) string {
 	t.Helper()
-	h, err := computeBuildInputHash(dir, "", "linux/arm64", "", args, nil)
+	h, err := cliBuilder.ComputeBuildInputHash(dir, "", "linux/arm64", "", args, nil)
 	if err != nil {
 		t.Fatalf("computeBuildInputHash: %v", err)
 	}
@@ -90,7 +93,7 @@ func TestDockerfileBasesContentPinned(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			writeFile(t, dir, "Dockerfile", tt.dockerfile)
-			got, err := dockerfileBasesContentPinned(dir, "")
+			got, err := cliBuilder.DockerfileBasesContentPinned(dir, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -110,7 +113,7 @@ func TestDockerfileBasesContentPinned_ConfinesDefaultDockerfile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := dockerfileBasesContentPinned(dir, ""); err == nil {
+	if _, err := cliBuilder.DockerfileBasesContentPinned(dir, ""); err == nil {
 		t.Fatal("expected default Dockerfile symlink outside project to be rejected")
 	}
 }
@@ -160,7 +163,7 @@ func TestComputeBuildInputHash_PerDockerfileIgnoreAllowlist(t *testing.T) {
 
 	hash := func() string {
 		t.Helper()
-		h, err := computeBuildInputHash(dir, "Dockerfile.generated", "linux/arm64", "", nil, nil)
+		h, err := cliBuilder.ComputeBuildInputHash(dir, "Dockerfile.generated", "linux/arm64", "", nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -299,7 +302,7 @@ func TestComputeBuildInputHash_ArgAndEnvLinesAreUnambiguous(t *testing.T) {
 	writeFile(t, dir, "Dockerfile", "FROM scratch\n")
 	hash := func(args map[string]string, env []string) string {
 		t.Helper()
-		h, err := computeBuildInputHash(dir, "", "linux/arm64", "", args, env)
+		h, err := cliBuilder.ComputeBuildInputHash(dir, "", "linux/arm64", "", args, env)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -332,7 +335,7 @@ func TestComputeBuildInputHash_NestedNegationDescends(t *testing.T) {
 
 	hash := func() string {
 		t.Helper()
-		h, err := computeBuildInputHash(dir, "Dockerfile.generated", "linux/arm64", "", nil, nil)
+		h, err := cliBuilder.ComputeBuildInputHash(dir, "Dockerfile.generated", "linux/arm64", "", nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -347,7 +350,7 @@ func TestComputeBuildInputHash_NestedNegationDescends(t *testing.T) {
 }
 
 func TestDockerIgnoreMatcher(t *testing.T) {
-	di := &dockerIgnore{patterns: []string{"node_modules", "*.pyc", "dist", "secrets/key.pem"}}
+	di := &imagebuild.DockerIgnore{Patterns: []string{"node_modules", "*.pyc", "dist", "secrets/key.pem"}}
 	cases := []struct {
 		path string
 		want bool
@@ -363,7 +366,7 @@ func TestDockerIgnoreMatcher(t *testing.T) {
 		{"README.md", false},
 	}
 	for _, c := range cases {
-		if got := di.matches(c.path); got != c.want {
+		if got := di.Matches(c.path); got != c.want {
 			t.Errorf("matches(%q) = %v, want %v", c.path, got, c.want)
 		}
 	}
@@ -374,11 +377,11 @@ func TestDockerIgnoreNegationIsIgnored(t *testing.T) {
 	// re-included file is simply hashed (safe — never under-excludes).
 	dir := t.TempDir()
 	writeFile(t, dir, ".dockerignore", "*.log\n!keep.log\n")
-	di := loadDockerIgnore(dir)
-	if di.matches("keep.log") {
+	di := imagebuild.LoadDockerIgnore(dir)
+	if di.Matches("keep.log") {
 		t.Fatal("negated pattern should not exclude keep.log")
 	}
-	if !di.matches("other.log") {
+	if !di.Matches("other.log") {
 		t.Fatal("*.log should still exclude other.log")
 	}
 }
@@ -392,15 +395,15 @@ func TestComputeBuildInputHash_EnvChangesHash(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	base, err := computeBuildInputHash(dir, "", "linux/arm64", "", nil, nil)
+	base, err := cliBuilder.ComputeBuildInputHash(dir, "", "linux/arm64", "", nil, nil)
 	if err != nil {
 		t.Fatalf("computeBuildInputHash: %v", err)
 	}
-	withEnv, err := computeBuildInputHash(dir, "", "linux/arm64", "", nil, []string{"LOG_LEVEL=debug"})
+	withEnv, err := cliBuilder.ComputeBuildInputHash(dir, "", "linux/arm64", "", nil, []string{"LOG_LEVEL=debug"})
 	if err != nil {
 		t.Fatalf("computeBuildInputHash: %v", err)
 	}
-	changed, err := computeBuildInputHash(dir, "", "linux/arm64", "", nil, []string{"LOG_LEVEL=info"})
+	changed, err := cliBuilder.ComputeBuildInputHash(dir, "", "linux/arm64", "", nil, []string{"LOG_LEVEL=info"})
 	if err != nil {
 		t.Fatalf("computeBuildInputHash: %v", err)
 	}
@@ -424,27 +427,30 @@ func TestBuildInputHashSalt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte("FROM scratch\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h, err := computeBuildInputHash(dir, "Dockerfile", "linux/arm64", "", nil, nil)
+	h, err := cliBuilder.ComputeBuildInputHash(dir, "Dockerfile", "linux/arm64", "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile("deployfastpath.go")
+	// Verify the serialized identity used by the running builder, including
+	// platform-specific mode bits. A retired salt cannot yield this digest.
+	root, err := os.Stat(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), `"wendy-deploy-fingerprint-v3\n"`) {
-		t.Fatalf("deploy fingerprint salt must be %q; hash was %s", "wendy-deploy-fingerprint-v3", h)
+	file, err := os.Stat(filepath.Join(dir, "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, retired := range []string{`"wendy-deploy-fingerprint\n"`, `"wendy-deploy-fingerprint-v1\n"`, `"wendy-deploy-fingerprint-v2\n"`} {
-		if strings.Contains(string(data), retired) {
-			t.Fatalf("retired salt %s is back in deployfastpath.go", retired)
-		}
+	contents := "FROM scratch\n"
+	expected := fmt.Sprintf("wendy-deploy-fingerprint-v3\nplatform=linux/arm64\nbackend=\ndockerfile %d\n%sdir %q %v\nfile %q %v %x\n", len(contents), contents, ".", root.Mode().Perm(), "Dockerfile", file.Mode().Perm(), sha256.Sum256([]byte(contents)))
+	if want := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(expected))); h != want {
+		t.Fatalf("fingerprint %s did not match the v3 fixture %s", h, want)
 	}
 }
 
 func TestComputeDeployDesiredHash_RuntimeChangesInvalidate(t *testing.T) {
 	baseCfg := &appconfig.AppConfig{AppID: "demo", Version: "1.0.0"}
-	base, err := computeDeployDesiredHash("sha256:image", baseCfg, []string{"serve"}, []string{"LOG_LEVEL=info"}, &agentpb.RestartPolicy{Mode: agentpb.RestartPolicyMode_UNLESS_STOPPED})
+	base, err := imagebuild.ComputeDeployDesiredHash("sha256:image", baseCfg, []string{"serve"}, []string{"LOG_LEVEL=info"}, &agentpb.RestartPolicy{Mode: agentpb.RestartPolicyMode_UNLESS_STOPPED})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,7 +470,7 @@ func TestComputeDeployDesiredHash_RuntimeChangesInvalidate(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := computeDeployDesiredHash("sha256:image", tt.cfg, tt.args, tt.env, &agentpb.RestartPolicy{Mode: tt.mode})
+			got, err := imagebuild.ComputeDeployDesiredHash("sha256:image", tt.cfg, tt.args, tt.env, &agentpb.RestartPolicy{Mode: tt.mode})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -484,11 +490,11 @@ func TestComputeDeployDesiredHash_CLIOnlyChangesDoNotInvalidate(t *testing.T) {
 		Hooks:     &appconfig.HooksConfig{PostStart: &appconfig.HookCommand{CLI: "open http://device"}},
 	}
 	policy := &agentpb.RestartPolicy{Mode: agentpb.RestartPolicyMode_UNLESS_STOPPED}
-	base, err := computeDeployDesiredHash("sha256:image", baseCfg, nil, nil, policy)
+	base, err := imagebuild.ComputeDeployDesiredHash("sha256:image", baseCfg, nil, nil, policy)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := computeDeployDesiredHash("sha256:image", changedCfg, nil, nil, policy)
+	got, err := imagebuild.ComputeDeployDesiredHash("sha256:image", changedCfg, nil, nil, policy)
 	if err != nil {
 		t.Fatal(err)
 	}

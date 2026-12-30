@@ -103,7 +103,7 @@ func TestOutcomeForClass(t *testing.T) {
 
 // classifierClasses returns every class string the classifiers can return,
 // read from the string literals in their return statements: errorClass in
-// main.go and commands.ErrorClass.
+// main.go, the command classifiers and their shared connection classifier.
 func classifierClasses(t *testing.T) map[string]bool {
 	t.Helper()
 	classes := map[string]bool{}
@@ -111,6 +111,7 @@ func classifierClasses(t *testing.T) map[string]bool {
 		{"main.go", "errorClass"},
 		{"../../internal/cli/commands/errorclass.go", "ExecutionErrorClass"},
 		{"../../internal/cli/commands/error_class.go", "ErrorClass"},
+		{"../../internal/shared/deviceconnect/transient.go", "ConnectionErrorClass"},
 	} {
 		parsed, err := parser.ParseFile(token.NewFileSet(), src.file, nil, 0)
 		if err != nil {

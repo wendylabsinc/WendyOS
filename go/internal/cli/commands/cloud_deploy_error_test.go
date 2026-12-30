@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -54,7 +55,7 @@ func TestCloudPreparationFailuresDoNotClaimAnUploadDrop(t *testing.T) {
 	if cloudChunkDeployFailure(cause) != cause {
 		t.Fatal("rewrote an unrelated failure")
 	}
-	build := &imageBuildFailedError{status.Error(codes.Unimplemented, "builder is missing a capability")}
+	build := &imagebuild.ImageBuildFailedError{Err: status.Error(codes.Unimplemented, "builder is missing a capability")}
 	if cloudChunkDeployFailure(build) != build {
 		t.Fatal("rewrote a builder failure as an old Agent failure")
 	}

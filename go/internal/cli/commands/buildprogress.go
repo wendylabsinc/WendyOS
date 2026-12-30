@@ -6,18 +6,16 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/sirupsen/logrus"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/buildprocess"
 )
 
 // buildProgressInteractive and buildProgressOut are indirection points so tests
@@ -75,67 +73,13 @@ func runBuildProgressProgram(prog *tea.Program) (tea.Model, error) {
 // maxRawBuildCapture bounds the raw buildx log retained for failure replay.
 const maxRawBuildCapture = 256 << 10
 
-// buildxRawJSONMinor is the buildx minor version that introduced
-// --progress=rawjson (v0.13.0).
-const buildxRawJSONMinor = 13
-
-var (
-	buildxProgressModeOnce sync.Once
-	buildxProgressModeVal  string
-	buildxVersionRe        = regexp.MustCompile(`\bv(\d+)\.(\d+)\.`)
-)
-
-// buildxProgressMode picks the progress format to ask buildx for.
-//
-// rawjson (buildx >= 0.13) reports exact per-vertex byte counters and identifies
-// vertices by digest, which is what makes download rate and percentage honest
-// rather than re-parsed from formatted text. plain is the fallback, and is all
-// the Apple Container CLI speaks. tui.BuildParser accepts either format and
-// detects it per line, so a wrong guess here costs detail, not correctness.
-//
-// WENDY_BUILD_PROGRESS overrides the probe for debugging.
-func buildxProgressMode(ctx context.Context) string {
-	buildxProgressModeOnce.Do(func() {
-		buildxProgressModeVal = detectBuildxProgressMode(ctx)
-	})
-	return buildxProgressModeVal
-}
-
-func detectBuildxProgressMode(ctx context.Context) string {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("WENDY_BUILD_PROGRESS"))) {
-	case "plain":
-		return "plain"
-	case "rawjson":
-		return "rawjson"
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	out, err := buildprocess.Output(probeCtx, exec.CommandContext(probeCtx, "docker", "buildx", "version"))
-	if err != nil {
-		return "plain"
-	}
-	m := buildxVersionRe.FindSubmatch(out)
-	if m == nil {
-		return "plain"
-	}
-	major, err1 := strconv.Atoi(string(m[1]))
-	minor, err2 := strconv.Atoi(string(m[2]))
-	if err1 != nil || err2 != nil {
-		return "plain"
-	}
-	if major > 0 || minor >= buildxRawJSONMinor {
-		return "rawjson"
-	}
-	return "plain"
-}
-
 // runAppleContainerBuildWithProgress builds a local image with the Apple
 // Container CLI, rendering its --progress=plain output through the shared build
 // progress UI (the same renderer used by the buildx/buildctl paths).
 func runAppleContainerBuildWithProgress(ctx context.Context, dir, imageName, platform, dockerfile string) error {
 	title := fmt.Sprintf("Building Apple Container image %s for %s...", tui.Value(imageName), tui.Value(platform))
 	return runBuildWithProgress(ctx, title, dumpRawAlways, func(buildCtx context.Context, stream, logw io.Writer) error {
-		return buildImageWithAppleContainer(buildCtx, dir, imageName, platform, dockerfile, nil, stream, logw)
+		return cliBuilder.BuildImageWithAppleContainer(buildCtx, dir, imageName, platform, dockerfile, nil, stream, logw)
 	})
 }
 
@@ -146,7 +90,7 @@ func dumpRawAlways(error) bool { return true }
 // dumpRawUnlessRegistryUnavailable suppresses the raw buildx replay when the
 // failure was converted to the friendly "no registry on the Mac agent" error —
 // the retried-EOF spam would bury the actionable message.
-func dumpRawUnlessRegistryUnavailable(err error) bool { return !isRegistryUnavailable(err) }
+func dumpRawUnlessRegistryUnavailable(err error) bool { return !imagebuild.IsRegistryUnavailable(err) }
 
 // buildSetupStepID is the synthetic vertex ID for the builder-setup step
 // emitted by newBuildSetupStepWriter. It cannot collide with IDs the parser

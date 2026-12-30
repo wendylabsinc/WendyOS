@@ -19,17 +19,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/release"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/metadata"
-	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/types/known/durationpb"
-	"google.golang.org/protobuf/types/known/timestamppb"
-
 	"github.com/wendylabsinc/wendy/go/internal/cli/swifttoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
@@ -39,6 +33,14 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
 	"github.com/wendylabsinc/wendy/go/internal/shared/registrykey"
+	"github.com/wendylabsinc/wendy/go/release"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -117,7 +119,7 @@ func publishProject(cmd *cobra.Command, p publishArgs) (*publishedRelease, error
 		if err != nil {
 			return nil, err
 		}
-		p.layoutDir = chunkLayoutDir(cache, appCfg.AppID, p.platform)
+		p.layoutDir = imagebuild.ChunkLayoutDir(cache, appCfg.AppID, p.platform)
 		unlock, err := lockOCILayoutDir(cmd.Context(), p.layoutDir)
 		if err != nil {
 			return nil, err
@@ -161,7 +163,7 @@ func publishProject(cmd *cobra.Command, p publishArgs) (*publishedRelease, error
 			return nil, err
 		}
 	}
-	img, err := ociLayoutManifestForPlatform(p.layoutDir, p.platform)
+	img, err := imagebuild.OCILayoutManifestForPlatform(p.layoutDir, p.platform)
 	if err != nil {
 		return nil, err
 	}
@@ -210,11 +212,12 @@ func publishProject(cmd *cobra.Command, p publishArgs) (*publishedRelease, error
 
 // A container build file takes precedence over a bare Swift package, as in wendy run.
 func buildPublishImage(cmd *cobra.Command, dir, work string, cfg *appconfig.AppConfig, p publishArgs) error {
-	file, err := resolveDockerfile(dir, p.dockerfile, false, p.gpuArch, frameworkStagefileOptions(cfg.Frameworks)...)
+	ctx := imagebuild.WithStagefileBuild(cmd.Context())
+	file, err := cliBuilder.ForBuild(ctx).ResolveDockerfile(dir, p.dockerfile, false, p.gpuArch, imagebuild.FrameworkStagefileOptions(cfg.Frameworks)...)
 	if err != nil {
 		return err
 	}
-	ctx, stdout, stderr := cmd.Context(), cmd.OutOrStdout(), cmd.ErrOrStderr()
+	stdout, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	if file == "" {
 		if _, err := os.Stat(filepath.Join(dir, "Package.swift")); err != nil {
 			if !os.IsNotExist(err) {
@@ -235,7 +238,7 @@ func buildPublishImage(cmd *cobra.Command, dir, work string, cfg *appconfig.AppC
 		if err != nil {
 			return err
 		}
-		_, arch := parseOCIPlatform(p.platform)
+		_, arch := imagebuild.ParseOCIPlatform(p.platform)
 		imageDir := filepath.Join(work, "swift-image")
 		if err := prepareSwiftImageContext(ctx, dir, imageDir, product, arch, "release", filepath.Join(work, "swift-build"), stdout, stderr); err != nil {
 			return err
@@ -244,7 +247,7 @@ func buildPublishImage(cmd *cobra.Command, dir, work string, cfg *appconfig.AppC
 	} else if p.product != "" {
 		return usageErrorf("--product applies only when building from Package.swift.")
 	}
-	return buildImageToOCILayoutDir(ctx, dir, file, p.platform, nil, "", p.layoutDir, stdout, stderr)
+	return cliBuilder.BuildImageToOCILayoutDir(ctx, dir, file, p.platform, nil, "", p.layoutDir, stdout, stderr)
 }
 
 // releaseDefaults is the default configuration a release of cfg carries:

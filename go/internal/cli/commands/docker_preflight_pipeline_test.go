@@ -15,6 +15,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -70,10 +71,10 @@ func TestDockerPreflightStopsRunBeforeBuild(t *testing.T) {
 						command.Env = append(os.Environ(), "WENDY_PREFLIGHT_FIXTURE="+failure, "WENDY_PREFLIGHT_LOG="+probeLog, "GORACE=atexit_sleep_ms=0")
 						return command.Run() == nil
 					}
-					oldCommand, oldProgress := imageBuilderCommandContext, buildProgressInteractive
-					t.Cleanup(func() { imageBuilderCommandContext, buildProgressInteractive = oldCommand, oldProgress })
+					oldCommand, oldProgress := imagebuild.ImageBuilderCommandContext, buildProgressInteractive
+					t.Cleanup(func() { imagebuild.ImageBuilderCommandContext, buildProgressInteractive = oldCommand, oldProgress })
 					var buildCommands, progressCalls atomic.Int32
-					imageBuilderCommandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
+					imagebuild.ImageBuilderCommandContext = func(ctx context.Context, name string, args ...string) *exec.Cmd {
 						buildCommands.Add(1)
 						command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestDockerPreflightProbeProcess$")
 						command.Env = append(os.Environ(), "WENDY_PREFLIGHT_FIXTURE=unexpected-build")
@@ -111,7 +112,7 @@ func TestDockerPreflightStopsRunBeforeBuild(t *testing.T) {
 					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					defer cancel()
 					cfg := &appconfig.AppConfig{AppID: "preflight-pipeline", Platform: "linux", Entitlements: []appconfig.Entitlement{{Type: appconfig.EntitlementNetwork}}}
-					err = runWithAgent(ctx, connection, dir, cfg, runOptions{builder: imageBuilderDocker, chunking: chunking, detach: true, skipCloudRegistration: true})
+					err = runWithAgent(ctx, connection, dir, cfg, runOptions{builder: imagebuild.ImageBuilderDocker, chunking: chunking, detach: true, skipCloudRegistration: true})
 					want := "docker daemon is not running"
 					if failure == "hung" {
 						want = "docker daemon is not responding"

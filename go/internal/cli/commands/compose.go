@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/containerops"
-	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"io"
 	"os"
 	"os/signal"
@@ -17,18 +15,21 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/containerops"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
+	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/distribution/reference"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-	"gopkg.in/yaml.v3"
-
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"gopkg.in/yaml.v3"
 )
 
 // normalizeImageRef canonicalises a Docker short reference (e.g.
@@ -84,7 +85,7 @@ func planComposeBuildSkips(ctx context.Context, conn *grpcclient.AgentConnection
 		if _, present := states[strings.ToLower(cfg.ContainerName())]; !present {
 			continue
 		}
-		fp, ok := loadDeployFingerprint(serviceFingerprintKey(cfg.AppID, name), deviceKey)
+		fp, ok := imagebuild.LoadDeployFingerprint(serviceFingerprintKey(cfg.AppID, name), deviceKey)
 		if !ok || fp.InputHash != desiredHash || !deviceHasAllLayers(ctx, conn, fp.LayerDiffIDs) {
 			continue
 		}
@@ -323,7 +324,7 @@ func buildComposeServicesParallel(ctx context.Context, conn *grpcclient.AgentCon
 			// builder (APT, pip, etc.) remain shared by their explicit mount IDs.
 			buildImage := buildComposeServiceImage
 			if chunking == chunkingOff {
-				buildImage = buildAndPushImageForAgent
+				buildImage = cliBuilder.BuildAndPushImageForAgent
 			} else if chunking == chunkingForce {
 				buildImage = buildAndPrepareComposeImageForAgentForce
 			}
@@ -378,7 +379,7 @@ func buildComposeServicesParallel(ctx context.Context, conn *grpcclient.AgentCon
 			continue
 		}
 		failed[r.name] = r.err
-		if progressErr == nil && buildCtx.Err() == nil && r.log != "" && !isRegistryUnavailable(r.err) {
+		if progressErr == nil && buildCtx.Err() == nil && r.log != "" && !imagebuild.IsRegistryUnavailable(r.err) {
 			fmt.Fprintf(os.Stderr, "\n[%s] build log:\n%s", r.name, r.log)
 		}
 	}
@@ -408,7 +409,7 @@ func composeGPUArch(ctx context.Context, projectDir string, cfg *composeConfig, 
 		}
 		dirs = append(dirs, ctxDir)
 	}
-	return resolveGPUArchForDirs(ctx, dirs, "", conn)
+	return imagebuild.ResolveGPUArchForDirs(ctx, dirs, "", conn)
 }
 
 // composeStagefileOverride compiles every compose service whose build context
@@ -430,6 +431,7 @@ func composeStagefileOverride(dir, gpuArch string, sfOpts ...stagefile.Option) (
 	if err != nil {
 		return "", nil, err
 	}
+	builder := cliBuilder.ForBuild(imagebuild.WithStagefileBuild(context.Background()))
 	overrides := map[string]any{}
 	for name, svc := range cfg.Services {
 		ctxDir, dockerfile, _, err := composeBuildContext(svc, dir)
@@ -440,8 +442,8 @@ func composeStagefileOverride(dir, gpuArch string, sfOpts ...stagefile.Option) (
 			continue
 		}
 		serviceOpts := append([]stagefile.Option{}, sfOpts...)
-		serviceOpts = append(serviceOpts, frameworkStagefileOptions(serviceConfigs[name].Frameworks)...)
-		compiled, err := prepareDockerBuildFile(ctxDir, dockerfile, gpuArch, serviceOpts...)
+		serviceOpts = append(serviceOpts, imagebuild.FrameworkStagefileOptions(serviceConfigs[name].Frameworks)...)
+		compiled, err := builder.PrepareDockerBuildFile(ctxDir, dockerfile, gpuArch, serviceOpts...)
 		if err != nil {
 			return "", nil, fmt.Errorf("service %s: %w", name, err)
 		}
@@ -763,7 +765,7 @@ func runComposeWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, 
 		}
 	}
 
-	if err := requireRegistryAuth(ctx, conn); err != nil {
+	if err := cliBuilder.RequireRegistryAuth(ctx, conn); err != nil {
 		return err
 	}
 
@@ -875,7 +877,7 @@ func runComposeWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, 
 		}
 		// Mirror the single-container build path so compose-built Dockerfiles
 		// see the same WendyOS device hints (e.g. for GPU base-image selection).
-		applyDeviceBuildArgHints(allBuildArgs, versionResp)
+		cliBuilder.ApplyDeviceBuildArgHints(allBuildArgs, versionResp)
 		for k, v := range buildArgs {
 			allBuildArgs[k] = v
 		}
@@ -891,14 +893,14 @@ func runComposeWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, 
 			// Compile a Stagefile (or apply safe in-memory Dockerfile fixes) the
 			// same way the single-service path does — docker build itself knows
 			// nothing about build.stagefile.yaml.
-			sfOpts := append(debugStagefileOptions(opts.debug), frameworkStagefileOptions(appCfg.Frameworks)...)
-			if dockerfile, err = prepareDockerBuildFile(ctxDir, dockerfile, gpuArch, sfOpts...); err != nil {
+			sfOpts := append(imagebuild.DebugStagefileOptions(opts.debug), imagebuild.FrameworkStagefileOptions(appCfg.Frameworks)...)
+			if dockerfile, err = cliBuilder.ForBuild(ctx).PrepareDockerBuildFile(ctxDir, dockerfile, gpuArch, sfOpts...); err != nil {
 				return fmt.Errorf("service %s: %w", name, err)
 			}
 			// Only a service with digest-pinned bases can skip its build, so an
 			// unpinned one never hashes its context (WDY-3216).
 			var inputHash string
-			inputHash, contentPinned, err = pinnedBuildInputHash(ctxDir, dockerfile, platform, resolvedStagefileBackend(ctx), allBuildArgs, serviceEnvs[name])
+			inputHash, contentPinned, err = cliBuilder.PinnedBuildInputHash(ctxDir, dockerfile, platform, imagebuild.ResolvedStagefileBackend(ctx), allBuildArgs, serviceEnvs[name])
 			if err != nil && !contentPinned {
 				return fmt.Errorf("checking service %s base images: %w", name, err)
 			}
@@ -974,7 +976,7 @@ func runComposeWithAgent(ctx context.Context, conn *grpcclient.AgentConnection, 
 	for name, diffIDs := range preparedContent {
 		if desiredHash := desiredHashes[name]; desiredHash != "" && len(diffIDs) > 0 {
 			appCfg := svcCfgs[name]
-			saveDeployFingerprint(serviceFingerprintKey(appCfg.AppID, name), deviceKey, deployFingerprint{
+			imagebuild.SaveDeployFingerprint(serviceFingerprintKey(appCfg.AppID, name), deviceKey, imagebuild.DeployFingerprint{
 				InputHash:    desiredHash,
 				AppVersion:   appCfg.Version,
 				LayerDiffIDs: diffIDs,

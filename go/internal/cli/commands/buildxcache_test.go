@@ -1,30 +1,34 @@
 package commands
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 )
 
 func TestBuildxLocalCacheDir(t *testing.T) {
 	const userCache = "/home/u/.cache"
 	base := filepath.Join(userCache, "wendy", "buildx")
 
-	if got := buildxLocalCacheDir(userCache, ""); got != base {
+	if got := imagebuild.BuildxLocalCacheDir(userCache, ""); got != base {
 		t.Fatalf("empty cache key = %q, want the shared base dir %q", got, base)
 	}
 
 	// A keyed build lives in its own subdir of the base, named after the key so
 	// the cache stays browsable.
 	for _, key := range []string{"myapp-gpu", "myapp-vui", "My/App:1"} {
-		got := buildxLocalCacheDir(userCache, key)
+		got := imagebuild.BuildxLocalCacheDir(userCache, key)
 		if filepath.Dir(got) != base {
 			t.Errorf("buildxLocalCacheDir(%q) = %q, want a direct child of %q", key, got, base)
 		}
-		if !strings.HasPrefix(filepath.Base(got), sanitizeAppleContainerTag(key)) {
+		if !strings.HasPrefix(filepath.Base(got), imagebuild.SanitizeAppleContainerTag(key)) {
 			t.Errorf("buildxLocalCacheDir(%q) = %q, want the sanitized key as its prefix", key, got)
 		}
 	}
@@ -55,7 +59,7 @@ func TestBuildxLocalCacheDirIsCollisionFree(t *testing.T) {
 	}
 	seen := map[string]string{}
 	for _, key := range keys {
-		dir := buildxLocalCacheDir(userCache, key)
+		dir := imagebuild.BuildxLocalCacheDir(userCache, key)
 		if other, dup := seen[dir]; dup {
 			t.Fatalf("cache keys %q and %q collided on %q", other, key, dir)
 		}
@@ -71,7 +75,7 @@ func TestBuildxLocalCacheDirStaysInsideBase(t *testing.T) {
 	base := filepath.Join(userCache, "wendy", "buildx")
 
 	for _, key := range []string{"..", ".", "../..", "../../etc", "a/../..", ""} {
-		dir := buildxLocalCacheDir(userCache, key)
+		dir := imagebuild.BuildxLocalCacheDir(userCache, key)
 		clean := filepath.Clean(dir)
 		if clean != base && !strings.HasPrefix(clean, base+string(filepath.Separator)) {
 			t.Errorf("cache key %q escaped the cache root: %q", key, clean)
@@ -109,7 +113,7 @@ func TestEnsureCleanDockerConfigIsConcurrentSafe(t *testing.T) {
 				}
 				// A reader may find the file absent (before the first write), but
 				// never half-written.
-				if data, err := os.ReadFile(configFile); err == nil && string(data) != cleanDockerConfigContents {
+				if data, err := os.ReadFile(configFile); err == nil && string(data) != imagebuild.CleanDockerConfigContents {
 					select {
 					case bad <- string(data):
 					default:
@@ -127,7 +131,7 @@ func TestEnsureCleanDockerConfigIsConcurrentSafe(t *testing.T) {
 		writers.Add(1)
 		go func() {
 			defer writers.Done()
-			dirs[i], errs[i] = ensureCleanDockerConfig()
+			dirs[i], errs[i] = imagebuild.EnsureCleanDockerConfig()
 		}()
 	}
 	writers.Wait()
@@ -153,8 +157,8 @@ func TestEnsureCleanDockerConfigIsConcurrentSafe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading final config: %v", err)
 	}
-	if string(data) != cleanDockerConfigContents {
-		t.Fatalf("final config = %q, want %q", data, cleanDockerConfigContents)
+	if string(data) != imagebuild.CleanDockerConfigContents {
+		t.Fatalf("final config = %q, want %q", data, imagebuild.CleanDockerConfigContents)
 	}
 	// No temp files left behind.
 	entries, err := os.ReadDir(filepath.Dir(configFile))
@@ -169,15 +173,13 @@ func TestEnsureCleanDockerConfigIsConcurrentSafe(t *testing.T) {
 }
 
 func TestBuildxArgsRequestPlainProgress(t *testing.T) {
-	// Both buildx arg builders must request --progress=plain so the CLI can
-	// parse a deterministic format. Guard against accidental removal.
-	for _, f := range []string{"docker.go", "ocilayers.go"} {
-		src, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatalf("read %s: %v", f, err)
-		}
-		if !strings.Contains(string(src), `"--progress", "plain"`) {
-			t.Errorf("%s: expected buildx args to include --progress plain", f)
+	// The OCI export path always emits plain progress. Registry builds
+	// independently negotiate rawjson on newer buildx versions.
+	for _, directory := range []bool{false, true} {
+		args := imagebuild.BuildxOCIExportArgs("builder", "linux/arm64", "Dockerfile", "", "dest", directory, nil)
+		i := slices.Index(args, "--progress")
+		if i < 0 || i+1 >= len(args) || args[i+1] != "plain" {
+			t.Fatalf("expected --progress plain, got %q", args)
 		}
 	}
 }
@@ -224,7 +226,7 @@ func TestEnsureCleanDockerConfigNeverLeavesDanglingLinks(t *testing.T) {
 				}
 			}
 
-			dir, err := ensureCleanDockerConfig()
+			dir, err := imagebuild.EnsureCleanDockerConfig()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -273,7 +275,7 @@ func TestEnsureCleanDockerConfigConcurrentBuildsKeepTheLinks(t *testing.T) {
 			builds.Add(1)
 			go func() {
 				defer builds.Done()
-				dir, err := ensureCleanDockerConfig()
+				dir, err := imagebuild.EnsureCleanDockerConfig()
 				if err == nil {
 					err = os.MkdirAll(filepath.Join(dir, "buildx", "instances"), 0o755)
 				}
@@ -309,18 +311,24 @@ func TestEnsureCleanDockerConfigConcurrentBuildsKeepTheLinks(t *testing.T) {
 }
 
 func TestAppleContainerBuildRequestsPlainProgress(t *testing.T) {
-	// Apple Container builds must also request --progress=plain so their output
-	// renders through the shared build progress UI (default --progress auto emits
-	// an interactive [+] Building UI the build parser cannot read). The adjacent
-	// "build", "--progress", "plain" tokens are unique to the apple-container arg
-	// builders (buildx prepends "buildx", "build"). Guard against accidental removal.
-	for _, f := range []string{"docker.go", "ocilayers.go"} {
-		src, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatalf("read %s: %v", f, err)
-		}
-		if !strings.Contains(string(src), `"build", "--progress", "plain"`) {
-			t.Errorf("%s: expected apple container build args to include --progress plain", f)
-		}
+	// Inspect actual invocations for both local and exported images. An
+	// interactive progress display cannot be consumed by the build parser.
+	dir := t.TempDir()
+	log := filepath.Join(dir, "commands.log")
+	prev := imagebuild.ImageBuilderCommandContext
+	t.Cleanup(func() { imagebuild.ImageBuilderCommandContext = prev })
+	imagebuild.ImageBuilderCommandContext = fakeImageBuilderCommandContext(log)
+	if err := cliBuilder.BuildImageWithAppleContainer(t.Context(), dir, "test:latest", "linux/arm64", "", nil, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := cliBuilder.BuildImageToOCILayout(t.Context(), dir, "", "linux/arm64", nil, imagebuild.ImageBuilderAppleContainer, filepath.Join(dir, "image.tar"), io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(data), "container\x00build\x00--progress\x00plain\x00") != 2 {
+		t.Fatalf("expected plain progress on both builds, got %q", data)
 	}
 }

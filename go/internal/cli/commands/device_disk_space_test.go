@@ -18,10 +18,11 @@ import (
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/registry"
+	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"google.golang.org/grpc"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -113,11 +114,11 @@ func TestEveryDiskSpaceRefusalStartsWithThePhraseMCPMatches(t *testing.T) {
 	}
 }
 
-func pushOneLayer(t *testing.T, ctx context.Context, fake *fakeContainerClient, layer localLayer) error {
+func pushOneLayer(t *testing.T, ctx context.Context, fake *fakeContainerClient, layer imagebuild.LocalLayer) error {
 	t.Helper()
 	manifestCacheTestDir = t.TempDir()
 	t.Cleanup(func() { manifestCacheTestDir = "" })
-	_, err := pushLayersByChunksWithPrepareMode(ctx, fake, []localLayer{layer}, nil, nil, false, newChunkPushProgress(), gzipChunkUploadConfig)
+	_, err := pushLayersByChunksWithPrepareMode(ctx, fake, []imagebuild.LocalLayer{layer}, nil, nil, false, newChunkPushProgress(), gzipChunkUploadConfig)
 	return err
 }
 
@@ -127,8 +128,8 @@ func allChunksMissing() *fakeContainerClient {
 	}}
 }
 
-func testLayer(data []byte) localLayer {
-	return localLayer{Digest: "sha256:" + sha256Hex(data), DiffID: "sha256:" + sha256Hex(data), MediaType: "application/vnd.oci.image.layer.v1.tar", Blob: data}
+func testLayer(data []byte) imagebuild.LocalLayer {
+	return imagebuild.LocalLayer{Digest: "sha256:" + sha256Hex(data), DiffID: "sha256:" + sha256Hex(data), MediaType: "application/vnd.oci.image.layer.v1.tar", Blob: data}
 }
 
 func deviceWithFree(free int64) *agentpb.GetAgentVersionResponse {
@@ -182,7 +183,7 @@ func TestChunkPushWarnsWhenUnpackedLayersMayNotFit(t *testing.T) {
 
 	var err error
 	stderr := captureStderr(t, func() {
-		_, err = pushLayersWithProgress(ctx, allChunksMissing(), []localLayer{testLayer(variedChunkTestData(300_000))}, nil, gzipChunkUploadConfig, nil)
+		_, err = pushLayersWithProgress(ctx, allChunksMissing(), []imagebuild.LocalLayer{testLayer(variedChunkTestData(300_000))}, nil, gzipChunkUploadConfig, nil)
 	})
 	if err != nil {
 		t.Fatalf("refused layers that fit compressed: %v", err)
@@ -230,12 +231,12 @@ func TestRunFastPathIgnoresAFullDeviceDisk(t *testing.T) {
 	defer cancel()
 	version := deviceWithFree(100 << 20)
 	version.Os, version.CpuArchitecture = "linux", "arm64"
-	inputs, err := singleServiceDesiredHash(dir, "", "linux/arm64", resolvedStagefileBackend(ctx),
+	inputs, err := singleServiceDesiredHash(dir, "", "linux/arm64", imagebuild.ResolvedStagefileBackend(ctx),
 		map[string]string{"WENDY_PLATFORM": "generic", "WENDY_DEBUG": "false", "WENDY_HAS_CUDA": "false"}, mergeEnvEntries(resolveServiceEnv(cfg), opts.env), cfg, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	saveDeployFingerprint(cfg.AppID, deviceFingerprintKey(version), deployFingerprint{InputHash: inputs, LayerDiffIDs: []string{"layer"}})
+	imagebuild.SaveDeployFingerprint(cfg.AppID, deviceFingerprintKey(version), imagebuild.DeployFingerprint{InputHash: inputs, LayerDiffIDs: []string{"layer"}})
 	conn := &grpcclient.AgentConnection{ContainerService: &fastPathContainerClient{appName: cfg.AppID, state: agentpb.AppRunningState_STOPPED, presentLayers: map[string]bool{"layer": true}}}
 	conn.CacheAgentVersion(version)
 
@@ -268,10 +269,10 @@ func TestRunWithBuildHostChecksTheDeviceDisk(t *testing.T) {
 // After a failed fast deploy, a registry push needs at least the same space
 // on the device and the same Buildx plugin, so those failures end the run.
 func TestChunkFailureRepeatsOnRegistryPush(t *testing.T) {
-	origGOOS, origGOARCH := imageBuilderHostGOOS, imageBuilderHostGOARCH
-	t.Cleanup(func() { imageBuilderHostGOOS, imageBuilderHostGOARCH = origGOOS, origGOARCH })
-	imageBuilderHostGOOS = func() string { return "darwin" }
-	imageBuilderHostGOARCH = func() string { return "arm64" }
+	origGOOS, origGOARCH := imagebuild.ImageBuilderHostGOOS, imagebuild.ImageBuilderHostGOARCH
+	t.Cleanup(func() { imagebuild.ImageBuilderHostGOOS, imagebuild.ImageBuilderHostGOARCH = origGOOS, origGOARCH })
+	imagebuild.ImageBuilderHostGOOS = func() string { return "darwin" }
+	imagebuild.ImageBuilderHostGOARCH = func() string { return "arm64" }
 
 	space := deviceImageSpaceError(deviceStorage{free: 1 << 20, mount: "/data"}, 2<<20)
 	buildx := buildxMissingTestError()

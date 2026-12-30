@@ -128,7 +128,7 @@ func TestRegistryProxyDialsTheDeviceThroughItsLink(t *testing.T) {
 		return toDevice, nil
 	})
 
-	proxy, err := startRegistryProxy(context.Background(), "127.0.0.1:0", "169.254.198.132:5000")
+	proxy, err := cliBuilder.StartRegistryProxy(context.Background(), "127.0.0.1:0", "169.254.198.132:5000")
 	if err != nil {
 		t.Fatalf("startRegistryProxy: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestMTLSRegistryHTTPProxyDialsTheDeviceThroughItsLink(t *testing.T) {
 		return d.DialContext(ctx, "tcp", registry)
 	})
 
-	proxy, err := startMTLSRegistryHTTPProxy("169.254.198.132:5001", clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), ca.pemStr)
+	proxy, err := cliBuilder.StartMTLSRegistryHTTPProxy("169.254.198.132:5001", clientLeaf.pemStr, marshalKeyPEM(t, clientLeaf.key), ca.pemStr)
 	if err != nil {
 		t.Fatalf("startMTLSRegistryHTTPProxy: %v", err)
 	}

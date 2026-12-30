@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/shared/projectinput"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"gopkg.in/yaml.v3"
 )
 
 // A Compose build includes its registry upload in the same builder call. This
@@ -281,7 +281,7 @@ func TestPlanComposeBuildSkipsVerifiedUnchangedService(t *testing.T) {
 	states := map[string]agentpb.AppRunningState{
 		strings.ToLower(cfg.ContainerName()): agentpb.AppRunningState_STOPPED,
 	}
-	saveDeployFingerprint(serviceFingerprintKey(cfg.AppID, name), deviceKey, deployFingerprint{
+	imagebuild.SaveDeployFingerprint(serviceFingerprintKey(cfg.AppID, name), deviceKey, imagebuild.DeployFingerprint{
 		InputHash: desired, LayerDiffIDs: []string{layerDiff},
 	})
 	fake := &multiSvcContainerClient{presentLayers: map[string]bool{layerDiff: true}}
@@ -301,7 +301,7 @@ func TestPlanComposeBuildSkipsFailsClosed(t *testing.T) {
 	states := map[string]agentpb.AppRunningState{
 		strings.ToLower(cfg.ContainerName()): agentpb.AppRunningState_RUNNING,
 	}
-	saveDeployFingerprint(serviceFingerprintKey(cfg.AppID, name), "device", deployFingerprint{
+	imagebuild.SaveDeployFingerprint(serviceFingerprintKey(cfg.AppID, name), "device", imagebuild.DeployFingerprint{
 		InputHash: "wanted", LayerDiffIDs: []string{"sha256:missing"},
 	})
 	fake := &multiSvcContainerClient{presentLayers: map[string]bool{}}
@@ -1456,7 +1456,7 @@ func TestComposeBuildContext_PrefersStagefile(t *testing.T) {
 		if err := os.MkdirAll(svcDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(svcDir, stagefileSourceName), []byte("version: 1\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(svcDir, imagebuild.StagefileSourceName), []byte("version: 1\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		svc := parse(t, "services:\n  svc:\n    build: ./api\n")
@@ -1464,8 +1464,8 @@ func TestComposeBuildContext_PrefersStagefile(t *testing.T) {
 		if err != nil {
 			t.Fatalf("err: %v", err)
 		}
-		if df != stagefileSourceName {
-			t.Fatalf("got %q, want %q", df, stagefileSourceName)
+		if df != imagebuild.StagefileSourceName {
+			t.Fatalf("got %q, want %q", df, imagebuild.StagefileSourceName)
 		}
 	})
 
@@ -1475,7 +1475,7 @@ func TestComposeBuildContext_PrefersStagefile(t *testing.T) {
 		if err := os.MkdirAll(svcDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(svcDir, stagefileSourceName), []byte("version: 1\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(svcDir, imagebuild.StagefileSourceName), []byte("version: 1\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		svc := parse(t, "services:\n  svc:\n    build:\n      context: ./svc\n")
@@ -1483,8 +1483,8 @@ func TestComposeBuildContext_PrefersStagefile(t *testing.T) {
 		if err != nil {
 			t.Fatalf("err: %v", err)
 		}
-		if df != stagefileSourceName {
-			t.Fatalf("got %q, want %q", df, stagefileSourceName)
+		if df != imagebuild.StagefileSourceName {
+			t.Fatalf("got %q, want %q", df, imagebuild.StagefileSourceName)
 		}
 	})
 
@@ -1495,8 +1495,8 @@ func TestComposeBuildContext_PrefersStagefile(t *testing.T) {
 			t.Fatal(err)
 		}
 		for name, body := range map[string]string{
-			stagefileSourceName: "version: 1\n",
-			"Dockerfile.dev":    "FROM alpine\n",
+			imagebuild.StagefileSourceName: "version: 1\n",
+			"Dockerfile.dev":               "FROM alpine\n",
 		} {
 			if err := os.WriteFile(filepath.Join(svcDir, name), []byte(body), 0o644); err != nil {
 				t.Fatal(err)
@@ -1520,7 +1520,7 @@ func TestComposeStagefileOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := "version: 1\nstages:\n  - name: app\n    from: debian:12\n"
-	if err := os.WriteFile(filepath.Join(svcDir, stagefileSourceName), []byte(source), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(svcDir, imagebuild.StagefileSourceName), []byte(source), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// Pre-seeded pin so the compile never touches a live registry.

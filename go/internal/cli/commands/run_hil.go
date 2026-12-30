@@ -246,7 +246,7 @@ func validateHILConfig(root string, cfg *appconfig.HILConfig) error {
 	if peer.HIL != nil || len(peer.Services) != 0 {
 		return fmt.Errorf("HIL inference must be a single app without nested hil configuration")
 	}
-	if err := validateDockerfileName(cfg.BuildFile); err != nil {
+	if err := cliBuilder.ValidateDockerfileName(cfg.BuildFile); err != nil {
 		return err
 	}
 	if _, err := confinedHILPath(project, cfg.BuildFile); err != nil {
@@ -256,14 +256,14 @@ func validateHILConfig(root string, cfg *appconfig.HILConfig) error {
 		if strings.TrimSpace(arch) == "" || file == "" {
 			return fmt.Errorf("hil.buildFilesByGPUArch requires nonempty GPU architectures and build files")
 		}
-		if err := validateDockerfileName(file); err != nil {
+		if err := cliBuilder.ValidateDockerfileName(file); err != nil {
 			return err
 		}
 		if _, err := confinedHILPath(project, file); err != nil {
 			return err
 		}
 	}
-	if err := validateDockerfileName(cfg.SimulatorBuildFile); err != nil {
+	if err := cliBuilder.ValidateDockerfileName(cfg.SimulatorBuildFile); err != nil {
 		return err
 	}
 	if _, err := confinedHILPath(root, cfg.SimulatorBuildFile); err != nil {

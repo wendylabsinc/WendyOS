@@ -3,28 +3,9 @@ package commands
 import (
 	"strings"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 )
-
-// nextStepsError attaches recovery steps to an error. Error() keeps the
-// long-standing layout, the cause followed by each step on its own line
-// indented two spaces, so every consumer of the message text is unchanged.
-// JSON mode reads the steps through NextSteps and reports them separately.
-type nextStepsError struct {
-	err   error
-	steps []string
-	// text, when set, is the full message for an error that lays its steps
-	// out in a way of its own; err's message is then the text without them.
-	text string
-}
-
-// withNextSteps attaches steps to err. nil stays nil; no steps returns err.
-func withNextSteps(err error, steps ...string) error {
-	if err == nil || len(steps) == 0 {
-		return err
-	}
-	return &nextStepsError{err: err, steps: steps}
-}
 
 // withNextStepsText is withNextSteps for a message whose steps are already
 // laid out in a form of its own: text is the full message a person sees,
@@ -33,23 +14,8 @@ func withNextStepsText(err error, text string, steps ...string) error {
 	if err == nil || len(steps) == 0 {
 		return err
 	}
-	return &nextStepsError{err: err, steps: steps, text: text}
+	return &failure.NextStepsError{Err: err, Steps: steps, Text: text}
 }
-
-func (e *nextStepsError) Error() string {
-	if e.text != "" {
-		return e.text
-	}
-	return e.err.Error() + "\n  " + strings.Join(e.steps, "\n  ")
-}
-
-func (e *nextStepsError) Unwrap() error { return e.err }
-
-// NextSteps returns a copy of the steps attached to this error.
-func (e *nextStepsError) NextSteps() []string { return append([]string(nil), e.steps...) }
-
-// MessageWithoutSteps is the message with the steps left out.
-func (e *nextStepsError) MessageWithoutSteps() string { return e.err.Error() }
 
 // NextSteps collects the recovery steps attached anywhere in err's chain,
 // outermost first, following both branches of errors.Join. Any error type
@@ -109,3 +75,5 @@ func walkErrorChain(err error, visit func(error)) {
 		walkErrorChain(wrapped.Unwrap(), visit)
 	}
 }
+
+func withNextSteps(err error, steps ...string) error { return failure.WithNextSteps(err, steps...) }

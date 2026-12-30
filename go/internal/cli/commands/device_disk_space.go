@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/buildpreflight"
+
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -96,5 +97,5 @@ func deviceImageSpaceWarning(storage deviceStorage, need int64) string {
 // the device lacks room for the image, and a registry push needs at least as
 // much, or Docker lacks Buildx and the push would build with Docker too.
 func chunkFailureRepeatsOnRegistryPush(err error, builder string) bool {
-	return errors.Is(err, errDiskSpaceLow) || (errors.Is(err, errBuildxMissing) && registryPushWouldUseDocker(builder))
+	return errors.Is(err, errDiskSpaceLow) || (errors.Is(err, errBuildxMissing) && cliBuilder.RegistryPushWouldUseDocker(builder))
 }

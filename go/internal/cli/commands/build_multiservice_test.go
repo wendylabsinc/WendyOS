@@ -17,6 +17,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/imagebuild"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 )
 
@@ -221,8 +222,8 @@ func TestBuildCmd_MultiService_PropagatesBuildkitBuilder(t *testing.T) {
 		t.Fatalf("recorded %d builders, want one per service: %v", len(builders), builders)
 	}
 	for _, builder := range builders {
-		if builder != imageBuilderBuildkit {
-			t.Fatalf("builder = %q, want %q", builder, imageBuilderBuildkit)
+		if builder != imagebuild.ImageBuilderBuildkit {
+			t.Fatalf("builder = %q, want %q", builder, imagebuild.ImageBuilderBuildkit)
 		}
 	}
 }
@@ -381,7 +382,7 @@ func TestBuildCmd_MultiService_StagefileContextsResolveThroughPlanner(t *testing
 
 	origPlan := planResolveDockerfile
 	t.Cleanup(func() { planResolveDockerfile = origPlan })
-	planResolveDockerfile = func(string, string, bool, string, ...stagefile.Option) (string, error) {
+	planResolveDockerfile = func(*imagebuild.Builder, string, string, bool, string, ...stagefile.Option) (string, error) {
 		return "Dockerfile.generated", nil
 	}
 
@@ -567,20 +568,20 @@ func TestBuildServiceImageLocally_DockerBuildxLoadArgs(t *testing.T) {
 		t.Skip("stub builder uses the POSIX `true` command")
 	}
 
-	origCmd := imageBuilderCommandContext
-	origGOOS := imageBuilderHostGOOS
+	origCmd := imagebuild.ImageBuilderCommandContext
+	origGOOS := imagebuild.ImageBuilderHostGOOS
 	t.Cleanup(func() {
-		imageBuilderCommandContext = origCmd
-		imageBuilderHostGOOS = origGOOS
+		imagebuild.ImageBuilderCommandContext = origCmd
+		imagebuild.ImageBuilderHostGOOS = origGOOS
 	})
 	// linux (not darwin/arm64) disables the Apple Container auto-attempt so
 	// the plain docker buildx path below is what actually runs.
-	imageBuilderHostGOOS = func() string { return "linux" }
+	imagebuild.ImageBuilderHostGOOS = func() string { return "linux" }
 
 	var gotProgram string
 	var gotArgs []string
 	var gotCmd *exec.Cmd
-	imageBuilderCommandContext = func(ctx context.Context, name string, arg ...string) *exec.Cmd {
+	imagebuild.ImageBuilderCommandContext = func(ctx context.Context, name string, arg ...string) *exec.Cmd {
 		gotProgram = name
 		gotArgs = append([]string(nil), arg...)
 		gotCmd = exec.Command("true")
