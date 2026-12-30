@@ -3,6 +3,7 @@ package sensorlink
 import (
 	"encoding/binary"
 	"fmt"
+	wire "github.com/wendylabsinc/wendy/go/sensorlink"
 	"io"
 
 	sensorlinkpb "github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
@@ -10,7 +11,7 @@ import (
 )
 
 // MaxFrameBytes caps a single length-prefixed message (a camera keyframe fits).
-const MaxFrameBytes = 8 << 20
+const MaxFrameBytes = wire.MaxFrameBytes
 
 // Port is the fixed TCP port a sensorlink-capable device's SensorPairing
 // agent listens on. Both the CLI (building the initial SourceAddress on

@@ -8,6 +8,7 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
+	"github.com/wendylabsinc/wendy/go/camera"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -71,12 +72,12 @@ func (s *mcpServer) handleCameraList(ctx context.Context, req mcpgo.CallToolRequ
 	if conn == nil {
 		return errNotConnected(), nil
 	}
-	resp, err := conn.VideoService.ListVideoDevices(ctx, &agentpb.ListVideoDevicesRequest{})
+	devices, err := camera.List(ctx, conn.VideoService, camera.ListOptions{})
 	if err != nil {
 		return errResult(codeFromGRPC(err), grpcErrString(err)), nil
 	}
-	cams := make([]map[string]any, 0, len(resp.GetDevices()))
-	for _, d := range resp.GetDevices() {
+	cams := make([]map[string]any, 0, len(devices))
+	for _, d := range devices {
 		online := d.GetOnline()
 		switch d.GetTransport() {
 		case agentpb.VideoTransport_VIDEO_TRANSPORT_UNKNOWN,

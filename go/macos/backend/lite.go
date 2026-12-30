@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	cameraclient "github.com/wendylabsinc/wendy/go/camera"
 	"strings"
 	"time"
 
@@ -92,7 +93,7 @@ func (b *Backend) startLiteCamera(camera uint32, streamID uint64) error {
 		}
 	}
 	ctx, cancel := context.WithCancel(b.life)
-	stream, err := commands.DesktopSubscribeLiteCamera(ctx, b.lite, selected)
+	stream, err := cameraclient.OpenLite(ctx, b.lite, selected)
 	if err != nil {
 		cancel()
 		return err

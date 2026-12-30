@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 	"unsafe"
+	"github.com/wendylabsinc/wendy/go/hardware"
 )
 
 func boolInt(v bool) C.int32_t {
@@ -38,7 +39,7 @@ func WDPreviewSensorPairings(preview C.uint64_t) *C.WDPairingsResult {
 	return pairingResult(desktop.PreviewSensorPairings(uint64(preview)))
 }
 
-func pairingResult(r commands.DesktopPairings, err error) *C.WDPairingsResult {
+func pairingResult(r hardware.Pairings, err error) *C.WDPairingsResult {
 	p := alloc[C.WDPairingsResult](1)
 	p.status = status(err)
 	p.warning = C.CString(r.Warning)
