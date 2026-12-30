@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"sync"
 	"time"
 
@@ -51,7 +50,7 @@ func pushLayersWithProgress(ctx context.Context, cs agentpb.WendyContainerServic
 	if !buildProgressInteractive() || detachedJSONRun(ctx) {
 		out := buildProgressOut
 		if detachedJSONRun(ctx) {
-			out = os.Stderr
+			out = runProgressWriter(ctx)
 		}
 		if isRobotTour(ctx) {
 			fmt.Fprintln(out, "Preparing your robot app...")

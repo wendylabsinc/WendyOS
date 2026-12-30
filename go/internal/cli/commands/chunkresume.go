@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/deploy"
 	"github.com/wendylabsinc/wendy/go/internal/shared/chunkupload"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 // chunkPushResumeAttempts bounds how many times pushLayersResumingTunnelDrops
@@ -20,7 +18,7 @@ import (
 // trips a genuinely mid-layer drop leaves outstanding), so a small cap keeps
 // a tunnel that's actually gone for good from hanging the deploy forever,
 // while still covering the common case of a single drop and resume.
-const chunkPushResumeAttempts = 3
+const chunkPushResumeAttempts = deploy.UploadAttempts
 
 // retryableTunnelError reports whether err looks like a transport-level
 // tunnel drop that reconnect-and-resume can recover from, as opposed to a
@@ -41,12 +39,6 @@ const chunkPushResumeAttempts = 3
 // io.ErrUnexpectedEOF, bare or wrapped — the shape a broken HTTP/2 stream
 // surfaces as when the drop outruns the tunnel's own status framing.
 func retryableTunnelError(err error) bool {
-	if err == nil {
-		return false
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return false
-	}
 	if isImageBuildFailure(err) {
 		return false
 	}
@@ -54,17 +46,7 @@ func retryableTunnelError(err error) bool {
 	if errors.As(err, &preparation) {
 		return false
 	}
-	if isUnimplementedRPCError(err) {
-		return false
-	}
-	// Mirrors isUnimplementedRPCError's unwrap-and-check-Code walk rather than
-	// relying solely on status.Code's own (version-dependent) unwrapping.
-	for current := err; current != nil; current = errors.Unwrap(current) {
-		if status.Code(current) == codes.Unavailable {
-			return true
-		}
-	}
-	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+	return deploy.TransportDrop(err)
 }
 
 // pushLayersResumingTunnelDrops runs pushLayersWithProgress and, when the
@@ -107,74 +89,70 @@ func retryableTunnelError(err error) bool {
 // observe, when non-nil, receives each attempt's final push snapshot; the last
 // call describes the attempt whose result is returned.
 func pushLayersResumingTunnelDrops(ctx context.Context, conn *grpcclient.AgentConnection, layers []localLayer, prepareFor func(agentpb.WendyContainerServiceClient) imagePrepareFunc, cfg chunkUploadConfig, observe func(chunkPushSnapshot)) (*grpcclient.AgentConnection, []*agentpb.RunContainerLayerHeader, error) {
-	cur := conn
 	var transfer chunkPushSnapshot
-	for attempt := 1; attempt <= chunkPushResumeAttempts; attempt++ {
-		var prepare imagePrepareFunc
-		if prepareFor != nil {
-			prepare = prepareFor(cur.ContainerService)
-		}
-		var snapshot chunkPushSnapshot
-		headers, err := pushLayersWithProgress(ctx, cur.ContainerService, layers, prepare, cfg, func(snap chunkPushSnapshot) {
-			snapshot = snap
-			if observe != nil {
-				observe(snap)
+	var reconnectFailed bool
+	upload := deploy.LayerUpload[*grpcclient.AgentConnection]{
+		Push: func(ctx context.Context, cur *grpcclient.AgentConnection) ([]*agentpb.RunContainerLayerHeader, error) {
+			var prepare imagePrepareFunc
+			if prepareFor != nil {
+				prepare = prepareFor(cur.ContainerService)
 			}
-		})
-		// Each retry plans only the chunks still missing. Keep total traffic
-		// and the largest plan so a later capability-query failure cannot
-		// erase earlier upload progress. Observers still receive each attempt.
-		transfer.SentBytes += snapshot.SentBytes
-		transfer.PlannedBytes = max(transfer.PlannedBytes, snapshot.PlannedBytes)
-		if err == nil {
-			return cur, headers, nil
-		}
-		stalled := errors.Is(err, chunkupload.ErrStalled)
-		if stalled {
-			// Best effort: a memory we cannot write only means the next
-			// deploy tries uncompressed again. Remembered unconditionally
-			// here — including on the final attempt, whose exhausted-return
-			// below would otherwise skip it (M7): a stall the CLI is about to
-			// give up on is exactly the one most worth not repeating.
-			_ = rememberChunkUploadStall(cfg.stallKey, time.Now())
-		}
-		if attempt == chunkPushResumeAttempts || !(stalled || (cur.Reconnect != nil && retryableTunnelError(err))) {
-			if cur.IsCloudV2 && retryableTunnelError(err) {
-				err = cloudChunkTransferError(cur.Host, transfer, err, nil)
-			}
-			return cur, nil, err
-		}
+			var snapshot chunkPushSnapshot
+			headers, err := pushLayersWithProgress(ctx, cur.ContainerService, layers, prepare, cfg, func(snap chunkPushSnapshot) {
+				snapshot = snap
+				if observe != nil {
+					observe(snap)
+				}
+			})
+			// Each retry plans only the chunks still missing. Keep total traffic
+			// and the largest plan so a later capability-query failure cannot
+			// erase earlier upload progress. Observers still receive each attempt.
+			transfer.SentBytes += snapshot.SentBytes
+			transfer.PlannedBytes = max(transfer.PlannedBytes, snapshot.PlannedBytes)
 
-		var (
-			next *grpcclient.AgentConnection
-			rerr error
-		)
-		if stalled {
-			cliNotice("No chunk upload progress for %s; reconnecting and resending with gzip — chunks already staged on the device are skipped, and this device stays on gzip for %d days (delete <user cache dir>/wendy/chunk-upload-stalls.json or set WENDY_CHUNK_COMPRESSION=none to reset) (attempt %d/%d)...", cfg.stallTimeout, chunkStallMemoryDays, attempt+1, chunkPushResumeAttempts)
-			cfg = gzipChunkUploadConfig
-			next, rerr = reconnectAgentAfterRestart(ctx, cur)
-		} else {
-			cliNotice("Connection dropped mid-transfer (%v); reconnecting to resume — chunks already staged on the device are skipped (attempt %d/%d)...", err, attempt+1, chunkPushResumeAttempts)
-			next, rerr = cur.Reconnect(ctx)
-		}
-		if rerr != nil {
-			if cur.IsCloudV2 && !stalled && ctx.Err() == nil {
-				return cur, nil, cloudChunkTransferError(cur.Host, transfer, err, rerr)
+			// Remember stalls even on the last attempt, when there will be no retry.
+			if errors.Is(err, chunkupload.ErrStalled) {
+				_ = rememberChunkUploadStall(cfg.stallKey, time.Now())
 			}
+			return headers, err
+		},
+		Retryable: func(cur *grpcclient.AgentConnection, err error) bool {
+			return errors.Is(err, chunkupload.ErrStalled) || (cur.Reconnect != nil && retryableTunnelError(err))
+		},
+		Reconnect: func(ctx context.Context, cur *grpcclient.AgentConnection, err error, attempt int) (*grpcclient.AgentConnection, error) {
+			stalled := errors.Is(err, chunkupload.ErrStalled)
+			var (
+				next *grpcclient.AgentConnection
+				rerr error
+			)
 			if stalled {
-				// The reconnect failure must not swallow the stall that
-				// triggered it (M3): callers (and errors.Is(err,
-				// chunkupload.ErrStalled) checks) still need to see it.
-				return cur, nil, fmt.Errorf("chunk upload stalled (%w), and reconnecting failed: %v", chunkupload.ErrStalled, rerr)
+				cliNotice("No chunk upload progress for %s; reconnecting and resending with gzip — chunks already staged on the device are skipped, and this device stays on gzip for %d days (delete <user cache dir>/wendy/chunk-upload-stalls.json or set WENDY_CHUNK_COMPRESSION=none to reset) (attempt %d/%d)...", cfg.stallTimeout, chunkStallMemoryDays, attempt, chunkPushResumeAttempts)
+				cfg = gzipChunkUploadConfig
+				next, rerr = reconnectAgentAfterRestart(ctx, cur)
+			} else {
+				cliNotice("Connection dropped mid-transfer (%v); reconnecting to resume — chunks already staged on the device are skipped (attempt %d/%d)...", err, attempt, chunkPushResumeAttempts)
+				next, rerr = cur.Reconnect(ctx)
 			}
-			return cur, nil, fmt.Errorf("reconnecting to resume the chunk push: %w", rerr)
-		}
-		if cur != conn {
-			cur.Close()
-		}
-		cur = next
+			if rerr != nil {
+				reconnectFailed = true
+				if cur.IsCloudV2 && !stalled && ctx.Err() == nil {
+					return nil, cloudChunkTransferError(cur.Host, transfer, err, rerr)
+				}
+				if stalled {
+					// The reconnect failure must not swallow the stall that
+					// triggered it (M3): callers (and errors.Is(err,
+					// chunkupload.ErrStalled) checks) still need to see it.
+					return nil, fmt.Errorf("chunk upload stalled (%w), and reconnecting failed: %v", chunkupload.ErrStalled, rerr)
+				}
+				return nil, fmt.Errorf("reconnecting to resume the chunk push: %w", rerr)
+			}
+
+			return next, nil
+		},
 	}
-	// Unreachable: every iteration above returns before the loop can exit
-	// normally (either on success, or on the final attempt's failure).
-	return cur, nil, fmt.Errorf("chunk push: exhausted %d attempts", chunkPushResumeAttempts)
+	cur, headers, err := upload.Upload(ctx, conn)
+	if err != nil && !reconnectFailed && cur.IsCloudV2 && retryableTunnelError(err) {
+		err = cloudChunkTransferError(cur.Host, transfer, err, nil)
+	}
+	return cur, headers, err
 }

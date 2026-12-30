@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -12,8 +13,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -117,7 +118,11 @@ func usesHostNetwork(ents []appconfig.Entitlement) bool {
 // deviceRefusalOr reports a failed create or start. The device's own refusal,
 // such as a port another app holds, is shown as the device worded it.
 func deviceRefusalOr(err error, what string) error {
-	if st, ok := status.FromError(err); ok && st.Code() == codes.FailedPrecondition {
+	// status.FromError on a wrapped RPC includes the wrapper and transport
+	// prefix. Preserve only the original device message in the CLI diagnosis.
+	var rpc interface{ GRPCStatus() *status.Status }
+	if errors.As(err, &rpc) && rpc.GRPCStatus().Code() == codes.FailedPrecondition {
+		st := rpc.GRPCStatus()
 		return commandErrorf(errProjectTargetMismatch, "the device refused the app: %s", st.Message())
 	}
 	return fmt.Errorf("%s: %w", what, err)

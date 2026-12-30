@@ -9,15 +9,14 @@ import (
 	"io"
 	"os"
 	goruntime "runtime"
-	"time"
 
-	wendymcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
+	"github.com/wendylabsinc/wendy/go/simulator"
 )
 
-func simulatorBackend() wendymcp.SimulatorBackend {
+func simulatorBackend() simulator.Backend {
 	b := newSimulatorBackend(vm.NewStore, fetchMCPSimulatorImage)
-	b.Start = func(ctx context.Context, name string) (*wendymcp.SimulatorInfo, error) {
+	b.Start = func(ctx context.Context, name string) (*simulator.Info, error) {
 		picked, err := connectSimulatorChoice(ctx, &simulatorChoice{Name: name}, true)
 		if err != nil {
 			return nil, err
@@ -27,10 +26,10 @@ func simulatorBackend() wendymcp.SimulatorBackend {
 		if err != nil {
 			return nil, err
 		}
-		return readMCPSimulator(store, name)
+		return simulator.Inspect(store, name)
 	}
 	b.UpdateAgent = updateMCPSimulatorAgent
-	b.Viewer = func(ctx context.Context, name string) (*wendymcp.SimulatorViewer, error) {
+	b.Viewer = func(ctx context.Context, name string) (*simulator.Viewer, error) {
 		if err := vm.ValidName(name); err != nil {
 			return nil, err
 		}
@@ -42,124 +41,23 @@ func simulatorBackend() wendymcp.SimulatorBackend {
 		if err != nil {
 			return nil, err
 		}
-		if err = state.matches(name, profile); err != nil {
+		if err = state.Matches(name, profile); err != nil {
 			return nil, err
 		}
-		return &wendymcp.SimulatorViewer{Name: name, Profile: profile.Kind, URL: robotURL(port), Ready: state.Ready, Healthy: state.Healthy, Mode: state.Mode}, nil
+		return &simulator.Viewer{Name: name, Profile: profile.Kind, URL: robotURL(port), Ready: state.Ready, Healthy: state.Healthy, Mode: state.Mode}, nil
 	}
 	return b
 }
 
 type simulatorImageResolver func(context.Context, vm.Arch, string) (string, string, func(), error)
 
-func newSimulatorBackend(newStore func() (*vm.Store, error), resolve simulatorImageResolver) wendymcp.SimulatorBackend {
-	return wendymcp.SimulatorBackend{
-		List: func(ctx context.Context) ([]wendymcp.SimulatorInfo, error) {
-			store, err := newStore()
-			if err != nil {
-				return nil, err
-			}
-			names, err := store.List()
-			if err != nil {
-				return nil, err
-			}
-			items := make([]wendymcp.SimulatorInfo, 0, len(names))
-			for _, name := range names {
-				if err := ctx.Err(); err != nil {
-					return nil, err
-				}
-				info, err := readMCPSimulator(store, name)
-				if err != nil {
-					items = append(items, wendymcp.SimulatorInfo{Name: name, Device: "vm:" + name, State: "unknown", Error: err.Error()})
-					continue
-				}
-				items = append(items, *info)
-			}
-			return items, nil
-		},
-		Create: func(ctx context.Context, options wendymcp.SimulatorCreateOptions) (*wendymcp.SimulatorInfo, error) {
-			if err := options.Validate(); err != nil {
-				return nil, err
-			}
-			store, err := newStore()
-			if err != nil {
-				return nil, err
-			}
-			return createMCPSimulator(ctx, store, options, resolve)
-		},
-		Stop: func(ctx context.Context, name string, force bool, timeout time.Duration) (*wendymcp.SimulatorInfo, error) {
-			if timeout < time.Second || timeout > 120*time.Second {
-				return nil, fmt.Errorf("shutdown timeout must be between 1 and 120 seconds")
-			}
-			store, err := newStore()
-			if err != nil {
-				return nil, err
-			}
-			if _, err := readMCPSimulator(store, name); err != nil {
-				return nil, err
-			}
-			if err := store.StopContext(ctx, name, force, timeout); err != nil {
-				return nil, err
-			}
-			return readMCPSimulator(store, name)
-		},
-		Delete: func(ctx context.Context, name string) error {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			store, err := newStore()
-			if err != nil {
-				return err
-			}
-			st, err := store.Status(name)
-			if err != nil {
-				return err
-			}
-			if !st.Exists {
-				return fmt.Errorf("simulator %q: %w", name, os.ErrNotExist)
-			}
-			// Remove checks again under the lifecycle/run locks. A racing start
-			// cannot cause this call to delete a live disk.
-			return store.Remove(name)
-		},
-	}
+func newSimulatorBackend(newStore func() (*vm.Store, error), resolve simulatorImageResolver) simulator.Backend {
+	return simulator.NewBackend(newStore, func(ctx context.Context, store *vm.Store, opts simulator.CreateOptions) (*simulator.Info, error) {
+		return createMCPSimulator(ctx, store, opts, resolve)
+	})
 }
 
-func readMCPSimulator(store *vm.Store, name string) (*wendymcp.SimulatorInfo, error) {
-	st, err := store.Status(name)
-	if err != nil {
-		return nil, err
-	}
-	if !st.Exists {
-		return nil, fmt.Errorf("simulator %q: %w", name, os.ErrNotExist)
-	}
-	info := &wendymcp.SimulatorInfo{
-		Name: name, Device: "vm:" + name, State: vmStateLabel(st),
-		Version: st.Meta.ImageVersion, Source: st.Meta.ImageSource,
-		DiskBytes: st.Meta.DiskBytes, Address: vmAddress(st),
-	}
-	if _, ok := store.ReadMeta(name); !ok {
-		info.Error = "simulator metadata is unavailable; creation may still be in progress"
-		info.State = "unknown"
-		return info, nil
-	}
-	if vm.IsLiteProfile(st.Meta.Profile) {
-		info.Profile = st.Meta.Profile
-		return info, nil
-	}
-	info.Arch = string(st.Meta.GuestArch())
-	profile, exists, err := store.ReadRobotProfile(name)
-	if err != nil {
-		info.Error = err.Error()
-	} else if exists {
-		info.Profile = profile.Kind
-	} else {
-		info.Profile = "generic"
-	}
-	return info, nil
-}
-
-func createMCPSimulator(ctx context.Context, store *vm.Store, opts wendymcp.SimulatorCreateOptions, resolve simulatorImageResolver) (*wendymcp.SimulatorInfo, error) {
+func createMCPSimulator(ctx context.Context, store *vm.Store, opts simulator.CreateOptions, resolve simulatorImageResolver) (*simulator.Info, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -220,7 +118,7 @@ func createMCPSimulator(ctx context.Context, store *vm.Store, opts wendymcp.Simu
 	if err := store.CreateFromWithRobotProfile(opts.Name, reader, stream.uncompressedSize, diskBytes, meta, profile); err != nil {
 		return nil, vmStorageError(err, store.DiskPath(opts.Name), stream.uncompressedSize, diskBytes)
 	}
-	return readMCPSimulator(store, opts.Name)
+	return simulator.Inspect(store, opts.Name)
 }
 
 // The standalone CLI's downloader owns a terminal progress program. MCP uses

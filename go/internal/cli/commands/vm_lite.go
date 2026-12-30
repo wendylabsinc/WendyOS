@@ -6,13 +6,14 @@ import (
 	"encoding/binary"
 	"fmt"
 	"github.com/wendylabsinc/wendy/go/internal/cli/liteprompt"
-	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
-	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/litebuild"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
+	"github.com/wendylabsinc/wendy/go/simulator"
 	"google.golang.org/protobuf/proto"
 	"io"
 	"maps"
@@ -115,7 +116,7 @@ func createLiteSimulator(ctx context.Context, store *vm.Store, opts wendymcp.Sim
 	}); err != nil {
 		return nil, err
 	}
-	return readMCPSimulator(store, opts.Name)
+	return simulator.Inspect(store, opts.Name)
 }
 
 // readLiteFirmwareFile reads a local merged firmware image, up to one byte

@@ -16,8 +16,8 @@ import (
 	"unsafe"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
-	wendymcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
 	"github.com/wendylabsinc/wendy/go/macos/backend"
+	"github.com/wendylabsinc/wendy/go/simulator"
 )
 
 // Lifecycle calls cannot overlap. Pose reads use their own short-lived contexts.
@@ -74,7 +74,7 @@ func WDSimulatorCreate(name, profile, image *C.char, disk C.int32_t) *C.WDStatus
 	defer simulatorMutation.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
-	_, err := commands.DesktopSimulators().Create(ctx, wendymcp.SimulatorCreateOptions{Name: C.GoString(name), Profile: C.GoString(profile), Image: C.GoString(image), DiskGiB: int(disk)})
+	_, err := commands.DesktopSimulators().Create(ctx, simulator.CreateOptions{Name: C.GoString(name), Profile: C.GoString(profile), Image: C.GoString(image), DiskGiB: int(disk)})
 	return statusResult(err)
 }
 
