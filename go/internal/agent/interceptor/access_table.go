@@ -234,6 +234,10 @@ var methodRoles = map[string]trustedkeys.Role{
 	// wendy.agent.services.v2.WendyMeshService
 	"/wendy.agent.services.v2.WendyMeshService/MeshDial": operator,
 
+	// wendy.agent.services.v2.WendyMeshTopologyService
+	"/wendy.agent.services.v2.WendyMeshTopologyService/GetFullLocalMeshTopology":   viewer,
+	"/wendy.agent.services.v2.WendyMeshTopologyService/WatchFullLocalMeshTopology": viewer,
+
 	// wendy.agent.services.v2.WendyOSUpdateService
 	"/wendy.agent.services.v2.WendyOSUpdateService/GetOSUpdateStatus": viewer,
 	"/wendy.agent.services.v2.WendyOSUpdateService/UpdateOS":          owner,

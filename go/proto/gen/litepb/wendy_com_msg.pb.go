@@ -7,7 +7,8 @@
 package litepb
 
 import (
-	v1 "github.com/wendylabsinc/wendy/go/proto/gen/meshrolespb/v1"
+	v11 "github.com/wendylabsinc/wendy/go/proto/gen/meshrolespb/v1"
+	v1 "github.com/wendylabsinc/wendy/go/proto/gen/meshtopologypb/v1"
 	sensorlinkpb "github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
@@ -3501,6 +3502,203 @@ func (x *WendyComBuildInfo) GetBuildTool() string {
 }
 
 // Command sent host -> device — the oneof variant identifies the command.
+type WendyComTopologyRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Internal reporters verify the collector. A watch is acknowledged before events.
+	//
+	// Types that are valid to be assigned to Scope:
+	//
+	//	*WendyComTopologyRequest_Direct
+	//	*WendyComTopologyRequest_Full
+	Scope         isWendyComTopologyRequest_Scope `protobuf_oneof:"scope"`
+	Watch         bool                            `protobuf:"varint,3,opt,name=watch,proto3" json:"watch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WendyComTopologyRequest) Reset() {
+	*x = WendyComTopologyRequest{}
+	mi := &file_wendy_com_msg_proto_msgTypes[47]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WendyComTopologyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WendyComTopologyRequest) ProtoMessage() {}
+
+func (x *WendyComTopologyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_wendy_com_msg_proto_msgTypes[47]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WendyComTopologyRequest.ProtoReflect.Descriptor instead.
+func (*WendyComTopologyRequest) Descriptor() ([]byte, []int) {
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{47}
+}
+
+func (x *WendyComTopologyRequest) GetScope() isWendyComTopologyRequest_Scope {
+	if x != nil {
+		return x.Scope
+	}
+	return nil
+}
+
+func (x *WendyComTopologyRequest) GetDirect() *v1.ReporterRequest {
+	if x != nil {
+		if x, ok := x.Scope.(*WendyComTopologyRequest_Direct); ok {
+			return x.Direct
+		}
+	}
+	return nil
+}
+
+func (x *WendyComTopologyRequest) GetFull() *v1.GetFullLocalMeshTopologyRequest {
+	if x != nil {
+		if x, ok := x.Scope.(*WendyComTopologyRequest_Full); ok {
+			return x.Full
+		}
+	}
+	return nil
+}
+
+func (x *WendyComTopologyRequest) GetWatch() bool {
+	if x != nil {
+		return x.Watch
+	}
+	return false
+}
+
+type isWendyComTopologyRequest_Scope interface {
+	isWendyComTopologyRequest_Scope()
+}
+
+type WendyComTopologyRequest_Direct struct {
+	Direct *v1.ReporterRequest `protobuf:"bytes,1,opt,name=direct,proto3,oneof"`
+}
+
+type WendyComTopologyRequest_Full struct {
+	Full *v1.GetFullLocalMeshTopologyRequest `protobuf:"bytes,2,opt,name=full,proto3,oneof"`
+}
+
+func (*WendyComTopologyRequest_Direct) isWendyComTopologyRequest_Scope() {}
+
+func (*WendyComTopologyRequest_Full) isWendyComTopologyRequest_Scope() {}
+
+type WendyComTopologyCancel struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RequestId     uint32                 `protobuf:"varint,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WendyComTopologyCancel) Reset() {
+	*x = WendyComTopologyCancel{}
+	mi := &file_wendy_com_msg_proto_msgTypes[48]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WendyComTopologyCancel) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WendyComTopologyCancel) ProtoMessage() {}
+
+func (x *WendyComTopologyCancel) ProtoReflect() protoreflect.Message {
+	mi := &file_wendy_com_msg_proto_msgTypes[48]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WendyComTopologyCancel.ProtoReflect.Descriptor instead.
+func (*WendyComTopologyCancel) Descriptor() ([]byte, []int) {
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{48}
+}
+
+func (x *WendyComTopologyCancel) GetRequestId() uint32 {
+	if x != nil {
+		return x.RequestId
+	}
+	return 0
+}
+
+type WendyComTopologyEvent struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	RequestId uint32                 `protobuf:"varint,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Frame     *v1.TopologyFrame      `protobuf:"bytes,2,opt,name=frame,proto3" json:"frame,omitempty"`
+	// Terminal event has no frame.
+	Result        WendyComResult `protobuf:"varint,3,opt,name=result,proto3,enum=WendyComResult" json:"result,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WendyComTopologyEvent) Reset() {
+	*x = WendyComTopologyEvent{}
+	mi := &file_wendy_com_msg_proto_msgTypes[49]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WendyComTopologyEvent) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WendyComTopologyEvent) ProtoMessage() {}
+
+func (x *WendyComTopologyEvent) ProtoReflect() protoreflect.Message {
+	mi := &file_wendy_com_msg_proto_msgTypes[49]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WendyComTopologyEvent.ProtoReflect.Descriptor instead.
+func (*WendyComTopologyEvent) Descriptor() ([]byte, []int) {
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{49}
+}
+
+func (x *WendyComTopologyEvent) GetRequestId() uint32 {
+	if x != nil {
+		return x.RequestId
+	}
+	return 0
+}
+
+func (x *WendyComTopologyEvent) GetFrame() *v1.TopologyFrame {
+	if x != nil {
+		return x.Frame
+	}
+	return nil
+}
+
+func (x *WendyComTopologyEvent) GetResult() WendyComResult {
+	if x != nil {
+		return x.Result
+	}
+	return WendyComResult_WENDY_COM_RESULT_OK
+}
+
 type WendyComCommand struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	RequestId uint32                 `protobuf:"varint,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
@@ -3537,6 +3735,8 @@ type WendyComCommand struct {
 	//	*WendyComCommand_HostedCompanionOtaWrite
 	//	*WendyComCommand_HostedCompanionOtaEnd
 	//	*WendyComCommand_ConfirmRole
+	//	*WendyComCommand_MeshTopology
+	//	*WendyComCommand_MeshTopologyCancel
 	Params        isWendyComCommand_Params `protobuf_oneof:"params"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -3544,7 +3744,7 @@ type WendyComCommand struct {
 
 func (x *WendyComCommand) Reset() {
 	*x = WendyComCommand{}
-	mi := &file_wendy_com_msg_proto_msgTypes[47]
+	mi := &file_wendy_com_msg_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3556,7 +3756,7 @@ func (x *WendyComCommand) String() string {
 func (*WendyComCommand) ProtoMessage() {}
 
 func (x *WendyComCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[47]
+	mi := &file_wendy_com_msg_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3569,7 +3769,7 @@ func (x *WendyComCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComCommand.ProtoReflect.Descriptor instead.
 func (*WendyComCommand) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{47}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *WendyComCommand) GetRequestId() uint32 {
@@ -3856,10 +4056,28 @@ func (x *WendyComCommand) GetHostedCompanionOtaEnd() *WendyComHostedCompanionOta
 	return nil
 }
 
-func (x *WendyComCommand) GetConfirmRole() *v1.ConfirmRoleRequest {
+func (x *WendyComCommand) GetConfirmRole() *v11.ConfirmRoleRequest {
 	if x != nil {
 		if x, ok := x.Params.(*WendyComCommand_ConfirmRole); ok {
 			return x.ConfirmRole
+		}
+	}
+	return nil
+}
+
+func (x *WendyComCommand) GetMeshTopology() *WendyComTopologyRequest {
+	if x != nil {
+		if x, ok := x.Params.(*WendyComCommand_MeshTopology); ok {
+			return x.MeshTopology
+		}
+	}
+	return nil
+}
+
+func (x *WendyComCommand) GetMeshTopologyCancel() *WendyComTopologyCancel {
+	if x != nil {
+		if x, ok := x.Params.(*WendyComCommand_MeshTopologyCancel); ok {
+			return x.MeshTopologyCancel
 		}
 	}
 	return nil
@@ -3990,7 +4208,15 @@ type WendyComCommand_HostedCompanionOtaEnd struct {
 }
 
 type WendyComCommand_ConfirmRole struct {
-	ConfirmRole *v1.ConfirmRoleRequest `protobuf:"bytes,32,opt,name=confirm_role,json=confirmRole,proto3,oneof"`
+	ConfirmRole *v11.ConfirmRoleRequest `protobuf:"bytes,32,opt,name=confirm_role,json=confirmRole,proto3,oneof"`
+}
+
+type WendyComCommand_MeshTopology struct {
+	MeshTopology *WendyComTopologyRequest `protobuf:"bytes,33,opt,name=mesh_topology,json=meshTopology,proto3,oneof"`
+}
+
+type WendyComCommand_MeshTopologyCancel struct {
+	MeshTopologyCancel *WendyComTopologyCancel `protobuf:"bytes,34,opt,name=mesh_topology_cancel,json=meshTopologyCancel,proto3,oneof"`
 }
 
 func (*WendyComCommand_Ping) isWendyComCommand_Params() {}
@@ -4055,6 +4281,10 @@ func (*WendyComCommand_HostedCompanionOtaEnd) isWendyComCommand_Params() {}
 
 func (*WendyComCommand_ConfirmRole) isWendyComCommand_Params() {}
 
+func (*WendyComCommand_MeshTopology) isWendyComCommand_Params() {}
+
+func (*WendyComCommand_MeshTopologyCancel) isWendyComCommand_Params() {}
+
 // Response to a WendyComCommand — request_id matches the request.
 type WendyComResponse struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
@@ -4074,6 +4304,7 @@ type WendyComResponse struct {
 	//	*WendyComResponse_HostedCompanion
 	//	*WendyComResponse_Ping
 	//	*WendyComResponse_ConfirmRole
+	//	*WendyComResponse_MeshTopology
 	Data          isWendyComResponse_Data `protobuf_oneof:"data"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -4081,7 +4312,7 @@ type WendyComResponse struct {
 
 func (x *WendyComResponse) Reset() {
 	*x = WendyComResponse{}
-	mi := &file_wendy_com_msg_proto_msgTypes[48]
+	mi := &file_wendy_com_msg_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4093,7 +4324,7 @@ func (x *WendyComResponse) String() string {
 func (*WendyComResponse) ProtoMessage() {}
 
 func (x *WendyComResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[48]
+	mi := &file_wendy_com_msg_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4106,7 +4337,7 @@ func (x *WendyComResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComResponse.ProtoReflect.Descriptor instead.
 func (*WendyComResponse) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{48}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *WendyComResponse) GetRequestId() uint32 {
@@ -4229,10 +4460,19 @@ func (x *WendyComResponse) GetPing() *sensorlinkpb.Ping {
 	return nil
 }
 
-func (x *WendyComResponse) GetConfirmRole() *v1.ConfirmRoleResponse {
+func (x *WendyComResponse) GetConfirmRole() *v11.ConfirmRoleResponse {
 	if x != nil {
 		if x, ok := x.Data.(*WendyComResponse_ConfirmRole); ok {
 			return x.ConfirmRole
+		}
+	}
+	return nil
+}
+
+func (x *WendyComResponse) GetMeshTopology() *v1.TopologyFrame {
+	if x != nil {
+		if x, ok := x.Data.(*WendyComResponse_MeshTopology); ok {
+			return x.MeshTopology
 		}
 	}
 	return nil
@@ -4293,7 +4533,11 @@ type WendyComResponse_Ping struct {
 }
 
 type WendyComResponse_ConfirmRole struct {
-	ConfirmRole *v1.ConfirmRoleResponse `protobuf:"bytes,14,opt,name=confirm_role,json=confirmRole,proto3,oneof"`
+	ConfirmRole *v11.ConfirmRoleResponse `protobuf:"bytes,14,opt,name=confirm_role,json=confirmRole,proto3,oneof"`
+}
+
+type WendyComResponse_MeshTopology struct {
+	MeshTopology *v1.TopologyFrame `protobuf:"bytes,15,opt,name=mesh_topology,json=meshTopology,proto3,oneof"`
 }
 
 func (*WendyComResponse_DeviceIdentity) isWendyComResponse_Data() {}
@@ -4320,6 +4564,8 @@ func (*WendyComResponse_Ping) isWendyComResponse_Data() {}
 
 func (*WendyComResponse_ConfirmRole) isWendyComResponse_Data() {}
 
+func (*WendyComResponse_MeshTopology) isWendyComResponse_Data() {}
+
 // Unsolicited device -> host or host -> device message.
 type WendyComEvent struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
@@ -4329,6 +4575,7 @@ type WendyComEvent struct {
 	//	*WendyComEvent_ConsoleBegin
 	//	*WendyComEvent_ConsoleData
 	//	*WendyComEvent_ConsoleEnd
+	//	*WendyComEvent_MeshTopology
 	Data          isWendyComEvent_Data `protobuf_oneof:"data"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -4336,7 +4583,7 @@ type WendyComEvent struct {
 
 func (x *WendyComEvent) Reset() {
 	*x = WendyComEvent{}
-	mi := &file_wendy_com_msg_proto_msgTypes[49]
+	mi := &file_wendy_com_msg_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4348,7 +4595,7 @@ func (x *WendyComEvent) String() string {
 func (*WendyComEvent) ProtoMessage() {}
 
 func (x *WendyComEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[49]
+	mi := &file_wendy_com_msg_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4361,7 +4608,7 @@ func (x *WendyComEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComEvent.ProtoReflect.Descriptor instead.
 func (*WendyComEvent) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{49}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *WendyComEvent) GetEventId() uint32 {
@@ -4405,6 +4652,15 @@ func (x *WendyComEvent) GetConsoleEnd() *WendyComConsoleEnd {
 	return nil
 }
 
+func (x *WendyComEvent) GetMeshTopology() *WendyComTopologyEvent {
+	if x != nil {
+		if x, ok := x.Data.(*WendyComEvent_MeshTopology); ok {
+			return x.MeshTopology
+		}
+	}
+	return nil
+}
+
 type isWendyComEvent_Data interface {
 	isWendyComEvent_Data()
 }
@@ -4421,11 +4677,17 @@ type WendyComEvent_ConsoleEnd struct {
 	ConsoleEnd *WendyComConsoleEnd `protobuf:"bytes,4,opt,name=console_end,json=consoleEnd,proto3,oneof"`
 }
 
+type WendyComEvent_MeshTopology struct {
+	MeshTopology *WendyComTopologyEvent `protobuf:"bytes,5,opt,name=mesh_topology,json=meshTopology,proto3,oneof"`
+}
+
 func (*WendyComEvent_ConsoleBegin) isWendyComEvent_Data() {}
 
 func (*WendyComEvent_ConsoleData) isWendyComEvent_Data() {}
 
 func (*WendyComEvent_ConsoleEnd) isWendyComEvent_Data() {}
+
+func (*WendyComEvent_MeshTopology) isWendyComEvent_Data() {}
 
 // Channel management. The channel these messages operate on is the one
 // carried by the channel byte of the frame header — OpenChannel arrives on
@@ -4441,7 +4703,7 @@ type WendyComOpenChannel struct {
 
 func (x *WendyComOpenChannel) Reset() {
 	*x = WendyComOpenChannel{}
-	mi := &file_wendy_com_msg_proto_msgTypes[50]
+	mi := &file_wendy_com_msg_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4453,7 +4715,7 @@ func (x *WendyComOpenChannel) String() string {
 func (*WendyComOpenChannel) ProtoMessage() {}
 
 func (x *WendyComOpenChannel) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[50]
+	mi := &file_wendy_com_msg_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4466,7 +4728,7 @@ func (x *WendyComOpenChannel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComOpenChannel.ProtoReflect.Descriptor instead.
 func (*WendyComOpenChannel) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{50}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{53}
 }
 
 type WendyComCloseChannel struct {
@@ -4477,7 +4739,7 @@ type WendyComCloseChannel struct {
 
 func (x *WendyComCloseChannel) Reset() {
 	*x = WendyComCloseChannel{}
-	mi := &file_wendy_com_msg_proto_msgTypes[51]
+	mi := &file_wendy_com_msg_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4489,7 +4751,7 @@ func (x *WendyComCloseChannel) String() string {
 func (*WendyComCloseChannel) ProtoMessage() {}
 
 func (x *WendyComCloseChannel) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[51]
+	mi := &file_wendy_com_msg_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4502,7 +4764,7 @@ func (x *WendyComCloseChannel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComCloseChannel.ProtoReflect.Descriptor instead.
 func (*WendyComCloseChannel) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{51}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{54}
 }
 
 // Reports the state of the channel carried by the frame's channel byte,
@@ -4515,7 +4777,7 @@ type WendyComChannelOpen struct {
 
 func (x *WendyComChannelOpen) Reset() {
 	*x = WendyComChannelOpen{}
-	mi := &file_wendy_com_msg_proto_msgTypes[52]
+	mi := &file_wendy_com_msg_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4527,7 +4789,7 @@ func (x *WendyComChannelOpen) String() string {
 func (*WendyComChannelOpen) ProtoMessage() {}
 
 func (x *WendyComChannelOpen) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[52]
+	mi := &file_wendy_com_msg_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4540,7 +4802,7 @@ func (x *WendyComChannelOpen) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComChannelOpen.ProtoReflect.Descriptor instead.
 func (*WendyComChannelOpen) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{52}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{55}
 }
 
 type WendyComChannelClose struct {
@@ -4551,7 +4813,7 @@ type WendyComChannelClose struct {
 
 func (x *WendyComChannelClose) Reset() {
 	*x = WendyComChannelClose{}
-	mi := &file_wendy_com_msg_proto_msgTypes[53]
+	mi := &file_wendy_com_msg_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4563,7 +4825,7 @@ func (x *WendyComChannelClose) String() string {
 func (*WendyComChannelClose) ProtoMessage() {}
 
 func (x *WendyComChannelClose) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[53]
+	mi := &file_wendy_com_msg_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4576,7 +4838,7 @@ func (x *WendyComChannelClose) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComChannelClose.ProtoReflect.Descriptor instead.
 func (*WendyComChannelClose) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{53}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{56}
 }
 
 type WendyComChannelError struct {
@@ -4588,7 +4850,7 @@ type WendyComChannelError struct {
 
 func (x *WendyComChannelError) Reset() {
 	*x = WendyComChannelError{}
-	mi := &file_wendy_com_msg_proto_msgTypes[54]
+	mi := &file_wendy_com_msg_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4600,7 +4862,7 @@ func (x *WendyComChannelError) String() string {
 func (*WendyComChannelError) ProtoMessage() {}
 
 func (x *WendyComChannelError) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[54]
+	mi := &file_wendy_com_msg_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4613,7 +4875,7 @@ func (x *WendyComChannelError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComChannelError.ProtoReflect.Descriptor instead.
 func (*WendyComChannelError) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{54}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *WendyComChannelError) GetReason() WendyComChannelErrorReason {
@@ -4637,7 +4899,7 @@ type WendyComChannelState struct {
 
 func (x *WendyComChannelState) Reset() {
 	*x = WendyComChannelState{}
-	mi := &file_wendy_com_msg_proto_msgTypes[55]
+	mi := &file_wendy_com_msg_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4649,7 +4911,7 @@ func (x *WendyComChannelState) String() string {
 func (*WendyComChannelState) ProtoMessage() {}
 
 func (x *WendyComChannelState) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[55]
+	mi := &file_wendy_com_msg_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4662,7 +4924,7 @@ func (x *WendyComChannelState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComChannelState.ProtoReflect.Descriptor instead.
 func (*WendyComChannelState) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{55}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *WendyComChannelState) GetState() isWendyComChannelState_State {
@@ -4735,7 +4997,7 @@ type WendyComService struct {
 
 func (x *WendyComService) Reset() {
 	*x = WendyComService{}
-	mi := &file_wendy_com_msg_proto_msgTypes[56]
+	mi := &file_wendy_com_msg_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4747,7 +5009,7 @@ func (x *WendyComService) String() string {
 func (*WendyComService) ProtoMessage() {}
 
 func (x *WendyComService) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[56]
+	mi := &file_wendy_com_msg_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4760,7 +5022,7 @@ func (x *WendyComService) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComService.ProtoReflect.Descriptor instead.
 func (*WendyComService) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{56}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *WendyComService) GetCmd() isWendyComService_Cmd {
@@ -4838,7 +5100,7 @@ type WendyComMessage struct {
 
 func (x *WendyComMessage) Reset() {
 	*x = WendyComMessage{}
-	mi := &file_wendy_com_msg_proto_msgTypes[57]
+	mi := &file_wendy_com_msg_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4850,7 +5112,7 @@ func (x *WendyComMessage) String() string {
 func (*WendyComMessage) ProtoMessage() {}
 
 func (x *WendyComMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_wendy_com_msg_proto_msgTypes[57]
+	mi := &file_wendy_com_msg_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4863,7 +5125,7 @@ func (x *WendyComMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WendyComMessage.ProtoReflect.Descriptor instead.
 func (*WendyComMessage) Descriptor() ([]byte, []int) {
-	return file_wendy_com_msg_proto_rawDescGZIP(), []int{57}
+	return file_wendy_com_msg_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *WendyComMessage) GetMsg() isWendyComMessage_Msg {
@@ -4971,7 +5233,7 @@ var File_wendy_com_msg_proto protoreflect.FileDescriptor
 
 const file_wendy_com_msg_proto_rawDesc = "" +
 	"\n" +
-	"\x13wendy_com_msg.proto\x1a$wendy/mesh/roles/v1/leadership.proto\x1a\x1dwendylite/v1/sensorlink.proto\"E\n" +
+	"\x13wendy_com_msg.proto\x1a%wendy/mesh/topology/v1/topology.proto\x1a$wendy/mesh/roles/v1/leadership.proto\x1a\x1dwendylite/v1/sensorlink.proto\"E\n" +
 	"\x17WendyComProtocolVersion\x12\x14\n" +
 	"\x05major\x18\x01 \x01(\rR\x05major\x12\x14\n" +
 	"\x05minor\x18\x02 \x01(\rR\x05minor\"\x98\x01\n" +
@@ -5214,7 +5476,20 @@ const file_wendy_com_msg_proto_rawDesc = "" +
 	"os_version\x18\x01 \x01(\tR\tosVersion\x12#\n" +
 	"\rbuild_profile\x18\x02 \x01(\tR\fbuildProfile\x12\x1d\n" +
 	"\n" +
-	"build_tool\x18\x03 \x01(\tR\tbuildTool\"\x86\x12\n" +
+	"build_tool\x18\x03 \x01(\tR\tbuildTool\"\xca\x01\n" +
+	"\x17WendyComTopologyRequest\x12A\n" +
+	"\x06direct\x18\x01 \x01(\v2'.wendy.mesh.topology.v1.ReporterRequestH\x00R\x06direct\x12M\n" +
+	"\x04full\x18\x02 \x01(\v27.wendy.mesh.topology.v1.GetFullLocalMeshTopologyRequestH\x00R\x04full\x12\x14\n" +
+	"\x05watch\x18\x03 \x01(\bR\x05watchB\a\n" +
+	"\x05scope\"7\n" +
+	"\x16WendyComTopologyCancel\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\rR\trequestId\"\x9c\x01\n" +
+	"\x15WendyComTopologyEvent\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\rR\trequestId\x12;\n" +
+	"\x05frame\x18\x02 \x01(\v2%.wendy.mesh.topology.v1.TopologyFrameR\x05frame\x12'\n" +
+	"\x06result\x18\x03 \x01(\x0e2\x0f.WendyComResultR\x06result\"\x94\x13\n" +
 	"\x0fWendyComCommand\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\rR\trequestId\x12)\n" +
@@ -5250,8 +5525,10 @@ const file_wendy_com_msg_proto_rawDesc = "" +
 	"\x1ahosted_companion_ota_begin\x18\x1d \x01(\v2&.WendyComHostedCompanionOtaBeginParamsH\x00R\x17hostedCompanionOtaBegin\x12e\n" +
 	"\x1ahosted_companion_ota_write\x18\x1e \x01(\v2&.WendyComHostedCompanionOtaWriteParamsH\x00R\x17hostedCompanionOtaWrite\x12_\n" +
 	"\x18hosted_companion_ota_end\x18\x1f \x01(\v2$.WendyComHostedCompanionOtaEndParamsH\x00R\x15hostedCompanionOtaEnd\x12L\n" +
-	"\fconfirm_role\x18  \x01(\v2'.wendy.mesh.roles.v1.ConfirmRoleRequestH\x00R\vconfirmRoleB\b\n" +
-	"\x06params\"\xf2\x06\n" +
+	"\fconfirm_role\x18  \x01(\v2'.wendy.mesh.roles.v1.ConfirmRoleRequestH\x00R\vconfirmRole\x12?\n" +
+	"\rmesh_topology\x18! \x01(\v2\x18.WendyComTopologyRequestH\x00R\fmeshTopology\x12K\n" +
+	"\x14mesh_topology_cancel\x18\" \x01(\v2\x17.WendyComTopologyCancelH\x00R\x12meshTopologyCancelB\b\n" +
+	"\x06params\"\xc0\a\n" +
 	"\x10WendyComResponse\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\rR\trequestId\x12'\n" +
@@ -5271,14 +5548,16 @@ const file_wendy_com_msg_proto_rawDesc = "" +
 	"build_info\x18\v \x01(\v2\x12.WendyComBuildInfoH\x00R\tbuildInfo\x12I\n" +
 	"\x10hosted_companion\x18\f \x01(\v2\x1c.WendyComHostedCompanionInfoH\x00R\x0fhostedCompanion\x12(\n" +
 	"\x04ping\x18\r \x01(\v2\x12.wendylite.v1.PingH\x00R\x04ping\x12M\n" +
-	"\fconfirm_role\x18\x0e \x01(\v2(.wendy.mesh.roles.v1.ConfirmRoleResponseH\x00R\vconfirmRoleB\x06\n" +
-	"\x04data\"\xe3\x01\n" +
+	"\fconfirm_role\x18\x0e \x01(\v2(.wendy.mesh.roles.v1.ConfirmRoleResponseH\x00R\vconfirmRole\x12L\n" +
+	"\rmesh_topology\x18\x0f \x01(\v2%.wendy.mesh.topology.v1.TopologyFrameH\x00R\fmeshTopologyB\x06\n" +
+	"\x04data\"\xa2\x02\n" +
 	"\rWendyComEvent\x12\x19\n" +
 	"\bevent_id\x18\x01 \x01(\rR\aeventId\x12<\n" +
 	"\rconsole_begin\x18\x02 \x01(\v2\x15.WendyComConsoleBeginH\x00R\fconsoleBegin\x129\n" +
 	"\fconsole_data\x18\x03 \x01(\v2\x14.WendyComConsoleDataH\x00R\vconsoleData\x126\n" +
 	"\vconsole_end\x18\x04 \x01(\v2\x13.WendyComConsoleEndH\x00R\n" +
-	"consoleEndB\x06\n" +
+	"consoleEnd\x12=\n" +
+	"\rmesh_topology\x18\x05 \x01(\v2\x16.WendyComTopologyEventH\x00R\fmeshTopologyB\x06\n" +
 	"\x04data\"\x15\n" +
 	"\x13WendyComOpenChannel\"\x16\n" +
 	"\x14WendyComCloseChannel\"\x15\n" +
@@ -5370,7 +5649,7 @@ func file_wendy_com_msg_proto_rawDescGZIP() []byte {
 }
 
 var file_wendy_com_msg_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
-var file_wendy_com_msg_proto_msgTypes = make([]protoimpl.MessageInfo, 58)
+var file_wendy_com_msg_proto_msgTypes = make([]protoimpl.MessageInfo, 61)
 var file_wendy_com_msg_proto_goTypes = []any{
 	(WendyComAppType)(0),                          // 0: WendyComAppType
 	(WendyComConfPushMode)(0),                     // 1: WendyComConfPushMode
@@ -5428,25 +5707,31 @@ var file_wendy_com_msg_proto_goTypes = []any{
 	(*WendyComDeviceInfo)(nil),                    // 53: WendyComDeviceInfo
 	(*WendyComGetBuildInfoParams)(nil),            // 54: WendyComGetBuildInfoParams
 	(*WendyComBuildInfo)(nil),                     // 55: WendyComBuildInfo
-	(*WendyComCommand)(nil),                       // 56: WendyComCommand
-	(*WendyComResponse)(nil),                      // 57: WendyComResponse
-	(*WendyComEvent)(nil),                         // 58: WendyComEvent
-	(*WendyComOpenChannel)(nil),                   // 59: WendyComOpenChannel
-	(*WendyComCloseChannel)(nil),                  // 60: WendyComCloseChannel
-	(*WendyComChannelOpen)(nil),                   // 61: WendyComChannelOpen
-	(*WendyComChannelClose)(nil),                  // 62: WendyComChannelClose
-	(*WendyComChannelError)(nil),                  // 63: WendyComChannelError
-	(*WendyComChannelState)(nil),                  // 64: WendyComChannelState
-	(*WendyComService)(nil),                       // 65: WendyComService
-	(*WendyComMessage)(nil),                       // 66: WendyComMessage
-	(*sensorlinkpb.GetSensorManifest)(nil),        // 67: wendylite.v1.GetSensorManifest
-	(*sensorlinkpb.Subscribe)(nil),                // 68: wendylite.v1.Subscribe
-	(*sensorlinkpb.Unsubscribe)(nil),              // 69: wendylite.v1.Unsubscribe
-	(*v1.ConfirmRoleRequest)(nil),                 // 70: wendy.mesh.roles.v1.ConfirmRoleRequest
-	(*sensorlinkpb.SensorManifest)(nil),           // 71: wendylite.v1.SensorManifest
-	(*sensorlinkpb.Ping)(nil),                     // 72: wendylite.v1.Ping
-	(*v1.ConfirmRoleResponse)(nil),                // 73: wendy.mesh.roles.v1.ConfirmRoleResponse
-	(*sensorlinkpb.SensorData)(nil),               // 74: wendylite.v1.SensorData
+	(*WendyComTopologyRequest)(nil),               // 56: WendyComTopologyRequest
+	(*WendyComTopologyCancel)(nil),                // 57: WendyComTopologyCancel
+	(*WendyComTopologyEvent)(nil),                 // 58: WendyComTopologyEvent
+	(*WendyComCommand)(nil),                       // 59: WendyComCommand
+	(*WendyComResponse)(nil),                      // 60: WendyComResponse
+	(*WendyComEvent)(nil),                         // 61: WendyComEvent
+	(*WendyComOpenChannel)(nil),                   // 62: WendyComOpenChannel
+	(*WendyComCloseChannel)(nil),                  // 63: WendyComCloseChannel
+	(*WendyComChannelOpen)(nil),                   // 64: WendyComChannelOpen
+	(*WendyComChannelClose)(nil),                  // 65: WendyComChannelClose
+	(*WendyComChannelError)(nil),                  // 66: WendyComChannelError
+	(*WendyComChannelState)(nil),                  // 67: WendyComChannelState
+	(*WendyComService)(nil),                       // 68: WendyComService
+	(*WendyComMessage)(nil),                       // 69: WendyComMessage
+	(*v1.ReporterRequest)(nil),                    // 70: wendy.mesh.topology.v1.ReporterRequest
+	(*v1.GetFullLocalMeshTopologyRequest)(nil),    // 71: wendy.mesh.topology.v1.GetFullLocalMeshTopologyRequest
+	(*v1.TopologyFrame)(nil),                      // 72: wendy.mesh.topology.v1.TopologyFrame
+	(*sensorlinkpb.GetSensorManifest)(nil),        // 73: wendylite.v1.GetSensorManifest
+	(*sensorlinkpb.Subscribe)(nil),                // 74: wendylite.v1.Subscribe
+	(*sensorlinkpb.Unsubscribe)(nil),              // 75: wendylite.v1.Unsubscribe
+	(*v11.ConfirmRoleRequest)(nil),                // 76: wendy.mesh.roles.v1.ConfirmRoleRequest
+	(*sensorlinkpb.SensorManifest)(nil),           // 77: wendylite.v1.SensorManifest
+	(*sensorlinkpb.Ping)(nil),                     // 78: wendylite.v1.Ping
+	(*v11.ConfirmRoleResponse)(nil),               // 79: wendy.mesh.roles.v1.ConfirmRoleResponse
+	(*sensorlinkpb.SensorData)(nil),               // 80: wendylite.v1.SensorData
 }
 var file_wendy_com_msg_proto_depIdxs = []int32{
 	9,  // 0: WendyComHandshake.version:type_name -> WendyComProtocolVersion
@@ -5473,71 +5758,79 @@ var file_wendy_com_msg_proto_depIdxs = []int32{
 	38, // 21: WendyComNetTopologyPage.status:type_name -> WendyComNetStatus
 	40, // 22: WendyComNetTopologyPage.record:type_name -> WendyComNetTopologyRecord
 	6,  // 23: WendyComConsoleData.io:type_name -> WendyComConsoleIo
-	11, // 24: WendyComCommand.ping:type_name -> WendyComPingParams
-	12, // 25: WendyComCommand.reboot:type_name -> WendyComRebootParams
-	13, // 26: WendyComCommand.app_push_begin:type_name -> WendyComAppPushBeginParams
-	14, // 27: WendyComCommand.app_push_data:type_name -> WendyComAppPushDataParams
-	15, // 28: WendyComCommand.app_push_end:type_name -> WendyComAppPushEndParams
-	16, // 29: WendyComCommand.app_start:type_name -> WendyComAppStartParams
-	17, // 30: WendyComCommand.app_stop:type_name -> WendyComAppStopParams
-	26, // 31: WendyComCommand.get_device_identity:type_name -> WendyComGetDeviceIdentityParams
-	42, // 32: WendyComCommand.get_device_info:type_name -> WendyComGetDeviceInfoParams
-	48, // 33: WendyComCommand.console_attach:type_name -> WendyComConsoleAttachParams
-	49, // 34: WendyComCommand.console_detach:type_name -> WendyComConsoleDetachParams
-	23, // 35: WendyComCommand.conf_push_begin:type_name -> WendyComConfPushBeginParams
-	24, // 36: WendyComCommand.conf_push_data:type_name -> WendyComConfPushDataParams
-	25, // 37: WendyComCommand.conf_push_end:type_name -> WendyComConfPushEndParams
-	67, // 38: WendyComCommand.sensor_link_get_manifest:type_name -> wendylite.v1.GetSensorManifest
-	68, // 39: WendyComCommand.sensor_link_subscribe:type_name -> wendylite.v1.Subscribe
-	69, // 40: WendyComCommand.sensor_link_unsubscribe:type_name -> wendylite.v1.Unsubscribe
-	43, // 41: WendyComCommand.enrollment_challenge:type_name -> WendyComEnrollmentChallengeParams
-	46, // 42: WendyComCommand.sync_time:type_name -> WendyComSyncTimeParams
-	45, // 43: WendyComCommand.enrollment_reset:type_name -> WendyComEnrollmentResetParams
-	36, // 44: WendyComCommand.net_get:type_name -> WendyComNetGetParams
-	37, // 45: WendyComCommand.net_set:type_name -> WendyComNetSetParams
-	39, // 46: WendyComCommand.net_topology:type_name -> WendyComNetTopologyParams
-	32, // 47: WendyComCommand.bluetooth_power_get:type_name -> WendyComBluetoothPowerGetParams
-	33, // 48: WendyComCommand.bluetooth_power_set:type_name -> WendyComBluetoothPowerSetParams
-	54, // 49: WendyComCommand.get_build_info:type_name -> WendyComGetBuildInfoParams
-	18, // 50: WendyComCommand.get_hosted_companion:type_name -> WendyComGetHostedCompanionParams
-	19, // 51: WendyComCommand.hosted_companion_ota_begin:type_name -> WendyComHostedCompanionOtaBeginParams
-	20, // 52: WendyComCommand.hosted_companion_ota_write:type_name -> WendyComHostedCompanionOtaWriteParams
-	21, // 53: WendyComCommand.hosted_companion_ota_end:type_name -> WendyComHostedCompanionOtaEndParams
-	70, // 54: WendyComCommand.confirm_role:type_name -> wendy.mesh.roles.v1.ConfirmRoleRequest
-	7,  // 55: WendyComResponse.result:type_name -> WendyComResult
-	27, // 56: WendyComResponse.device_identity:type_name -> WendyComDeviceIdentity
-	53, // 57: WendyComResponse.device_info:type_name -> WendyComDeviceInfo
-	71, // 58: WendyComResponse.sensor_link_manifest:type_name -> wendylite.v1.SensorManifest
-	44, // 59: WendyComResponse.enrollment_challenge:type_name -> WendyComEnrollmentChallenge
-	47, // 60: WendyComResponse.sync_time:type_name -> WendyComSyncTimeResult
-	38, // 61: WendyComResponse.net_status:type_name -> WendyComNetStatus
-	41, // 62: WendyComResponse.net_topology:type_name -> WendyComNetTopologyPage
-	31, // 63: WendyComResponse.bluetooth_power:type_name -> WendyComBluetoothPowerStatus
-	55, // 64: WendyComResponse.build_info:type_name -> WendyComBuildInfo
-	22, // 65: WendyComResponse.hosted_companion:type_name -> WendyComHostedCompanionInfo
-	72, // 66: WendyComResponse.ping:type_name -> wendylite.v1.Ping
-	73, // 67: WendyComResponse.confirm_role:type_name -> wendy.mesh.roles.v1.ConfirmRoleResponse
-	50, // 68: WendyComEvent.console_begin:type_name -> WendyComConsoleBegin
-	51, // 69: WendyComEvent.console_data:type_name -> WendyComConsoleData
-	52, // 70: WendyComEvent.console_end:type_name -> WendyComConsoleEnd
-	8,  // 71: WendyComChannelError.reason:type_name -> WendyComChannelErrorReason
-	61, // 72: WendyComChannelState.open:type_name -> WendyComChannelOpen
-	62, // 73: WendyComChannelState.close:type_name -> WendyComChannelClose
-	63, // 74: WendyComChannelState.error:type_name -> WendyComChannelError
-	59, // 75: WendyComService.open_channel:type_name -> WendyComOpenChannel
-	60, // 76: WendyComService.close_channel:type_name -> WendyComCloseChannel
-	64, // 77: WendyComService.channel_state:type_name -> WendyComChannelState
-	10, // 78: WendyComMessage.handshake:type_name -> WendyComHandshake
-	65, // 79: WendyComMessage.service:type_name -> WendyComService
-	56, // 80: WendyComMessage.command:type_name -> WendyComCommand
-	57, // 81: WendyComMessage.response:type_name -> WendyComResponse
-	58, // 82: WendyComMessage.event:type_name -> WendyComEvent
-	74, // 83: WendyComMessage.sensor_data:type_name -> wendylite.v1.SensorData
-	84, // [84:84] is the sub-list for method output_type
-	84, // [84:84] is the sub-list for method input_type
-	84, // [84:84] is the sub-list for extension type_name
-	84, // [84:84] is the sub-list for extension extendee
-	0,  // [0:84] is the sub-list for field type_name
+	70, // 24: WendyComTopologyRequest.direct:type_name -> wendy.mesh.topology.v1.ReporterRequest
+	71, // 25: WendyComTopologyRequest.full:type_name -> wendy.mesh.topology.v1.GetFullLocalMeshTopologyRequest
+	72, // 26: WendyComTopologyEvent.frame:type_name -> wendy.mesh.topology.v1.TopologyFrame
+	7,  // 27: WendyComTopologyEvent.result:type_name -> WendyComResult
+	11, // 28: WendyComCommand.ping:type_name -> WendyComPingParams
+	12, // 29: WendyComCommand.reboot:type_name -> WendyComRebootParams
+	13, // 30: WendyComCommand.app_push_begin:type_name -> WendyComAppPushBeginParams
+	14, // 31: WendyComCommand.app_push_data:type_name -> WendyComAppPushDataParams
+	15, // 32: WendyComCommand.app_push_end:type_name -> WendyComAppPushEndParams
+	16, // 33: WendyComCommand.app_start:type_name -> WendyComAppStartParams
+	17, // 34: WendyComCommand.app_stop:type_name -> WendyComAppStopParams
+	26, // 35: WendyComCommand.get_device_identity:type_name -> WendyComGetDeviceIdentityParams
+	42, // 36: WendyComCommand.get_device_info:type_name -> WendyComGetDeviceInfoParams
+	48, // 37: WendyComCommand.console_attach:type_name -> WendyComConsoleAttachParams
+	49, // 38: WendyComCommand.console_detach:type_name -> WendyComConsoleDetachParams
+	23, // 39: WendyComCommand.conf_push_begin:type_name -> WendyComConfPushBeginParams
+	24, // 40: WendyComCommand.conf_push_data:type_name -> WendyComConfPushDataParams
+	25, // 41: WendyComCommand.conf_push_end:type_name -> WendyComConfPushEndParams
+	73, // 42: WendyComCommand.sensor_link_get_manifest:type_name -> wendylite.v1.GetSensorManifest
+	74, // 43: WendyComCommand.sensor_link_subscribe:type_name -> wendylite.v1.Subscribe
+	75, // 44: WendyComCommand.sensor_link_unsubscribe:type_name -> wendylite.v1.Unsubscribe
+	43, // 45: WendyComCommand.enrollment_challenge:type_name -> WendyComEnrollmentChallengeParams
+	46, // 46: WendyComCommand.sync_time:type_name -> WendyComSyncTimeParams
+	45, // 47: WendyComCommand.enrollment_reset:type_name -> WendyComEnrollmentResetParams
+	36, // 48: WendyComCommand.net_get:type_name -> WendyComNetGetParams
+	37, // 49: WendyComCommand.net_set:type_name -> WendyComNetSetParams
+	39, // 50: WendyComCommand.net_topology:type_name -> WendyComNetTopologyParams
+	32, // 51: WendyComCommand.bluetooth_power_get:type_name -> WendyComBluetoothPowerGetParams
+	33, // 52: WendyComCommand.bluetooth_power_set:type_name -> WendyComBluetoothPowerSetParams
+	54, // 53: WendyComCommand.get_build_info:type_name -> WendyComGetBuildInfoParams
+	18, // 54: WendyComCommand.get_hosted_companion:type_name -> WendyComGetHostedCompanionParams
+	19, // 55: WendyComCommand.hosted_companion_ota_begin:type_name -> WendyComHostedCompanionOtaBeginParams
+	20, // 56: WendyComCommand.hosted_companion_ota_write:type_name -> WendyComHostedCompanionOtaWriteParams
+	21, // 57: WendyComCommand.hosted_companion_ota_end:type_name -> WendyComHostedCompanionOtaEndParams
+	76, // 58: WendyComCommand.confirm_role:type_name -> wendy.mesh.roles.v1.ConfirmRoleRequest
+	56, // 59: WendyComCommand.mesh_topology:type_name -> WendyComTopologyRequest
+	57, // 60: WendyComCommand.mesh_topology_cancel:type_name -> WendyComTopologyCancel
+	7,  // 61: WendyComResponse.result:type_name -> WendyComResult
+	27, // 62: WendyComResponse.device_identity:type_name -> WendyComDeviceIdentity
+	53, // 63: WendyComResponse.device_info:type_name -> WendyComDeviceInfo
+	77, // 64: WendyComResponse.sensor_link_manifest:type_name -> wendylite.v1.SensorManifest
+	44, // 65: WendyComResponse.enrollment_challenge:type_name -> WendyComEnrollmentChallenge
+	47, // 66: WendyComResponse.sync_time:type_name -> WendyComSyncTimeResult
+	38, // 67: WendyComResponse.net_status:type_name -> WendyComNetStatus
+	41, // 68: WendyComResponse.net_topology:type_name -> WendyComNetTopologyPage
+	31, // 69: WendyComResponse.bluetooth_power:type_name -> WendyComBluetoothPowerStatus
+	55, // 70: WendyComResponse.build_info:type_name -> WendyComBuildInfo
+	22, // 71: WendyComResponse.hosted_companion:type_name -> WendyComHostedCompanionInfo
+	78, // 72: WendyComResponse.ping:type_name -> wendylite.v1.Ping
+	79, // 73: WendyComResponse.confirm_role:type_name -> wendy.mesh.roles.v1.ConfirmRoleResponse
+	72, // 74: WendyComResponse.mesh_topology:type_name -> wendy.mesh.topology.v1.TopologyFrame
+	50, // 75: WendyComEvent.console_begin:type_name -> WendyComConsoleBegin
+	51, // 76: WendyComEvent.console_data:type_name -> WendyComConsoleData
+	52, // 77: WendyComEvent.console_end:type_name -> WendyComConsoleEnd
+	58, // 78: WendyComEvent.mesh_topology:type_name -> WendyComTopologyEvent
+	8,  // 79: WendyComChannelError.reason:type_name -> WendyComChannelErrorReason
+	64, // 80: WendyComChannelState.open:type_name -> WendyComChannelOpen
+	65, // 81: WendyComChannelState.close:type_name -> WendyComChannelClose
+	66, // 82: WendyComChannelState.error:type_name -> WendyComChannelError
+	62, // 83: WendyComService.open_channel:type_name -> WendyComOpenChannel
+	63, // 84: WendyComService.close_channel:type_name -> WendyComCloseChannel
+	67, // 85: WendyComService.channel_state:type_name -> WendyComChannelState
+	10, // 86: WendyComMessage.handshake:type_name -> WendyComHandshake
+	68, // 87: WendyComMessage.service:type_name -> WendyComService
+	59, // 88: WendyComMessage.command:type_name -> WendyComCommand
+	60, // 89: WendyComMessage.response:type_name -> WendyComResponse
+	61, // 90: WendyComMessage.event:type_name -> WendyComEvent
+	80, // 91: WendyComMessage.sensor_data:type_name -> wendylite.v1.SensorData
+	92, // [92:92] is the sub-list for method output_type
+	92, // [92:92] is the sub-list for method input_type
+	92, // [92:92] is the sub-list for extension type_name
+	92, // [92:92] is the sub-list for extension extendee
+	0,  // [0:92] is the sub-list for field type_name
 }
 
 func init() { file_wendy_com_msg_proto_init() }
@@ -5551,6 +5844,10 @@ func file_wendy_com_msg_proto_init() {
 	file_wendy_com_msg_proto_msgTypes[29].OneofWrappers = []any{}
 	file_wendy_com_msg_proto_msgTypes[35].OneofWrappers = []any{}
 	file_wendy_com_msg_proto_msgTypes[47].OneofWrappers = []any{
+		(*WendyComTopologyRequest_Direct)(nil),
+		(*WendyComTopologyRequest_Full)(nil),
+	}
+	file_wendy_com_msg_proto_msgTypes[50].OneofWrappers = []any{
 		(*WendyComCommand_Ping)(nil),
 		(*WendyComCommand_Reboot)(nil),
 		(*WendyComCommand_AppPushBegin)(nil),
@@ -5582,8 +5879,10 @@ func file_wendy_com_msg_proto_init() {
 		(*WendyComCommand_HostedCompanionOtaWrite)(nil),
 		(*WendyComCommand_HostedCompanionOtaEnd)(nil),
 		(*WendyComCommand_ConfirmRole)(nil),
+		(*WendyComCommand_MeshTopology)(nil),
+		(*WendyComCommand_MeshTopologyCancel)(nil),
 	}
-	file_wendy_com_msg_proto_msgTypes[48].OneofWrappers = []any{
+	file_wendy_com_msg_proto_msgTypes[51].OneofWrappers = []any{
 		(*WendyComResponse_DeviceIdentity)(nil),
 		(*WendyComResponse_DeviceInfo)(nil),
 		(*WendyComResponse_SensorLinkManifest)(nil),
@@ -5596,23 +5895,25 @@ func file_wendy_com_msg_proto_init() {
 		(*WendyComResponse_HostedCompanion)(nil),
 		(*WendyComResponse_Ping)(nil),
 		(*WendyComResponse_ConfirmRole)(nil),
+		(*WendyComResponse_MeshTopology)(nil),
 	}
-	file_wendy_com_msg_proto_msgTypes[49].OneofWrappers = []any{
+	file_wendy_com_msg_proto_msgTypes[52].OneofWrappers = []any{
 		(*WendyComEvent_ConsoleBegin)(nil),
 		(*WendyComEvent_ConsoleData)(nil),
 		(*WendyComEvent_ConsoleEnd)(nil),
+		(*WendyComEvent_MeshTopology)(nil),
 	}
-	file_wendy_com_msg_proto_msgTypes[55].OneofWrappers = []any{
+	file_wendy_com_msg_proto_msgTypes[58].OneofWrappers = []any{
 		(*WendyComChannelState_Open)(nil),
 		(*WendyComChannelState_Close)(nil),
 		(*WendyComChannelState_Error)(nil),
 	}
-	file_wendy_com_msg_proto_msgTypes[56].OneofWrappers = []any{
+	file_wendy_com_msg_proto_msgTypes[59].OneofWrappers = []any{
 		(*WendyComService_OpenChannel)(nil),
 		(*WendyComService_CloseChannel)(nil),
 		(*WendyComService_ChannelState)(nil),
 	}
-	file_wendy_com_msg_proto_msgTypes[57].OneofWrappers = []any{
+	file_wendy_com_msg_proto_msgTypes[60].OneofWrappers = []any{
 		(*WendyComMessage_Handshake)(nil),
 		(*WendyComMessage_Service)(nil),
 		(*WendyComMessage_Command)(nil),
@@ -5626,7 +5927,7 @@ func file_wendy_com_msg_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_wendy_com_msg_proto_rawDesc), len(file_wendy_com_msg_proto_rawDesc)),
 			NumEnums:      9,
-			NumMessages:   58,
+			NumMessages:   61,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
