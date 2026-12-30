@@ -7,8 +7,11 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 )
+
+func diskAvailBytes(path string) (int64, bool) { return diskimage.AvailableBytes(path) }
 
 var vmDiskAvailBytes = diskAvailBytes
 

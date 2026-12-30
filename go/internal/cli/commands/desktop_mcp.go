@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"github.com/wendylabsinc/wendy/go/project/validation"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/assets"
@@ -22,9 +23,9 @@ func MCPServices() wendymcp.Services {
 			return discovery.CollectLAN(ctx, cliLANStreamOptions(ctx), timeout)
 		},
 		USBSetupNotice: pendingUSBSetupNotice,
-		StartLogin:     mcpLoginStarter,
+		StartLogin:     wendymcp.StartLogin,
 		Installation:   installationJobBackend(),
 		Simulator:      simulatorBackend(),
-		Project:        wendymcp.ProjectBackend{Run: runMCPProject, Validate: validateMCPProject, WaitReadyUnsupported: waitReadyUnsupportedForMCP},
+		Project:        wendymcp.ProjectBackend{Run: runMCPProject, Validate: validation.Check, WaitReadyUnsupported: waitReadyUnsupportedForMCP},
 	}
 }

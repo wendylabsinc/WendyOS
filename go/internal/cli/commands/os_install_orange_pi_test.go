@@ -2,13 +2,7 @@
 
 package commands
 
-import (
-	"context"
-	"github.com/wendylabsinc/wendy/go/onboarding"
-	"slices"
-	"strings"
-	"testing"
-)
+import "testing"
 
 const orangePi5ProDeviceType = "orange-pi-5-pro"
 
@@ -33,32 +27,5 @@ func TestOrangePi5ProIsADiskImageBoard(t *testing.T) {
 	// The tour's substring heuristic would steer the user to an NVMe enclosure.
 	if deviceUsesNVMe(orangePi5ProDeviceType) {
 		t.Error("the tour treats the Orange Pi as an NVMe-only board")
-	}
-}
-
-func TestOrangePi5ProInstallPlan(t *testing.T) {
-	const release = "test-release"
-	resolve := func(device, version string, nightly bool, pr int) (*deviceManifest, string, error) {
-		return &deviceManifest{Versions: map[string]deviceVersion{release: {Path: "opi.wic", SizeBytes: 1024}}}, release, nil
-	}
-	drives := func() ([]onboarding.Drive, error) {
-		return []onboarding.Drive{{ID: "/dev/test-disk", Name: "Test SD", Capacity: 4096, Removable: true}}, nil
-	}
-	p, err := buildInstallPlan(context.Background(), onboarding.Options{DeviceType: orangePi5ProDeviceType, Drive: "/dev/test-disk"}, resolve, drives)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p.Method != "removable-media" || p.Storage != "sd" {
-		t.Errorf("method %q, storage %q; want removable-media on sd", p.Method, p.Storage)
-	}
-	if !strings.HasSuffix(p.Documentation, "/installation/wendyos-orange-pi-5-pro") {
-		t.Errorf("documentation = %q, want the Orange Pi guide", p.Documentation)
-	}
-	want := []string{"wendy", "install", "--device-type", orangePi5ProDeviceType, "--version", release, "--storage", "sd", "--drive", "/dev/test-disk"}
-	if !slices.Equal(p.Command, want) {
-		t.Errorf("command = %q, want %q", p.Command, want)
-	}
-	if _, err := buildInstallPlan(context.Background(), onboarding.Options{DeviceType: orangePi5ProDeviceType, Carrier: "developer-kit"}, resolve, drives); err == nil {
-		t.Error("a Jetson carrier was accepted for the Orange Pi")
 	}
 }

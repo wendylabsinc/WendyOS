@@ -9,6 +9,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 	"github.com/wendylabsinc/wendy/go/osimage"
 )
 
@@ -53,7 +54,7 @@ func TestVMZIPImageSurvivesDownloadAndDigestCacheNames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		stream, err := openLocalImageStream(path)
+		stream, err := diskimage.Open(path)
 		if err != nil {
 			done()
 			t.Fatal(err)

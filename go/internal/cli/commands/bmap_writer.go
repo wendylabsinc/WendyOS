@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 )
 
 // downloadBmap fetches a (small) .bmap XML file to dst. The bmap is tiny, so a
@@ -156,7 +158,7 @@ func runBmapWriteSeekable(devicePath, bmapPath, sourcePath string, writers int, 
 	if err != nil {
 		return fmt.Errorf("opening seekable image: %w", err)
 	}
-	si, err := seekableZstdFromFile(src)
+	si, err := diskimage.SeekableZstdFromFile(src)
 	if err != nil {
 		return err
 	}

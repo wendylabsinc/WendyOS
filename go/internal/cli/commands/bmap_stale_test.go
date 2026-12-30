@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/t234"
 )
 
@@ -143,12 +144,12 @@ func TestSeekableBmapWriteClearsStalePartitions(t *testing.T) {
 	}
 	const driveSize = staleDataEnd + 33*512 // exactly what the partitions need
 
-	layout := readImageGPTFrom(func() (io.ReadCloser, error) { return openSeekableZstd(zst) })
+	layout := readImageGPTFrom(func() (io.ReadCloser, error) { return diskimage.OpenSeekableZstd(zst) })
 	fit, err := fitImageToDrive(b.ImageSize, layout, drive{DevicePath: "/dev/disk8", SizeBytes: driveSize})
 	if err != nil || fit.writeLimit != driveSize {
 		t.Fatalf("fitImageToDrive = %+v, %v; want a write clipped at the drive's end", fit, err)
 	}
-	si, err := openSeekableZstd(zst)
+	si, err := diskimage.OpenSeekableZstd(zst)
 	if err != nil {
 		t.Fatal(err)
 	}

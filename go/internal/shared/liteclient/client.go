@@ -421,7 +421,14 @@ func (c *WendyLiteClient) Close() error {
 }
 
 func (c *WendyLiteClient) Ping() error {
-	resp, err := c.sendCommand(&wendypb.WendyComCommand{
+	return c.PingContext(context.Background())
+}
+
+// PingContext checks that the device answers a WendyCom ping. Cancellation
+// while waiting for a reply leaves the link open. Interrupting an in-flight
+// network write closes the stream because it may contain a partial frame.
+func (c *WendyLiteClient) PingContext(ctx context.Context) error {
+	resp, err := c.sendCommandContext(ctx, &wendypb.WendyComCommand{
 		RequestId: c.requestIdGen.Add(1),
 		Params: &wendypb.WendyComCommand_Ping{
 			Ping: &wendypb.WendyComPingParams{},
@@ -1289,7 +1296,7 @@ func (c *WendyLiteClient) sendCommandContext(ctx context.Context, cmd *wendypb.W
 	}
 	defer c.unsubscribe(sub)
 
-	if err := c.link.send(&wendypb.WendyComMessage{
+	if err := c.link.sendContext(ctx, &wendypb.WendyComMessage{
 		Msg: &wendypb.WendyComMessage_Command{Command: cmd},
 	}); err != nil {
 		return nil, err

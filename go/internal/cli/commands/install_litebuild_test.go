@@ -12,6 +12,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/espidftoolchain"
+	"github.com/wendylabsinc/wendy/go/internal/shared/litefirmware"
 	"github.com/wendylabsinc/wendy/go/internal/shared/processoutput"
 	"github.com/wendylabsinc/wendy/go/litebuild"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
@@ -115,24 +116,24 @@ func TestLiteBuildSteps(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			b, err := liteBuildSteps(m, &litebuild.Result{Inputs: inputs, Solution: sol})
+			b, err := litefirmware.Steps(m, &litebuild.Result{Inputs: inputs, Solution: sol})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if b.chip != tc.chip || b.eimVersion != tc.eimVersion {
-				t.Errorf("chip %s, ESP-IDF %s; want %s, %s", b.chip, b.eimVersion, tc.chip, tc.eimVersion)
+			if b.Chip != tc.chip || b.EIMVersion != tc.eimVersion {
+				t.Errorf("chip %s, ESP-IDF %s; want %s, %s", b.Chip, b.EIMVersion, tc.chip, tc.eimVersion)
 			}
-			if got := b.idfArgs("build"); !slices.Equal(got, tc.build) {
+			if got := b.IDFArgs("build"); !slices.Equal(got, tc.build) {
 				t.Errorf("idf.py arguments = %v, want %v", got, tc.build)
 			}
-			if !slices.Equal(b.configure, tc.args) {
-				t.Errorf("configure.py arguments = %v, want %v", b.configure, tc.args)
+			if !slices.Equal(b.Configure, tc.args) {
+				t.Errorf("configure.py arguments = %v, want %v", b.Configure, tc.args)
 			}
-			if _, err := chipModelForTarget(b.chip); err != nil {
+			if _, err := chipModelForTarget(b.Chip); err != nil {
 				t.Errorf("the flasher does not know the chip: %v", err)
 			}
-			if b.companionIDF != tc.companionIDF {
-				t.Errorf("companion ESP-IDF %q, want %q", b.companionIDF, tc.companionIDF)
+			if b.CompanionIDF != tc.companionIDF {
+				t.Errorf("companion ESP-IDF %q, want %q", b.CompanionIDF, tc.companionIDF)
 			}
 		})
 	}
@@ -158,7 +159,7 @@ func TestLiteBuildStepsCompanionErrors(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := liteBuildSteps(m, &litebuild.Result{Solution: &litebuild.Solution{Values: tc.values}})
+			_, err := litefirmware.Steps(m, &litebuild.Result{Solution: &litebuild.Solution{Values: tc.values}})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want an error with %q", err, tc.want)
 			}
@@ -168,13 +169,13 @@ func TestLiteBuildStepsCompanionErrors(t *testing.T) {
 
 // build.sh is a bash script: Windows cannot build the companion.
 func TestCheckLiteCompanionHost(t *testing.T) {
-	companion := liteBuild{companionIDF: "v6.0.3"}
+	companion := litefirmware.Plan{CompanionIDF: "v6.0.3"}
 	for _, goos := range []string{"darwin", "linux"} {
-		if err := liteinstall.CheckCompanionHost(goos, companion.companionIDF); err != nil {
+		if err := liteinstall.CheckCompanionHost(goos, companion.CompanionIDF); err != nil {
 			t.Errorf("%s: %v, want nil", goos, err)
 		}
 	}
-	if err := liteinstall.CheckCompanionHost("windows", companion.companionIDF); err == nil || !strings.Contains(err.Error(), "only on macOS and Linux") {
+	if err := liteinstall.CheckCompanionHost("windows", companion.CompanionIDF); err == nil || !strings.Contains(err.Error(), "only on macOS and Linux") {
 		t.Errorf("windows: %v, want the macOS and Linux error", err)
 	}
 	if err := liteinstall.CheckCompanionHost("windows", ""); err != nil {
@@ -724,7 +725,7 @@ func TestLiteBuildConfigureReason(t *testing.T) {
 	}
 	reason := func() string {
 		t.Helper()
-		r, err := liteBuildConfigureReason(context.Background(), dir, profile, "1.2.3", "v6.0.3")
+		r, err := litefirmware.ConfigureReason(context.Background(), dir, profile, "1.2.3", "v6.0.3")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -773,7 +774,7 @@ func TestLiteBuildConfigureReasonChangedPython(t *testing.T) {
 		{"/previous env/bin/python", "the ESP-IDF Python interpreter path changed"},
 	} {
 		writeLiteProject(t, dir, map[string]string{"build/CMakeCache.txt": "PYTHON:UNINITIALIZED=" + tc.configured + "\n"})
-		got, err := liteBuildConfigureReason(context.Background(), dir, profile, "1.2.3", "v6.0.3")
+		got, err := litefirmware.ConfigureReason(context.Background(), dir, profile, "1.2.3", "v6.0.3")
 		if err != nil || got != tc.want {
 			t.Fatalf("cached Python %q: got %q, %v, want %q", tc.configured, got, err, tc.want)
 		}
@@ -804,7 +805,7 @@ func TestResetLiteBuildFolder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := resetLiteBuildFolder(context.Background(), dir); err != nil {
+	if err := litefirmware.ResetFolder(context.Background(), dir); err != nil {
 		t.Fatal(err)
 	}
 	if data, _ := os.ReadFile(filepath.Join(dir, "file.txt")); string(data) != "branch" {

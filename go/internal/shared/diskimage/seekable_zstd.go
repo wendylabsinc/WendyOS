@@ -1,4 +1,4 @@
-package commands
+package diskimage
 
 import (
 	"fmt"
@@ -9,28 +9,28 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
-// seekableImage is a random-access view over the decompressed bytes of a
+// SeekableImage is a random-access view over the decompressed bytes of a
 // seekable-zstd image. It is NOT safe for concurrent use: callers drive it from
 // a single goroutine (the flash loop). Close releases the decoder and file.
-type seekableImage struct {
+type SeekableImage struct {
 	r    *seekable.Reader
 	dec  *zstd.Decoder
 	f    *os.File // nil when constructed from an in-memory ReadSeeker (tests)
 	size int64
 }
 
-// openSeekableZstd opens a seekable-zstd file on disk.
-func openSeekableZstd(path string) (*seekableImage, error) {
+// OpenSeekableZstd opens a seekable-zstd file on disk.
+func OpenSeekableZstd(path string) (*SeekableImage, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("opening seekable image: %w", err)
 	}
-	return seekableZstdFromFile(f)
+	return SeekableZstdFromFile(f)
 }
 
-// seekableZstdFromFile builds a seekableImage over an open file. It owns f
+// SeekableZstdFromFile builds a SeekableImage over an open file. It owns f
 // from then on: f is closed on error, or by the image's Close.
-func seekableZstdFromFile(f *os.File) (*seekableImage, error) {
+func SeekableZstdFromFile(f *os.File) (*SeekableImage, error) {
 	si, err := newSeekableImage(f)
 	if err != nil {
 		f.Close()
@@ -40,12 +40,12 @@ func seekableZstdFromFile(f *os.File) (*seekableImage, error) {
 	return si, nil
 }
 
-// openSeekableZstdFromReader builds a seekableImage over an in-memory source.
-func openSeekableZstdFromReader(rs io.ReadSeeker) (*seekableImage, error) {
+// OpenSeekableZstdFromReader builds a SeekableImage over an in-memory source.
+func OpenSeekableZstdFromReader(rs io.ReadSeeker) (*SeekableImage, error) {
 	return newSeekableImage(rs)
 }
 
-func newSeekableImage(rs io.ReadSeeker) (*seekableImage, error) {
+func newSeekableImage(rs io.ReadSeeker) (*SeekableImage, error) {
 	dec, err := zstd.NewReader(nil)
 	if err != nil {
 		return nil, fmt.Errorf("zstd decoder: %w", err)
@@ -61,7 +61,7 @@ func newSeekableImage(rs io.ReadSeeker) (*seekableImage, error) {
 		dec.Close()
 		return nil, fmt.Errorf("seek table: %w", err)
 	}
-	return &seekableImage{r: r, dec: dec, size: int64(table.Size())}, nil
+	return &SeekableImage{r: r, dec: dec, size: int64(table.Size())}, nil
 }
 
 // zstdMagic is the 4-byte little-endian magic that begins every zstd frame,
@@ -69,10 +69,10 @@ func newSeekableImage(rs io.ReadSeeker) (*seekableImage, error) {
 // frame). RFC 8878 §3.1.1.
 var zstdMagic = [4]byte{0x28, 0xB5, 0x2F, 0xFD}
 
-// isZstdFile reports whether path begins with the zstd magic. Detection is by
+// IsZstd reports whether path begins with the zstd magic. Detection is by
 // content, not extension — the publisher's OS image is a seekable .zst that may
-// be cached under an .img name, mirroring isGzipFile.
-func isZstdFile(path string) bool {
+// be cached under an .img name, mirroring IsGzip.
+func IsZstd(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
 		return false
@@ -85,30 +85,30 @@ func isZstdFile(path string) bool {
 	return magic == zstdMagic
 }
 
-// streamZstdImage opens a seekable-zstd image as a sequential stream for the
+// OpenZstd opens a seekable-zstd image as a sequential stream for the
 // full-image (non-bmap) flash path — --no-bmap, `wendy os download` then
 // install, or when no bmap is published. The seek table reports the exact
 // decompressed size up front, so no measuring pass is needed.
-func streamZstdImage(path string) (*imageStream, error) {
-	si, err := openSeekableZstd(path)
+func OpenZstd(path string) (*Stream, error) {
+	si, err := OpenSeekableZstd(path)
 	if err != nil {
 		return nil, err
 	}
-	return &imageStream{
+	return &Stream{
 		ReadCloser:       si,
-		uncompressedSize: si.Size(),
+		UncompressedSize: si.Size(),
 	}, nil
 }
 
-func (s *seekableImage) Size() int64 { return s.size }
+func (s *SeekableImage) Size() int64 { return s.size }
 
-func (s *seekableImage) ReadAt(p []byte, off int64) (int, error) { return s.r.ReadAt(p, off) }
+func (s *SeekableImage) ReadAt(p []byte, off int64) (int, error) { return s.r.ReadAt(p, off) }
 
-func (s *seekableImage) Seek(off int64, whence int) (int64, error) { return s.r.Seek(off, whence) }
+func (s *SeekableImage) Seek(off int64, whence int) (int64, error) { return s.r.Seek(off, whence) }
 
-func (s *seekableImage) Read(p []byte) (int, error) { return s.r.Read(p) }
+func (s *SeekableImage) Read(p []byte) (int, error) { return s.r.Read(p) }
 
-func (s *seekableImage) Close() error {
+func (s *SeekableImage) Close() error {
 	err := s.r.Close()
 	s.dec.Close()
 	if s.f != nil {

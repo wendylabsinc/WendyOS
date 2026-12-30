@@ -1,6 +1,7 @@
 package liteclient
 
 import (
+	"context"
 	"time"
 
 	wendypb "github.com/wendylabsinc/wendy/go/proto/gen/litepb"
@@ -28,6 +29,7 @@ type wcomLink interface {
 	linkHandshake() error
 	// send marshals and transmits one message; safe for concurrent use.
 	send(*wendypb.WendyComMessage) error
+	sendContext(context.Context, *wendypb.WendyComMessage) error
 	// recv blocks for the next message; timeout <= 0 means no deadline.
 	// Called only by the client's single reader (handshake, then readLoop).
 	recv(timeout time.Duration) (*wendypb.WendyComMessage, error)

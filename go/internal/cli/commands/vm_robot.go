@@ -97,18 +97,6 @@ func attachSimulatorProfileQuiet(name, kind string) error {
 	return store.CreateRobotProfile(name, profile)
 }
 
-func simulatorResources(store *vm.Store, name string) (vmStartOptions, error) {
-	o := vmStartOptions{cpus: vm.DefaultCPUs, memoryMiB: vm.DefaultMemoryMiB}
-	profile, exists, err := store.ReadRobotProfile(name)
-	if err != nil {
-		return o, fmt.Errorf("reading robot profile for %s: %w", name, err)
-	}
-	if exists {
-		o.cpus, o.memoryMiB = profile.CPUs, profile.MemoryMiB
-	}
-	return o, nil
-}
-
 type robotRuntimeStatus = simulator.RuntimeStatus
 
 var robotHTTPClient = simulator.NewSandboxClient()

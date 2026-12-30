@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"os"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 )
 
 func TestParseBmap(t *testing.T) {
@@ -200,7 +202,7 @@ func TestParseBmapRejectsZeroSizes(t *testing.T) {
 func TestApplyBmapSeekableWritesOnlyMappedRanges(t *testing.T) {
 	img, b := buildSparseImage() // blocks 0-1 and 4-5 mapped, bs=4096
 	comp := encodeSeekable(t, img, 4096)
-	si, err := openSeekableZstdFromReader(bytes.NewReader(comp))
+	si, err := diskimage.OpenSeekableZstdFromReader(bytes.NewReader(comp))
 	if err != nil {
 		t.Fatalf("open seekable: %v", err)
 	}
@@ -254,7 +256,7 @@ func TestApplyBmapSeekableConcurrentWriters(t *testing.T) {
 		},
 	}
 	comp := encodeSeekable(t, img, bs)
-	si, err := openSeekableZstdFromReader(bytes.NewReader(comp))
+	si, err := diskimage.OpenSeekableZstdFromReader(bytes.NewReader(comp))
 	if err != nil {
 		t.Fatalf("open seekable: %v", err)
 	}
@@ -297,7 +299,7 @@ func TestApplyBmapSeekableDetectsCorruption(t *testing.T) {
 	img, b := buildSparseImage()
 	img[10] = 0xff // corrupt mapped block 0 before compression
 	comp := encodeSeekable(t, img, 4096)
-	si, err := openSeekableZstdFromReader(bytes.NewReader(comp))
+	si, err := diskimage.OpenSeekableZstdFromReader(bytes.NewReader(comp))
 	if err != nil {
 		t.Fatalf("open seekable: %v", err)
 	}

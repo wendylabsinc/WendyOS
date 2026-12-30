@@ -1,13 +1,22 @@
 package commands
 
-// StorageType identifies the underlying storage protocol of a drive.
-type StorageType int
+import (
+	"os"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/hostmedia"
+)
+
+type drive = hostmedia.Drive
+type StorageType = hostmedia.StorageType
 
 const (
-	StorageUnknown StorageType = iota
-	StorageNVMe
-	StorageUSB
+	StorageUnknown = hostmedia.StorageUnknown
+	StorageNVMe    = hostmedia.StorageNVMe
+	StorageUSB     = hostmedia.StorageUSB
 )
+
+func listAllDrives() ([]drive, error)      { return hostmedia.All(os.Stderr) }
+func listExternalDrives() ([]drive, error) { return hostmedia.External(os.Stderr) }
 
 // writersForStorage returns how many concurrent writer goroutines the seekable
 // bmap writer should use for a given storage type. NVMe/SSD has real write-queue

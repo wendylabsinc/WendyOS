@@ -6,12 +6,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"io"
 	"os"
 	goruntime "runtime"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/osimage"
 	"github.com/wendylabsinc/wendy/go/simulator"
@@ -94,18 +95,18 @@ func createMCPSimulator(ctx context.Context, store *vm.Store, opts simulator.Cre
 	if !stat.Mode().IsRegular() || stat.Size() == 0 {
 		return nil, fmt.Errorf("image must be a nonempty regular file")
 	}
-	stream, err := openLocalImageStream(path)
+	stream, err := diskimage.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer stream.Close()
-	if err := checkVMImageSpace(store.DiskPath(opts.Name), stream.uncompressedSize); err != nil {
+	if err := checkVMImageSpace(store.DiskPath(opts.Name), stream.UncompressedSize); err != nil {
 		return nil, err
 	}
 	meta := vm.Meta{Arch: arch, ImageVersion: version, ImageSource: source}
 	reader := simulatorContextReader{ctx: ctx, reader: stream}
-	if err := store.CreateFromWithRobotProfile(opts.Name, reader, stream.uncompressedSize, diskBytes, meta, profile); err != nil {
-		return nil, vmStorageError(err, store.DiskPath(opts.Name), stream.uncompressedSize, diskBytes)
+	if err := store.CreateFromWithRobotProfile(opts.Name, reader, stream.UncompressedSize, diskBytes, meta, profile); err != nil {
+		return nil, vmStorageError(err, store.DiskPath(opts.Name), stream.UncompressedSize, diskBytes)
 	}
 	return simulator.Inspect(store, opts.Name)
 }

@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 	"github.com/wendylabsinc/wendy/go/osimage"
 )
@@ -267,13 +268,13 @@ func TestStreamZipImageEntry(t *testing.T) {
 
 	t.Run("reads img entry", func(t *testing.T) {
 		zipPath := makeTestZip(t, "wendyos.img", content)
-		stream, err := streamZipImageEntry(zipPath)
+		stream, err := diskimage.OpenZip(zipPath)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		defer stream.Close()
-		if stream.uncompressedSize != int64(len(content)) {
-			t.Errorf("uncompressedSize = %d; want %d", stream.uncompressedSize, len(content))
+		if stream.UncompressedSize != int64(len(content)) {
+			t.Errorf("uncompressedSize = %d; want %d", stream.UncompressedSize, len(content))
 		}
 		got, err := io.ReadAll(stream)
 		if err != nil {
@@ -286,7 +287,7 @@ func TestStreamZipImageEntry(t *testing.T) {
 
 	t.Run("reads raw entry", func(t *testing.T) {
 		zipPath := makeTestZip(t, "wendyos.raw", content)
-		stream, err := streamZipImageEntry(zipPath)
+		stream, err := diskimage.OpenZip(zipPath)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -295,7 +296,7 @@ func TestStreamZipImageEntry(t *testing.T) {
 
 	t.Run("reads wic entry", func(t *testing.T) {
 		zipPath := makeTestZip(t, "wendyos.wic", content)
-		stream, err := streamZipImageEntry(zipPath)
+		stream, err := diskimage.OpenZip(zipPath)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -304,7 +305,7 @@ func TestStreamZipImageEntry(t *testing.T) {
 
 	t.Run("reads sdimg entry", func(t *testing.T) {
 		zipPath := makeTestZip(t, "wendyos.sdimg", content)
-		stream, err := streamZipImageEntry(zipPath)
+		stream, err := diskimage.OpenZip(zipPath)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -313,14 +314,14 @@ func TestStreamZipImageEntry(t *testing.T) {
 
 	t.Run("no image entry returns error", func(t *testing.T) {
 		zipPath := makeTestZip(t, "readme.txt", content)
-		_, err := streamZipImageEntry(zipPath)
+		_, err := diskimage.OpenZip(zipPath)
 		if err == nil {
 			t.Fatal("expected error for zip with no image entry")
 		}
 	})
 
 	t.Run("nonexistent file returns error", func(t *testing.T) {
-		_, err := streamZipImageEntry("/nonexistent/path/image.zip")
+		_, err := diskimage.OpenZip("/nonexistent/path/image.zip")
 		if err == nil {
 			t.Fatal("expected error for nonexistent file")
 		}
@@ -365,21 +366,21 @@ func TestIsGzipFile(t *testing.T) {
 		// gzip content stored under a non-.gz name — the cache path may not
 		// retain the original .gz extension.
 		path := makeTestGzip(t, "image-*.img", content)
-		if !isGzipFile(path) {
-			t.Error("isGzipFile() = false; want true for gzip content under a .img name")
+		if !diskimage.IsGzip(path) {
+			t.Error("diskimage.IsGzip() = false; want true for gzip content under a .img name")
 		}
 	})
 
 	t.Run("returns false for non-gzip content", func(t *testing.T) {
 		path := makeTestPlainFile(t, "image-*.img.gz", content)
-		if isGzipFile(path) {
-			t.Error("isGzipFile() = true; want false for plain (non-gzip) content")
+		if diskimage.IsGzip(path) {
+			t.Error("diskimage.IsGzip() = true; want false for plain (non-gzip) content")
 		}
 	})
 
 	t.Run("returns false for nonexistent file", func(t *testing.T) {
-		if isGzipFile("/nonexistent/path/image.img.gz") {
-			t.Error("isGzipFile() = true; want false for nonexistent file")
+		if diskimage.IsGzip("/nonexistent/path/image.img.gz") {
+			t.Error("diskimage.IsGzip() = true; want false for nonexistent file")
 		}
 	})
 }
@@ -394,26 +395,26 @@ func TestStreamGzipImage(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		stream, err := streamGzipImage(path)
+		stream, err := diskimage.OpenGzip(path)
 		if err != nil {
-			t.Fatalf("streamGzipImage() error = %v", err)
+			t.Fatalf("diskimage.OpenGzip() error = %v", err)
 		}
 		defer stream.Close()
 
 		// gzip's ISIZE trailer stores the uncompressed size mod 2^32, so it
 		// must never be trusted: a 19.2 GiB image reports 3.2 GiB and the
 		// progress bar overshoots its total (WDY: writing 17.3 GiB / 3.2 GiB).
-		if stream.uncompressedSize != 0 {
-			t.Errorf("uncompressedSize = %d; want 0 (unknown before measuring)", stream.uncompressedSize)
+		if stream.UncompressedSize != 0 {
+			t.Errorf("uncompressedSize = %d; want 0 (unknown before measuring)", stream.UncompressedSize)
 		}
-		if stream.compressedSize != info.Size() {
-			t.Errorf("compressedSize = %d; want %d (gzip file size)", stream.compressedSize, info.Size())
+		if stream.CompressedSize != info.Size() {
+			t.Errorf("compressedSize = %d; want %d (gzip file size)", stream.CompressedSize, info.Size())
 		}
-		if stream.compressedRead == nil {
+		if stream.CompressedRead == nil {
 			t.Fatal("compressedRead = nil; want counter over the compressed source")
 		}
-		if stream.sourcePath != path {
-			t.Errorf("sourcePath = %q; want %q (needed for measuring)", stream.sourcePath, path)
+		if stream.SourcePath != path {
+			t.Errorf("sourcePath = %q; want %q (needed for measuring)", stream.SourcePath, path)
 		}
 
 		got, err := io.ReadAll(stream)
@@ -423,13 +424,13 @@ func TestStreamGzipImage(t *testing.T) {
 		if !bytes.Equal(got, content) {
 			t.Errorf("decompressed content = %q; want %q", got, content)
 		}
-		if read := stream.compressedRead(); read != info.Size() {
+		if read := stream.CompressedRead(); read != info.Size() {
 			t.Errorf("compressedRead() after full read = %d; want %d", read, info.Size())
 		}
 	})
 
 	t.Run("nonexistent file returns error", func(t *testing.T) {
-		if _, err := streamGzipImage("/nonexistent/path/image.img.gz"); err == nil {
+		if _, err := diskimage.OpenGzip("/nonexistent/path/image.img.gz"); err == nil {
 			t.Fatal("expected error for nonexistent file")
 		}
 	})
@@ -448,9 +449,9 @@ func TestMeasureGzipImage(t *testing.T) {
 	}
 
 	var lastRead, lastTotal int64
-	size, err := measureGzipImage(path, func(read, total int64) { lastRead, lastTotal = read, total })
+	size, err := diskimage.MeasureGzipImage(path, func(read, total int64) { lastRead, lastTotal = read, total })
 	if err != nil {
-		t.Fatalf("measureGzipImage() error = %v", err)
+		t.Fatalf("diskimage.MeasureGzipImage() error = %v", err)
 	}
 	if size != int64(len(content)) {
 		t.Errorf("size = %d; want %d (exact decompressed size)", size, len(content))
@@ -463,14 +464,14 @@ func TestMeasureGzipImage(t *testing.T) {
 	}
 
 	t.Run("nil progress is allowed", func(t *testing.T) {
-		if _, err := measureGzipImage(path, nil); err != nil {
-			t.Fatalf("measureGzipImage() error = %v", err)
+		if _, err := diskimage.MeasureGzipImage(path, nil); err != nil {
+			t.Fatalf("diskimage.MeasureGzipImage() error = %v", err)
 		}
 	})
 
 	t.Run("corrupt file returns error", func(t *testing.T) {
 		bad := makeTestPlainFile(t, "image-*.img.gz", []byte("not gzip at all"))
-		if _, err := measureGzipImage(bad, nil); err == nil {
+		if _, err := diskimage.MeasureGzipImage(bad, nil); err == nil {
 			t.Fatal("expected error for non-gzip file")
 		}
 	})
@@ -482,31 +483,31 @@ func TestImageStreamMeasureUncompressedSize(t *testing.T) {
 	t.Run("measures once and caches in a sidecar", func(t *testing.T) {
 		path := makeTestGzip(t, "image-*.img.gz", content)
 
-		stream, err := streamGzipImage(path)
+		stream, err := diskimage.OpenGzip(path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer stream.Close()
-		if stream.uncompressedSize != 0 {
-			t.Fatalf("uncompressedSize = %d before measuring; want 0", stream.uncompressedSize)
+		if stream.UncompressedSize != 0 {
+			t.Fatalf("uncompressedSize = %d before measuring; want 0", stream.UncompressedSize)
 		}
 
-		if err := stream.measureUncompressedSize(nil); err != nil {
+		if err := stream.MeasureUncompressedSize(nil); err != nil {
 			t.Fatalf("measureUncompressedSize() error = %v", err)
 		}
-		if stream.uncompressedSize != int64(len(content)) {
-			t.Errorf("uncompressedSize = %d; want %d", stream.uncompressedSize, len(content))
+		if stream.UncompressedSize != int64(len(content)) {
+			t.Errorf("uncompressedSize = %d; want %d", stream.UncompressedSize, len(content))
 		}
 
 		// A fresh stream over the same file must pick the size up from the
 		// sidecar without another measuring pass.
-		again, err := streamGzipImage(path)
+		again, err := diskimage.OpenGzip(path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer again.Close()
-		if again.uncompressedSize != int64(len(content)) {
-			t.Errorf("uncompressedSize from sidecar = %d; want %d", again.uncompressedSize, len(content))
+		if again.UncompressedSize != int64(len(content)) {
+			t.Errorf("uncompressedSize from sidecar = %d; want %d", again.UncompressedSize, len(content))
 		}
 	})
 
@@ -514,43 +515,43 @@ func TestImageStreamMeasureUncompressedSize(t *testing.T) {
 		path := makeTestGzip(t, "image-*.img.gz", content)
 		// Sidecar recorded against a different compressed size — e.g. the
 		// cached image was replaced by a new version under the same name.
-		writeImageSizeSidecar(path, 12345, 99999)
+		diskimage.WriteImageSizeSidecar(path, 12345, 99999)
 
-		stream, err := streamGzipImage(path)
+		stream, err := diskimage.OpenGzip(path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer stream.Close()
-		if stream.uncompressedSize != 0 {
-			t.Errorf("uncompressedSize = %d; want 0 (stale sidecar must be ignored)", stream.uncompressedSize)
+		if stream.UncompressedSize != 0 {
+			t.Errorf("uncompressedSize = %d; want 0 (stale sidecar must be ignored)", stream.UncompressedSize)
 		}
 	})
 
 	t.Run("no-op when size already known", func(t *testing.T) {
-		s := &imageStream{uncompressedSize: 42}
-		if err := s.measureUncompressedSize(nil); err != nil {
+		s := &imageStream{UncompressedSize: 42}
+		if err := s.MeasureUncompressedSize(nil); err != nil {
 			t.Fatalf("measureUncompressedSize() error = %v", err)
 		}
-		if s.uncompressedSize != 42 {
-			t.Errorf("uncompressedSize = %d; want 42 (unchanged)", s.uncompressedSize)
+		if s.UncompressedSize != 42 {
+			t.Errorf("uncompressedSize = %d; want 42 (unchanged)", s.UncompressedSize)
 		}
 	})
 
 	t.Run("no-op without a source path", func(t *testing.T) {
 		s := &imageStream{}
-		if err := s.measureUncompressedSize(nil); err != nil {
+		if err := s.MeasureUncompressedSize(nil); err != nil {
 			t.Fatalf("measureUncompressedSize() error = %v", err)
 		}
-		if s.uncompressedSize != 0 {
-			t.Errorf("uncompressedSize = %d; want 0", s.uncompressedSize)
+		if s.UncompressedSize != 0 {
+			t.Errorf("uncompressedSize = %d; want 0", s.UncompressedSize)
 		}
 	})
 }
 
 func TestImageStreamWriteProgressMsg(t *testing.T) {
 	t.Run("exact uncompressed size drives percent and total", func(t *testing.T) {
-		s := &imageStream{uncompressedSize: 200}
-		msg, ok := s.writeProgressMsg(50)
+		s := &imageStream{UncompressedSize: 200}
+		msg, ok := writeProgressMsg(s, 50)
 		if !ok {
 			t.Fatal("writeProgressMsg() ok = false; want true")
 		}
@@ -564,11 +565,11 @@ func TestImageStreamWriteProgressMsg(t *testing.T) {
 
 	t.Run("unknown size falls back to compressed progress without a total", func(t *testing.T) {
 		s := &imageStream{
-			compressedRead: func() int64 { return 75 },
-			compressedSize: 100,
+			CompressedRead: func() int64 { return 75 },
+			CompressedSize: 100,
 		}
 		const written = int64(18_575_000_000) // ~17.3 GiB, far past any bogus total
-		msg, ok := s.writeProgressMsg(written)
+		msg, ok := writeProgressMsg(s, written)
 		if !ok {
 			t.Fatal("writeProgressMsg() ok = false; want true")
 		}
@@ -585,7 +586,7 @@ func TestImageStreamWriteProgressMsg(t *testing.T) {
 
 	t.Run("no size information yields no update", func(t *testing.T) {
 		s := &imageStream{}
-		if _, ok := s.writeProgressMsg(50); ok {
+		if _, ok := writeProgressMsg(s, 50); ok {
 			t.Error("writeProgressMsg() ok = true; want false with no size info")
 		}
 	})
@@ -1078,8 +1079,8 @@ func TestOpenOSImageStream_ZipCacheHit(t *testing.T) {
 	}
 	defer stream.Close()
 
-	if stream.uncompressedSize != int64(len(content)) {
-		t.Errorf("uncompressedSize = %d; want %d", stream.uncompressedSize, len(content))
+	if stream.UncompressedSize != int64(len(content)) {
+		t.Errorf("uncompressedSize = %d; want %d", stream.UncompressedSize, len(content))
 	}
 	got, err := io.ReadAll(stream)
 	if err != nil {
@@ -1111,8 +1112,8 @@ func TestOpenOSImageStream_LegacyImgCacheHit(t *testing.T) {
 	}
 	defer stream.Close()
 
-	if stream.uncompressedSize != int64(len(content)) {
-		t.Errorf("uncompressedSize = %d; want %d", stream.uncompressedSize, len(content))
+	if stream.UncompressedSize != int64(len(content)) {
+		t.Errorf("uncompressedSize = %d; want %d", stream.UncompressedSize, len(content))
 	}
 	got, err := io.ReadAll(stream)
 	if err != nil {

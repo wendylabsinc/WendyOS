@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"unicode/utf16"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 )
 
 // testPart is a partition of a synthetic GPT image, in sectors.
@@ -253,8 +255,8 @@ func TestReadImageGPTMeasuresPartitions(t *testing.T) {
 
 func TestImageStreamPeekGPT(t *testing.T) {
 	img := buildTestGPTImage(t, 512, jetsonLikeSectors, jetsonLikeParts)
-	s := &imageStream{ReadCloser: io.NopCloser(bytes.NewReader(img)), uncompressedSize: int64(len(img))}
-	if g := s.peekGPT(); g == nil || g.requiredSize != jetsonLikeRequired {
+	s := &imageStream{ReadCloser: io.NopCloser(bytes.NewReader(img)), UncompressedSize: int64(len(img))}
+	if g := peekGPT(s); g == nil || g.requiredSize != jetsonLikeRequired {
 		t.Fatalf("peekGPT() = %+v, want the image's GPT", g)
 	}
 	if got, err := io.ReadAll(s); err != nil || !bytes.Equal(got, img) {
@@ -264,7 +266,7 @@ func TestImageStreamPeekGPT(t *testing.T) {
 	// A short image without a GPT comes back unchanged too.
 	short := []byte("not a disk image")
 	s = &imageStream{ReadCloser: io.NopCloser(bytes.NewReader(short))}
-	if g := s.peekGPT(); g != nil {
+	if g := peekGPT(s); g != nil {
 		t.Fatalf("peekGPT() found a GPT in %q", short)
 	}
 	if got, err := io.ReadAll(s); err != nil || !bytes.Equal(got, short) {
@@ -274,7 +276,7 @@ func TestImageStreamPeekGPT(t *testing.T) {
 	// A read error is kept for the write to report, after the bytes read.
 	boom := errors.New("boom")
 	s = &imageStream{ReadCloser: io.NopCloser(io.MultiReader(bytes.NewReader(img[:4096]), errReader{boom}))}
-	if g := s.peekGPT(); g != nil {
+	if g := peekGPT(s); g != nil {
 		t.Fatal("peekGPT() parsed a GPT from a failed read")
 	}
 	if got, err := io.ReadAll(s); !errors.Is(err, boom) || !bytes.Equal(got, img[:4096]) {
@@ -436,13 +438,13 @@ func TestSeekableBmapWriteToSmallerDrive(t *testing.T) {
 	// Exactly what the partitions need: not even a whole 4 KiB block.
 	const driveSize = jetsonLikeRequired
 
-	layout := readImageGPTFrom(func() (io.ReadCloser, error) { return openSeekableZstd(zst) })
+	layout := readImageGPTFrom(func() (io.ReadCloser, error) { return diskimage.OpenSeekableZstd(zst) })
 	fit, err := fitImageToDrive(b.ImageSize, layout, drive{DevicePath: "/dev/disk8", SizeBytes: driveSize})
 	if err != nil {
 		t.Fatalf("fitImageToDrive: %v", err)
 	}
 
-	si, err := openSeekableZstd(zst)
+	si, err := diskimage.OpenSeekableZstd(zst)
 	if err != nil {
 		t.Fatal(err)
 	}

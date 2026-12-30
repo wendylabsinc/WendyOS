@@ -24,18 +24,9 @@ import (
 // resolveWithCloudFallback must not answer it with a cloud tunnel: the user
 // named a local VM, and quietly deploying to a cloud device instead would land
 // the app on an entirely different machine.
-var errSimulatorUnavailable = errors.New("simulator unavailable")
+var errSimulatorUnavailable = managedvm.ErrUnavailable
 
 var vmDetachSupportedFn = vm.DetachSupported
-
-func simulatorForegroundHint(name string, create bool) string {
-	command := fmt.Sprintf("'wendy vm start %s'", name)
-	if create {
-		command = fmt.Sprintf("'wendy vm create %s --profile generic', then %s", name, command)
-	}
-	return "Run " + command + " in a separate terminal and keep it open. " +
-		"Local app builds, managed robot simulators, and automatic port forwarding require macOS or Linux; on Windows, run Wendy inside WSL2."
-}
 
 // markSimulatorUnavailable tags err so resolveWithCloudFallback will not answer
 // it by deploying to a cloud device -- without stacking a second copy of the
@@ -47,133 +38,19 @@ func markSimulatorUnavailable(err error) error {
 	return fmt.Errorf("%w: %w", errSimulatorUnavailable, err)
 }
 
-// simulatorPortSearchTries bounds the scan for a free forward. Eight spans is
-// enough to step past a busy development machine without hunting forever.
-const simulatorPortSearchTries = 8
+const simulatorPortSearchTries = managedvm.PortSearchTries
 
 func simulatorBootTimeout(name string) time.Duration {
 	return nearby.BootTimeout(vmStatusFn(name))
 }
 
-// ensureSimulatorRunning brings name to a running state and returns the address
-// its agent is forwarded to, plus whether this call is what started it.
-//
-// Starting a VM only gets QEMU running; the guest still has to boot, so a
-// caller must wait for the agent before dialling.
-func ensureSimulatorRunning(ctx context.Context, name string) (addr string, started bool, err error) {
-	store, err := vm.NewStore()
-	if err != nil {
-		return "", false, err
-	}
-	st, err := store.Status(name)
-	if err != nil {
-		return "", false, err
-	}
-	resources, err := simulatorResources(store, name)
-	if err != nil {
-		return "", false, err
-	}
-	if st.Running {
-		if st.State.AgentPort != 0 {
-			return fmt.Sprintf("127.0.0.1:%d", st.State.AgentPort), false, nil
-		}
-		// Running with no forwarded port: either shared networking, which has no
-		// loopback address at all, or a run that has not recorded one yet.
-		// Restarting it would only fail on the lock it already holds.
-		if st.State.NetMode == vm.NetShared {
-			return "", false, fmt.Errorf("%w: %s uses shared networking, so it has no loopback address; "+
-				"find it with 'wendy discover'", errSimulatorUnavailable, name)
-		}
-		return "", false, fmt.Errorf("VM %q is starting; retry in a moment", name)
-	}
-
-	if !st.Exists {
-		// Ahead of the port scan below, which costs a bind and a close per
-		// candidate and would otherwise run for a VM that was never created.
-		return "", false, fmt.Errorf("%w: no VM named %q; create it with 'wendy vm create %s'",
-			errSimulatorUnavailable, name, name)
-	}
-	if !vmDetachSupportedFn() {
-		return "", false, fmt.Errorf("%w; %s", vm.ErrDetachUnsupported, simulatorForegroundHint(name, false))
-	}
-
-	// resolveVMSpec re-checks the winner, so this only has to find a candidate.
-	port, err := vm.PickHostPort(st.Meta.AgentPort, simulatorPortSearchTries)
-	if err != nil {
-		return "", false, err
-	}
-	spec, store, err := resolveVMSpec(name, vmStartOptions{
-		netMode:   string(vm.NetUser),
-		hostPort:  port,
-		memoryMiB: resources.memoryMiB,
-		cpus:      resources.cpus,
-	})
-	if err != nil {
-		return "", false, err
-	}
-	if _, err := store.StartDetached(spec); err != nil {
-		if !errors.Is(err, vm.ErrAlreadyRunning) {
-			return "", false, err
-		}
-		// Another process won the race. Its forward is the live one, so re-read
-		// the record rather than returning the port we picked and never bound.
-		st, err := store.Status(name)
-		if err != nil {
-			return "", false, err
-		}
-		if !st.Running || st.State.AgentPort == 0 {
-			return "", false, fmt.Errorf("VM %q is starting elsewhere; retry in a moment", name)
-		}
-		return fmt.Sprintf("127.0.0.1:%d", st.State.AgentPort), false, nil
-	}
-
-	// Sticky, so a VM pushed off the default port keeps the address next time.
-	// Skipped when the record could not be read: writing it back would persist
-	// an empty one and lose the VM's provenance.
-	_ = store.RecordAgentPort(name, port)
-	return fmt.Sprintf("127.0.0.1:%d", port), true, nil
+func ensureSimulatorRunning(ctx context.Context, name string) (string, bool, error) {
+	return cliVMLauncher().Boot(ctx, name)
 }
 
-// waitForSimulatorAgent polls addr until the guest agent answers or the budget
-// expires; the budget is long because a cold boot under emulation is minutes.
-//
-// Readiness is a completed GetAgentVersion, not a dial: gRPC connects lazily,
-// so dialling a still-booting guest succeeds and fails only on the first call.
 func waitForSimulatorAgent(ctx context.Context, name, addr string, budget time.Duration) (*grpcclient.AgentConnection, error) {
-	deadline := time.Now().Add(budget)
-	waitCtx, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		conn, resp, err := connectSimulatorAgent(waitCtx, name, addr)
-		if err == nil {
-			_ = vmRecordHostnameFn(name, resp.GetHostname())
-			return conn, nil
-		}
-		// An unreachable pinned endpoint is expected during boot. An explicit
-		// authentication failure needs user action, not another boot retry.
-		if simulatorAuthenticationFailed(err) {
-			return nil, err
-		}
-		// Under emulation the budget is five minutes. Without this, a guest that
-		// died on its first instruction is waited out in full.
-		if !simulatorStillRunning(name) {
-			return nil, fmt.Errorf("VM %q stopped while waiting for its agent", name)
-		}
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("the simulator did not answer on %s within %s: %w", addr, budget, err)
-		}
-		select {
-		case <-waitCtx.Done():
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			return nil, fmt.Errorf("the simulator did not answer on %s within %s: %w", addr, budget, err)
-		case <-time.After(2 * time.Second):
-		}
-	}
+	w := managedvm.Waiter{Connect: connectSimulatorAgent, RecordHostname: vmRecordHostnameFn, AuthenticationFailed: simulatorAuthenticationFailed}
+	return w.Wait(ctx, name, addr, budget)
 }
 
 // simulatorAuthenticationFailed distinguishes a responding peer rejecting
@@ -452,4 +329,8 @@ func simulatorName(device string) (string, bool, error) {
 		return "", false, fmt.Errorf("%w: %w", errSimulatorUnavailable, err)
 	}
 	return name, matched, nil
+}
+
+func simulatorForegroundHint(name string, create bool) string {
+	return managedvm.ForegroundHint(name, create)
 }

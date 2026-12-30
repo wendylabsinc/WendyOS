@@ -4,146 +4,40 @@ package commands
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
 	"github.com/klauspost/compress/zstd"
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/shared/analytics"
-	"github.com/wendylabsinc/wendy/go/internal/shared/bootcheck"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
+	"github.com/wendylabsinc/wendy/go/internal/shared/installjobs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashengine"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashpack"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/rcm"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/t234"
 	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
 	"github.com/wendylabsinc/wendy/go/onboarding"
-	"io"
-	"os"
-	"path/filepath"
-	"strings"
-	"time"
 )
 
-func installationJobStore(root string) (onboarding.JobStore, error) {
-	if root == "" {
-		dir, err := config.ConfigDir()
-		if err != nil {
-			return onboarding.JobStore{}, err
-		}
-		root = filepath.Join(dir, "install-jobs")
-	}
-	root, err := filepath.Abs(root)
-	return onboarding.JobStore{Root: root, AttemptID: analytics.AttemptID, WithAttemptID: analytics.WithAttemptID}, err
-}
-
 func installationJobBackend() onboarding.Backend {
-	return onboarding.Backend{Plan: planOSInstall, Drives: installDrives,
-		Start: func(ctx context.Context, o onboarding.StartOptions) (*onboarding.Job, error) {
-			s, err := installationJobStore("")
-			if err != nil {
-				return nil, err
-			}
-			return s.Start(ctx, o, installationJobHooksFn())
-		},
-		Status: func(ctx context.Context, id string) (*onboarding.Job, error) {
-			s, err := installationJobStore("")
-			if err != nil {
-				return nil, err
-			}
-			return s.Status(ctx, id)
-		},
-		Resume: func(ctx context.Context, o onboarding.ResumeOptions) (*onboarding.Job, error) {
-			s, err := installationJobStore("")
-			if err != nil {
-				return nil, err
-			}
-			return s.Resume(ctx, o, installationJobHooksFn())
-		},
-	}
+	return installjobs.WithHooks(installationJobHooksFn())
 }
 
 // installationJobHooksFn lets tests plan without the release manifest.
 var installationJobHooksFn = installationJobHooks
 
 func installationJobHooks() onboarding.JobHooks {
-	return onboarding.JobHooks{Plan: planOSInstall, Probe: probeInstallJobTarget, Ready: installJobPrivileges, Launch: launchInstallJob,
-		Verify: func(ctx context.Context, j *onboarding.Job, o onboarding.ResumeOptions) (*onboarding.Verification, error) {
-			if os.Getenv("WENDY_AGENT_SOCKET") != "" {
-				return nil, fmt.Errorf("verify from a host without WENDY_AGENT_SOCKET overriding the explicit target")
-			}
-			return bootcheck.Verify(ctx, onboarding.VerifyOptions{Address: o.Address, PublicKey: o.PublicKey, DeviceType: j.Plan.DeviceType, OSVersion: j.Plan.Version, Timeout: 15 * time.Second}, connectMCPDevice)
-		},
-	}
-}
-
-func fingerprintInstallTarget(t *onboarding.Target) {
-	t.Fingerprint = ""
-	b, _ := json.Marshal(t)
-	sum := sha256.Sum256(b)
-	t.Fingerprint = hex.EncodeToString(sum[:])
-}
-
-func probeInstallJobTarget(ctx context.Context, j *onboarding.Job) (*onboarding.Target, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if j.Plan.Method == "usb-recovery" {
-		devs, err := listInstallJobRecoveryDevices()
-		if err != nil {
-			return nil, err
-		}
-		var match []rcm.RecoveryDevice
-		for _, d := range devs {
-			if j.Options.DeviceType == thorDeviceType && d.IsThor() || isT234RecoveryDevice(j.Options.DeviceType) && orinRecoveryMatch(j.Options.DeviceType)(d) {
-				match = append(match, d)
-			}
-		}
-		if len(match) != 1 {
-			return nil, fmt.Errorf("expected exactly one %s in USB recovery; found %d. Check the recovery button sequence and disconnect other matching boards", j.Options.DeviceType, len(match))
-		}
-		d := match[0]
-		if !rcm.ValidChipID(d.ECID) {
-			return nil, fmt.Errorf("cannot read the recovery board's chip identity; fix USB permissions or use the interactive installer")
-		}
-		if d.PathKey == "" {
-			return nil, fmt.Errorf("the recovery board has no physical USB path; resumable jobs require a path to correlate the flashing gadget, so use a directly attached USB port or the interactive installer")
-		}
-		t := &onboarding.Target{ID: d.PathKey, Name: d.Describe(), Identity: "USB chip ID " + d.ECID, USBPath: d.PathKey, USBProduct: d.Product, USBInstance: d.Instance, USBECID: d.ECID}
-		if t.ID == "" {
-			t.ID = d.Instance
-		}
-		if t.ID == "" {
-			return nil, fmt.Errorf("recovery board has no stable USB location")
-		}
-		fingerprintInstallTarget(t)
-		return t, nil
-	}
-	if j.Plan.Target == nil {
-		return nil, fmt.Errorf("installation plan has no host drive")
-	}
-	drives, err := installDrives()
-	if err != nil {
-		return nil, err
-	}
-	for _, d := range drives {
-		if d.ID != j.Plan.Target.ID {
-			continue
-		}
-		if d != *j.Plan.Target {
-			return nil, fmt.Errorf("drive %s no longer matches the planned model, capacity or removable status; create a new plan", d.ID)
-		}
-		identity, err := installJobDriveIdentity(ctx, d.ID)
-		if err != nil {
-			return nil, err
-		}
-		t := &onboarding.Target{ID: d.ID, Name: d.Name, Capacity: d.Capacity, Removable: d.Removable, Identity: identity}
-		fingerprintInstallTarget(t)
-		return t, nil
-	}
-	return nil, fmt.Errorf("planned drive %s is not present in the writable-drive inventory", j.Plan.Target.ID)
+	hooks := installjobs.Hooks(connectMCPDevice)
+	hooks.Ready, hooks.Launch = installJobPrivileges, launchInstallJob
+	return hooks
 }
 
 func launchInstallJob(_ context.Context, j *onboarding.Job) error {
@@ -207,11 +101,11 @@ func newOSInstallJobsCmd() *cobra.Command {
 			return err
 		}
 		start.Provisioning = prov
-		s, err := installationJobStore(root)
+		s, err := installjobs.Store(root)
 		if err != nil {
 			return err
 		}
-		j, err := s.Start(c.Context(), start, installationJobHooksFn())
+		j, err := s.Start(installjobs.WithInventoryWarnings(c.Context(), c.ErrOrStderr()), start, installationJobHooksFn())
 		if err != nil {
 			return err
 		}
@@ -229,7 +123,7 @@ func newOSInstallJobsCmd() *cobra.Command {
 	startCmd.MarkFlagsMutuallyExclusive("wifi", "no-wifi")
 	var statusID string
 	statusCmd := &cobra.Command{Use: "status", Short: "Read job progress and required physical steps", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
-		s, err := installationJobStore(root)
+		s, err := installjobs.Store(root)
 		if err != nil {
 			return err
 		}
@@ -242,11 +136,11 @@ func newOSInstallJobsCmd() *cobra.Command {
 	statusCmd.Flags().StringVar(&statusID, "job-id", "", "Job ID returned by start")
 	var resume onboarding.ResumeOptions
 	resumeCmd := &cobra.Command{Use: "resume", Short: "Probe, authorize a write, or verify first boot", Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
-		s, err := installationJobStore(root)
+		s, err := installjobs.Store(root)
 		if err != nil {
 			return err
 		}
-		j, err := s.Resume(c.Context(), resume, installationJobHooksFn())
+		j, err := s.Resume(installjobs.WithInventoryWarnings(c.Context(), c.ErrOrStderr()), resume, installationJobHooksFn())
 		if err != nil {
 			return err
 		}
@@ -260,7 +154,7 @@ func newOSInstallJobsCmd() *cobra.Command {
 	resumeCmd.Flags().StringVar(&resume.PublicKey, "expected-public-key", "", "Expected first-boot device public key")
 	var workerID string
 	worker := &cobra.Command{Use: "__worker", Hidden: true, Args: cobra.NoArgs, RunE: func(c *cobra.Command, _ []string) error {
-		s, err := installationJobStore(root)
+		s, err := installjobs.Store(root)
 		if err != nil {
 			return err
 		}
@@ -268,7 +162,7 @@ func newOSInstallJobsCmd() *cobra.Command {
 		prevInteractive := isInteractiveTerminalFn
 		isInteractiveTerminalFn = func() bool { return false }
 		defer func() { isInteractiveTerminalFn = prevInteractive }()
-		return s.Run(c.Context(), workerID, func(ctx context.Context, j *onboarding.Job, checkpoint onboarding.Checkpoint) error {
+		return s.Run(installjobs.WithInventoryWarnings(c.Context(), c.ErrOrStderr()), workerID, func(ctx context.Context, j *onboarding.Job, checkpoint onboarding.Checkpoint) error {
 			prov, err := s.ReadProvisioning(j)
 			if err != nil {
 				return err
@@ -374,7 +268,7 @@ func executeInstallJob(ctx context.Context, j *onboarding.Job, fb installJobFirs
 }
 
 func recheckInstallJobTarget(ctx context.Context, j *onboarding.Job) error {
-	t, err := probeInstallJobTarget(ctx, j)
+	t, err := installjobs.Probe(ctx, j)
 	if err != nil {
 		return err
 	}
@@ -419,13 +313,13 @@ func executeMediaInstallJob(ctx context.Context, j *onboarding.Job, fb installJo
 	if target == nil {
 		return fmt.Errorf("target media disappeared before writing")
 	}
-	if target.SizeBytes <= 0 || stream.uncompressedSize <= 0 || stream.uncompressedSize > target.SizeBytes {
+	if target.SizeBytes <= 0 || stream.UncompressedSize <= 0 || stream.UncompressedSize > target.SizeBytes {
 		return fmt.Errorf("image size is unknown or exceeds the target capacity")
 	}
 	if err := checkpoint("writing_media", true); err != nil {
 		return err
 	}
-	if err := writeImageToDisk(stream, stream.uncompressedSize, *target, imageFit{}, nil); err != nil {
+	if err := writeImageToDisk(stream, stream.UncompressedSize, *target, imageFit{}, nil); err != nil {
 		return err
 	}
 	return provisionInstallJobMedia(ctx, *target, fb, checkpoint)
@@ -545,11 +439,11 @@ func openMeasuredInstallJobImage(ctx context.Context, path string, capacity int6
 	if err != nil {
 		return nil, err
 	}
-	if s.uncompressedSize > capacity {
+	if s.UncompressedSize > capacity {
 		s.Close()
 		return nil, fmt.Errorf("image exceeds the target capacity")
 	}
-	if s.uncompressedSize > 0 {
+	if s.UncompressedSize > 0 {
 		return s, nil
 	}
 	size, err := io.Copy(io.Discard, io.LimitReader(installJobContextReader{ctx: ctx, reader: s}, capacity+1))
@@ -567,7 +461,7 @@ func openMeasuredInstallJobImage(ctx context.Context, path string, capacity int6
 	if err != nil {
 		return nil, err
 	}
-	s.uncompressedSize = size
+	s.UncompressedSize = size
 	return s, nil
 }
 
@@ -584,8 +478,8 @@ func (r installJobContextReader) Read(p []byte) (int, error) {
 }
 
 func openInstallJobImage(path string) (*imageStream, error) {
-	s, err := openLocalImageStream(path)
-	if err == nil || !isZstdFile(path) {
+	s, err := diskimage.Open(path)
+	if err == nil || !diskimage.IsZstd(path) {
 		return s, err
 	}
 	// Published seekable-zstd images report size through their footer. Also
