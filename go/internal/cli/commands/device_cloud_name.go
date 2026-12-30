@@ -7,19 +7,18 @@ import (
 	"net"
 	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
-var connectCloudLookupFn = connectToCloudAgentWithAuthExpecting
+var connectCloudLookupFn = connectToCloudTargetExpecting
 
 // A failed Cloud lookup must not fall through to another, unpinned Cloud session.
 type cloudNameResolutionError struct{ error }
 
 func (e *cloudNameResolutionError) Unwrap() error { return e.error }
 
-// A Cloud-authenticated name binding already identifies an agent. Resolve it
+// A Cloud-authenticated name binding already identifies a device. Resolve it
 // with its pinned session before probing unrelated external providers or DNS.
 // Addresses, provider selectors, and names learned only from LAN keep their
 // existing resolution order.
@@ -42,7 +41,7 @@ func connectKnownCloudName(ctx context.Context, device string, options resolveCo
 	if !pinned || pin.Source != config.PinSourceCloud || pin.CloudGRPC == "" || expected == nil || expected.EntityType != certs.EntityAsset || expected.EntityID == "" {
 		return nil, false, nil
 	}
-	conn, err := connectToPinnedCloudName(ctx, cfg, device)
+	target, err := connectToPinnedCloudName(ctx, cfg, device)
 	if err != nil {
 		var localPin *localPinnedUnreachableError
 		if errors.As(err, &localPin) {
@@ -53,13 +52,13 @@ func connectKnownCloudName(ctx context.Context, device string, options resolveCo
 		}
 		return nil, false, err
 	}
-	if !options.suppressUpdateCheck && !options.readOnlyMonitoring {
+	if target.Agent != nil && !options.suppressUpdateCheck && !options.readOnlyMonitoring {
 		// The device answered. An update outcome is final.
-		if conn, err = checkAndOfferUpdateFn(ctx, conn); err != nil {
+		if target.Agent, err = checkAndOfferUpdateFn(ctx, target.Agent); err != nil {
 			return nil, true, &cloudNameResolutionError{err}
 		}
 	}
-	return &SelectedDevice{Agent: conn}, true, nil
+	return target, true, nil
 }
 
 // knownCloudLookup carries a failed lookup from connectKnownCloudName to
@@ -91,7 +90,7 @@ func localMissDefersToCloud(ctx context.Context, device string, cause error) boo
 // An explicit Cloud display name or UUID need not exist in local DNS. After
 // local name resolution fails, look up that same selection in Cloud. Addresses
 // and typed transport selectors keep their original connection semantics.
-func connectUnresolvedCloudName(ctx context.Context, device string, cause error, opts ...resolveOption) (conn *grpcclient.AgentConnection, err error, attempted bool) {
+func connectUnresolvedCloudName(ctx context.Context, device string, cause error, opts ...resolveOption) (target *SelectedDevice, err error, attempted bool) {
 	defer func() {
 		if attempted && err != nil {
 			err = &cloudNameResolutionError{err}
@@ -108,7 +107,7 @@ func connectUnresolvedCloudName(ctx context.Context, device string, cause error,
 	if err != nil || len(cfg.Auth) == 0 {
 		return nil, cause, false
 	}
-	conn, err = connectToPinnedCloudName(ctx, cfg, device)
+	target, err = connectToPinnedCloudName(ctx, cfg, device)
 	if err != nil {
 		// Cloud's not-found, offline and duplicate-name errors name the next
 		// useful action. Do not replace them with the earlier DNS failure.
@@ -118,10 +117,12 @@ func connectUnresolvedCloudName(ctx context.Context, device string, cause error,
 	for _, option := range opts {
 		option(&options)
 	}
-	if !options.suppressUpdateCheck && !options.readOnlyMonitoring {
-		conn, err = checkAndOfferUpdateFn(ctx, conn)
+	if target.Agent != nil && !options.suppressUpdateCheck && !options.readOnlyMonitoring {
+		if target.Agent, err = checkAndOfferUpdateFn(ctx, target.Agent); err != nil {
+			return nil, err, true
+		}
 	}
-	return conn, err, true
+	return target, nil, true
 }
 
 // connectToPinnedCloudName looks up a device name in Cloud. A reused name in
@@ -129,7 +130,7 @@ func connectUnresolvedCloudName(ctx context.Context, device string, cause error,
 // command to a different asset, so a pinned name is looked up with the session
 // for its saved organization and must have its saved identity. An unpinned
 // name uses the current session.
-func connectToPinnedCloudName(ctx context.Context, cfg *config.Config, name string) (*grpcclient.AgentConnection, error) {
+func connectToPinnedCloudName(ctx context.Context, cfg *config.Config, name string) (*SelectedDevice, error) {
 	var auth *config.AuthConfig
 	var expected *certs.WendyIdentity
 	var err error

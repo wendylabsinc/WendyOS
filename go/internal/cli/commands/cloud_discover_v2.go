@@ -271,6 +271,13 @@ func resolveCloudDiscoveryDevice(devices []cloudDiscoveryDevice, name string) (c
 		if match != nil {
 			return *match, nil
 		}
+		// A saved name is looked up by the device's certificate name, which can
+		// differ from its asset ID.
+		for _, d := range devices {
+			if d.v2 != nil && strings.EqualFold(d.v2.GetPkiDeviceName(), name) {
+				return d, nil
+			}
+		}
 		return cloudDiscoveryDevice{}, &errCloudDeviceNotFound{name: name}
 	}
 	if len(devices) == 1 {

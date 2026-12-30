@@ -29,7 +29,9 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	wendypb "github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 	"github.com/wendylabsinc/wendy/go/proto/gen/wcomrelaypb"
@@ -439,6 +441,95 @@ func TestCloudLiteDeviceInfoGoesThroughTheRelayWithTheSession(t *testing.T) {
 				t.Fatal("relay request did not use the selected Lite certificate")
 			}
 		})
+	}
+}
+
+type liteAssetServer struct {
+	cloudpbv2.UnimplementedAssetServiceServer
+}
+
+func (liteAssetServer) ListAssets(_ *cloudpbv2.ListAssetsRequest, stream grpc.ServerStreamingServer[cloudpbv2.ListAssetsResponse]) error {
+	asset := liteCloudAsset()
+	asset.OrganizationId = liteTestTenant
+	return stream.Send(&cloudpbv2.ListAssetsResponse{Asset: asset, Total: 1})
+}
+
+// A Lite board's Cloud name reaches the board like its cloud:// selector does,
+// both before and after a Cloud listing has saved the name.
+func TestCloudLiteNameReachesTheBoard(t *testing.T) {
+	localLookups := stubKnownCloudNameLocalPath(t)
+	t.Setenv("WENDY_LITE_OPERATOR_CERT", "")
+	t.Setenv("WENDY_LITE_OPERATOR_KEY", "")
+	t.Setenv("WENDY_SECRET_STORE", "file")
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := &liteRelayStub{opened: make(chan relayStubOpen, 1), endpoint: "http://" + lis.Addr().String()}
+	srv := grpc.NewServer()
+	cloudpbv2.RegisterAssetServiceServer(srv, liteAssetServer{})
+	wcomrelaypb.RegisterWendyComRelayServiceServer(srv, relay)
+	wcomrelaypb.RegisterWendyComRelayDiscoveryServiceServer(srv, relay)
+	go srv.Serve(lis)
+	t.Cleanup(srv.Stop)
+
+	auth := liteTestAuth(lis.Addr().String())
+	auth.APIKey = "api-key-123"
+	auth.Certificates, relay.tlsConfig = liteRelayTestPKI(t)
+	auth.LiteCertificate = auth.Certificates[0].PemCertificate
+	auth.LitePrivateKey = auth.Certificates[0].PemPrivateKey
+	setTempConfig(t, &config.Config{Auth: []config.AuthConfig{*auth}})
+	connectCloudLookupFn = connectToCloudTargetExpecting
+	oldStream := cloudLANStream
+	t.Cleanup(func() { cloudLANStream = oldStream })
+	cloudLANStream = func(context.Context, discovery.StreamOptions) <-chan discovery.LANEvent {
+		events := make(chan discovery.LANEvent)
+		close(events)
+		return events
+	}
+
+	board := liteCloudAsset().GetName()
+	deviceFlag = board
+	options := []resolveOption{SuppressProvisioningHint(), DisableSessionBroker(), NonInteractive()}
+	selector := cloudDeviceSelector{Endpoint: auth.CloudGRPC, TenantUUID: liteTestTenant, AssetUUID: liteTestAssetID}.String()
+	for _, name := range []string{"unknown name", "saved name"} {
+		*localLookups = 0
+		target, err := resolveTarget(context.Background(), options...)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !isLiteTarget(target) || target.External.ConnectionType() != "Cloud" || target.Selector != selector {
+			t.Fatalf("%s: target = %+v, want the Cloud Lite board %s", name, target, selector)
+		}
+		info, err := target.Provider.GetDeviceInfo(context.Background(), *target.External)
+		if err != nil || info.Board != "esp32c6_devkit_c_1_n8" {
+			t.Fatalf("%s: device info = %+v, %v; want the board's", name, info, err)
+		}
+		if open := <-relay.opened; open.assetID != liteTestAssetID {
+			t.Errorf("%s: relay opened asset %q, want %q", name, open.assetID, liteTestAssetID)
+		}
+		cfg, err := config.Load()
+		if err != nil || cfg.DevicePins[board].Source != config.PinSourceCloud {
+			t.Fatalf("%s: saved pin = %+v, %v; want one from Cloud", name, cfg.DevicePins[board], err)
+		}
+	}
+
+	// Commands without a Lite path still refuse the board by name.
+	if conn, err := connectToAgent(context.Background(), options...); conn != nil || err == nil || !strings.Contains(err.Error(), "Wendy Lite") {
+		t.Errorf("connectToAgent = %v, %v; want a Wendy Lite refusal", conn, err)
+	}
+
+	// A name saved before the board got a new identity must not reach it.
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := cfg.DevicePins[board]
+	pin.Principal = certs.DeviceSPIFFEURI(liteTestTenant, liteTestAssetID)
+	cfg.DevicePins[board] = pin
+	setTempConfig(t, cfg)
+	if target, err := resolveTarget(context.Background(), options...); target != nil || !errors.Is(err, errDeviceIdentityRefused) {
+		t.Errorf("changed identity: target = %+v, %v; want a refusal", target, err)
 	}
 }
 

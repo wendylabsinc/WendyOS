@@ -5,7 +5,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -32,7 +31,7 @@ func TestMCPRunKeepsCloudFallbackForBuildHostsOnly(t *testing.T) {
 	t.Cleanup(func() { deviceFlag, cloudFallbackConnectFn = oldFlag, oldConnect })
 	deviceFlag = unreachable
 	var tunnelled []string
-	cloudFallbackConnectFn = func(_ context.Context, _ *config.Config, name string) (*grpcclient.AgentConnection, error) {
+	cloudFallbackConnectFn = func(_ context.Context, _ *config.Config, name string) (*SelectedDevice, error) {
 		tunnelled = append(tunnelled, name)
 		return nil, errors.New("offline")
 	}
@@ -51,5 +50,24 @@ func TestMCPRunKeepsCloudFallbackForBuildHostsOnly(t *testing.T) {
 		if len(tunnelled) != len(want) || tunnelled[0] != want[0] || tunnelled[len(tunnelled)-1] != want[len(want)-1] {
 			t.Errorf("env=%q: tunnelled to %v, want %v", env, tunnelled, want)
 		}
+	}
+}
+
+// The deploy target may be a Wendy Lite board, which has no agent connection.
+func TestRunCloudFallbackReachesALiteBoard(t *testing.T) {
+	setTempConfig(t, &config.Config{Auth: []config.AuthConfig{{CloudGRPC: "cloud.example:443"}}})
+	t.Setenv("WENDY_AGENT_SOCKET", "")
+	t.Setenv(runNoCloudFallbackEnv, "")
+	restoreDeviceGlobals(t)
+	oldConnect := cloudFallbackConnectFn
+	t.Cleanup(func() { cloudFallbackConnectFn = oldConnect })
+	deviceFlag = "127.0.0.1:1"
+	want, err := cloudLiteSelectedDevice(liteTestAuth("cloud.example:443"), liteCloudAsset(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloudFallbackConnectFn = func(context.Context, *config.Config, string) (*SelectedDevice, error) { return want, nil }
+	if got, err := resolveWithCloudFallback(context.Background(), "", NonInteractive(), SuppressUpdateCheck()); err != nil || got != want {
+		t.Fatalf("target = %+v, %v; want the Lite board", got, err)
 	}
 }

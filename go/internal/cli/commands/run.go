@@ -876,15 +876,15 @@ func resolveWithCloudFallback(ctx context.Context, cloudName string, opts ...res
 
 	// An explicit --device or build host whose dial failed without a DNS miss
 	// is pinned here.
-	cloudConn, cloudErr := cloudFallbackConnectFn(ctx, cfg, deviceName)
+	target, cloudErr := cloudFallbackConnectFn(ctx, cfg, deviceName)
 	if cloudErr != nil {
 		if errors.Is(cloudErr, errDeviceIdentityRefused) {
 			return nil, cloudErr
 		}
 		return nil, err
 	}
-	maybeFixClock(ctx, cloudConn)
-	return &SelectedDevice{Agent: cloudConn}, nil
+	maybeFixClock(ctx, target.Agent)
+	return target, nil
 }
 
 // debugRequiresDebugpy fails fast when a --debug deploy would crash-loop for

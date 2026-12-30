@@ -303,7 +303,7 @@ func newFallbackTransportFixture(t *testing.T) *fallbackTransportFixture {
 	}
 	// Only directory lookup is replaced. Name/pin/session selection, Cloud
 	// connection construction, broker RPCs, tunneled TLS and agent RPCs are real.
-	connectCloudLookupFn = func(ctx context.Context, auth *config.AuthConfig, selector, _ string, expected *certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
+	connectCloudLookupFn = func(ctx context.Context, auth *config.AuthConfig, selector, _ string, expected *certs.WendyIdentity) (*SelectedDevice, error) {
 		id, err := strconv.Atoi(selector)
 		if err != nil {
 			return nil, err
@@ -319,7 +319,11 @@ func newFallbackTransportFixture(t *testing.T) *fallbackTransportFixture {
 			return nil, errors.New("Cloud lookup lost the requested pin/session")
 		}
 		f.cloudSelections = append(f.cloudSelections, selected.name)
-		return connectCloudAsset(ctx, auth, &cloudpb.Asset{Id: int32(id), Name: selected.name}, brokerAddress)
+		connection, err := connectCloudAsset(ctx, auth, &cloudpb.Asset{Id: int32(id), Name: selected.name}, brokerAddress)
+		if err != nil {
+			return nil, err
+		}
+		return &SelectedDevice{Agent: connection}, nil
 	}
 	return f
 }

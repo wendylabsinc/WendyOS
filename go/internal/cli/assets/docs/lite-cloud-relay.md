@@ -10,7 +10,7 @@ wendy cloud login
 wendy cloud discover
 ```
 
-Use the Cloud selector shown for the board when a command asks for a device.
+Use the board's name or Cloud selector when a command asks for a device.
 You can also choose the board in the device picker's Cloud tab. Wendy opens an
 encrypted connection to the selected board automatically; you do not need to
 configure a tunnel or open an inbound port on its network.

@@ -64,17 +64,29 @@ func cloudContext(ctx context.Context, auth *config.AuthConfig) (context.Context
 }
 
 func connectToCloudAgent(ctx context.Context, cloudGRPC, deviceName, brokerURL string) (*grpcclient.AgentConnection, error) {
+	target, err := connectToCloudTarget(ctx, cloudGRPC, deviceName, brokerURL)
+	if err != nil {
+		return nil, err
+	}
+	return selectedAgent(target)
+}
+
+// connectToCloudTarget is connectToCloudAgent for callers that can also use a
+// Wendy Lite board.
+func connectToCloudTarget(ctx context.Context, cloudGRPC, deviceName, brokerURL string) (*SelectedDevice, error) {
 	auth, err := pickAuthEntry(cloudGRPC)
 	if err != nil {
 		return nil, err
 	}
 
-	return connectToCloudAgentWithAuthExpecting(ctx, auth, deviceName, brokerURL, nil)
+	return connectToCloudTargetExpecting(ctx, auth, deviceName, brokerURL, nil)
 }
 
-// connectToCloudAgentWithAuthExpecting checks a saved identity before treating
-// a Cloud name match as the same device (see connectToPinnedCloudName).
-func connectToCloudAgentWithAuthExpecting(ctx context.Context, auth *config.AuthConfig, deviceName, brokerURL string, expected *certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
+// connectToCloudTargetExpecting checks a saved identity before treating a
+// Cloud name match as the same device (see connectToPinnedCloudName). A Wendy
+// Lite board has no agent to tunnel to; its provider connects through the
+// Cloud relay.
+func connectToCloudTargetExpecting(ctx context.Context, auth *config.AuthConfig, deviceName, brokerURL string, expected *certs.WendyIdentity) (*SelectedDevice, error) {
 	ctx, cancelBrowse := startCloudLANBrowse(ctx)
 	defer cancelBrowse()
 	asset, err := pickCloudDiscoveryDevice(ctx, auth, deviceName, brokerURL)
@@ -84,7 +96,18 @@ func connectToCloudAgentWithAuthExpecting(ctx context.Context, auth *config.Auth
 	if err := verifyCloudPinnedIdentity(deviceName, expected, cloudDiscoveryIdentity(auth, asset)); err != nil {
 		return nil, err
 	}
-	return asset.connect(ctx, auth, brokerURL)
+	if asset.isLite() {
+		selector, err := cloudDiscoverySelector(auth, asset)
+		if err != nil {
+			return nil, err
+		}
+		return cloudLiteSelectedDevice(auth, asset.v2, selector)
+	}
+	conn, err := asset.connect(ctx, auth, brokerURL)
+	if err != nil {
+		return nil, err
+	}
+	return &SelectedDevice{Agent: conn}, nil
 }
 
 func verifyCloudPinnedIdentity(deviceName string, expected *certs.WendyIdentity, actual certs.WendyIdentity) error {
