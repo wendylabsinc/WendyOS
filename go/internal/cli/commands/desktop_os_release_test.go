@@ -3,6 +3,7 @@ package commands
 import (
 	"context"
 	"errors"
+	"github.com/wendylabsinc/wendy/go/osupdate"
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
@@ -21,12 +22,12 @@ func (c osReleaseClient) GetAgentVersion(ctx context.Context, _ *agentpb.GetAgen
 }
 
 // checkOSRelease runs the device and catalog steps of a release check in order.
-func checkOSRelease(ctx context.Context, conn *grpcclient.AgentConnection) (*DesktopOSRelease, error) {
-	info, err := DesktopOSReleaseIdentity(ctx, conn)
+func checkOSRelease(ctx context.Context, conn *grpcclient.AgentConnection) (*osupdate.Release, error) {
+	info, err := osupdate.ReleaseIdentity(ctx, conn.AgentService)
 	if err != nil {
 		return nil, err
 	}
-	return DesktopResolveOSRelease(ctx, info)
+	return osupdate.ResolveRelease(ctx, info)
 }
 
 func TestDesktopOSReleaseUsesCLISelection(t *testing.T) {
@@ -80,11 +81,11 @@ func TestDesktopOSReleaseHonorsCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	conn := &grpcclient.AgentConnection{AgentService: osReleaseClient{info: &agentpb.GetAgentVersionResponse{}}}
-	if _, err := DesktopOSReleaseIdentity(ctx, conn); !errors.Is(err, context.Canceled) {
+	if _, err := osupdate.ReleaseIdentity(ctx, conn.AgentService); !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v", err)
 	}
 	info := &agentpb.GetAgentVersionResponse{OsVersion: proto.String("WendyOS-0.18.2"), DeviceType: proto.String("jetson-agx-thor")}
-	if _, err := DesktopResolveOSRelease(ctx, info); !errors.Is(err, context.Canceled) {
+	if _, err := osupdate.ResolveRelease(ctx, info); !errors.Is(err, context.Canceled) {
 		t.Fatalf("catalog lookup ignored cancellation: %v", err)
 	}
 }

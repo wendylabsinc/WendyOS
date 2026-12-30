@@ -1538,7 +1538,7 @@ jobs:
 
       - name: Test analytics
         working-directory: go
-        run: go test ./internal/cli/analytics -count=1 -timeout 120s
+        run: go test ./internal/shared/analytics -count=1 -timeout 120s
 
       # Cross-compilation cannot catch shared file-offset corruption. Use the
       # actual Windows handle writer against a temporary image, never a drive.

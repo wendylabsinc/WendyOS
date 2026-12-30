@@ -18,6 +18,7 @@ import (
 	backendfile "github.com/diskfs/go-diskfs/backend/file"
 	"github.com/diskfs/go-diskfs/filesystem/ext4"
 	"github.com/diskfs/go-diskfs/partition/gpt"
+	"github.com/wendylabsinc/wendy/go/osimage"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashpack"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/t234"
@@ -72,7 +73,7 @@ func TestOrinFullInstallSeedSim(t *testing.T) {
 			t.Fatalf("resolving %s: %v", device, err)
 		}
 		ver = resolved
-		info, err = getRecoveryFlashpackInfo(dm, device, ver, storage)
+		info, err = osimage.ResolveFlashpack(dm, device, ver, storage)
 		if err != nil {
 			t.Fatal(err)
 		}

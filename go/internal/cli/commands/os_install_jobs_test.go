@@ -7,13 +7,12 @@ import (
 	"compress/gzip"
 	"context"
 	"github.com/klauspost/compress/zstd"
+	"github.com/wendylabsinc/wendy/go/onboarding"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/wendylabsinc/wendy/go/internal/cli/onboarding"
 )
 
 func TestInstallJobCompressedImageMeasurement(t *testing.T) {

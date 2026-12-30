@@ -2,6 +2,7 @@ package timesync
 
 import (
 	"encoding/binary"
+	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
 	"os"
 	"path/filepath"
 	"time"
@@ -39,12 +40,8 @@ func readFloor(configPath string) (floor, refused time.Time) {
 	return t, time.Time{}
 }
 
-// FloorBytes encodes t as the 8-byte big-endian clock_floor payload.
-func FloorBytes(t time.Time) []byte {
-	var buf [8]byte
-	binary.BigEndian.PutUint64(buf[:], uint64(t.Unix())) //nolint:gosec — install-time timestamps are non-negative
-	return buf[:]
-}
+// FloorBytes is the same first-boot payload used by host provisioning.
+func FloorBytes(t time.Time) []byte { return wendyconf.FloorBytes(t) }
 
 // WriteFloor writes t as a big-endian int64 Unix timestamp to
 // configPath/clock_floor. Called by the CLI at install time and during
