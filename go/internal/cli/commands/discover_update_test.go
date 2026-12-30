@@ -6,9 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
 )
@@ -20,7 +22,7 @@ func outdatedLANModel(t *testing.T) discoverModel {
 		DisplayName:  "Tom Thor Mac",
 		Hostname:     "wendyos-tom-thor-mac.local",
 		IPAddress:    "10.1.1.99",
-		Port:         defaultAgentPort,
+		Port:         agentdial.DefaultPort,
 		AgentVersion: "2026.07.27-003050",
 	}}
 	m.refreshTable()
@@ -59,12 +61,12 @@ func TestDiscoverModel_UpdateKeyDefersToTheReleaseChannel(t *testing.T) {
 
 func TestDiscoverModel_UpdateKeyUsesHighlightedLANIdentity(t *testing.T) {
 	t.Setenv("WENDY_AGENT_SOCKET", "")
-	originalVersion, originalDial := resolveAgentVersionFn, dialAgentLadderFn
-	t.Cleanup(func() { resolveAgentVersionFn, dialAgentLadderFn = originalVersion, originalDial })
+	originalVersion, originalDial := resolveAgentVersionFn, cliDial.DialTarget
+	t.Cleanup(func() { resolveAgentVersionFn, cliDial.DialTarget = originalVersion, originalDial })
 	resolveAgentVersionFn = func(bool) (string, string, error) { return "2026.11.24-000000", "test", nil }
 	stopAfterDial := errors.New("stop test before the update")
-	var attempted dialTarget
-	dialAgentLadderFn = func(_ context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	var attempted agentdial.Target
+	cliDial.DialTarget = func(_ context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		attempted = target
 		return nil, nil, stopAfterDial
 	}
@@ -85,7 +87,7 @@ func TestDiscoverModel_UpdateKeyUsesHighlightedLANIdentity(t *testing.T) {
 	if !errors.Is(result.err, stopAfterDial) {
 		t.Fatalf("update did not reach the dial seam: %v", result.err)
 	}
-	if attempted.Addr != hostPort("192.0.2.20", defaultAgentPort) || attempted.PinKey != "selected.local" {
+	if attempted.Addr != agentdial.HostPort("192.0.2.20", agentdial.DefaultPort) || attempted.PinKey != "selected.local" {
 		t.Fatalf("update dialed %q with pin %q, want the highlighted device", attempted.Addr, attempted.PinKey)
 	}
 }
@@ -155,7 +157,7 @@ func TestDiscoverTableItems_MarksOutdatedAgent(t *testing.T) {
 	collection := &models.DevicesCollection{LANDevices: []models.LANDevice{{
 		DisplayName:  "Tom Thor Mac",
 		IPAddress:    "10.1.1.99",
-		Port:         defaultAgentPort,
+		Port:         agentdial.DefaultPort,
 		AgentVersion: "2026.07.27-003050",
 	}}}
 

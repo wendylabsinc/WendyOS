@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
@@ -15,39 +16,39 @@ import (
 // as when one host interface reaches both of a device's answers.
 func useEqualHostRoutes(t *testing.T) {
 	t.Helper()
-	origPref, origRoute, origIface := dialCandidateRoutePreferenceFn, routeInterfaceForIPFn, networkInterfaceRoutePreferenceFn
+	origPref, origRoute, origIface := cliDial.CandidatePreference, cliDial.RouteInterface, cliDial.InterfacePreference
 	t.Cleanup(func() {
-		dialCandidateRoutePreferenceFn, routeInterfaceForIPFn, networkInterfaceRoutePreferenceFn = origPref, origRoute, origIface
+		cliDial.CandidatePreference, cliDial.RouteInterface, cliDial.InterfacePreference = origPref, origRoute, origIface
 	})
-	dialCandidateRoutePreferenceFn = func(string) routePreference { return routeUnknown }
-	routeInterfaceForIPFn = func(string) string { return "" }
-	networkInterfaceRoutePreferenceFn = func(string) routePreference { return routeUnknown }
+	cliDial.CandidatePreference = func(string) agentdial.RoutePreference { return agentdial.RouteUnknown }
+	cliDial.RouteInterface = func(string) string { return "" }
+	cliDial.InterfacePreference = func(string) agentdial.RoutePreference { return agentdial.RouteUnknown }
 }
 
 func useAddrOnLink(t *testing.T, addrs ...string) {
 	t.Helper()
-	orig := addrOnLinkFn
-	t.Cleanup(func() { addrOnLinkFn = orig })
-	addrOnLinkFn = func(addr string) bool { return slices.Contains(addrs, addr) }
+	orig := cliDial.AddrOnLink
+	t.Cleanup(func() { cliDial.AddrOnLink = orig })
+	cliDial.AddrOnLink = func(addr string) bool { return slices.Contains(addrs, addr) }
 }
 
 func useResolver(t *testing.T, answers []string, browsed []models.LANDevice) {
 	t.Helper()
-	origLookup, origBrowse := osLookupHostFn, lanBrowseFn
-	t.Cleanup(func() { osLookupHostFn, lanBrowseFn = origLookup, origBrowse })
-	osLookupHostFn = func(context.Context, string) ([]string, error) {
+	origLookup, origBrowse := cliDial.LookupHost, cliDial.BrowseLAN
+	t.Cleanup(func() { cliDial.LookupHost, cliDial.BrowseLAN = origLookup, origBrowse })
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) {
 		if len(answers) == 0 {
 			return nil, errors.New("no answer")
 		}
 		return answers, nil
 	}
-	lanBrowseFn = func(context.Context, time.Duration) ([]models.LANDevice, error) { return browsed, nil }
+	cliDial.BrowseLAN = func(context.Context, time.Duration) ([]models.LANDevice, error) { return browsed, nil }
 }
 
 func TestOrderRoutedDialCandidatesPutsTheDevicesCableFirst(t *testing.T) {
 	useEqualHostRoutes(t)
 
-	got := orderRoutedDialCandidates([]string{"192.168.2.216", "192.168.2.50"}, []string{"192.168.2.50"})
+	got := cliDial.OrderRoutedDialCandidates([]string{"192.168.2.216", "192.168.2.50"}, []string{"192.168.2.50"})
 
 	if want := []string{"192.168.2.50", "192.168.2.216"}; !slices.Equal(got, want) {
 		t.Errorf("orderRoutedDialCandidates = %v, want %v", got, want)
@@ -56,16 +57,16 @@ func TestOrderRoutedDialCandidatesPutsTheDevicesCableFirst(t *testing.T) {
 
 // The device's cable only breaks ties: a host-side wired route still wins.
 func TestOrderRoutedDialCandidatesKeepsTheHostRouteFirst(t *testing.T) {
-	original := dialCandidateRoutePreferenceFn
-	t.Cleanup(func() { dialCandidateRoutePreferenceFn = original })
-	dialCandidateRoutePreferenceFn = func(ip string) routePreference {
+	original := cliDial.CandidatePreference
+	t.Cleanup(func() { cliDial.CandidatePreference = original })
+	cliDial.CandidatePreference = func(ip string) agentdial.RoutePreference {
 		if ip == "10.42.0.9" {
-			return routeWired
+			return agentdial.RouteWired
 		}
-		return routeWireless
+		return agentdial.RouteWireless
 	}
 
-	got := orderRoutedDialCandidates([]string{"192.168.2.50", "10.42.0.9"}, []string{"192.168.2.50"})
+	got := cliDial.OrderRoutedDialCandidates([]string{"192.168.2.50", "10.42.0.9"}, []string{"192.168.2.50"})
 
 	if want := []string{"10.42.0.9", "192.168.2.50"}; !slices.Equal(got, want) {
 		t.Errorf("orderRoutedDialCandidates = %v, want %v", got, want)
@@ -81,7 +82,7 @@ func TestResolveHostRanksTheCachedCableAddressFirst(t *testing.T) {
 	useResolver(t, []string{"192.168.2.216", "192.168.2.50"}, nil)
 	setPinCache(t, discoverycache.Entry{ID: "pi", DisplayName: "pi", Hostname: "pi.local", IP: "192.168.2.216", WiredAddresses: []string{"192.168.2.50"}})
 
-	got := resolveHostAllMDNSFallback(context.Background(), "pi.local")
+	got := cliDial.ResolveHostAllMDNSFallback(context.Background(), "pi.local")
 
 	if want := []string{"192.168.2.50", "192.168.2.216"}; !slices.Equal(got, want) {
 		t.Errorf("resolveHostAllMDNSFallback = %v, want %v", got, want)
@@ -106,7 +107,7 @@ func TestResolveHostAddsACachedCableOnlyWhenItAnswers(t *testing.T) {
 			useResolver(t, []string{"192.168.2.216"}, nil)
 			setPinCache(t, discoverycache.Entry{ID: "pi", DisplayName: "pi", Hostname: "pi.local", IP: "192.168.2.216", WiredAddresses: []string{"192.168.2.50"}})
 
-			if got := resolveHostAllMDNSFallback(context.Background(), "pi.local"); !slices.Equal(got, tc.want) {
+			if got := cliDial.ResolveHostAllMDNSFallback(context.Background(), "pi.local"); !slices.Equal(got, tc.want) {
 				t.Errorf("resolveHostAllMDNSFallback = %v, want %v", got, tc.want)
 			}
 		})
@@ -122,7 +123,7 @@ func TestResolveHostAddsABrowsedCableThatAnswers(t *testing.T) {
 	useResolver(t, nil, []models.LANDevice{{Hostname: "pi.local", IPAddress: "192.168.2.216", WiredAddresses: []string{"192.168.2.50"}}})
 	setPinCache(t)
 
-	got := resolveHostAllMDNSFallback(context.Background(), "pi.local")
+	got := cliDial.ResolveHostAllMDNSFallback(context.Background(), "pi.local")
 
 	if want := []string{"192.168.2.50", "192.168.2.216"}; !slices.Equal(got, want) {
 		t.Errorf("resolveHostAllMDNSFallback = %v, want %v", got, want)
@@ -138,7 +139,7 @@ func TestResolveHostNeverAddsASilentCable(t *testing.T) {
 	useResolver(t, nil, []models.LANDevice{{Hostname: "pi.local", IPAddress: "192.168.2.216", WiredAddresses: []string{"192.168.2.50"}}})
 	setPinCache(t)
 
-	got := resolveHostAllMDNSFallback(context.Background(), "pi.local")
+	got := cliDial.ResolveHostAllMDNSFallback(context.Background(), "pi.local")
 
 	if want := []string{"192.168.2.216"}; !slices.Equal(got, want) {
 		t.Errorf("resolveHostAllMDNSFallback = %v, want %v", got, want)
@@ -157,7 +158,7 @@ func TestResolveHostRanksTheBrowsedCableFirst(t *testing.T) {
 	})
 	setPinCache(t)
 
-	got := resolveHostAllMDNSFallback(context.Background(), "pi.local")
+	got := cliDial.ResolveHostAllMDNSFallback(context.Background(), "pi.local")
 
 	if want := []string{"192.168.2.50", "192.168.2.216"}; !slices.Equal(got, want) || len(*asked) > 0 {
 		t.Errorf("resolveHostAllMDNSFallback = %v after asking %v, want %v unasked", got, *asked, want)
@@ -169,7 +170,7 @@ func TestAnsweringCablesAsksEachLinkedCableOnce(t *testing.T) {
 	useAddrOnLink(t, "192.168.2.50", "192.168.2.51")
 	asked := useCableAnswers(t, "192.168.2.51")
 
-	got := answeringCables(context.Background(), "pi.local", []string{"192.168.2.50", "10.9.0.4", "192.168.2.50", "192.168.2.51", "192.168.2.216"}, []string{"192.168.2.216"})
+	got := cliDial.AnsweringCables(context.Background(), "pi.local", []string{"192.168.2.50", "10.9.0.4", "192.168.2.50", "192.168.2.51", "192.168.2.216"}, []string{"192.168.2.216"})
 
 	if !slices.Equal(got, []string{"192.168.2.51"}) || !slices.Equal(*asked, []string{"192.168.2.50", "192.168.2.51"}) {
 		t.Errorf("answeringCables = %v after asking %v", got, *asked)
@@ -181,9 +182,9 @@ func TestAnsweringCablesAsksEachLinkedCableOnce(t *testing.T) {
 func useCableAnswers(t *testing.T, answering ...string) *[]string {
 	t.Helper()
 	var asked []string
-	orig := cableAnswersFn
-	t.Cleanup(func() { cableAnswersFn = orig })
-	cableAnswersFn = func(_ context.Context, addr, host string) bool {
+	orig := cliDial.CableAnswers
+	t.Cleanup(func() { cliDial.CableAnswers = orig })
+	cliDial.CableAnswers = func(_ context.Context, addr, host string) bool {
 		asked = append(asked, addr)
 		return host == "pi.local" && slices.Contains(answering, addr)
 	}
@@ -196,7 +197,7 @@ func TestPreferLiveCableReturnsToTheCable(t *testing.T) {
 	useAddrOnLink(t, "192.168.2.50")
 	useCableAnswers(t, "192.168.2.50")
 
-	got := preferLiveCable(context.Background(), discoverycache.Entry{Hostname: "pi.local", IP: "192.168.2.216", WiredAddresses: []string{"192.168.2.50"}})
+	got := cliDial.PreferLiveCable(context.Background(), discoverycache.Entry{Hostname: "pi.local", IP: "192.168.2.216", WiredAddresses: []string{"192.168.2.50"}})
 
 	if got.IP != "192.168.2.50" {
 		t.Errorf("IP = %s, want the live cable 192.168.2.50", got.IP)
@@ -224,7 +225,7 @@ func TestPreferLiveCableKeepsTheCachedAddress(t *testing.T) {
 			useAddrOnLink(t, tt.onLink...)
 			asked := useCableAnswers(t, tt.answering...)
 
-			if got := preferLiveCable(context.Background(), tt.entry); got.IP != tt.entry.IP {
+			if got := cliDial.PreferLiveCable(context.Background(), tt.entry); got.IP != tt.entry.IP {
 				t.Errorf("IP = %s, want the cached %s", got.IP, tt.entry.IP)
 			}
 			if askedAny := len(*asked) > 0; askedAny != tt.wantAsk {
@@ -253,11 +254,11 @@ func TestPreferLiveCableForgetsASilentCable(t *testing.T) {
 			useCableAnswers(t)
 			entry := discoverycache.Entry{ID: "pi", DisplayName: "pi", Hostname: "pi.local", IP: "192.168.2.216", WiredAddresses: []string{"192.168.2.50"}}
 			setPinCache(t, entry)
-			before, _ := cachedDeviceHostEntry("pi.local")
+			before, _ := cliDial.CachedDeviceHostEntry("pi.local")
 
-			preferLiveCable(tc.ctx, entry)
+			cliDial.PreferLiveCable(tc.ctx, entry)
 
-			after, _ := cachedDeviceHostEntry("pi.local")
+			after, _ := cliDial.CachedDeviceHostEntry("pi.local")
 			if !slices.Equal(after.WiredAddresses, tc.want) || !after.LastSeen.Equal(before.LastSeen) {
 				t.Errorf("cached %v seen %v, want %v seen %v", after.WiredAddresses, after.LastSeen, tc.want, before.LastSeen)
 			}
@@ -268,18 +269,18 @@ func TestPreferLiveCableForgetsASilentCable(t *testing.T) {
 // A cached address this host reaches over its wire outranks a cable it would
 // reach over Wi-Fi.
 func TestPreferLiveCableKeepsABetterRoutedAddress(t *testing.T) {
-	original := dialCandidateRoutePreferenceFn
-	t.Cleanup(func() { dialCandidateRoutePreferenceFn = original })
-	dialCandidateRoutePreferenceFn = func(ip string) routePreference {
+	original := cliDial.CandidatePreference
+	t.Cleanup(func() { cliDial.CandidatePreference = original })
+	cliDial.CandidatePreference = func(ip string) agentdial.RoutePreference {
 		if ip == "10.42.0.120" {
-			return routeWired
+			return agentdial.RouteWired
 		}
-		return routeWireless
+		return agentdial.RouteWireless
 	}
 	useAddrOnLink(t, "192.168.2.50")
 	asked := useCableAnswers(t, "192.168.2.50")
 
-	got := preferLiveCable(context.Background(), discoverycache.Entry{Hostname: "pi.local", IP: "10.42.0.120", WiredAddresses: []string{"192.168.2.50"}})
+	got := cliDial.PreferLiveCable(context.Background(), discoverycache.Entry{Hostname: "pi.local", IP: "10.42.0.120", WiredAddresses: []string{"192.168.2.50"}})
 
 	if got.IP != "10.42.0.120" || len(*asked) > 0 {
 		t.Errorf("IP = %s after asking %v, want the better-routed address kept unasked", got.IP, *asked)
@@ -292,7 +293,7 @@ func TestPreferLiveCableKeepsAUSBLink(t *testing.T) {
 	useAddrOnLink(t, "192.168.2.50")
 	asked := useCableAnswers(t, "192.168.2.50")
 
-	got := preferLiveCable(context.Background(), discoverycache.Entry{Hostname: "pi.local", IP: "169.254.198.132", WiredAddresses: []string{"192.168.2.50"}})
+	got := cliDial.PreferLiveCable(context.Background(), discoverycache.Entry{Hostname: "pi.local", IP: "169.254.198.132", WiredAddresses: []string{"192.168.2.50"}})
 
 	if got.IP != "169.254.198.132" || len(*asked) > 0 {
 		t.Errorf("IP = %s after asking %v, want the USB link kept unasked", got.IP, *asked)
@@ -348,13 +349,13 @@ func TestLANDialCandidatesKeepsAUSBLinkFirst(t *testing.T) {
 
 // The cable only wins when this host reaches it at least as well.
 func TestLANDialCandidatesKeepsABetterRoutedAddress(t *testing.T) {
-	original := dialCandidateRoutePreferenceFn
-	t.Cleanup(func() { dialCandidateRoutePreferenceFn = original })
-	dialCandidateRoutePreferenceFn = func(ip string) routePreference {
+	original := cliDial.CandidatePreference
+	t.Cleanup(func() { cliDial.CandidatePreference = original })
+	cliDial.CandidatePreference = func(ip string) agentdial.RoutePreference {
 		if ip == "192.168.2.216" {
-			return routeWired
+			return agentdial.RouteWired
 		}
-		return routeWireless
+		return agentdial.RouteWireless
 	}
 	dev := models.LANDevice{
 		Hostname: "pi.local", IPAddress: "192.168.2.216", Port: 50051,

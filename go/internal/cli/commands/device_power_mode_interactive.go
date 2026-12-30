@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -131,7 +131,7 @@ func pollPowerModeApplied(ctx context.Context, probe powerModeProbe, want int32,
 		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		cur, err := probe(probeCtx)
 		cancel()
-		if errors.Is(err, errDeviceIdentityRefused) || errors.Is(err, certs.ErrExpectedDeviceIdentity) {
+		if errors.Is(err, agentdial.ErrDeviceIdentityRefused) || errors.Is(err, certs.ErrExpectedDeviceIdentity) {
 			return nil, err
 		}
 		if err == nil {
@@ -157,13 +157,13 @@ func pollPowerModeApplied(ctx context.Context, probe powerModeProbe, want int32,
 func waitForPowerModeApplied(ctx context.Context, host, pinKey string, want int32) (*agentpb.PowerMode, error) {
 	addr := host
 	if _, _, err := net.SplitHostPort(addr); err != nil {
-		addr = hostPort(host, defaultAgentPort)
+		addr = agentdial.HostPort(host, agentdial.DefaultPort)
 	}
 	ctx, cancel := context.WithTimeout(ctx, powerModeWaitTimeout)
 	defer cancel()
 
 	probe := func(ctx context.Context) (*agentpb.PowerMode, error) {
-		conn, _, err := connectWithAutoTLSDiagnosticsKeyed(ctx, addr, pinKey)
+		conn, _, err := cliDial.ConnectKeyed(ctx, addr, pinKey)
 		if err != nil {
 			return nil, err
 		}

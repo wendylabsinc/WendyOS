@@ -8,13 +8,16 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/liteenroll"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteenroll"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
+
 	litepb "github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 	"google.golang.org/protobuf/proto"
 )
@@ -120,7 +123,7 @@ func runEnrollLiteDevice(cmd *cobra.Command, target models.ExternalDevice, auth 
 	if !challenge.GetUuidEnrollmentSupported() {
 		return errLiteUUIDUnsupported
 	}
-	org := cachedCloudOrganizationName(auth)
+	org := agentdial.CachedCloudOrganizationName(auth)
 	name, err = enrollmentName(identity.Name, name, newNameChecker(ctx, auth), org)
 	if err != nil {
 		return err

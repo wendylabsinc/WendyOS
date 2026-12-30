@@ -5,6 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+
+	"io"
+	"os"
+	"sort"
+	"strings"
+	"time"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
@@ -16,11 +25,6 @@ import (
 	"golang.org/x/term"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"io"
-	"os"
-	"sort"
-	"strings"
-	"time"
 )
 
 var (
@@ -80,7 +84,7 @@ func appStdout() io.Writer {
 func appsRemoveNeedsForceError(commandPath string, args []string) error {
 	app := "<app-name>"
 	if len(args) > 0 {
-		app = shellQuoteArg(args[0])
+		app = agentdial.ShellQuoteArg(args[0])
 	}
 	return withNextSteps(
 		usageErrorf("refusing to remove without confirmation: no interactive terminal to confirm on"),

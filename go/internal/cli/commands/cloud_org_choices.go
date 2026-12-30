@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -39,7 +41,7 @@ func cloudOrgChoices(ctx context.Context, cfg *config.Config) ([]cloudOrgChoice,
 	for i := range cfg.Auth {
 		a := &cfg.Auth[i]
 		if len(a.Certificates) > 0 {
-			add(a, a.OrganizationKey(), cachedCloudOrganizationName(a))
+			add(a, a.OrganizationKey(), agentdial.CachedCloudOrganizationName(a))
 		}
 	}
 	seen := map[string]bool{}

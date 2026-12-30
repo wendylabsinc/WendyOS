@@ -4,6 +4,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -84,7 +85,7 @@ func TestOrderCertsByOrg(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := certsForOrgs(tc.in...)
-			got := orderCertsByOrg(in, tc.org, tc.have)
+			got := agentdial.OrderCertsByOrg(in, tc.org, tc.have)
 			if !equalOrgs(orgsOf(got), tc.want) {
 				t.Errorf("orderCertsByOrg(%v, %d, %v) = %v, want %v", tc.in, tc.org, tc.have, orgsOf(got), tc.want)
 			}
@@ -107,28 +108,28 @@ func TestOrderCertsByOrg(t *testing.T) {
 func withTempCertOrderCache(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
-	prev := certOrderCacheDir
-	certOrderCacheDir = func() (string, error) { return dir, nil }
-	t.Cleanup(func() { certOrderCacheDir = prev })
+	prev := agentdial.CertOrderCacheDir
+	agentdial.CertOrderCacheDir = func() (string, error) { return dir, nil }
+	t.Cleanup(func() { agentdial.CertOrderCacheDir = prev })
 }
 
 func TestCertOrgMemoRoundTrip(t *testing.T) {
 	withTempCertOrderCache(t)
 
-	if _, ok := preferredCertOrg("example-roundtrip.local"); ok {
+	if _, ok := agentdial.PreferredCertOrg("example-roundtrip.local"); ok {
 		t.Fatal("preferredCertOrg reported a hit against an empty cache")
 	}
 
-	rememberCertOrg("example-roundtrip.local", 9)
-	got, ok := preferredCertOrg("example-roundtrip.local")
+	agentdial.RememberCertOrg("example-roundtrip.local", 9)
+	got, ok := agentdial.PreferredCertOrg("example-roundtrip.local")
 	if !ok || got != 9 {
 		t.Fatalf("preferredCertOrg after remember = (%d, %v), want (9, true)", got, ok)
 	}
 
 	// A later successful connect on a different org must replace the entry,
 	// not accumulate — otherwise a device that moves orgs stays slow forever.
-	rememberCertOrg("example-roundtrip.local", 2)
-	got, ok = preferredCertOrg("example-roundtrip.local")
+	agentdial.RememberCertOrg("example-roundtrip.local", 2)
+	got, ok = agentdial.PreferredCertOrg("example-roundtrip.local")
 	if !ok || got != 2 {
 		t.Fatalf("preferredCertOrg after re-remember = (%d, %v), want (2, true)", got, ok)
 	}
@@ -140,41 +141,41 @@ func TestCertOrgMemoRoundTrip(t *testing.T) {
 func TestCertOrgMemoSurvivesCorruptFile(t *testing.T) {
 	withTempCertOrderCache(t)
 
-	path, err := certOrderPath()
+	path, err := agentdial.CertOrderPath()
 	if err != nil {
 		t.Fatalf("certOrderPath: %v", err)
 	}
 	if err := os.WriteFile(path, []byte("{not json"), 0o644); err != nil {
 		t.Fatalf("writing corrupt memo: %v", err)
 	}
-	if _, ok := preferredCertOrg("example-corrupt.local"); ok {
+	if _, ok := agentdial.PreferredCertOrg("example-corrupt.local"); ok {
 		t.Error("preferredCertOrg reported a hit from a corrupt memo")
 	}
 	// A corrupt file must not wedge future writes either.
-	rememberCertOrg("example-corrupt.local", 9)
-	if got, ok := preferredCertOrg("example-corrupt.local"); !ok || got != 9 {
+	agentdial.RememberCertOrg("example-corrupt.local", 9)
+	if got, ok := agentdial.PreferredCertOrg("example-corrupt.local"); !ok || got != 9 {
 		t.Errorf("preferredCertOrg after recovery = (%d, %v), want (9, true)", got, ok)
 	}
 }
 
 func TestPreferredCertOrgEmptyHost(t *testing.T) {
 	withTempCertOrderCache(t)
-	if _, ok := preferredCertOrg(""); ok {
+	if _, ok := agentdial.PreferredCertOrg(""); ok {
 		t.Error("preferredCertOrg(\"\") reported a hit; an empty host must never match")
 	}
 	// Must not panic or write a bogus entry.
-	rememberCertOrg("", 9)
+	agentdial.RememberCertOrg("", 9)
 }
 
 // withDevicePins redirects the device-pin lookup at its config seam so the test
 // never reads the developer's real ~/.wendy/config.json.
 func withDevicePins(t *testing.T, pins map[string]config.DevicePin) {
 	t.Helper()
-	prev := certOrderConfigLoad
-	certOrderConfigLoad = func() (*config.Config, error) {
+	prev := agentdial.CertOrderConfigLoad
+	agentdial.CertOrderConfigLoad = func() (*config.Config, error) {
 		return &config.Config{DevicePins: pins}, nil
 	}
-	t.Cleanup(func() { certOrderConfigLoad = prev })
+	t.Cleanup(func() { agentdial.CertOrderConfigLoad = prev })
 }
 
 // TestPreferredCertOrgForHostFallsBackToDevicePin is the case this exists for:
@@ -184,7 +185,7 @@ func TestPreferredCertOrgForHostFallsBackToDevicePin(t *testing.T) {
 	withTempCertOrderCache(t) // empty memo
 	withDevicePins(t, map[string]config.DevicePin{"orin": {OrgID: 9, CloudGRPC: "cloud.wendy.dev:443"}})
 
-	got, ok := preferredCertOrgForHost("orin.local")
+	got, ok := agentdial.PreferredCertOrgForHost("orin.local")
 	if !ok || got != 9 {
 		t.Fatalf("preferredCertOrgForHost = (%d, %v), want (9, true) — the pin is stored normalised, so a %q dial must hit it", got, ok, "orin.local")
 	}
@@ -196,9 +197,9 @@ func TestPreferredCertOrgForHostFallsBackToDevicePin(t *testing.T) {
 func TestPreferredCertOrgForHostMemoWinsOverPin(t *testing.T) {
 	withTempCertOrderCache(t)
 	withDevicePins(t, map[string]config.DevicePin{"orin": {OrgID: 9}})
-	rememberCertOrg("orin.local", 2)
+	agentdial.RememberCertOrg("orin.local", 2)
 
-	got, ok := preferredCertOrgForHost("orin.local")
+	got, ok := agentdial.PreferredCertOrgForHost("orin.local")
 	if !ok || got != 2 {
 		t.Fatalf("preferredCertOrgForHost = (%d, %v), want (2, true) — the memo must outrank the device pin", got, ok)
 	}
@@ -208,25 +209,25 @@ func TestPreferredCertOrgForHostNoHint(t *testing.T) {
 	withTempCertOrderCache(t)
 	withDevicePins(t, nil)
 
-	if org, ok := preferredCertOrgForHost("unknown.local"); ok {
+	if org, ok := agentdial.PreferredCertOrgForHost("unknown.local"); ok {
 		t.Errorf("preferredCertOrgForHost = (%d, true), want no hit when neither source knows the host", org)
 	}
 	// A pin recorded with no org carries no hint and must not read as org 0.
 	withDevicePins(t, map[string]config.DevicePin{"orin": {CloudGRPC: "cloud.wendy.dev:443"}})
-	if org, ok := preferredCertOrgForHost("orin.local"); ok {
+	if org, ok := agentdial.PreferredCertOrgForHost("orin.local"); ok {
 		t.Errorf("preferredCertOrgForHost = (%d, true), want no hit for a pin with no org", org)
 	}
 }
 
 func TestPreferredCertOrgForHostSurvivesUnreadableConfig(t *testing.T) {
 	withTempCertOrderCache(t)
-	prev := certOrderConfigLoad
-	certOrderConfigLoad = func() (*config.Config, error) { return nil, os.ErrPermission }
-	t.Cleanup(func() { certOrderConfigLoad = prev })
+	prev := agentdial.CertOrderConfigLoad
+	agentdial.CertOrderConfigLoad = func() (*config.Config, error) { return nil, os.ErrPermission }
+	t.Cleanup(func() { agentdial.CertOrderConfigLoad = prev })
 
 	// Must read as "no hint" rather than panic on the nil config: an ordering
 	// hint is never worth failing a connection over.
-	if org, ok := preferredCertOrgForHost("orin.local"); ok {
+	if org, ok := agentdial.PreferredCertOrgForHost("orin.local"); ok {
 		t.Errorf("preferredCertOrgForHost = (%d, true), want no hit when the config cannot be read", org)
 	}
 }
@@ -287,7 +288,7 @@ func TestPromoteOrgNext(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			certs := certsForOrgs(tc.certs...)
 			order := append([]int(nil), tc.order...)
-			moved := promoteOrgNext(order, tc.pos, certs, tc.org)
+			moved := agentdial.PromoteOrgNext(order, tc.pos, certs, tc.org)
 			if moved != tc.moved {
 				t.Errorf("promoteOrgNext(...) = %v, want %v", moved, tc.moved)
 			}

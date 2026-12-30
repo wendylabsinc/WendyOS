@@ -8,6 +8,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudconnect"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudroster"
@@ -16,7 +17,6 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
-
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 )
 
@@ -104,7 +104,7 @@ func explainCloudMiss(ctx context.Context, auth *config.AuthConfig, selector clo
 	if err := explainCloudSelectorMissLegacy(ctx, auth, cloudDeviceSelector(selector), online.Legacy); err != nil {
 		return err
 	}
-	return fmt.Errorf("cloud asset %d in organization %s is offline or unavailable; choose another device with --device", selector.AssetID, orgLabel(selector.Endpoint, selector.OrgID))
+	return fmt.Errorf("cloud asset %d in organization %s is offline or unavailable; choose another device with --device", selector.AssetID, agentdial.OrgLabel(selector.Endpoint, selector.OrgID))
 }
 
 // Keep a narrow seam for front-door routing tests without starting a real VM
@@ -192,7 +192,7 @@ func connectMCPDeviceScoped(ctx context.Context, device string, wifiSetup bool) 
 		}
 		if wifiSetup {
 			addr := mcpStartupAddress(device)
-			target, handled, err := connectUnboundSetupTarget(withWiFiSetupSelection(ctx), pinKeyForAddr(addr), addr)
+			target, handled, err := connectUnboundSetupTarget(withWiFiSetupSelection(ctx), cliDial.PinKeyForAddr(addr), addr)
 			if handled {
 				if err != nil {
 					return nil, false, err

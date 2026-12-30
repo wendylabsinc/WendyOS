@@ -23,6 +23,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/mtls"
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	"github.com/wendylabsinc/wendy/go/internal/cli/closedtest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
@@ -31,6 +32,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/localkey"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	"google.golang.org/grpc"
@@ -119,20 +121,20 @@ func useLocalKey(t *testing.T) crypto.Signer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	orig := localOperatorKeyFn
-	localOperatorKeyFn = func() (crypto.Signer, error) { return key, nil }
-	t.Cleanup(func() { localOperatorKeyFn = orig })
+	orig := cliDial.LocalOperatorKey
+	cliDial.LocalOperatorKey = func() (crypto.Signer, error) { return key, nil }
+	t.Cleanup(func() { cliDial.LocalOperatorKey = orig })
 	return key
 }
 
 func forbidPlaintext(t *testing.T) {
 	t.Helper()
-	orig := plaintextConnectFn
-	plaintextConnectFn = func(context.Context, string) (*grpcclient.AgentConnection, error) {
+	orig := cliDial.ConnectPlaintext
+	cliDial.ConnectPlaintext = func(context.Context, string) (*grpcclient.AgentConnection, error) {
 		t.Error("ladder fell back to plaintext")
 		return nil, errors.New("plaintext forbidden")
 	}
-	t.Cleanup(func() { plaintextConnectFn = orig })
+	t.Cleanup(func() { cliDial.ConnectPlaintext = orig })
 }
 
 func ladderCtx(t *testing.T) context.Context {
@@ -151,7 +153,7 @@ func TestLadderDialsLocalOnlyDeviceWithLocalKey(t *testing.T) {
 	// With and without cloud certificates: the cloud rung fails against the
 	// device's self-signed certificate and the local key carries the dial.
 	for _, certs := range [][]config.CertificateInfo{nil, {selfSignedCLICert(t, 7)}} {
-		conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", addr), certs)
+		conn, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", addr), certs)
 		if err != nil {
 			t.Fatalf("certs=%d: ladder: %v", len(certs), err)
 		}
@@ -160,7 +162,7 @@ func TestLadderDialsLocalOnlyDeviceWithLocalKey(t *testing.T) {
 		}
 		conn.Close()
 	}
-	store, err := openLocalPinStoreFn()
+	store, err := cliDial.OpenLocalPinStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,8 +178,8 @@ func TestLadderRefusesWhenLocalKeyNotTrusted(t *testing.T) {
 	addr := startLocalOnlyAgent(t, other)
 	mine := useLocalKey(t)
 
-	_, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", addr), nil)
-	if !errors.Is(err, errProvisionedAgentUnauthorized) {
+	_, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", addr), nil)
+	if !errors.Is(err, agentdial.ErrProvisionedAgentUnauthorized) {
 		t.Fatalf("err = %v, want an unauthorized refusal", err)
 	}
 	fp, _ := localkey.Fingerprint(mine)
@@ -197,8 +199,8 @@ func TestLadderRefusesUntrustedLocalKeyWithCloudCertStored(t *testing.T) {
 	addr := startLocalOnlyAgent(t, other)
 	useLocalKey(t)
 
-	_, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", addr), []config.CertificateInfo{selfSignedCLICert(t, 7)})
-	if !errors.Is(err, errProvisionedAgentUnauthorized) || !strings.Contains(err.Error(), "wendy device keys add") {
+	_, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", addr), []config.CertificateInfo{selfSignedCLICert(t, 7)})
+	if !errors.Is(err, agentdial.ErrProvisionedAgentUnauthorized) || !strings.Contains(err.Error(), "wendy device keys add") {
 		t.Fatalf("err = %v, want the ask-an-owner refusal", err)
 	}
 }
@@ -217,7 +219,7 @@ func TestLadderUsesKeylessSetWhenKeyNotTrusted(t *testing.T) {
 	addr := closedtest.Start(t, dir).Addr
 	useLocalKey(t)
 
-	conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", addr), nil)
+	conn, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", addr), nil)
 	if err != nil {
 		t.Fatalf("ladder: %v", err)
 	}
@@ -237,7 +239,7 @@ func TestLadderOpenDeviceUsesPlaintext(t *testing.T) {
 	useLocalKey(t)
 	addr := closedtest.Start(t, t.TempDir()).Addr
 
-	conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", addr), nil)
+	conn, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", addr), nil)
 	if err != nil {
 		t.Fatalf("ladder: %v", err)
 	}
@@ -249,7 +251,7 @@ func TestLadderOpenDeviceUsesPlaintext(t *testing.T) {
 	if !conn.UnverifiedPlaintext() {
 		t.Fatal("a signed-out plaintext connection is not marked unverified")
 	}
-	if store, _ := openLocalPinStoreFn(); store.Has(devicepin.LocalPinKey("box")) {
+	if store, _ := cliDial.OpenLocalPinStore(); store.Has(devicepin.LocalPinKey("box")) {
 		t.Fatal("an Open device's name was pinned")
 	}
 }
@@ -260,17 +262,17 @@ func TestLadderUsesCloudIdentityFirst(t *testing.T) {
 	setPinCache(t)
 	forbidPlaintext(t)
 	cloudConn := grpcclient.NewFromConn(nil)
-	stubMTLSCandidate(t, func(context.Context, *mtlsWalk, string, bool) (*grpcclient.AgentConnection, error) {
+	stubMTLSCandidate(t, func(context.Context, *agentdial.Walk, string, bool) (*grpcclient.AgentConnection, error) {
 		return cloudConn, nil
 	})
-	orig := dialLocalOperatorFn
-	dialLocalOperatorFn = func(context.Context, dialTarget, []string) (*grpcclient.AgentConnection, localDialResult, error) {
+	orig := cliDial.DialLocal
+	cliDial.DialLocal = func(context.Context, agentdial.Target, []string) (*grpcclient.AgentConnection, agentdial.LocalDialResult, error) {
 		t.Error("local rung ran although the cloud identity connected")
-		return nil, localDialResult{}, nil
+		return nil, agentdial.LocalDialResult{}, nil
 	}
-	t.Cleanup(func() { dialLocalOperatorFn = orig })
+	t.Cleanup(func() { cliDial.DialLocal = orig })
 
-	conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", "127.0.0.1:50051"), []config.CertificateInfo{selfSignedCLICert(t, 7)})
+	conn, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", "127.0.0.1:50051"), []config.CertificateInfo{selfSignedCLICert(t, 7)})
 	if err != nil || conn != cloudConn {
 		t.Fatalf("ladder = (%v, %v), want the cloud connection", conn, err)
 	}
@@ -283,8 +285,8 @@ func TestLadderEnrolledDeviceWithoutCloudLoginRefuses(t *testing.T) {
 	useLocalKey(t)
 	addr := startEnrolledAgent(t)
 
-	_, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", addr), nil)
-	if !errors.Is(err, errProvisionedAgentUnauthorized) || !strings.Contains(err.Error(), "wendy auth login") {
+	_, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", addr), nil)
+	if !errors.Is(err, agentdial.ErrProvisionedAgentUnauthorized) || !strings.Contains(err.Error(), "wendy auth login") {
 		t.Fatalf("err = %v, want a refusal naming wendy auth login", err)
 	}
 }
@@ -295,7 +297,7 @@ func TestLadderNeverReachesLocallyPinnedDeviceInTheClear(t *testing.T) {
 	forbidPlaintext(t)
 	owner := useLocalKey(t)
 	addr := startLocalOnlyAgent(t, owner)
-	conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", addr), nil)
+	conn, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", addr), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,8 +307,8 @@ func TestLadderNeverReachesLocallyPinnedDeviceInTheClear(t *testing.T) {
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	dead := ln.Addr().String()
 	ln.Close()
-	_, _, err = dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", dead), nil)
-	if !errors.Is(err, errNoAuthenticatedEndpoint) {
+	_, _, err = cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", dead), nil)
+	if !errors.Is(err, agentdial.ErrNoAuthenticatedEndpoint) {
 		t.Fatalf("err = %v, want no-authenticated-endpoint refusal", err)
 	}
 }
@@ -316,14 +318,14 @@ func TestLadderRefusesChangedLocalDeviceKey(t *testing.T) {
 	setPinCache(t)
 	forbidPlaintext(t)
 	owner := useLocalKey(t)
-	conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", startLocalOnlyAgent(t, owner)), nil)
+	conn, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", startLocalOnlyAgent(t, owner)), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	conn.Close()
 
-	_, _, err = dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", startLocalOnlyAgent(t, owner)), nil)
-	if !errors.Is(err, errDeviceIdentityRefused) || !strings.Contains(err.Error(), "wendy device unpin box") {
+	_, _, err = cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", startLocalOnlyAgent(t, owner)), nil)
+	if !errors.Is(err, agentdial.ErrDeviceIdentityRefused) || !strings.Contains(err.Error(), "wendy device unpin box") {
 		t.Fatalf("err = %v, want an identity refusal naming wendy device unpin", err)
 	}
 }
@@ -340,8 +342,8 @@ func TestLadderRefusesCloudPinnedHostAnsweringAsLocalDevice(t *testing.T) {
 	setPinCache(t)
 	forbidPlaintext(t)
 
-	_, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget(host, addr), nil)
-	if !errors.Is(err, errDeviceIdentityRefused) {
+	_, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget(host, addr), nil)
+	if !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 		t.Fatalf("err = %v, want an identity refusal", err)
 	}
 }
@@ -351,7 +353,7 @@ func TestLadderRefusesCloudPinnedHostAnsweringAsLocalDevice(t *testing.T) {
 func TestUnpinClearsLocalDeviceKeyPin(t *testing.T) {
 	setTempConfig(t, &config.Config{})
 	setPinCache(t)
-	store, err := openLocalPinStoreFn()
+	store, err := cliDial.OpenLocalPinStore()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +368,7 @@ func TestUnpinClearsLocalDeviceKeyPin(t *testing.T) {
 	if len(cleared) != 1 || cleared[0].Key != devicepin.LocalPinKey("box") {
 		t.Fatalf("cleared = %+v", cleared)
 	}
-	if store, _ = openLocalPinStoreFn(); store.Has(devicepin.LocalPinKey("box")) {
+	if store, _ = cliDial.OpenLocalPinStore(); store.Has(devicepin.LocalPinKey("box")) {
 		t.Fatal("local pin survived unpin")
 	}
 }
@@ -391,8 +393,8 @@ func TestLadderNeverPlaintextAfterVerifiedLocalHandshake(t *testing.T) {
 	}
 	addr := serveTest(t, grpc.NewServer(grpc.Creds(credentials.NewTLS(tlsCfg)))) // no AgentService registered
 
-	_, _, err = dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", addr), nil)
-	if !errors.Is(err, errNoAuthenticatedEndpoint) || !strings.Contains(err.Error(), "wendy device update") {
+	_, _, err = cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", addr), nil)
+	if !errors.Is(err, agentdial.ErrNoAuthenticatedEndpoint) || !strings.Contains(err.Error(), "wendy device update") {
 		t.Fatalf("err = %v, want a refusal naming the agent update", err)
 	}
 }
@@ -404,18 +406,18 @@ func TestLadderNamesUnusableLocalKey(t *testing.T) {
 	setPinCache(t)
 	forbidPlaintext(t)
 	owner := useLocalKey(t)
-	conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", startLocalOnlyAgent(t, owner)), nil)
+	conn, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", startLocalOnlyAgent(t, owner)), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	conn.Close()
-	localOperatorKeyFn = func() (crypto.Signer, error) {
+	cliDial.LocalOperatorKey = func() (crypto.Signer, error) {
 		return nil, errors.New("key.pem is accessible by group or others; run chmod 600 on it")
 	}
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	dead := ln.Addr().String()
 	ln.Close()
-	_, _, err = dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", dead), nil)
+	_, _, err = cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", dead), nil)
 	if err == nil || !strings.Contains(err.Error(), "chmod 600") {
 		t.Fatalf("err = %v, want the key's own error", err)
 	}
@@ -428,13 +430,13 @@ func TestLadderIgnoresLocalPinUnderAliases(t *testing.T) {
 	setPinCache(t, discoverycache.Entry{ID: "dev-1", DisplayName: "box-alias", Hostname: "box.local"})
 	forbidPlaintext(t)
 	owner := useLocalKey(t)
-	conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box-alias", startLocalOnlyAgent(t, owner)), nil)
+	conn, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box-alias", startLocalOnlyAgent(t, owner)), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	conn.Close()
 
-	conn, _, err = dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box.local", startLocalOnlyAgent(t, owner)), nil)
+	conn, _, err = cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box.local", startLocalOnlyAgent(t, owner)), nil)
 	if err != nil {
 		t.Fatalf("another device key under a different name was refused through an alias: %v", err)
 	}
@@ -454,8 +456,8 @@ func TestLadderRefusesCloudPinnedHostRefusingLocalKey(t *testing.T) {
 	forbidPlaintext(t)
 	useLocalKey(t)
 
-	_, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget(host, addr), nil)
-	if !errors.Is(err, errDeviceIdentityRefused) {
+	_, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget(host, addr), nil)
+	if !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 		t.Fatalf("err = %v, want an identity refusal", err)
 	}
 }
@@ -494,8 +496,8 @@ func TestLadderNeverReadsCloseAfterVerifiedLocalHandshakeAsKeyRefused(t *testing
 	}()
 
 	forbidPlaintext(t)
-	_, _, err = dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", ln.Addr().String()), nil)
-	if !errors.Is(err, errNoAuthenticatedEndpoint) {
+	_, _, err = cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", ln.Addr().String()), nil)
+	if !errors.Is(err, agentdial.ErrNoAuthenticatedEndpoint) {
 		t.Fatalf("err = %v, want a verified-device failure with no plaintext", err)
 	}
 }
@@ -535,11 +537,11 @@ func TestLadderRefusesInvalidLocalPinStore(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "known_devices.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", closedLoopbackAddr(t)), nil)
+	conn, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", closedLoopbackAddr(t)), nil)
 	if conn != nil {
 		defer conn.Close()
 	}
-	if !errors.Is(err, errDeviceIdentityRefused) {
+	if !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 		t.Fatalf("expected a pin store refusal, got %v", err)
 	}
 }
@@ -557,11 +559,11 @@ func TestLadderTriesCloudCertificateWithInvalidLocalPinStore(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "known_devices.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	stubMTLSCandidate(t, func(context.Context, *mtlsWalk, string, bool) (*grpcclient.AgentConnection, error) {
+	stubMTLSCandidate(t, func(context.Context, *agentdial.Walk, string, bool) (*grpcclient.AgentConnection, error) {
 		return &grpcclient.AgentConnection{IsMTLS: true}, nil
 	})
 	credentials := []config.CertificateInfo{selfSignedCLICert(t, 7)}
-	conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", closedLoopbackAddr(t)), credentials)
+	conn, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", closedLoopbackAddr(t)), credentials)
 	if err != nil || conn == nil || !conn.IsMTLS {
 		t.Fatalf("cloud dial with a damaged pin store: conn=%v err=%v", conn, err)
 	}
@@ -573,18 +575,18 @@ func TestLadderUsesSavedLocalKeyBeforeUnboundCloudIdentity(t *testing.T) {
 	forbidPlaintext(t)
 	owner := useLocalKey(t)
 	addr := startLocalOnlyAgent(t, owner)
-	conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", addr), nil)
+	conn, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", addr), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	conn.Close()
 
-	stubMTLSCandidate(t, func(context.Context, *mtlsWalk, string, bool) (*grpcclient.AgentConnection, error) {
+	stubMTLSCandidate(t, func(context.Context, *agentdial.Walk, string, bool) (*grpcclient.AgentConnection, error) {
 		t.Error("attempted an unbound cloud connection to a locally pinned name")
 		return nil, nil
 	})
 	credentials := []config.CertificateInfo{selfSignedCLICert(t, 7)}
-	conn, _, err = dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", addr), credentials)
+	conn, _, err = cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", addr), credentials)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -593,8 +595,8 @@ func TestLadderUsesSavedLocalKeyBeforeUnboundCloudIdentity(t *testing.T) {
 		t.Fatal("saved device key was not used")
 	}
 
-	_, _, err = dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", startEnrolledAgent(t)), credentials)
-	if !errors.Is(err, errDeviceIdentityRefused) {
+	_, _, err = cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", startEnrolledAgent(t)), credentials)
+	if !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 		t.Fatalf("expected refusal for different enrolled device, got %v", err)
 	}
 }
@@ -604,13 +606,13 @@ func TestCloudRosterCannotReplaceClosedKeyBeforeEnrollment(t *testing.T) {
 	setPinCache(t)
 	forbidPlaintext(t)
 	addr := startLocalOnlyAgent(t, useLocalKey(t))
-	prior, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", addr), nil)
+	prior, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", addr), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer prior.Close()
 	prior.DevicePinKey = "box"
-	alias, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("old-name", addr), nil)
+	alias, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("old-name", addr), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -619,17 +621,17 @@ func TestCloudRosterCannotReplaceClosedKeyBeforeEnrollment(t *testing.T) {
 	if err := seedPinsFromCloudAssets([]*cloudpb.Asset{{Name: "box", Id: 42}}, 7, "cloud.test:443"); err != nil {
 		t.Fatal(err)
 	}
-	target := newDialTarget("box", startEnrolledAgent(t))
+	target := cliDial.NewTarget("box", startEnrolledAgent(t))
 	if target.Expected == nil || target.Expected.EntityID != "42" {
 		t.Fatalf("roster did not seed expected identity: %+v", target.Expected)
 	}
 	credentials := []config.CertificateInfo{selfSignedCLICert(t, 7)}
 	t.Run("roster alone", func(t *testing.T) {
-		stubMTLSCandidate(t, func(context.Context, *mtlsWalk, string, bool) (*grpcclient.AgentConnection, error) {
+		stubMTLSCandidate(t, func(context.Context, *agentdial.Walk, string, bool) (*grpcclient.AgentConnection, error) {
 			t.Error("attempted cloud authentication for a locally pinned name")
 			return nil, nil
 		})
-		if _, _, err := dialAgentLadderWithCerts(ladderCtx(t), target, credentials); !errors.Is(err, errDeviceIdentityRefused) {
+		if _, _, err := cliDial.WithCerts(ladderCtx(t), target, credentials); !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 			t.Fatalf("expected a changed-identity refusal, got %v", err)
 		}
 	})
@@ -641,28 +643,28 @@ func TestCloudRosterCannotReplaceClosedKeyBeforeEnrollment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := connectToPinnedCloudName(ladderCtx(t), cfg, "box"); !errors.Is(err, errNoAuthenticatedEndpoint) {
+	if _, err := connectToPinnedCloudName(ladderCtx(t), cfg, "box"); !errors.Is(err, agentdial.ErrNoAuthenticatedEndpoint) {
 		t.Fatalf("cloud tunnel fallback ignored the saved local key: %v", err)
 	}
 
 	if err := saveEnrollmentBinding(prior, &config.AuthConfig{CloudGRPC: "cloud.test:443"}, target.Expected, "box"); err != nil {
 		t.Fatal(err)
 	}
-	pins, err := openLocalPinStoreFn()
+	pins, err := cliDial.OpenLocalPinStore()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if pins.Has(devicepin.LocalPinKey("box")) || !pins.Has(devicepin.LocalPinKey("old-name")) {
 		t.Fatal("enrollment should retire only the name now bound to the cloud identity")
 	}
-	target = newDialTarget("box", target.Addr)
-	stubMTLSCandidate(t, func(_ context.Context, walk *mtlsWalk, _ string, _ bool) (*grpcclient.AgentConnection, error) {
-		if walk.target.Expected == nil || walk.target.Expected.EntityID != "42" {
-			t.Errorf("cloud connection lost its asset binding: %+v", walk.target.Expected)
+	target = cliDial.NewTarget("box", target.Addr)
+	stubMTLSCandidate(t, func(_ context.Context, walk *agentdial.Walk, _ string, _ bool) (*grpcclient.AgentConnection, error) {
+		if walk.Target.Expected == nil || walk.Target.Expected.EntityID != "42" {
+			t.Errorf("cloud connection lost its asset binding: %+v", walk.Target.Expected)
 		}
 		return &grpcclient.AgentConnection{IsMTLS: true}, nil
 	})
-	conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), target, credentials)
+	conn, _, err := cliDial.WithCerts(ladderCtx(t), target, credentials)
 	if err != nil || conn == nil || !conn.IsMTLS {
 		t.Fatalf("cloud dial after verified enrollment: conn=%v err=%v", conn, err)
 	}
@@ -673,12 +675,12 @@ func TestLocalKeyWarningStaysInTextCLI(t *testing.T) {
 	setPinCache(t)
 	t.Setenv("WENDY_AGENT_SOCKET", "")
 	t.Setenv("WENDY_TLS_DEBUG", "")
-	oldKey, oldJSON := localOperatorKeyFn, jsonOutput
-	t.Cleanup(func() { localOperatorKeyFn, jsonOutput = oldKey, oldJSON })
+	oldKey, oldJSON := cliDial.LocalOperatorKey, jsonOutput
+	t.Cleanup(func() { cliDial.LocalOperatorKey, jsonOutput = oldKey, oldJSON })
 	jsonOutput = false
 	const path = "/private/test/operator.pem"
 	attempts := 0
-	localOperatorKeyFn = func() (crypto.Signer, error) {
+	cliDial.LocalOperatorKey = func() (crypto.Signer, error) {
 		attempts++
 		return nil, &os.PathError{Op: "open", Path: path, Err: os.ErrPermission}
 	}

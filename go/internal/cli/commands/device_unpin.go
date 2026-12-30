@@ -17,8 +17,8 @@ import (
 type clearedPin = unpin.ClearedPin
 
 func unpinResolver() unpin.Resolver {
-	return unpin.Resolver{PinKeyForAddr: pinKeyForAddr, VMForwardDialAddr: vmForwardDialAddr,
-		CachedEntry: cachedDeviceHostEntry, RefuseIdentity: privateAliasRefusal}
+	return unpin.Resolver{PinKeyForAddr: cliDial.PinKeyForAddr, VMForwardDialAddr: cliDial.VMForwardDialAddr,
+		CachedEntry: cliDial.CachedDeviceHostEntry, RefuseIdentity: privateAliasRefusal}
 }
 
 func clearPinsGoverning(cfg *config.Config, key string) []clearedPin {

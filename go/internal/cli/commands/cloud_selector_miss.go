@@ -6,8 +6,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
+
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -46,7 +49,7 @@ func explainCloudSelectorMissLegacy(ctx context.Context, auth *config.AuthConfig
 	if err != nil {
 		return nil
 	}
-	return cloudSelectorMissError(auth, fmt.Sprint(selector.AssetID), "organization", orgLabel(selector.Endpoint, selector.OrgID), legacyDiscoveryDevices(online), legacyDiscoveryDevices(all))
+	return cloudSelectorMissError(auth, fmt.Sprint(selector.AssetID), "organization", agentdial.OrgLabel(selector.Endpoint, selector.OrgID), legacyDiscoveryDevices(online), legacyDiscoveryDevices(all))
 }
 
 // cloudSelectorMissError tells an asset Cloud reports offline from one that is

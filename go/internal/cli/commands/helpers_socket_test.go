@@ -73,7 +73,7 @@ func TestConnectWithAutoTLS_UsesAgentSocketEnv(t *testing.T) {
 
 	// plaintextAddr is deliberately bogus: if the socket is honored, the
 	// unroutable address is never dialed.
-	conn, _, err := connectWithAutoTLSDiagnostics(ctx, "203.0.113.1:50051")
+	conn, _, err := cliDial.Connect(ctx, "203.0.113.1:50051")
 	if err != nil {
 		t.Fatalf("connectWithAutoTLSDiagnostics: %v", err)
 	}

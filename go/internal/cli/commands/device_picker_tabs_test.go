@@ -6,12 +6,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 )
 
@@ -276,8 +279,8 @@ func TestDevicePickerInitialAuthUsesDefaultOrg(t *testing.T) {
 
 func TestDevicePickerEnrollsHighlightedLocalDevice(t *testing.T) {
 	ctx := context.Background()
-	first := lanPickerItem(models.LANDevice{DisplayName: "alpha", Hostname: "alpha.local", Port: defaultAgentPort}, true, tui.ProbeOK)
-	second := lanPickerItem(models.LANDevice{DisplayName: "beta", Hostname: "beta.local", Port: defaultAgentPort}, true, tui.ProbeOK)
+	first := lanPickerItem(models.LANDevice{DisplayName: "alpha", Hostname: "alpha.local", Port: agentdial.DefaultPort}, true, tui.ProbeOK)
+	second := lanPickerItem(models.LANDevice{DisplayName: "beta", Hostname: "beta.local", Port: agentdial.DefaultPort}, true, tui.ProbeOK)
 	m := newDevicePickerModel(ctx, tui.NewPicker(), pickerAuth(7), 7, false, devicePickerLocalTab)
 	updated, _ := m.Update(devicePickerLocalMsg{msg: tui.PickerAddMsg{Items: []tui.PickerItem{first, second}}})
 	m = updated.(devicePickerModel)
@@ -311,7 +314,7 @@ func TestDevicePickerEnrollsHighlightedLocalDevice(t *testing.T) {
 // Copilot flagged. disableEnroll must suppress both the hint and the shortcut.
 func TestDevicePickerEnrollSuppressed(t *testing.T) {
 	ctx := context.Background()
-	lan := lanPickerItem(models.LANDevice{DisplayName: "alpha", Hostname: "alpha.local", Port: defaultAgentPort}, true, tui.ProbeOK)
+	lan := lanPickerItem(models.LANDevice{DisplayName: "alpha", Hostname: "alpha.local", Port: agentdial.DefaultPort}, true, tui.ProbeOK)
 	m := newDevicePickerModel(ctx, tui.NewPicker(), pickerAuth(7), 7, true, devicePickerLocalTab)
 	updated, _ := m.Update(devicePickerLocalMsg{msg: tui.PickerAddMsg{Items: []tui.PickerItem{lan}}})
 	m = updated.(devicePickerModel)
@@ -326,7 +329,7 @@ func TestDevicePickerEnrollSuppressed(t *testing.T) {
 }
 
 func TestDevicePickerEnrollmentUnavailable(t *testing.T) {
-	lan := lanPickerItem(models.LANDevice{DisplayName: "pi", Hostname: "pi.local", Port: defaultAgentPort}, true, tui.ProbeOK)
+	lan := lanPickerItem(models.LANDevice{DisplayName: "pi", Hostname: "pi.local", Port: agentdial.DefaultPort}, true, tui.ProbeOK)
 	for _, tt := range []struct {
 		name        string
 		auth        *config.AuthConfig

@@ -7,6 +7,7 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentupgrade"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -66,11 +67,11 @@ func TestAgentRestartTimeoutForConn(t *testing.T) {
 		osName string
 		want   time.Duration
 	}{
-		{"LAN Linux keeps the default", lan, "wendyos", defaultAgentRestartTimeout},
-		{"no connection keeps the default", nil, "", defaultAgentRestartTimeout},
-		{"LAN Mac keeps the Mac window", lan, "darwin", darwinAgentRestartTimeout},
+		{"LAN Linux keeps the default", lan, "wendyos", agentupgrade.DefaultRestartTimeout},
+		{"no connection keeps the default", nil, "", agentupgrade.DefaultRestartTimeout},
+		{"LAN Mac keeps the Mac window", lan, "darwin", agentupgrade.DarwinRestartTimeout},
 		{"Cloud Linux gets the Cloud restart window", cloud, "wendyos", cloudAgentRestartTimeout},
-		{"Cloud Mac gets the longer of the two", cloud, "darwin", max(darwinAgentRestartTimeout, cloudAgentRestartTimeout)},
+		{"Cloud Mac gets the longer of the two", cloud, "darwin", max(agentupgrade.DarwinRestartTimeout, cloudAgentRestartTimeout)},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

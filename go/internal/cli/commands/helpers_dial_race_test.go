@@ -10,10 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 
 type dialRaceCloser struct{ calls atomic.Int32 }
@@ -33,11 +34,11 @@ type dialRaceOutcome struct {
 	err  error
 }
 
-func stubMTLSCandidate(t *testing.T, dial func(context.Context, *mtlsWalk, string, bool) (*grpcclient.AgentConnection, error)) {
+func stubMTLSCandidate(t *testing.T, dial func(context.Context, *agentdial.Walk, string, bool) (*grpcclient.AgentConnection, error)) {
 	t.Helper()
-	original := dialMTLSCandidateFn
-	dialMTLSCandidateFn = dial
-	t.Cleanup(func() { dialMTLSCandidateFn = original })
+	original := cliDial.DialCandidate
+	cliDial.DialCandidate = dial
+	t.Cleanup(func() { cliDial.DialCandidate = original })
 }
 
 func awaitDialRaceSignal(t *testing.T, signal <-chan struct{}) {
@@ -75,7 +76,7 @@ func TestMTLSCandidateRaceBackupWinsAndDrainsLateConnection(t *testing.T) {
 	}()
 	winner, winnerCloser := newDialRaceConnection()
 	loser, loserCloser := newDialRaceConnection()
-	stubMTLSCandidate(t, func(ctx context.Context, _ *mtlsWalk, _ string, isPrimary bool) (*grpcclient.AgentConnection, error) {
+	stubMTLSCandidate(t, func(ctx context.Context, _ *agentdial.Walk, _ string, isPrimary bool) (*grpcclient.AgentConnection, error) {
 		if isPrimary {
 			<-ctx.Done()
 			close(primaryCanceled)
@@ -88,7 +89,7 @@ func TestMTLSCandidateRaceBackupWinsAndDrainsLateConnection(t *testing.T) {
 	})
 	results := make(chan dialRaceOutcome, 1)
 	go func() {
-		conn, err := raceMTLSCandidates(ctx, &mtlsWalk{}, []string{"primary", "backup"})
+		conn, err := cliDial.RaceMTLSCandidates(ctx, &agentdial.Walk{}, []string{"primary", "backup"})
 		results <- dialRaceOutcome{conn, err}
 	}()
 	awaitDialRaceSignal(t, backupStarted)
@@ -111,10 +112,10 @@ func TestMTLSCandidateRaceBackupWinsAndDrainsLateConnection(t *testing.T) {
 
 func TestMTLSCandidateRaceFailureStartsNextWithoutDelay(t *testing.T) {
 	// The backup must finish before the stagger would have started it.
-	ctx, cancel := context.WithTimeout(context.Background(), mtlsCandidateDelay/2)
+	ctx, cancel := context.WithTimeout(context.Background(), agentdial.CandidateDelay/2)
 	defer cancel()
 	winner, _ := newDialRaceConnection()
-	stubMTLSCandidate(t, func(ctx context.Context, _ *mtlsWalk, _ string, isPrimary bool) (*grpcclient.AgentConnection, error) {
+	stubMTLSCandidate(t, func(ctx context.Context, _ *agentdial.Walk, _ string, isPrimary bool) (*grpcclient.AgentConnection, error) {
 		if isPrimary {
 			return nil, nil
 		}
@@ -123,7 +124,7 @@ func TestMTLSCandidateRaceFailureStartsNextWithoutDelay(t *testing.T) {
 		}
 		return winner, nil
 	})
-	conn, err := raceMTLSCandidates(ctx, &mtlsWalk{}, []string{"primary", "backup"})
+	conn, err := cliDial.RaceMTLSCandidates(ctx, &agentdial.Walk{}, []string{"primary", "backup"})
 	if conn != winner || err != nil {
 		t.Fatalf("race = (%v, %v), want backup before stagger delay", conn, err)
 	}
@@ -138,8 +139,8 @@ func dialRaceRefusals() []struct {
 		name string
 		err  error
 	}{
-		{"identity", identityRefusal("pi.local", &certs.IdentityMismatchError{WantOrg: 7, WantAsset: "42", GotOrg: 7, GotAsset: "43"})},
-		{"public key", spkiRefusal("pi.local", &devicepin.PinMismatchError{Key: "asset:42", Want: "original", Got: "changed"})},
+		{"identity", agentdial.IdentityRefusal("pi.local", &certs.IdentityMismatchError{WantOrg: 7, WantAsset: "42", GotOrg: 7, GotAsset: "43"})},
+		{"public key", agentdial.SpkiRefusal("pi.local", &devicepin.PinMismatchError{Key: "asset:42", Want: "original", Got: "changed"})},
 	}
 }
 
@@ -154,7 +155,7 @@ type observedDialRaceRefusal struct {
 func (e *observedDialRaceRefusal) Error() string { return e.err.Error() }
 func (e *observedDialRaceRefusal) Unwrap() error { return e.err }
 func (e *observedDialRaceRefusal) Is(target error) bool {
-	if target == errDeviceIdentityRefused {
+	if target == agentdial.ErrDeviceIdentityRefused {
 		e.once.Do(func() { close(e.observed) })
 	}
 	return errors.Is(e.err, target)
@@ -170,7 +171,7 @@ func TestMTLSCandidateRaceAuthenticatedWinnerOverridesOtherAddressRefusal(t *tes
 					winner, closed := newDialRaceConnection()
 					observed := &observedDialRaceRefusal{err: refusal.err, observed: make(chan struct{})}
 					var thirdStarted atomic.Bool
-					stubMTLSCandidate(t, func(ctx context.Context, _ *mtlsWalk, candidate string, isPrimary bool) (*grpcclient.AgentConnection, error) {
+					stubMTLSCandidate(t, func(ctx context.Context, _ *agentdial.Walk, candidate string, isPrimary bool) (*grpcclient.AgentConnection, error) {
 						if candidate == "third" {
 							thirdStarted.Store(true)
 							return nil, nil
@@ -196,7 +197,7 @@ func TestMTLSCandidateRaceAuthenticatedWinnerOverridesOtherAddressRefusal(t *tes
 						}
 						return winner, nil
 					})
-					conn, err := raceMTLSCandidates(ctx, &mtlsWalk{}, []string{"primary", "backup", "third"})
+					conn, err := cliDial.RaceMTLSCandidates(ctx, &agentdial.Walk{}, []string{"primary", "backup", "third"})
 					if conn != winner || err != nil {
 						t.Fatalf("race = (%v, %v), want authenticated winner", conn, err)
 					}
@@ -223,7 +224,7 @@ func TestMTLSCandidateRaceCancellationPreservesRefusal(t *testing.T) {
 					conn, closed := newDialRaceConnection()
 					backupStarted := make(chan struct{})
 					observed := &observedDialRaceRefusal{err: refusal.err, observed: make(chan struct{})}
-					stubMTLSCandidate(t, func(workerCtx context.Context, _ *mtlsWalk, _ string, isPrimary bool) (*grpcclient.AgentConnection, error) {
+					stubMTLSCandidate(t, func(workerCtx context.Context, _ *agentdial.Walk, _ string, isPrimary bool) (*grpcclient.AgentConnection, error) {
 						switch order {
 						case "refusal before cancellation":
 							if !isPrimary {
@@ -256,7 +257,7 @@ func TestMTLSCandidateRaceCancellationPreservesRefusal(t *testing.T) {
 					})
 					results := make(chan dialRaceOutcome, 1)
 					go func() {
-						conn, err := raceMTLSCandidates(ctx, &mtlsWalk{}, []string{"primary", "backup"})
+						conn, err := cliDial.RaceMTLSCandidates(ctx, &agentdial.Walk{}, []string{"primary", "backup"})
 						results <- dialRaceOutcome{conn, err}
 					}()
 					result := awaitDialRaceOutcome(t, results)
@@ -280,15 +281,15 @@ func TestMTLSCandidateRacePreservesPrimaryFailureEvidence(t *testing.T) {
 			primaryErr := errors.New("primary failure")
 			extraErr := errors.New("backup failure")
 			backupDone := make(chan struct{})
-			stubMTLSCandidate(t, func(ctx context.Context, worker *mtlsWalk, candidate string, isPrimary bool) (*grpcclient.AgentConnection, error) {
+			stubMTLSCandidate(t, func(ctx context.Context, worker *agentdial.Walk, candidate string, isPrimary bool) (*grpcclient.AgentConnection, error) {
 				if isPrimary {
-					worker.recordMTLSErr(candidate, primaryErr, true)
-					worker.primaryObservedOrg = 7
+					worker.RecordMTLSErr(candidate, primaryErr, true)
+					worker.PrimaryObservedOrg = 7
 					if primaryRejects {
-						worker.primaryMTLSPortCertFails = 1
-						worker.anyCertRejection = true
+						worker.PrimaryMTLSPortCertFails = 1
+						worker.AnyCertRejection = true
 					} else {
-						worker.primaryMTLSPortNonCertFails = 1
+						worker.PrimaryMTLSPortNonCertFails = 1
 					}
 					select {
 					case <-backupDone:
@@ -296,23 +297,23 @@ func TestMTLSCandidateRacePreservesPrimaryFailureEvidence(t *testing.T) {
 						return nil, ctx.Err()
 					}
 				} else {
-					worker.recordMTLSErr(candidate, extraErr, false)
-					worker.observedDeviceOrg = 99
-					worker.anyCertRejection = !primaryRejects
+					worker.RecordMTLSErr(candidate, extraErr, false)
+					worker.ObservedDeviceOrg = 99
+					worker.AnyCertRejection = !primaryRejects
 					close(backupDone)
 				}
 				return nil, nil
 			})
-			walk := &mtlsWalk{}
-			conn, err := raceMTLSCandidates(ctx, walk, []string{"primary", "backup"})
+			walk := &agentdial.Walk{}
+			conn, err := cliDial.RaceMTLSCandidates(ctx, walk, []string{"primary", "backup"})
 			if conn != nil || err != nil {
 				t.Fatalf("race = (%v, %v), want all candidates exhausted", conn, err)
 			}
-			if walk.primaryRejectedOurCert() != primaryRejects || walk.primaryObservedOrg != 7 || !errors.Is(walk.primaryLastErr, primaryErr) {
+			if walk.PrimaryRejectedOurCert() != primaryRejects || walk.PrimaryObservedOrg != 7 || !errors.Is(walk.PrimaryLastErr, primaryErr) {
 				t.Fatalf("backup changed primary fallback evidence: %+v", walk)
 			}
-			if len(walk.attempts) != 2 || walk.attempts[0].addr != "primary" || walk.attempts[1].addr != "backup" {
-				t.Fatalf("attempts = %v, want candidate order", walk.attempts)
+			if len(walk.Attempts) != 2 || walk.Attempts[0].Addr != "primary" || walk.Attempts[1].Addr != "backup" {
+				t.Fatalf("attempts = %v, want candidate order", walk.Attempts)
 			}
 		})
 	}
@@ -324,7 +325,7 @@ func TestMTLSCandidateRaceParentCancellationDrainsAndCloses(t *testing.T) {
 	backupStarted := make(chan struct{})
 	var returned atomic.Int32
 	late, closed := newDialRaceConnection()
-	stubMTLSCandidate(t, func(ctx context.Context, _ *mtlsWalk, _ string, isPrimary bool) (*grpcclient.AgentConnection, error) {
+	stubMTLSCandidate(t, func(ctx context.Context, _ *agentdial.Walk, _ string, isPrimary bool) (*grpcclient.AgentConnection, error) {
 		if !isPrimary {
 			close(backupStarted)
 		}
@@ -337,7 +338,7 @@ func TestMTLSCandidateRaceParentCancellationDrainsAndCloses(t *testing.T) {
 	})
 	results := make(chan dialRaceOutcome, 1)
 	go func() {
-		conn, err := raceMTLSCandidates(ctx, &mtlsWalk{}, []string{"primary", "backup"})
+		conn, err := cliDial.RaceMTLSCandidates(ctx, &agentdial.Walk{}, []string{"primary", "backup"})
 		results <- dialRaceOutcome{conn, err}
 	}()
 	awaitDialRaceSignal(t, backupStarted)
@@ -358,7 +359,7 @@ func TestLadderWaitsForRacingCandidatesBeforeReportingAuthenticationFailure(t *t
 	defer cancel()
 	backupStarted := make(chan struct{})
 	finishBackup := make(chan struct{})
-	stubMTLSCandidate(t, func(ctx context.Context, worker *mtlsWalk, candidate string, isPrimary bool) (*grpcclient.AgentConnection, error) {
+	stubMTLSCandidate(t, func(ctx context.Context, worker *agentdial.Walk, candidate string, isPrimary bool) (*grpcclient.AgentConnection, error) {
 		if !isPrimary {
 			close(backupStarted)
 			select {
@@ -367,21 +368,21 @@ func TestLadderWaitsForRacingCandidatesBeforeReportingAuthenticationFailure(t *t
 				return nil, ctx.Err()
 			}
 		}
-		worker.recordMTLSErr(candidate, errors.New("connection refused"), isPrimary)
+		worker.RecordMTLSErr(candidate, errors.New("connection refused"), isPrimary)
 		return nil, nil
 	})
-	originalPlaintext := plaintextConnectFn
-	t.Cleanup(func() { plaintextConnectFn = originalPlaintext })
+	originalPlaintext := cliDial.ConnectPlaintext
+	t.Cleanup(func() { cliDial.ConnectPlaintext = originalPlaintext })
 	plaintextCalled := make(chan string, 1)
 	plaintext := grpcclient.NewFromConn(nil)
-	plaintextConnectFn = func(_ context.Context, addr string) (*grpcclient.AgentConnection, error) {
+	cliDial.ConnectPlaintext = func(_ context.Context, addr string) (*grpcclient.AgentConnection, error) {
 		plaintextCalled <- addr
 		return plaintext, nil
 	}
-	target := dialTarget{Expected: &certs.WendyIdentity{OrgID: 7, EntityType: certs.EntityAsset, EntityID: "42"}, Addr: "192.0.2.1:50051", Candidates: []string{"192.0.2.1:50051", "[fd00::1]:50051"}}
+	target := agentdial.Target{Expected: &certs.WendyIdentity{OrgID: 7, EntityType: certs.EntityAsset, EntityID: "42"}, Addr: "192.0.2.1:50051", Candidates: []string{"192.0.2.1:50051", "[fd00::1]:50051"}}
 	results := make(chan dialRaceOutcome, 1)
 	go func() {
-		conn, _, err := dialAgentLadderWithCerts(ctx, target, []config.CertificateInfo{{}})
+		conn, _, err := cliDial.WithCerts(ctx, target, []config.CertificateInfo{{}})
 		results <- dialRaceOutcome{conn, err}
 	}()
 	awaitDialRaceSignal(t, backupStarted)
@@ -392,7 +393,7 @@ func TestLadderWaitsForRacingCandidatesBeforeReportingAuthenticationFailure(t *t
 	}
 	close(finishBackup)
 	result := awaitDialRaceOutcome(t, results)
-	if result.conn != nil || !errors.Is(result.err, errNoAuthenticatedEndpoint) {
+	if result.conn != nil || !errors.Is(result.err, agentdial.ErrNoAuthenticatedEndpoint) {
 		t.Fatalf("ladder = (%v, %v), want authentication failure after all candidates finish", result.conn, result.err)
 	}
 	select {
@@ -406,22 +407,22 @@ func TestMTLSCandidateRaceCopiesCertificateOrder(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	primaryChanged := make(chan struct{})
-	stubMTLSCandidate(t, func(ctx context.Context, worker *mtlsWalk, _ string, isPrimary bool) (*grpcclient.AgentConnection, error) {
+	stubMTLSCandidate(t, func(ctx context.Context, worker *agentdial.Walk, _ string, isPrimary bool) (*grpcclient.AgentConnection, error) {
 		if isPrimary {
-			worker.probeOrder[0] = 2
+			worker.ProbeOrder[0] = 2
 			close(primaryChanged)
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}
 		<-primaryChanged
-		if !reflect.DeepEqual(worker.probeOrder, []int{0, 1, 2}) {
-			t.Errorf("backup inherited a concurrently modified order: %v", worker.probeOrder)
+		if !reflect.DeepEqual(worker.ProbeOrder, []int{0, 1, 2}) {
+			t.Errorf("backup inherited a concurrently modified order: %v", worker.ProbeOrder)
 		}
 		conn, _ := newDialRaceConnection()
 		return conn, nil
 	})
-	walk := &mtlsWalk{probeOrder: []int{0, 1, 2}}
-	conn, err := raceMTLSCandidates(ctx, walk, []string{"primary", "backup"})
+	walk := &agentdial.Walk{ProbeOrder: []int{0, 1, 2}}
+	conn, err := cliDial.RaceMTLSCandidates(ctx, walk, []string{"primary", "backup"})
 	if err != nil || conn == nil {
 		t.Fatalf("race = (%v, %v), want backup success", conn, err)
 	}
@@ -433,20 +434,20 @@ func TestLadderRaceCancellationSkipsPlaintext(t *testing.T) {
 	setPinCache(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	stubMTLSCandidate(t, func(workerCtx context.Context, _ *mtlsWalk, _ string, _ bool) (*grpcclient.AgentConnection, error) {
+	stubMTLSCandidate(t, func(workerCtx context.Context, _ *agentdial.Walk, _ string, _ bool) (*grpcclient.AgentConnection, error) {
 		cancel()
 		<-workerCtx.Done()
 		return nil, workerCtx.Err()
 	})
-	originalPlaintext := plaintextConnectFn
-	t.Cleanup(func() { plaintextConnectFn = originalPlaintext })
+	originalPlaintext := cliDial.ConnectPlaintext
+	t.Cleanup(func() { cliDial.ConnectPlaintext = originalPlaintext })
 	plaintextCalls := 0
-	plaintextConnectFn = func(context.Context, string) (*grpcclient.AgentConnection, error) {
+	cliDial.ConnectPlaintext = func(context.Context, string) (*grpcclient.AgentConnection, error) {
 		plaintextCalls++
 		return grpcclient.NewFromConn(nil), nil
 	}
-	target := dialTarget{Expected: &certs.WendyIdentity{OrgID: 7, EntityType: certs.EntityAsset, EntityID: "42"}, Addr: "192.0.2.1:50051", Candidates: []string{"192.0.2.1:50051", "[fd00::1]:50051"}}
-	conn, _, err := dialAgentLadderWithCerts(ctx, target, []config.CertificateInfo{{}})
+	target := agentdial.Target{Expected: &certs.WendyIdentity{OrgID: 7, EntityType: certs.EntityAsset, EntityID: "42"}, Addr: "192.0.2.1:50051", Candidates: []string{"192.0.2.1:50051", "[fd00::1]:50051"}}
+	conn, _, err := cliDial.WithCerts(ctx, target, []config.CertificateInfo{{}})
 	if conn != nil || !errors.Is(err, context.Canceled) || plaintextCalls != 0 {
 		t.Fatalf("ladder = (%v, %v), plaintext calls=%d; want cancellation without fallback", conn, err, plaintextCalls)
 	}

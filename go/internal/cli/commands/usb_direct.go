@@ -7,8 +7,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
@@ -35,9 +36,9 @@ var usbDirectCandidatesFn = discovery.USBDirectCandidates
 // undershoot and every later connection attempt miss the agent entirely.
 func advertisedAgentPort(isMTLS bool) int {
 	if isMTLS {
-		return defaultAgentPort + agentMTLSPortOffset
+		return agentdial.DefaultPort + agentdial.MTLSPortOffset
 	}
-	return defaultAgentPort
+	return agentdial.DefaultPort
 }
 
 // usbDirectPreDialTimeout bounds the liveness gate below. A live agent on a USB
@@ -66,7 +67,7 @@ func usbDirectPreDial(ctx context.Context, cand discovery.USBDirectCandidate) bo
 // anyAgentPortAnswers reports whether a TCP connect succeeds on either agent
 // port at the addresses addrForPort builds, within usbDirectPreDialTimeout.
 func anyAgentPortAnswers(ctx context.Context, addrForPort func(port int) string) bool {
-	return anyPortAnswers(ctx, addrForPort, []int{defaultAgentPort, defaultAgentPort + agentMTLSPortOffset}, usbDirectPreDialTimeout)
+	return anyPortAnswers(ctx, addrForPort, []int{agentdial.DefaultPort, agentdial.DefaultPort + agentdial.MTLSPortOffset}, usbDirectPreDialTimeout)
 }
 
 // anyPortAnswers reports whether a TCP connect completes within timeout on
@@ -128,7 +129,7 @@ func probeUSBDirectDevices(ctx context.Context) []models.LANDevice {
 			if !usbDirectPreDialFn(pctx, cand) {
 				return
 			}
-			isMTLS, resp, proved, err := getAgentVersionAtAddress(pctx, cand.HostPort(defaultAgentPort))
+			isMTLS, resp, proved, err := getAgentVersionAtAddress(pctx, cand.HostPort(agentdial.DefaultPort))
 			if err != nil || resp == nil {
 				return
 			}
@@ -226,7 +227,7 @@ func mergeUSBDirectDevices(devices, probed []models.LANDevice) []models.LANDevic
 	for _, p := range probed {
 		matched := false
 		for i := range devices {
-			sameHost := p.Hostname != "" && normalizeMDNSHost(devices[i].Hostname) == normalizeMDNSHost(p.Hostname)
+			sameHost := p.Hostname != "" && agentdial.NormalizeMDNSHost(devices[i].Hostname) == agentdial.NormalizeMDNSHost(p.Hostname)
 			sameIface := devices[i].NetworkInterface != "" && devices[i].NetworkInterface == p.NetworkInterface
 			if !sameHost && !sameIface {
 				continue
@@ -268,8 +269,8 @@ var usbDirectConnectFn = connectWithAutoTLS
 // merely reports that name would be judged under a key that consults no
 // loopback pin — the forwarded port the key is trusted for was never touched.
 func usbDirectFallback(ctx context.Context, wantHost string) (*grpcclient.AgentConnection, bool) {
-	want := normalizeMDNSHost(wantHost)
-	if want == "" || strings.HasPrefix(want, vmDeviceIDPrefix) {
+	want := agentdial.NormalizeMDNSHost(wantHost)
+	if want == "" || strings.HasPrefix(want, agentdial.VMDeviceIDPrefix) {
 		return nil, false
 	}
 	for _, cand := range usbDirectCandidatesFn() {
@@ -278,14 +279,14 @@ func usbDirectFallback(ctx context.Context, wantHost string) (*grpcclient.AgentC
 			cancel()
 			continue
 		}
-		conn, err := usbDirectConnectFn(pctx, cand.HostPort(defaultAgentPort))
+		conn, err := usbDirectConnectFn(pctx, cand.HostPort(agentdial.DefaultPort))
 		if err != nil {
 			cancel()
 			continue
 		}
 		resp, verr := conn.AgentService.GetAgentVersion(pctx, &agentpb.GetAgentVersionRequest{})
 		cancel()
-		if verr != nil || resp.GetHostname() == "" || normalizeMDNSHost(resp.GetHostname()) != want {
+		if verr != nil || resp.GetHostname() == "" || agentdial.NormalizeMDNSHost(resp.GetHostname()) != want {
 			conn.Close()
 			continue
 		}

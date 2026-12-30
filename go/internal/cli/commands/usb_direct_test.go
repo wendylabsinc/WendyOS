@@ -7,13 +7,13 @@ import (
 	"strings"
 	"testing"
 
-	"google.golang.org/grpc"
-
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"google.golang.org/grpc"
 )
 
 // withUSBDirectStubs stubs candidate enumeration and the version probe. The
@@ -216,8 +216,8 @@ func TestAnyAgentPortAnswers(t *testing.T) {
 		answering int // agent port whose address points at the live listener
 		want      bool
 	}{
-		{name: "unprovisioned agent answers on the plaintext port", answering: defaultAgentPort, want: true},
-		{name: "provisioned agent answers only on the mTLS port", answering: defaultAgentPort + agentMTLSPortOffset, want: true},
+		{name: "unprovisioned agent answers on the plaintext port", answering: agentdial.DefaultPort, want: true},
+		{name: "provisioned agent answers only on the mTLS port", answering: agentdial.DefaultPort + agentdial.MTLSPortOffset, want: true},
 		{name: "dead usb dongle answers on neither", answering: 0, want: false},
 	}
 	for _, tt := range tests {
@@ -293,15 +293,15 @@ func TestShouldProbeUSBDirect(t *testing.T) {
 }
 
 func TestResolveAddrOnceSkipsResolutionForZonedIPLiteral(t *testing.T) {
-	origLookup := osLookupHostFn
-	osLookupHostFn = func(context.Context, string) ([]string, error) {
+	origLookup := cliDial.LookupHost
+	cliDial.LookupHost = func(context.Context, string) ([]string, error) {
 		t.Fatal("resolver must not run for a zoned IPv6 literal")
 		return nil, nil
 	}
-	t.Cleanup(func() { osLookupHostFn = origLookup })
+	t.Cleanup(func() { cliDial.LookupHost = origLookup })
 
 	addr := "[fe80::5741:1%enx0]:50051"
-	if got := resolveAddrOnce(context.Background(), addr); got != addr {
+	if got := cliDial.ResolveAddrOnce(context.Background(), addr); got != addr {
 		t.Fatalf("resolveAddrOnce = %q, want unchanged %q", got, addr)
 	}
 }

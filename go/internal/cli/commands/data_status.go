@@ -13,6 +13,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -218,7 +220,7 @@ func writeDataEpisodes(out io.Writer, response *agentpbv2.DataEpisodesResponse, 
 	if len(open) == 0 && len(response.GetEpisodes()) == 0 {
 		hint := "Record one with 'wendy data record'."
 		if device != "" {
-			hint = "Record one with the command below.\n  wendy data record --device " + shellQuoteArg(device)
+			hint = "Record one with the command below.\n  wendy data record --device " + agentdial.ShellQuoteArg(device)
 		}
 		message := "No episodes on this device yet. " + hint
 		if note != "" {
@@ -303,7 +305,7 @@ func writeDataStatus(out io.Writer, response *agentpbv2.DataStatusResponse, now 
 func printRecordNextSteps(out io.Writer, device string) {
 	target := ""
 	if device != "" {
-		target = " --device " + shellQuoteArg(device)
+		target = " --device " + agentdial.ShellQuoteArg(device)
 	}
 	fmt.Fprintf(out, "%s %s%s %s\n", tui.Dim("Stop it with"), tui.Command("wendy data stop"+target), tui.Dim("; check on it with"), tui.Command("wendy data status"+target))
 }

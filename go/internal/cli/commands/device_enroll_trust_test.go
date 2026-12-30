@@ -8,9 +8,11 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 )
@@ -54,14 +56,14 @@ func enrollmentTrustConnection(probeErr error) (*grpcclient.AgentConnection, *en
 
 func stubEnrollmentTrust(t *testing.T) {
 	t.Helper()
-	interactive, json, confirm, connect := isInteractiveTerminalFn, jsonOutput, confirmEnrollmentTrustFn, plaintextConnectFn
+	interactive, json, confirm, connect := isInteractiveTerminalFn, jsonOutput, confirmEnrollmentTrustFn, cliDial.ConnectPlaintext
 	t.Cleanup(func() {
-		isInteractiveTerminalFn, jsonOutput, confirmEnrollmentTrustFn, plaintextConnectFn = interactive, json, confirm, connect
+		isInteractiveTerminalFn, jsonOutput, confirmEnrollmentTrustFn, cliDial.ConnectPlaintext = interactive, json, confirm, connect
 	})
 	isInteractiveTerminalFn = func() bool { return true }
 	jsonOutput = false
 	confirmEnrollmentTrustFn = func() (bool, error) { return true, nil }
-	plaintextConnectFn = func(context.Context, string) (*grpcclient.AgentConnection, error) {
+	cliDial.ConnectPlaintext = func(context.Context, string) (*grpcclient.AgentConnection, error) {
 		t.Fatal("unexpected plaintext connection")
 		return nil, nil
 	}
@@ -81,7 +83,7 @@ func TestEnrollmentTrustAcceptUsesCapturedCandidates(t *testing.T) {
 	seedSPKIPins(t, "urn:wendy:org:7:asset:42", "urn:wendy:org:7:asset:99")
 	spkiBefore := readSPKIPins(t)
 	candidates := []string{"192.168.100.113:50051", "thor.local:50051"}
-	failure := pinnedHostNoAuthenticatedEndpointError("thor", candidates, nil, false)
+	failure := agentdial.PinnedHostNoAuthenticatedEndpointError("thor", candidates, nil, false)
 	// The user's selection can change while the prompt is open. Consent must
 	// still apply only to the addresses captured by the failed dial.
 	candidates[0] = "other.local:50051"
@@ -93,7 +95,7 @@ func TestEnrollmentTrustAcceptUsesCapturedCandidates(t *testing.T) {
 	failed, failedProbe, failedClose := enrollmentTrustConnection(errors.New("connection refused"))
 	live, liveProbe, liveClose := enrollmentTrustConnection(nil)
 	var dialed []string
-	plaintextConnectFn = func(_ context.Context, addr string) (*grpcclient.AgentConnection, error) {
+	cliDial.ConnectPlaintext = func(_ context.Context, addr string) (*grpcclient.AgentConnection, error) {
 		if !confirmed {
 			t.Fatal("plaintext connection attempted before consent")
 		}
@@ -198,12 +200,12 @@ func TestEnrollmentTrustRequiresConsent(t *testing.T) {
 				promptCalls++
 				return tt.accept, tt.promptErr
 			}
-			var cause error = pinnedHostNoAuthenticatedEndpointError("thor", []string{"thor.local:50051"}, nil, tt.certSeen)
+			var cause error = agentdial.PinnedHostNoAuthenticatedEndpointError("thor", []string{"thor.local:50051"}, nil, tt.certSeen)
 			if tt.wrongError {
 				cause = errors.New("different identity or transport failure")
 			}
 			if tt.identityErr {
-				cause = fmt.Errorf("device presented another enrolled identity: %w", errDeviceIdentityRefused)
+				cause = fmt.Errorf("device presented another enrolled identity: %w", agentdial.ErrDeviceIdentityRefused)
 			}
 			wantErr := cause
 			if tt.promptErr != nil {
@@ -245,10 +247,10 @@ func TestEnrollmentTrustFailedEnrollmentPreservesPins(t *testing.T) {
 	seedSPKIPins(t, "urn:wendy:org:7:asset:42", "urn:wendy:org:7:asset:99")
 	spkiBefore := readSPKIPins(t)
 	conn, _, closed := enrollmentTrustConnection(nil)
-	plaintextConnectFn = func(context.Context, string) (*grpcclient.AgentConnection, error) { return conn, nil }
+	cliDial.ConnectPlaintext = func(context.Context, string) (*grpcclient.AgentConnection, error) { return conn, nil }
 	enrollErr := errors.New("cloud enrollment failed")
 	err := runWithEnrollmentTarget(context.Background(), func() (*SelectedDevice, error) {
-		return nil, pinnedHostNoAuthenticatedEndpointError("thor", []string{"thor.local:50051"}, nil, false)
+		return nil, agentdial.PinnedHostNoAuthenticatedEndpointError("thor", []string{"thor.local:50051"}, nil, false)
 	}, func(*SelectedDevice) error { return enrollErr })
 	if !errors.Is(err, enrollErr) || closed.calls != 1 {
 		t.Fatalf("error=%v close calls=%d, want enrollment error and one close", err, closed.calls)
@@ -268,10 +270,10 @@ func TestEnrollmentTrustConcurrentPinChangeIsPreserved(t *testing.T) {
 	seedSPKIPins(t, "urn:wendy:org:7:asset:42", "urn:wendy:org:7:asset:99", "urn:wendy:org:7:asset:100")
 	spkiBefore := readSPKIPins(t)
 	conn, _, closed := enrollmentTrustConnection(nil)
-	plaintextConnectFn = func(context.Context, string) (*grpcclient.AgentConnection, error) { return conn, nil }
+	cliDial.ConnectPlaintext = func(context.Context, string) (*grpcclient.AgentConnection, error) { return conn, nil }
 	replacement := config.DevicePin{OrgID: 7, CloudGRPC: "grpc.a.sh:443", AssetID: "100"}
 	err := runWithEnrollmentTarget(context.Background(), func() (*SelectedDevice, error) {
-		return nil, pinnedHostNoAuthenticatedEndpointError("thor", []string{"thor.local:50051"}, nil, false)
+		return nil, agentdial.PinnedHostNoAuthenticatedEndpointError("thor", []string{"thor.local:50051"}, nil, false)
 	}, func(*SelectedDevice) error {
 		return config.Update(func(cfg *config.Config) (bool, error) {
 			cfg.DevicePins["thor"] = replacement
@@ -298,14 +300,14 @@ func TestEnrollmentTrustUnreachablePreservesPins(t *testing.T) {
 	spkiBefore := readSPKIPins(t)
 	dialErr, probeErr := errors.New("dial refused"), errors.New("probe refused")
 	conn, probe, closed := enrollmentTrustConnection(probeErr)
-	plaintextConnectFn = func(_ context.Context, addr string) (*grpcclient.AgentConnection, error) {
+	cliDial.ConnectPlaintext = func(_ context.Context, addr string) (*grpcclient.AgentConnection, error) {
 		if addr == "192.168.100.113:50051" {
 			return nil, dialErr
 		}
 		return conn, nil
 	}
 	err := runWithEnrollmentTarget(context.Background(), func() (*SelectedDevice, error) {
-		return nil, pinnedHostNoAuthenticatedEndpointError("thor", []string{"192.168.100.113:50051", "thor.local:50051"}, nil, false)
+		return nil, agentdial.PinnedHostNoAuthenticatedEndpointError("thor", []string{"192.168.100.113:50051", "thor.local:50051"}, nil, false)
 	}, func(*SelectedDevice) error {
 		t.Fatal("enrollment attempted without a live agent")
 		return nil
@@ -345,7 +347,7 @@ func TestEnrollmentTrustCancellationPreservesPins(t *testing.T) {
 			conn, probe, closed := enrollmentTrustConnection(nil)
 			probe.beforeProbe = cancel
 			dialCalls := 0
-			plaintextConnectFn = func(_ context.Context, addr string) (*grpcclient.AgentConnection, error) {
+			cliDial.ConnectPlaintext = func(_ context.Context, addr string) (*grpcclient.AgentConnection, error) {
 				dialCalls++
 				if phase != "candidate probe" || dialCalls != 1 || addr != "192.168.100.113:50051" {
 					t.Fatalf("unexpected dial %q after cancellation at %s", addr, phase)
@@ -353,7 +355,7 @@ func TestEnrollmentTrustCancellationPreservesPins(t *testing.T) {
 				return conn, nil
 			}
 			err := runWithEnrollmentTarget(ctx, func() (*SelectedDevice, error) {
-				return nil, pinnedHostNoAuthenticatedEndpointError("thor", []string{"192.168.100.113:50051", "thor.local:50051"}, nil, false)
+				return nil, agentdial.PinnedHostNoAuthenticatedEndpointError("thor", []string{"192.168.100.113:50051", "thor.local:50051"}, nil, false)
 			}, func(*SelectedDevice) error {
 				t.Fatal("enrollment attempted after cancellation")
 				return nil

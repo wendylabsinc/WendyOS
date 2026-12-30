@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
@@ -17,11 +18,11 @@ func usbPickerSightings() (stream, probe models.LANDevice, fixed string) {
 	stream = models.LANDevice{
 		ID: "board-1", DisplayName: "Brave Dolphin", Hostname: "brave-dolphin.local",
 		IPAddress: "fe80::a1b2%en7", Addresses: []string{"fe80::a1b2%en7"},
-		Port: defaultAgentPort, NetworkInterface: "en7", USB: "en7",
+		Port: agentdial.DefaultPort, NetworkInterface: "en7", USB: "en7",
 	}
 	probe = models.LANDevice{
 		DisplayName: "brave-dolphin", Hostname: "brave-dolphin.local",
-		IPAddress: fixed, Port: defaultAgentPort, NetworkInterface: "en7", USB: "en7",
+		IPAddress: fixed, Port: agentdial.DefaultPort, NetworkInterface: "en7", USB: "en7",
 	}
 	return stream, probe, fixed
 }
@@ -31,7 +32,7 @@ func usbPickerSightings() (stream, probe models.LANDevice, fixed string) {
 // the picker first.
 func TestPickerUSBRowShowsTheFixedUSBAddressInEitherOrder(t *testing.T) {
 	stream, probe, fixed := usbPickerSightings()
-	want := hostPort(fixed, defaultAgentPort)
+	want := agentdial.HostPort(fixed, agentdial.DefaultPort)
 
 	for _, order := range []struct {
 		name   string
@@ -58,7 +59,7 @@ func TestLANPickerItemShowsTheFixedUSBAddressAmongItsAddresses(t *testing.T) {
 	stream, _, fixed := usbPickerSightings()
 	stream.Addresses = []string{stream.IPAddress, fixed}
 
-	if got, want := lanPickerItem(stream, false, tui.ProbeOK).Address, hostPort(fixed, defaultAgentPort); got != want {
+	if got, want := lanPickerItem(stream, false, tui.ProbeOK).Address, agentdial.HostPort(fixed, agentdial.DefaultPort); got != want {
 		t.Errorf("row address = %q, want the fixed USB address %q", got, want)
 	}
 }
@@ -68,17 +69,17 @@ func TestLANPickerItemShowsTheFixedUSBAddressAmongItsAddresses(t *testing.T) {
 // USB address once a row shows it.
 func TestPickerAddressRankLeavesOtherRowsAlone(t *testing.T) {
 	t.Run("a later ordinary address does not replace the first", func(t *testing.T) {
-		first := models.LANDevice{ID: "pi", Hostname: "pi.local", IPAddress: "192.168.1.20", Port: defaultAgentPort}
+		first := models.LANDevice{ID: "pi", Hostname: "pi.local", IPAddress: "192.168.1.20", Port: agentdial.DefaultPort}
 		later := first
 		later.IPAddress = "10.0.0.9"
 		row := lanPickerItem(first, false, tui.ProbeOK)
 		mergePickerItem(&row, lanPickerItem(later, false, tui.ProbeOK))
-		if want := hostPort("192.168.1.20", defaultAgentPort); row.Address != want {
+		if want := agentdial.HostPort("192.168.1.20", agentdial.DefaultPort); row.Address != want {
 			t.Errorf("row address = %q, want the first address %q", row.Address, want)
 		}
 	})
 	t.Run("a board on USB without the fixed address shows what it did before", func(t *testing.T) {
-		dev := models.LANDevice{ID: "pi", Hostname: "pi.local", IPAddress: "192.168.1.20", Addresses: []string{"192.168.1.20", "fe80::a1b2%en7"}, Port: defaultAgentPort, USB: "en7"}
+		dev := models.LANDevice{ID: "pi", Hostname: "pi.local", IPAddress: "192.168.1.20", Addresses: []string{"192.168.1.20", "fe80::a1b2%en7"}, Port: agentdial.DefaultPort, USB: "en7"}
 		if got, want := lanPickerItem(dev, false, tui.ProbeOK).Address, preferredLANAddress(dev); got != want {
 			t.Errorf("row address = %q, want %q", got, want)
 		}
@@ -89,7 +90,7 @@ func TestPickerAddressRankLeavesOtherRowsAlone(t *testing.T) {
 		for range 2 {
 			mergePickerItem(&row, lanPickerItem(stream, false, tui.ProbeOK))
 		}
-		if want := hostPort(fixed, defaultAgentPort); row.Address != want {
+		if want := agentdial.HostPort(fixed, agentdial.DefaultPort); row.Address != want {
 			t.Errorf("row address = %q, want the fixed USB address %q", row.Address, want)
 		}
 	})

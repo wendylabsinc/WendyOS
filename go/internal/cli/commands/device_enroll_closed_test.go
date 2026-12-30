@@ -10,8 +10,8 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
 	"github.com/wendylabsinc/wendy/go/internal/cli/closedtest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudenroll"
-	"github.com/wendylabsinc/wendy/go/internal/shared/localkey"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/localkey"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc"
@@ -55,7 +55,7 @@ func TestEnrollClosedDeviceOverLocalKey(t *testing.T) {
 			auth := oidcEnrollmentAuth(t)
 			auth.CloudGRPC = serveTest(t, cloudSrv)
 
-			conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget("box", d.Addr), nil)
+			conn, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget("box", d.Addr), nil)
 			if err != nil {
 				t.Fatalf("ladder: %v", err)
 			}
@@ -168,14 +168,14 @@ func TestEnrollSelectionRefusesPlaintextForLocallyPinnedName(t *testing.T) {
 		agentpbv2.RegisterWendyProvisioningServiceServer(s, &acmeProvisioningServer{})
 	})
 	closed := closedtest.Start(t, closedDir(t, owner))
-	conn, _, err := dialAgentLadderWithCerts(ladderCtx(t), newDialTarget(pinKeyForAddr(open.Addr), closed.Addr), nil)
+	conn, _, err := cliDial.WithCerts(ladderCtx(t), cliDial.NewTarget(cliDial.PinKeyForAddr(open.Addr), closed.Addr), nil)
 	if err != nil {
 		t.Fatalf("pinning dial: %v", err)
 	}
 	conn.Close()
 
 	t.Run("wifi with cloud login", func(t *testing.T) {
-		target, handled, err := connectUnboundSetupTarget(withWiFiSetupSelection(ladderCtx(t)), pinKeyForAddr(open.Addr), open.Addr)
+		target, handled, err := connectUnboundSetupTarget(withWiFiSetupSelection(ladderCtx(t)), cliDial.PinKeyForAddr(open.Addr), open.Addr)
 		if target != nil {
 			defer target.Close()
 		}

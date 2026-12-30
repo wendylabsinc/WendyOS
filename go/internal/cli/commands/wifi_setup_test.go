@@ -10,12 +10,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -215,12 +217,12 @@ func TestWiFiSetupKeepsOrdinaryResolution(t *testing.T) {
 			}
 		}},
 		{name: "logged in, enrolled", loggedIn: true, state: "enrolled", check: func(t *testing.T, _ *SelectedDevice, err error) {
-			if !errors.Is(err, errEnrolledWithoutTLS) {
+			if !errors.Is(err, agentdial.ErrEnrolledWithoutTLS) {
 				t.Fatalf("enrolled plaintext answer was not refused: %v", err)
 			}
 		}},
 		{name: "logged in, unknown state", loggedIn: true, state: "unknown", check: func(t *testing.T, _ *SelectedDevice, err error) {
-			if !errors.Is(err, errEnrolledWithoutTLS) {
+			if !errors.Is(err, agentdial.ErrEnrolledWithoutTLS) {
 				t.Fatalf("unknown state was not refused: %v", err)
 			}
 		}},
@@ -446,7 +448,7 @@ func TestMCPWiFiDeviceReachesFirstBootDevice(t *testing.T) {
 				defer conn.Close()
 			}
 			if tc.wantIdentity {
-				if !errors.Is(err, errEnrolledWithoutTLS) {
+				if !errors.Is(err, agentdial.ErrEnrolledWithoutTLS) {
 					t.Fatalf("enrolled device: %v", err)
 				}
 				return

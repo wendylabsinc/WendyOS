@@ -13,8 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
@@ -452,9 +453,9 @@ func TestRunPostStartIfReady_IPv6FallbackIsBracketed(t *testing.T) {
 // host-side probes/hooks instead of dialing an address this machine cannot
 // reach.
 func TestResolveHookHost(t *testing.T) {
-	originalLookup := osLookupHostFn
-	t.Cleanup(func() { osLookupHostFn = originalLookup })
-	osLookupHostFn = func(_ context.Context, host string) ([]string, error) {
+	originalLookup := cliDial.LookupHost
+	t.Cleanup(func() { cliDial.LookupHost = originalLookup })
+	cliDial.LookupHost = func(_ context.Context, host string) ([]string, error) {
 		if host == "device-42.mesh.wendy.internal" {
 			return []string{"10.99.0.42"}, nil
 		}
@@ -604,7 +605,7 @@ func stubLANAddressReachable(t *testing.T, reachable bool) *[]string {
 // counts. A refused connection (nothing listens there) is not reachable, and
 // neither is a dial that times out.
 func TestLANAddressReachable(t *testing.T) {
-	if want := []int{defaultAgentPort + agentMTLSPortOffset, defaultAgentPort}; fmt.Sprint(cloudLANAgentPorts) != fmt.Sprint(want) {
+	if want := []int{agentdial.DefaultPort + agentdial.MTLSPortOffset, agentdial.DefaultPort}; fmt.Sprint(cloudLANAgentPorts) != fmt.Sprint(want) {
 		t.Fatalf("cloudLANAgentPorts = %v, want the agent's mTLS and plaintext ports %v", cloudLANAgentPorts, want)
 	}
 	original := cloudLANAgentPorts
@@ -651,13 +652,13 @@ func TestLANAddressReachable(t *testing.T) {
 // into 10.99/16 proves the desktop VPN is active, so the host-side postStart
 // hook must fire with that name rather than being suppressed.
 func TestRunPostStartIfReady_ActiveMeshVPNUsesMeshHostname(t *testing.T) {
-	originalLookup := osLookupHostFn
+	originalLookup := cliDial.LookupHost
 	originalOpen := browserOpen
 	t.Cleanup(func() {
-		osLookupHostFn = originalLookup
+		cliDial.LookupHost = originalLookup
 		browserOpen = originalOpen
 	})
-	osLookupHostFn = func(_ context.Context, host string) ([]string, error) {
+	cliDial.LookupHost = func(_ context.Context, host string) ([]string, error) {
 		if host != "device-215.mesh.wendy.internal" {
 			t.Fatalf("mesh lookup host = %q, want device-215.mesh.wendy.internal", host)
 		}

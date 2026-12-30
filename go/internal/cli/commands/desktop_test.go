@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/shared/unpin"
 	"net"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -19,6 +19,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/unpin"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -31,12 +32,12 @@ func TestDesktopSecureLANRequiresAuthenticationWithoutTryingPlaintext(t *testing
 	if !secure.RequiresMTLS || discovery.LANTarget(device).RequiresMTLS {
 		t.Fatal("discovered transport requirement lost")
 	}
-	original := plaintextConnectFn
-	plaintextConnectFn = func(context.Context, string) (*grpcclient.AgentConnection, error) {
+	original := cliDial.ConnectPlaintext
+	cliDial.ConnectPlaintext = func(context.Context, string) (*grpcclient.AgentConnection, error) {
 		t.Fatal("secure target attempted a plaintext connection")
 		return nil, nil
 	}
-	t.Cleanup(func() { plaintextConnectFn = original })
+	t.Cleanup(func() { cliDial.ConnectPlaintext = original })
 	for _, tt := range []struct {
 		name string
 		cfg  *config.Config
@@ -102,15 +103,15 @@ func TestDesktopSecureLANAuthenticatesSelectedAccountAtAdvertisedPort(t *testing
 }
 
 func TestDesktopPinRecoveryRequiresTypedRefusal(t *testing.T) {
-	refusal := refuseDevicePin(devicePinDiagnostic{hostname: "ci-iq8.local", heading: "identity changed"})
+	refusal := agentdial.RefuseDevicePin(agentdial.PinDiagnostic{Hostname: "ci-iq8.local", Heading: "identity changed"})
 	if got := dialfailure.PinRecovery(fmt.Errorf("connect: %w", refusal)); got != "ci-iq8.local" {
 		t.Fatal(got)
 	}
-	mismatch := spkiRefusal("ci-iq8.local", &devicepin.PinMismatchError{Key: "urn:wendy:org:77:asset:537"})
+	mismatch := agentdial.SpkiRefusal("ci-iq8.local", &devicepin.PinMismatchError{Key: "urn:wendy:org:77:asset:537"})
 	if got := dialfailure.PinRecovery(mismatch); got != "urn:wendy:org:77:asset:537" {
 		t.Fatal(got)
 	}
-	for _, err := range []error{nil, errors.New(refusal.Error()), refuseIdentity("unrelated refusal"), errors.New("no route to host")} {
+	for _, err := range []error{nil, errors.New(refusal.Error()), agentdial.RefuseIdentity("unrelated refusal"), errors.New("no route to host")} {
 		if got := dialfailure.PinRecovery(err); got != "" {
 			t.Fatalf("unexpected recovery: %q", got)
 		}
@@ -171,12 +172,12 @@ func TestDesktopSecureLANReachesMTLSListenerAbovePlaintextPort(t *testing.T) {
 	agentpb.RegisterWendyAgentServiceServer(server, versionOnlyAgent{os: "wendyos"})
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
-	original := plaintextConnectFn
-	plaintextConnectFn = func(context.Context, string) (*grpcclient.AgentConnection, error) {
+	original := cliDial.ConnectPlaintext
+	cliDial.ConnectPlaintext = func(context.Context, string) (*grpcclient.AgentConnection, error) {
 		t.Error("secure target attempted a plaintext connection")
 		return nil, errors.New("plaintext is not allowed here")
 	}
-	t.Cleanup(func() { plaintextConnectFn = original })
+	t.Cleanup(func() { cliDial.ConnectPlaintext = original })
 
 	device := discovery.LANTarget(models.LANDevice{IPAddress: "127.0.0.1", Port: plaintextPort, IsMTLS: true})
 	if !device.RequiresMTLS {

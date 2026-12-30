@@ -101,7 +101,7 @@ func fetchAgentManifestFrom(ctx context.Context, baseURL string) (*Manifest, err
 	return &m, nil
 }
 
-func fetchAgentManifest(ctx context.Context) (*Manifest, error) {
+func FetchAgentManifest(ctx context.Context) (*Manifest, error) {
 	return fetchAgentManifestFrom(ctx, osimage.BaseURL)
 }
 
@@ -151,7 +151,7 @@ func agentVersionFromManifest(m *Manifest, nightly bool) (string, error) {
 // ResolveVersion returns the latest wendy-agent version tag for the channel,
 // preferring the GCS manifest and falling back to GitHub releases on any GCS miss.
 func (r Resolver) ResolveVersion(ctx context.Context, nightly bool) (version, source string, err error) {
-	if m, mErr := fetchAgentManifest(ctx); mErr == nil {
+	if m, mErr := FetchAgentManifest(ctx); mErr == nil {
 		if v, vErr := agentVersionFromManifest(m, nightly); vErr == nil {
 			return v, "gcs", nil
 		}
@@ -229,7 +229,7 @@ func (r Resolver) DownloadFromGCS(ctx context.Context, baseURL string, m *Manife
 // app-bundle zip; on every other OS it's the extracted ELF binary. version is
 // the resolved version tag; source is "gcs" or "github".
 func (r Resolver) ResolveArtifact(ctx context.Context, osName, arch string, nightly bool) (payload []byte, version, source string, err error) {
-	if m, mErr := fetchAgentManifest(ctx); mErr == nil {
+	if m, mErr := FetchAgentManifest(ctx); mErr == nil {
 		bin, ver, dErr := r.DownloadFromGCS(ctx, osimage.BaseURL, m, osName, arch, nightly)
 		if dErr == nil {
 			return bin, ver, "gcs", nil

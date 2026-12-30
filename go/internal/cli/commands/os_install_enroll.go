@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -245,7 +246,7 @@ func prepareInstallEnrollmentAuth(ctx context.Context, auth *config.AuthConfig) 
 
 func printCloudAccessAnswer(auth *config.AuthConfig) {
 	answer := accessCloud
-	if org := strings.TrimSpace(tui.StripControl(cachedCloudOrganizationName(auth))); org != "" {
+	if org := strings.TrimSpace(tui.StripControl(agentdial.CachedCloudOrganizationName(auth))); org != "" {
 		answer += " (" + org + ")"
 	}
 	printAnswer(alsoOnPromptTerminal(os.Stdout), "Device access", answer, false)
@@ -388,7 +389,7 @@ func planACMEPreEnrollment(ctx context.Context, cfg *config.Config, opts preEnro
 func (p *acmePreEnrollPlan) mint(ctx context.Context, deviceName *string) (*acmeEnrollmentBake, error) {
 	asked := *deviceName
 	var state *acmeEnrollmentBake
-	retry := nameRetry{interactive: p.interactive, noTTYHint: noTTYHintInstall, validate: validateDeviceName, maxLen: maxDeviceNameLen, org: cachedCloudOrganizationName(p.auth)}
+	retry := nameRetry{interactive: p.interactive, noTTYHint: noTTYHintInstall, validate: validateDeviceName, maxLen: maxDeviceNameLen, org: agentdial.CachedCloudOrganizationName(p.auth)}
 	enrollErr := retryTakenDeviceName(deviceName, retry, func(name string) (err error) {
 		state, err = preEnrollACMEFn(ctx, p.auth, name)
 		return err

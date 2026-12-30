@@ -155,10 +155,10 @@ func TestWendyStatus_AuthReportsFailedLogin(t *testing.T) {
 	}
 }
 
-func TestAuthCertExpired_UnparseableCountsAsValid(t *testing.T) {
-	// Same rule as the mTLS ladder (commands.certExpired): an unreadable cert
-	// is still attempted, so it does not count as expired here either.
-	if authCertExpired(config.CertificateInfo{PemCertificate: "not a pem"}, time.Now()) {
-		t.Fatal("unparseable certificate reported as expired")
+func TestWendyStatus_UnreadableCertificateIsNotExpired(t *testing.T) {
+	// The mTLS ladder still attempts unreadable certificates.
+	s := New(authConfigWith("not a pem"), nil)
+	if state, err := s.authState(time.Now()); err != nil || state != "logged_in" {
+		t.Fatalf("state = %q, err = %v", state, err)
 	}
 }

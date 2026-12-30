@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/dialfailure"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
@@ -20,11 +21,11 @@ func TestDesktopFailureEvidence(t *testing.T) {
 	}{
 		{"signed out", config.ErrNotLoggedIn, failure.Info{Code: failure.AuthenticationRequired, Remedy: failure.SignIn}},
 		{"choose session", config.ErrMultipleSessions, failure.Info{Code: failure.AccountMismatch, Remedy: failure.ChooseAccount}},
-		{"expired login", tlsHandshakeRejectedError{expiredLogin: &expiredLogin{}}, failure.Info{Code: failure.CredentialsExpired, Remedy: failure.SignIn}},
-		{"local expiry", tlsHandshakeRejectedError{refreshReason: "local credential evidence"}, failure.Info{Code: failure.CredentialsExpired, Remedy: failure.SignIn}},
-		{"other account", tlsHandshakeRejectedError{refreshReason: "expired", switchStep: "select correct account"}, failure.Info{Code: failure.AccountMismatch, Remedy: failure.ChooseAccount}},
-		{"peer expiry is not local expiry", newTLSHandshakeRejectedError(errors.New("remote error: tls: expired certificate")), failure.Info{Code: failure.SecureConnectionRejected, Remedy: failure.CheckClock}},
-		{"org", orgMismatchDeviceError{}, failure.Info{Code: failure.AccountMismatch, Remedy: failure.ChooseAccount}},
+		{"expired login", agentdial.TLSHandshakeRejectedError{ExpiredLogin: &agentdial.ExpiredLogin{}}, failure.Info{Code: failure.CredentialsExpired, Remedy: failure.SignIn}},
+		{"local expiry", agentdial.TLSHandshakeRejectedError{RefreshReason: "local credential evidence"}, failure.Info{Code: failure.CredentialsExpired, Remedy: failure.SignIn}},
+		{"other account", agentdial.TLSHandshakeRejectedError{RefreshReason: "expired", SwitchStep: "select correct account"}, failure.Info{Code: failure.AccountMismatch, Remedy: failure.ChooseAccount}},
+		{"peer expiry is not local expiry", agentdial.NewTLSHandshakeRejectedError(errors.New("remote error: tls: expired certificate")), failure.Info{Code: failure.SecureConnectionRejected, Remedy: failure.CheckClock}},
+		{"org", agentdial.OrgMismatchDeviceError{}, failure.Info{Code: failure.AccountMismatch, Remedy: failure.ChooseAccount}},
 		{"cloud certificate", cloudCertError{code: cloudpb.CertificateErrorCode_CERTIFICATE_ERROR_UNAUTHORIZED}, failure.Info{Code: failure.AuthenticationRequired, Remedy: failure.SignIn}},
 		{"untyped diagnostic", errors.New("The available client certificates are expired"), failure.Info{Code: failure.Unknown, Remedy: failure.None}},
 		// DesktopNearby joins the browse error with its other sources' errors.

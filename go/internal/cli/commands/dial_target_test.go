@@ -18,11 +18,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 
 // setPinCache installs a deviceCacheLoadFn serving exactly entries, so a pin
@@ -33,20 +34,20 @@ func setPinCache(t *testing.T, entries ...discoverycache.Entry) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "devices.json")
 	seedDeviceCache(t, path, entries...)
-	orig := deviceCacheLoadFn
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
-	t.Cleanup(func() { deviceCacheLoadFn = orig })
+	orig := cliDial.LoadCache
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) { return discoverycache.LoadFrom(path) }
+	t.Cleanup(func() { cliDial.LoadCache = orig })
 }
 
 // setFailingPinCache installs a deviceCacheLoadFn that cannot open the cache at
 // all — the degradation path every pin lookup must survive.
 func setFailingPinCache(t *testing.T) {
 	t.Helper()
-	orig := deviceCacheLoadFn
-	deviceCacheLoadFn = func() (*discoverycache.Cache, error) {
+	orig := cliDial.LoadCache
+	cliDial.LoadCache = func() (*discoverycache.Cache, error) {
 		return nil, errors.New("device cache unavailable")
 	}
-	t.Cleanup(func() { deviceCacheLoadFn = orig })
+	t.Cleanup(func() { cliDial.LoadCache = orig })
 }
 
 // setPinConfig installs a config through the loadConfigForPinFn seam so a pin
@@ -54,9 +55,9 @@ func setFailingPinCache(t *testing.T) {
 func setPinConfig(t *testing.T, pins map[string]config.DevicePin) {
 	t.Helper()
 	cfg := &config.Config{DevicePins: pins}
-	orig := loadConfigForPinFn
-	loadConfigForPinFn = func() (*config.Config, error) { return cfg, nil }
-	t.Cleanup(func() { loadConfigForPinFn = orig })
+	orig := cliDial.LoadPinConfig
+	cliDial.LoadPinConfig = func() (*config.Config, error) { return cfg, nil }
+	t.Cleanup(func() { cliDial.LoadPinConfig = orig })
 }
 
 // TestPinCandidateKeysSingleKeyWithoutCache: with nothing cached under the
@@ -65,13 +66,13 @@ func setPinConfig(t *testing.T, pins map[string]config.DevicePin) {
 func TestPinCandidateKeysSingleKeyWithoutCache(t *testing.T) {
 	setPinCache(t) // empty cache, no entries at all
 
-	got := pinCandidateKeys("wendyos-calm-zinnia.local")
+	got := cliDial.PinCandidateKeys("wendyos-calm-zinnia.local")
 	want := []string{"wendyos-calm-zinnia.local"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("pinCandidateKeys = %q, want %q — an empty cache must degrade to the single dialled key", got, want)
 	}
 
-	if keys := pinCandidateKeys(""); len(keys) != 0 {
+	if keys := cliDial.PinCandidateKeys(""); len(keys) != 0 {
 		t.Fatalf("pinCandidateKeys(\"\") = %q, want none — an empty key disables pin enforcement", keys)
 	}
 }
@@ -89,7 +90,7 @@ func TestPinCandidateKeysAddsMeshThenDisplayName(t *testing.T) {
 		MeshName:    "calm-zinnia.acme.mesh.wendy.internal",
 	})
 
-	got := pinCandidateKeys("wendyos-calm-zinnia.local")
+	got := cliDial.PinCandidateKeys("wendyos-calm-zinnia.local")
 	want := []string{"wendyos-calm-zinnia.local", "calm-zinnia.acme.mesh.wendy.internal", "calm-zinnia"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("pinCandidateKeys = %q, want %q (dialled key, then mesh name, then display name)", got, want)
@@ -102,7 +103,7 @@ func TestPinCandidateKeysAddsMeshThenDisplayName(t *testing.T) {
 		DisplayName: "WendyOS-Calm-Zinnia",
 		Hostname:    "wendyos-calm-zinnia.local",
 	})
-	got = pinCandidateKeys("wendyos-calm-zinnia.local")
+	got = cliDial.PinCandidateKeys("wendyos-calm-zinnia.local")
 	want = []string{"wendyos-calm-zinnia.local"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("pinCandidateKeys = %q, want %q — empties dropped and the dialled key never repeated", got, want)
@@ -114,13 +115,13 @@ func TestPinCandidateKeysAddsMeshThenDisplayName(t *testing.T) {
 func TestExpectedIdentityIgnoresDiscoveryAliases(t *testing.T) {
 	setPinCache(t, discoverycache.Entry{Hostname: "wendyos-calm-zinnia.local", DisplayName: "calm-zinnia", MeshName: "calm-zinnia.acme.mesh.wendy.internal"})
 	setPinConfig(t, map[string]config.DevicePin{"calm-zinnia.acme.mesh.wendy.internal": {OrgID: 7, AssetID: "42", Source: config.PinSourceCloud}})
-	if got := expectedIdentityFor("wendyos-calm-zinnia.local"); got != nil {
+	if got := cliDial.ExpectedIdentityFor("wendyos-calm-zinnia.local"); got != nil {
 		t.Fatalf("discovery alias supplied an identity for an unbound hostname: %+v", got)
 	}
-	if target := newDialTarget("wendyos-calm-zinnia.local", "10.0.0.9:50051"); target.Expected != nil || target.pinned() {
+	if target := cliDial.NewTarget("wendyos-calm-zinnia.local", "10.0.0.9:50051"); target.Expected != nil || target.Pinned() {
 		t.Fatalf("discovery alias supplied a selected-name binding: %+v", target)
 	}
-	if got := expectedIdentityFor("calm-zinnia.acme.mesh.wendy.internal"); got == nil || got.EntityID != "42" {
+	if got := cliDial.ExpectedIdentityFor("calm-zinnia.acme.mesh.wendy.internal"); got == nil || got.EntityID != "42" {
 		t.Fatalf("explicitly selected Cloud name lost its binding: %+v", got)
 	}
 }
@@ -132,11 +133,11 @@ func TestLookupPinUsesOnlySelectedName(t *testing.T) {
 				setPinCache(t, discoverycache.Entry{Hostname: "robot-a.local", DisplayName: "robot-b", MeshName: "robot-c.mesh.wendy.internal"})
 				want := config.DevicePin{OrgID: 7, AssetID: asset, Source: source}
 				setPinConfig(t, map[string]config.DevicePin{"robot-a": want, "robot-b": {OrgID: 7, AssetID: "42", Source: config.PinSourceCloud}, "robot-c.mesh.wendy.internal": {OrgID: 7, AssetID: "43", Source: config.PinSourceCloud}})
-				cfg, err := loadConfigForPinFn()
+				cfg, err := cliDial.LoadPinConfig()
 				if err != nil {
 					t.Fatal(err)
 				}
-				got, key, ok := lookupPin(cfg, "robot-a.local")
+				got, key, ok := agentdial.LookupPin(cfg, "robot-a.local")
 				if !ok || got != want || key != "robot-a.local" {
 					t.Fatalf("discovery replaced selected-name binding: got=%+v key=%q found=%v", got, key, ok)
 				}
@@ -156,26 +157,26 @@ func TestLookupPinCacheFailureDegradesToSingleKey(t *testing.T) {
 		// Reachable only via the cache's aliases, which are unavailable here.
 		"calm-zinnia": {OrgID: 7, AssetID: "43", Source: config.PinSourceCloud},
 	})
-	cfg, err := loadConfigForPinFn()
+	cfg, err := cliDial.LoadPinConfig()
 	if err != nil {
 		t.Fatalf("loadConfigForPinFn: %v", err)
 	}
 
-	if got := pinCandidateKeys("wendyos-calm-zinnia.local"); !reflect.DeepEqual(got, []string{"wendyos-calm-zinnia.local"}) {
+	if got := cliDial.PinCandidateKeys("wendyos-calm-zinnia.local"); !reflect.DeepEqual(got, []string{"wendyos-calm-zinnia.local"}) {
 		t.Fatalf("pinCandidateKeys = %q, want just the dialled key when the cache cannot be opened", got)
 	}
 
-	pin, key, ok := lookupPin(cfg, "wendyos-calm-zinnia.local")
+	pin, key, ok := agentdial.LookupPin(cfg, "wendyos-calm-zinnia.local")
 	if !ok {
 		t.Fatal("lookupPin reported UNPINNED because the cache could not be opened; a cache failure must never disable enforcement for a host that is pinned under its own key")
 	}
 	if key != "wendyos-calm-zinnia.local" || pin.AssetID != "42" {
 		t.Fatalf("lookupPin = %+v under %q, want the dialled key's pin (asset 42)", pin, key)
 	}
-	if got := expectedIdentityFor("wendyos-calm-zinnia.local"); got == nil || got.EntityID != "42" {
+	if got := cliDial.ExpectedIdentityFor("wendyos-calm-zinnia.local"); got == nil || got.EntityID != "42" {
 		t.Fatalf("expectedIdentityFor = %+v, want asset 42 — the constraint must survive a cache failure", got)
 	}
-	if !newDialTarget("wendyos-calm-zinnia.local", "10.0.0.9:50051").pinned() {
+	if !cliDial.NewTarget("wendyos-calm-zinnia.local", "10.0.0.9:50051").Pinned() {
 		t.Fatal("dialTarget.pinned = false after a cache failure; the pinned host would be offered the plaintext rung")
 	}
 }
@@ -188,10 +189,10 @@ func TestPinnedSelectedName(t *testing.T) {
 		t.Run(key, func(t *testing.T) {
 			setPinConfig(t, map[string]config.DevicePin{key: {OrgID: 7, CloudGRPC: "grpc.wendy.dev:443"}})
 			want := key == "wendyos-calm-zinnia"
-			if got := newDialTarget("wendyos-calm-zinnia.local", "10.0.0.9:50051").pinned(); got != want {
+			if got := cliDial.NewTarget("wendyos-calm-zinnia.local", "10.0.0.9:50051").Pinned(); got != want {
 				t.Fatalf("pinned=%v, want %v for binding under %q", got, want, key)
 			}
-			if got := expectedIdentityFor("wendyos-calm-zinnia.local"); got != nil {
+			if got := cliDial.ExpectedIdentityFor("wendyos-calm-zinnia.local"); got != nil {
 				t.Fatalf("organization-only binding supplied device identity: %+v", got)
 			}
 		})
@@ -231,11 +232,11 @@ func TestExpectedIdentityFor(t *testing.T) {
 			if tc.pin != nil {
 				cfg.DevicePins = map[string]config.DevicePin{"orin": *tc.pin}
 			}
-			orig := loadConfigForPinFn
-			loadConfigForPinFn = func() (*config.Config, error) { return cfg, nil }
-			t.Cleanup(func() { loadConfigForPinFn = orig })
+			orig := cliDial.LoadPinConfig
+			cliDial.LoadPinConfig = func() (*config.Config, error) { return cfg, nil }
+			t.Cleanup(func() { cliDial.LoadPinConfig = orig })
 
-			got := expectedIdentityFor("orin.local")
+			got := cliDial.ExpectedIdentityFor("orin.local")
 			switch {
 			case tc.want == nil && got != nil:
 				t.Fatalf("expectedIdentityFor = %+v, want nil (an unconstrained dial)", *got)
@@ -249,11 +250,11 @@ func TestExpectedIdentityFor(t *testing.T) {
 			// mere existence — asset or not — is what forbids the plaintext
 			// rung. A pin with no asset still means "this host has answered
 			// mTLS before".
-			target := newDialTarget("orin.local", "10.0.0.9:50051")
+			target := cliDial.NewTarget("orin.local", "10.0.0.9:50051")
 			if (target.Expected == nil) != (tc.want == nil) {
 				t.Fatalf("newDialTarget Expected = %v, want the same constraint as expectedIdentityFor (%v)", target.Expected, tc.want)
 			}
-			if want := tc.pin != nil; target.pinned() != want {
+			if want := tc.pin != nil; target.Pinned() != want {
 				t.Fatalf("dialTarget.pinned = %v, want %v", !want, want)
 			}
 			if target.Addr != "10.0.0.9:50051" || target.PinKey != "orin.local" {
@@ -283,18 +284,18 @@ func TestPinnedHostSkipsPlaintextRung(t *testing.T) {
 	addr := deadAgentAddr(t)
 
 	plaintextCalls := 0
-	origPlaintext := plaintextConnectFn
-	plaintextConnectFn = func(ctx context.Context, address string) (*grpcclient.AgentConnection, error) {
+	origPlaintext := cliDial.ConnectPlaintext
+	cliDial.ConnectPlaintext = func(ctx context.Context, address string) (*grpcclient.AgentConnection, error) {
 		plaintextCalls++
 		return grpcclient.NewFromConn(nil), nil
 	}
-	t.Cleanup(func() { plaintextConnectFn = origPlaintext })
+	t.Cleanup(func() { cliDial.ConnectPlaintext = origPlaintext })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	target := newDialTarget("orin.local", addr)
-	conn, mtlsErr, err := dialAgentLadderWithCerts(ctx, target, []config.CertificateInfo{selfSignedCLICert(t, 7)})
+	target := cliDial.NewTarget("orin.local", addr)
+	conn, mtlsErr, err := cliDial.WithCerts(ctx, target, []config.CertificateInfo{selfSignedCLICert(t, 7)})
 	if conn != nil {
 		conn.Close()
 	}
@@ -312,10 +313,10 @@ func TestPinnedHostSkipsPlaintextRung(t *testing.T) {
 	// so no certificate arrived and nothing was compared against the pin. It
 	// must still block the unauthenticated fallback (that is what this test is
 	// about) while telling the user the truth about why.
-	if !errors.Is(err, errNoAuthenticatedEndpoint) {
+	if !errors.Is(err, agentdial.ErrNoAuthenticatedEndpoint) {
 		t.Fatalf("err = %v, want errNoAuthenticatedEndpoint", err)
 	}
-	if !blocksUnauthenticatedFallback(err) {
+	if !agentdial.BlocksUnauthenticatedFallback(err) {
 		t.Fatalf("err = %v must still forbid reaching this pinned device unauthenticated", err)
 	}
 	if !strings.Contains(err.Error(), "orin.local") {
@@ -332,7 +333,7 @@ func TestPinnedHostSkipsPlaintextRung(t *testing.T) {
 	// The load-bearing assertion for the guard's independence: this failure is
 	// NOT a cert rejection, so the pre-existing isCertRejectionError branch
 	// would have fallen straight through to plaintext.
-	if isCertRejectionError("192.168.2.253:50052", mtlsErr) {
+	if agentdial.IsCertRejectionError("192.168.2.253:50052", mtlsErr) {
 		t.Fatalf("mtlsErr = %v is a cert rejection; this test must exercise the transport-error shape that otherwise reaches the plaintext rung", mtlsErr)
 	}
 }
@@ -357,28 +358,28 @@ func TestPlaintextGuardUsesTheTargetsResolvedPin(t *testing.T) {
 	}})
 	setPinCache(t)
 
-	target := newDialTarget("orin.local", deadAgentAddr(t))
-	if !target.pinned() {
+	target := cliDial.NewTarget("orin.local", deadAgentAddr(t))
+	if !target.Pinned() {
 		t.Fatal("test precondition: orin.local must be pinned at the moment the target is built")
 	}
 
 	// The pin vanishes after the target is resolved and before the ladder
 	// reaches its last rung.
-	origLoad := loadConfigForPinFn
-	loadConfigForPinFn = func() (*config.Config, error) { return &config.Config{}, nil }
-	t.Cleanup(func() { loadConfigForPinFn = origLoad })
+	origLoad := cliDial.LoadPinConfig
+	cliDial.LoadPinConfig = func() (*config.Config, error) { return &config.Config{}, nil }
+	t.Cleanup(func() { cliDial.LoadPinConfig = origLoad })
 
 	plaintextCalls := 0
-	origPlaintext := plaintextConnectFn
-	plaintextConnectFn = func(context.Context, string) (*grpcclient.AgentConnection, error) {
+	origPlaintext := cliDial.ConnectPlaintext
+	cliDial.ConnectPlaintext = func(context.Context, string) (*grpcclient.AgentConnection, error) {
 		plaintextCalls++
 		return grpcclient.NewFromConn(nil), nil
 	}
-	t.Cleanup(func() { plaintextConnectFn = origPlaintext })
+	t.Cleanup(func() { cliDial.ConnectPlaintext = origPlaintext })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	conn, _, err := dialAgentLadderWithCerts(ctx, target, []config.CertificateInfo{selfSignedCLICert(t, 7)})
+	conn, _, err := cliDial.WithCerts(ctx, target, []config.CertificateInfo{selfSignedCLICert(t, 7)})
 	if conn != nil {
 		conn.Close()
 	}
@@ -386,7 +387,7 @@ func TestPlaintextGuardUsesTheTargetsResolvedPin(t *testing.T) {
 	if plaintextCalls != 0 {
 		t.Fatalf("plaintext rung attempted %d times for a target that was pinned when the connect started; the guard re-read pin state instead of using the dial's own resolution", plaintextCalls)
 	}
-	if err == nil || !errors.Is(err, errNoAuthenticatedEndpoint) {
+	if err == nil || !errors.Is(err, agentdial.ErrNoAuthenticatedEndpoint) {
 		t.Fatalf("err = %v, want the pinned-host refusal", err)
 	}
 	// The refusal still names the key the governing pin was filed under, from
@@ -409,25 +410,25 @@ func TestWrongDeviceAbortsLadder(t *testing.T) {
 	// As above: an explicit empty cache, so no alias key can turn this
 	// deliberately-unpinned host into a pinned one.
 	setPinCache(t)
-	if newDialTarget("orin.local", "10.0.0.9:50051").pinned() {
+	if cliDial.NewTarget("orin.local", "10.0.0.9:50051").Pinned() {
 		t.Fatal("test precondition: orin.local must be unpinned, so only the abort can refuse plaintext")
 	}
 
-	origMismatch := identityMismatchFn
+	origMismatch := cliDial.IdentityMismatch
 	mismatchReads := 0
-	identityMismatchFn = func(*grpcclient.AgentConnection) (*certs.IdentityMismatchError, bool) {
+	cliDial.IdentityMismatch = func(*grpcclient.AgentConnection) (*certs.IdentityMismatchError, bool) {
 		mismatchReads++
 		return &certs.IdentityMismatchError{WantOrg: 7, WantAsset: "42", GotOrg: 7, GotAsset: "43"}, true
 	}
 	plaintextCalls := 0
-	origPlaintext := plaintextConnectFn
-	plaintextConnectFn = func(ctx context.Context, address string) (*grpcclient.AgentConnection, error) {
+	origPlaintext := cliDial.ConnectPlaintext
+	cliDial.ConnectPlaintext = func(ctx context.Context, address string) (*grpcclient.AgentConnection, error) {
 		plaintextCalls++
 		return grpcclient.NewFromConn(nil), nil
 	}
 	t.Cleanup(func() {
-		identityMismatchFn = origMismatch
-		plaintextConnectFn = origPlaintext
+		cliDial.IdentityMismatch = origMismatch
+		cliDial.ConnectPlaintext = origPlaintext
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -435,12 +436,12 @@ func TestWrongDeviceAbortsLadder(t *testing.T) {
 
 	// Two certs × two ports = four rungs if the ladder kept going.
 	allCerts := []config.CertificateInfo{selfSignedCLICert(t, 7), selfSignedCLICert(t, 9)}
-	target := dialTarget{
+	target := agentdial.Target{
 		PinKey:   "orin.local",
 		Addr:     deadAgentAddr(t),
 		Expected: &certs.WendyIdentity{OrgID: 7, EntityType: "asset", EntityID: "42"},
 	}
-	conn, mtlsErr, err := dialAgentLadderWithCerts(ctx, target, allCerts)
+	conn, mtlsErr, err := cliDial.WithCerts(ctx, target, allCerts)
 	if conn != nil {
 		conn.Close()
 	}
@@ -457,7 +458,7 @@ func TestWrongDeviceAbortsLadder(t *testing.T) {
 	if err == nil {
 		t.Fatal("ladder returned no error for a wrong-device rejection")
 	}
-	for _, want := range []string{`device "orin.local" identity changed`, "asset 42 in organization 7", "asset 43 in organization 7", "reinstalled or re-enrolled", changedIdentityStep} {
+	for _, want := range []string{`device "orin.local" identity changed`, "asset 42 in organization 7", "asset 43 in organization 7", "reinstalled or re-enrolled", agentdial.ChangedIdentityStep} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("err = %v, want the identity refusal to include %q", err, want)
 		}
@@ -484,12 +485,12 @@ func TestRefusalNamesTheKeyTheGoverningPinIsFiledUnder(t *testing.T) {
 
 	t.Run("the target carries the matched key", func(t *testing.T) {
 		setUp(t)
-		target := newDialTarget("wendyos-calm-zinnia.local", "10.0.0.9:50051")
+		target := cliDial.NewTarget("wendyos-calm-zinnia.local", "10.0.0.9:50051")
 		if target.PinnedKey != "wendyos-calm-zinnia.local" {
 			t.Fatalf("PinnedKey = %q, want \"wendyos-calm-zinnia.local\" — the key the pin is actually filed under", target.PinnedKey)
 		}
-		if target.refusalKey() != "wendyos-calm-zinnia.local" {
-			t.Fatalf("refusalKey = %q, want \"wendyos-calm-zinnia.local\"", target.refusalKey())
+		if target.RefusalKey() != "wendyos-calm-zinnia.local" {
+			t.Fatalf("refusalKey = %q, want \"wendyos-calm-zinnia.local\"", target.RefusalKey())
 		}
 		if target.Expected == nil || target.Expected.EntityID != "42" {
 			t.Fatalf("Expected = %v, want the selected name's asset 42 still enforced", target.Expected)
@@ -498,21 +499,21 @@ func TestRefusalNamesTheKeyTheGoverningPinIsFiledUnder(t *testing.T) {
 
 	t.Run("a wrong-device refusal names it", func(t *testing.T) {
 		setUp(t)
-		origMismatch := identityMismatchFn
-		identityMismatchFn = func(*grpcclient.AgentConnection) (*certs.IdentityMismatchError, bool) {
+		origMismatch := cliDial.IdentityMismatch
+		cliDial.IdentityMismatch = func(*grpcclient.AgentConnection) (*certs.IdentityMismatchError, bool) {
 			return &certs.IdentityMismatchError{WantOrg: 7, WantAsset: "42", GotOrg: 7, GotAsset: "43"}, true
 		}
-		origPlaintext := plaintextConnectFn
-		plaintextConnectFn = func(context.Context, string) (*grpcclient.AgentConnection, error) {
+		origPlaintext := cliDial.ConnectPlaintext
+		cliDial.ConnectPlaintext = func(context.Context, string) (*grpcclient.AgentConnection, error) {
 			t.Error("plaintext rung attempted after a wrong-device rejection")
 			return grpcclient.NewFromConn(nil), nil
 		}
-		t.Cleanup(func() { identityMismatchFn, plaintextConnectFn = origMismatch, origPlaintext })
+		t.Cleanup(func() { cliDial.IdentityMismatch, cliDial.ConnectPlaintext = origMismatch, origPlaintext })
 
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		target := newDialTarget("wendyos-calm-zinnia.local", deadAgentAddr(t))
-		conn, _, err := dialAgentLadderWithCerts(ctx, target, []config.CertificateInfo{selfSignedCLICert(t, 7)})
+		target := cliDial.NewTarget("wendyos-calm-zinnia.local", deadAgentAddr(t))
+		conn, _, err := cliDial.WithCerts(ctx, target, []config.CertificateInfo{selfSignedCLICert(t, 7)})
 		if conn != nil {
 			conn.Close()
 		}
@@ -526,17 +527,17 @@ func TestRefusalNamesTheKeyTheGoverningPinIsFiledUnder(t *testing.T) {
 
 	t.Run("an unauthenticated-fallback refusal names it", func(t *testing.T) {
 		setUp(t)
-		origPlaintext := plaintextConnectFn
-		plaintextConnectFn = func(context.Context, string) (*grpcclient.AgentConnection, error) {
+		origPlaintext := cliDial.ConnectPlaintext
+		cliDial.ConnectPlaintext = func(context.Context, string) (*grpcclient.AgentConnection, error) {
 			t.Error("plaintext rung attempted for a pinned host")
 			return grpcclient.NewFromConn(nil), nil
 		}
-		t.Cleanup(func() { plaintextConnectFn = origPlaintext })
+		t.Cleanup(func() { cliDial.ConnectPlaintext = origPlaintext })
 
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		target := newDialTarget("wendyos-calm-zinnia.local", deadAgentAddr(t))
-		conn, _, err := dialAgentLadderWithCerts(ctx, target, []config.CertificateInfo{selfSignedCLICert(t, 7)})
+		target := cliDial.NewTarget("wendyos-calm-zinnia.local", deadAgentAddr(t))
+		conn, _, err := cliDial.WithCerts(ctx, target, []config.CertificateInfo{selfSignedCLICert(t, 7)})
 		if conn != nil {
 			conn.Close()
 		}
@@ -567,13 +568,13 @@ func TestRefusalNamesTheKeyTheGoverningPinIsFiledUnder(t *testing.T) {
 func TestSPKIMismatchAbortsLadderAndNamesUnpin(t *testing.T) {
 	setTempConfig(t, &config.Config{}) // no config pins at all
 	setPinCache(t)
-	if newDialTarget("orin.local", "10.0.0.9:50051").pinned() {
+	if cliDial.NewTarget("orin.local", "10.0.0.9:50051").Pinned() {
 		t.Fatal("test precondition: orin.local must be unpinned in config")
 	}
 
 	pinReads := 0
-	origPin := pinMismatchFn
-	pinMismatchFn = func(*grpcclient.AgentConnection) (*devicepin.PinMismatchError, bool) {
+	origPin := cliDial.PinMismatch
+	cliDial.PinMismatch = func(*grpcclient.AgentConnection) (*devicepin.PinMismatchError, bool) {
 		pinReads++
 		return &devicepin.PinMismatchError{
 			Key: "urn:wendy:org:7:asset:42", DisplayName: "orin",
@@ -581,22 +582,22 @@ func TestSPKIMismatchAbortsLadderAndNamesUnpin(t *testing.T) {
 		}, true
 	}
 	plaintextCalls := 0
-	origPlaintext := plaintextConnectFn
-	plaintextConnectFn = func(context.Context, string) (*grpcclient.AgentConnection, error) {
+	origPlaintext := cliDial.ConnectPlaintext
+	cliDial.ConnectPlaintext = func(context.Context, string) (*grpcclient.AgentConnection, error) {
 		plaintextCalls++
 		return grpcclient.NewFromConn(nil), nil
 	}
-	t.Cleanup(func() { pinMismatchFn, plaintextConnectFn = origPin, origPlaintext })
+	t.Cleanup(func() { cliDial.PinMismatch, cliDial.ConnectPlaintext = origPin, origPlaintext })
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
 	// Two certs × two ports = four rungs if the ladder kept going.
 	allCerts := []config.CertificateInfo{selfSignedCLICert(t, 7), selfSignedCLICert(t, 9)}
-	target := newDialTarget("orin.local", deadAgentAddr(t))
+	target := cliDial.NewTarget("orin.local", deadAgentAddr(t))
 	// An explicit inventory expectation exists even without a local config pin.
 	target.Expected = &certs.WendyIdentity{OrgID: 7, EntityType: certs.EntityAsset, EntityID: "42"}
-	conn, mtlsErr, err := dialAgentLadderWithCerts(ctx, target, allCerts)
+	conn, mtlsErr, err := cliDial.WithCerts(ctx, target, allCerts)
 	if conn != nil {
 		conn.Close()
 	}
@@ -612,7 +613,7 @@ func TestSPKIMismatchAbortsLadderAndNamesUnpin(t *testing.T) {
 	}
 	// The refusal names the store's key, the only name that reaches the entry,
 	// and says how to accept the new key.
-	if !strings.Contains(err.Error(), "urn:wendy:org:7:asset:42") || !strings.Contains(err.Error(), changedKeyStep) {
+	if !strings.Contains(err.Error(), "urn:wendy:org:7:asset:42") || !strings.Contains(err.Error(), agentdial.ChangedKeyStep) {
 		t.Fatalf("err = %v, want the SPKI refusal naming the identity and how to accept the new key", err)
 	}
 	// The host is still what the user recognises, so the refusal must keep
@@ -620,7 +621,7 @@ func TestSPKIMismatchAbortsLadderAndNamesUnpin(t *testing.T) {
 	if !strings.Contains(err.Error(), "orin.local") {
 		t.Fatalf("err = %v no longer names the host the user dialed", err)
 	}
-	if !errors.Is(err, errDeviceIdentityRefused) {
+	if !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 		t.Fatalf("err = %v does not read as an identity refusal; the picker's BLE fallback would take it for an unreachable device", err)
 	}
 	if mtlsErr == nil {
@@ -633,7 +634,7 @@ func TestSPKIMismatchAbortsLadderAndNamesUnpin(t *testing.T) {
 // must not say the device presented a different identity. A changed identity
 // keeps its wording.
 func TestChangedKeyWarningDoesNotClaimADifferentIdentity(t *testing.T) {
-	keyChange := spkiRefusal("orin.local", &devicepin.PinMismatchError{
+	keyChange := agentdial.SpkiRefusal("orin.local", &devicepin.PinMismatchError{
 		Key: "urn:wendy:org:7:asset:42", DisplayName: "orin", Want: "sha256:aaa", Got: "sha256:bbb",
 	})
 	wantKey := `Warning: device "orin.local" certificate key changed.
@@ -650,11 +651,11 @@ To accept the new key, run this command once in a terminal and confirm.`
 	}
 	// The confirmation prompt shows the same warning, without the step.
 	if diagnostic, accept := confirmableIdentityChange(keyChange); accept == nil ||
-		!strings.HasPrefix(wantKey, diagnostic.changedIdentityWarning(false)+"\n\nTo accept the new key") {
+		!strings.HasPrefix(wantKey, diagnostic.ChangedIdentityWarning(nil)+"\n\nTo accept the new key") {
 		t.Errorf("the warning shown before the confirmation differs from the refusal:\n%+v", diagnostic)
 	}
 
-	identityChange := identityRefusal("orin.local", &certs.IdentityMismatchError{WantOrg: 7, WantAsset: "42", GotOrg: 7, GotAsset: "43"})
+	identityChange := agentdial.IdentityRefusal("orin.local", &certs.IdentityMismatchError{WantOrg: 7, WantAsset: "42", GotOrg: 7, GotAsset: "43"})
 	wantIdentity := `Warning: device "orin.local" identity changed.
 It presented a different identity than the one this CLI saved for it.
 The device may have been reinstalled or re-enrolled, or something else may be answering in its place.
@@ -751,12 +752,12 @@ func TestPinKeyDerivationIsUnchangedForEveryAddress(t *testing.T) {
 		"rpi5.local:50051": "rpi5.local",
 		"192.168.2.253":    "192.168.2.253",
 	} {
-		if got := pinKeyForAddr(addr); got != want {
+		if got := cliDial.PinKeyForAddr(addr); got != want {
 			t.Errorf("pinKeyForAddr(%q) = %q, want %q", addr, got, want)
 		}
 	}
 	for _, addr := range []string{"127.0.0.1:50051", "localhost:50051"} {
-		if pinKeyForAddr(addr) == "" {
+		if cliDial.PinKeyForAddr(addr) == "" {
 			t.Errorf("pinKeyForAddr(%q) is empty; that would disarm the downgrade guard", addr)
 		}
 	}

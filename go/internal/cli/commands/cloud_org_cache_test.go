@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 )
 
@@ -46,7 +48,7 @@ func TestCloudOrganizationNameCacheRefreshAndOffline(t *testing.T) {
 		t.Fatalf("lookup = %q", got)
 	}
 	// Reads always load the file, proving the name survives the next invocation.
-	if got := cachedCloudOrganizationName(auth); got != name {
+	if got := agentdial.CachedCloudOrganizationName(auth); got != name {
 		t.Fatalf("persisted name = %q", got)
 	}
 	name = "Renamed Robotics"
@@ -136,7 +138,7 @@ func TestCloudOrganizationNameCacheIdentityScopeAndImmediateLabels(t *testing.T)
 	}
 	items := authPickerItems(&config.Config{Auth: auths}, nil)
 	for i := range auths {
-		if got := cachedCloudOrganizationName(&auths[i]); got != names[i] {
+		if got := agentdial.CachedCloudOrganizationName(&auths[i]); got != names[i] {
 			t.Fatalf("cache scope %d = %q, want %q", i, got, names[i])
 		}
 		if items[i].Name != names[i] {
@@ -179,11 +181,11 @@ func TestCloudOrganizationNameCacheCorruption(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "organization-names.json"), []byte(bad), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if cachedCloudOrganizationName(auth) != "" {
+		if agentdial.CachedCloudOrganizationName(auth) != "" {
 			t.Fatal("used corrupt cache")
 		}
 		cacheCloudOrganizationName(auth.CloudGRPC, auth.OrganizationKey(), "Recovered")
-		if cachedCloudOrganizationName(auth) != "Recovered" {
+		if agentdial.CachedCloudOrganizationName(auth) != "Recovered" {
 			t.Fatal("could not recover corrupt cache")
 		}
 	}

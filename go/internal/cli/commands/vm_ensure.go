@@ -4,16 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
-	"github.com/wendylabsinc/wendy/go/internal/shared/pintarget"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/nearby"
+	"github.com/wendylabsinc/wendy/go/internal/shared/pintarget"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc/codes"
@@ -56,9 +57,9 @@ func waitForSimulatorAgent(ctx context.Context, name, addr string, budget time.D
 // simulatorAuthenticationFailed distinguishes a responding peer rejecting
 // authentication from an agent that has not started listening yet.
 func simulatorAuthenticationFailed(err error) bool {
-	var orgMismatch orgMismatchDeviceError
-	return errors.Is(err, errDeviceIdentityRefused) ||
-		errors.Is(err, errTLSHandshakeRejected) ||
+	var orgMismatch agentdial.OrgMismatchDeviceError
+	return errors.Is(err, agentdial.ErrDeviceIdentityRefused) ||
+		errors.Is(err, agentdial.ErrTLSHandshakeRejected) ||
 		errors.As(err, &orgMismatch) ||
 		status.Code(err) == codes.Unauthenticated ||
 		status.Code(err) == codes.PermissionDenied
@@ -69,12 +70,12 @@ func simulatorAuthenticationFailed(err error) bool {
 func connectSimulatorAgent(ctx context.Context, name, addr string) (*grpcclient.AgentConnection, *agentpb.GetAgentVersionResponse, error) {
 	// A reconnect passes conn.Addr, the mTLS forward; dial the plaintext
 	// forward so the ladder never tries a port QEMU does not forward.
-	addr = vmAgentForwardAddr(name, addr)
+	addr = cliDial.VMAgentForwardAddr(name, addr)
 	conn, resp, err := probeSimulatorAgent(ctx, name, addr)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := enforceDevicePin(vmDeviceIDPrefix+name, conn); err != nil {
+	if err := enforceDevicePin(agentdial.VMDeviceIDPrefix+name, conn); err != nil {
 		conn.Close()
 		return nil, nil, err
 	}
@@ -85,8 +86,8 @@ func connectSimulatorAgent(ctx context.Context, name, addr string) (*grpcclient.
 // Discovery honors existing pins through the ladder, but does not enroll a
 // merely-listed VM into the user's device-pin config as a side effect of scan.
 func probeSimulatorAgent(ctx context.Context, name, addr string) (*grpcclient.AgentConnection, *agentpb.GetAgentVersionResponse, error) {
-	key := vmDeviceIDPrefix + name
-	conn, _, err := dialAgentLadderFn(ctx, newDialTarget(key, addr))
+	key := agentdial.VMDeviceIDPrefix + name
+	conn, _, err := cliDial.DialTarget(ctx, cliDial.NewTarget(key, addr))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -144,7 +145,7 @@ func connectSimulatorChoice(ctx context.Context, choice *simulatorChoice, suppre
 		return nil, err
 	}
 
-	picked := &SelectedDevice{Agent: conn, PinKey: vmDeviceIDPrefix + choice.Name}
+	picked := &SelectedDevice{Agent: conn, PinKey: agentdial.VMDeviceIDPrefix + choice.Name}
 	if !suppressUpdateCheck {
 		picked.Agent, err = checkAndOfferUpdateFn(ctx, picked.Agent)
 		if err != nil {

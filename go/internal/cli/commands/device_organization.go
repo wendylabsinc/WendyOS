@@ -2,14 +2,11 @@ package commands
 
 import (
 	"context"
-	"errors"
 	"strconv"
 
-	"github.com/wendylabsinc/wendy/go/enrollment"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
-
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
 type deviceOrganizationInfo struct {
@@ -33,10 +30,10 @@ func deviceOrganization(ctx context.Context, conn *grpcclient.AgentConnection) *
 	if conn == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, orgNameResolveTimeout)
+	ctx, cancel := context.WithTimeout(ctx, agentdial.OrgNameResolveTimeout)
 	defer cancel()
 
-	resp, err := deviceProvisioning(ctx, conn)
+	resp, err := agentdial.DeviceProvisioning(ctx, conn)
 	if err != nil {
 		return nil
 	}
@@ -63,13 +60,6 @@ func deviceOrganization(ctx context.Context, conn *grpcclient.AgentConnection) *
 	}
 	org.Name = deviceOrganizationName(ctx, prov.GetCloudHost(), org.ID)
 	return org
-}
-
-func deviceProvisioning(ctx context.Context, conn *grpcclient.AgentConnection) (*agentpbv2.IsProvisionedResponse, error) {
-	if conn == nil {
-		return nil, errors.New("device provisioning service is unavailable")
-	}
-	return enrollment.Provisioning(ctx, conn.Conn)
 }
 
 func deviceOrganizationName(ctx context.Context, endpoint, organization string) string {

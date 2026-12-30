@@ -6,6 +6,8 @@ import (
 	"os"
 	"strings"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
@@ -41,7 +43,7 @@ func newDiscoverTabsModel(ctx context.Context, local discoverModel, auth *config
 		local:        local,
 		sim:          newSimulatorListModel(ctx),
 		cloudAuth:    auth,
-		cloudOrg:     cachedCloudOrganizationName(auth),
+		cloudOrg:     agentdial.CachedCloudOrganizationName(auth),
 		defaultOrg:   defaultOrg,
 		active:       active,
 		cloudStarted: active == devicePickerCloudTab && auth != nil,

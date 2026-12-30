@@ -5,13 +5,15 @@ package commands
 import (
 	"context"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"sort"
 	"strconv"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 )
 
@@ -305,7 +307,7 @@ func resolveOrgWithConfig(ctx context.Context, cfg *config.Config, auth *config.
 		if len(auth.Certificates) > 0 {
 			certOrgID = int32(auth.Certificates[0].OrganizationID)
 		}
-		name := cachedCloudOrganizationName(auth)
+		name := agentdial.CachedCloudOrganizationName(auth)
 		if name == "" {
 			name = fmt.Sprintf("org %d", certOrgID)
 		}
@@ -367,7 +369,7 @@ func nonInteractiveOrgErr(orgs []*cloudpb.Organization, defaultOrgID int32) erro
 		avail += fmt.Sprintf("%s (%d)", o.GetName(), o.GetId())
 	}
 	if defaultOrgID != 0 {
-		return fmt.Errorf("default organization %s is not one of your organizations [%s]; pass --org <id> (where supported) or set a valid default with 'wendy auth list-orgs' in an interactive terminal", orgLabel("", defaultOrgID), avail)
+		return fmt.Errorf("default organization %s is not one of your organizations [%s]; pass --org <id> (where supported) or set a valid default with 'wendy auth list-orgs' in an interactive terminal", agentdial.OrgLabel("", defaultOrgID), avail)
 	}
 	return fmt.Errorf("cannot select an organization non-interactively: your account belongs to multiple organizations [%s]; pass --org <id> (where supported) or set a default with 'wendy auth list-orgs' in an interactive terminal", avail)
 }

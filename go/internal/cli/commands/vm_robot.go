@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentupgrade"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
@@ -190,13 +191,13 @@ func reconcileSimulatorRobotWithAgentUpdate(ctx context.Context, conn *grpcclien
 		return conn, err
 	}
 	sha, updateErr := robotAgentUpdateFn(ctx, conn, info.GetOs(), info.GetCpuArchitecture(), false)
-	if updateErr != nil && !errors.Is(updateErr, errAgentUpdateUnconfirmed) {
+	if updateErr != nil && !errors.Is(updateErr, agentupgrade.ErrUnconfirmed) {
 		return conn, fmt.Errorf("updating simulator agent: %w", updateErr)
 	}
 	conn.Close()
 	cliLogln("Waiting for simulator agent to restart...")
 	// The upload acknowledgement can arrive before the old process exits.
-	if err := sleepContext(ctx, defaultAgentRestartInitialDelay); err != nil {
+	if err := sleepContext(ctx, agentupgrade.DefaultRestartInitialDelay); err != nil {
 		return nil, err
 	}
 	prior := conn
@@ -220,7 +221,7 @@ func deployManagedRobot(ctx context.Context, conn *grpcclient.AgentConnection, p
 
 func managedRobots() managedvm.Robots {
 	return managedvm.Robots{
-		Store: robotVMStore, Statuses: vmStatusesFn, SandboxPort: robotSandboxPort, Client: robotHTTPClient,
+		Store: robotVMStore, Statuses: cliDial.VMStatuses, SandboxPort: robotSandboxPort, Client: robotHTTPClient,
 		Deploy: func(ctx context.Context, conn *grpcclient.AgentConnection, p managedvm.Project) error {
 			if isRobotTour(ctx) {
 				cliLogln("Preparing the robot simulation. First setup can take a few minutes...")

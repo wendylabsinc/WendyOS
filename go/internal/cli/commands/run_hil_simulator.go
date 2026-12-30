@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 )
@@ -26,7 +28,7 @@ func resolveHILSimulator(ctx context.Context, device string, yes bool) (string, 
 		return "", err
 	}
 	// Validate a picker result before it becomes a target selector.
-	if _, matched, err := simulatorName(vmDeviceIDPrefix + name); err != nil || !matched {
+	if _, matched, err := simulatorName(agentdial.VMDeviceIDPrefix + name); err != nil || !matched {
 		return "", fmt.Errorf("invalid simulator selection %q", name)
 	}
 	return name, nil
@@ -35,7 +37,7 @@ func resolveHILSimulator(ctx context.Context, device string, yes bool) (string, 
 var pickHILSimulatorFn = pickHILSimulator
 
 func pickHILSimulator(ctx context.Context) (string, error) {
-	statuses, err := vmStatusesFn()
+	statuses, err := cliDial.VMStatuses()
 	if err != nil {
 		return "", err
 	}

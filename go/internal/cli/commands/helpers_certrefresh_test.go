@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 )
 
 func TestIsTLSCertificateError(t *testing.T) {
@@ -50,7 +52,7 @@ func TestIsTLSCertificateError(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := isTLSCertificateError(tc.err); got != tc.want {
+			if got := agentdial.IsTLSCertificateError(tc.err); got != tc.want {
 				t.Errorf("isTLSCertificateError(%v) = %v, want %v", tc.err, got, tc.want)
 			}
 		})
@@ -58,13 +60,13 @@ func TestIsTLSCertificateError(t *testing.T) {
 }
 
 func TestProvisionedAgentUnauthorizedErrorIncludesRefreshHint(t *testing.T) {
-	refreshable := newProvisionedAgentUnauthorizedError(
+	refreshable := agentdial.NewProvisionedAgentUnauthorizedError(
 		errors.New("host:50052: certificate is not valid for client authentication"))
 	if !strings.Contains(refreshable.Error(), "wendy auth refresh-certs") {
 		t.Errorf("expected refresh hint for cert rejection, got %q", refreshable.Error())
 	}
 
-	unreachable := newProvisionedAgentUnauthorizedError(errors.New("host:50052: connection refused"))
+	unreachable := agentdial.NewProvisionedAgentUnauthorizedError(errors.New("host:50052: connection refused"))
 	if strings.Contains(unreachable.Error(), "wendy auth refresh-certs") {
 		t.Errorf("did not expect refresh hint for reachability error, got %q", unreachable.Error())
 	}

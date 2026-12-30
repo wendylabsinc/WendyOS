@@ -27,7 +27,7 @@ func TestDiscoverShowsCachedClosedDeviceAsClosed(t *testing.T) {
 	port, _ := strconv.Atoi(portStr)
 
 	setPinCache(t)
-	cache, err := deviceCacheLoadFn()
+	cache, err := cliDial.LoadCache()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestDiscoverShowsCachedClosedDeviceAsClosed(t *testing.T) {
 	if err := cache.Flush(now); err != nil {
 		t.Fatal(err)
 	}
-	cache, err = deviceCacheLoadFn()
+	cache, err = cliDial.LoadCache()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -89,7 +89,7 @@ func registryPushTransport(registryAddr string, useMTLS bool) (transport http.Ro
 	}
 
 	rawDial := func(dialCtx context.Context) (net.Conn, error) {
-		return deviceLinkDialFn(dialCtx, registryAddr)
+		return cliDial.DeviceLinkDial(dialCtx, registryAddr)
 	}
 	tlsDial, err := tlsClientDialer(certInfo.PemCertificate, keyPEM, certInfo.PemCertificateChain, rawDial)
 	if err != nil {

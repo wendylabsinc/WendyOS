@@ -5,19 +5,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/shared/devicename"
 	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudenroll"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudunenroll"
+	"github.com/wendylabsinc/wendy/go/internal/shared/devicename"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
+
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -203,7 +206,7 @@ func cloudRenameAssetV2(ctx context.Context, conn *grpcclient.AgentConnection, c
 	if err := cloudrequest.Invoke(rpcctx, cloudConn, auth, cloudpbv2.AssetService_UpdateAsset_FullMethodName,
 		&cloudpbv2.UpdateAssetRequest{Id: asset.GetId(), Name: &name}, &cloudpbv2.Asset{}); err != nil {
 		if status.Code(err) == codes.AlreadyExists {
-			return "", &takenInOrgError{org: cachedCloudOrganizationName(auth),
+			return "", &takenInOrgError{org: agentdial.CachedCloudOrganizationName(auth),
 				err: fmt.Errorf("renaming asset %s: %w: %w", asset.GetId(), cloudenroll.ErrDeviceNameTaken, err)}
 		}
 		return "", fmt.Errorf("renaming asset %s: %w", asset.GetId(), err)

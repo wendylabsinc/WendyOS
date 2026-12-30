@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentupgrade"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
@@ -45,7 +46,7 @@ func TestMCPSimulatorAgentSetupSkipsCompatibleAndRejectsOtherTargets(t *testing.
 			case "wrong VM":
 				conn.SimulatorName = "another-vm"
 			case "stopped":
-				vmStatusesFn = func() ([]vm.Status, error) { return nil, nil }
+				cliDial.VMStatuses = func() ([]vm.Status, error) { return nil, nil }
 			case "canceled":
 				cancel()
 			}
@@ -108,7 +109,7 @@ func TestMCPSimulatorAgentSetupUploadsOfficialArtifactAndVerifiesCapability(t *t
 				if service != conn.AgentService || string(data) != string(artifact) || checksum != digest {
 					t.Fatal("wrong update target or artifact")
 				}
-				return errAgentUpdateUnconfirmed // A restarted agent can drop its upload acknowledgement.
+				return agentupgrade.ErrUnconfirmed // A restarted agent can drop its upload acknowledgement.
 			}
 			service := managedvm.NewService(SimulatorAdapters())
 			service.Robots = managedRobots()

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
@@ -35,9 +36,9 @@ func listenLoopback(t *testing.T) int {
 // address dialed.
 func stubAgentVersion(t *testing.T, fn func(addr string) (*agentpb.GetAgentVersionResponse, error)) {
 	t.Helper()
-	saved := dialAgentLadderFn
-	dialAgentLadderFn = func(_ context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
-		if !strings.HasPrefix(target.PinKey, vmDeviceIDPrefix) {
+	saved := cliDial.DialTarget
+	cliDial.DialTarget = func(_ context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
+		if !strings.HasPrefix(target.PinKey, agentdial.VMDeviceIDPrefix) {
 			t.Errorf("VM probe lost named identity: %+v", target)
 		}
 		resp, err := fn(target.Addr)
@@ -46,7 +47,7 @@ func stubAgentVersion(t *testing.T, fn func(addr string) (*agentpb.GetAgentVersi
 		}
 		return &grpcclient.AgentConnection{AgentService: &fakeAgentVersionClient{resp: resp}}, nil, nil
 	}
-	t.Cleanup(func() { dialAgentLadderFn = saved })
+	t.Cleanup(func() { cliDial.DialTarget = saved })
 }
 
 // recordedHostnames captures what the code under test asks the VM store to

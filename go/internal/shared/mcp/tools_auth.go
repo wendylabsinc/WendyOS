@@ -8,13 +8,11 @@ import (
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
+	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
 	"github.com/wendylabsinc/wendy/go/internal/shared/browseropen"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
 // LoginSession is one browser sign-in to Wendy Cloud, started by auth_login.
-// The commands package implements it; this package cannot import commands.
 type LoginSession interface {
 	// URL is the sign-in link to show the user.
 	URL() string
@@ -150,22 +148,11 @@ func (s *mcpServer) authState(now time.Time) (state string, loginErr error) {
 		return "logged_out", loginErr
 	}
 	for _, auth := range cfg.Auth {
-		// Like the mTLS ladder (loadAllCLICerts), only a session's first
+		// Like the mTLS ladder, only a session's first
 		// certificate is used to authenticate.
-		if len(auth.Certificates) > 0 && !authCertExpired(auth.Certificates[0], now) {
+		if len(auth.Certificates) > 0 && !accountops.CertExpired(auth.Certificates[0], now) {
 			return "logged_in", nil
 		}
 	}
 	return "expired", loginErr
-}
-
-// authCertExpired reports whether cert's leaf is past its NotAfter. It mirrors
-// commands.certExpired, which the mcp package cannot import: the same tolerant
-// decoder, and an unparseable certificate counts as not expired.
-func authCertExpired(cert config.CertificateInfo, now time.Time) bool {
-	leaves, _ := certs.ParseCertsFromPEM([]byte(cert.PemCertificate))
-	if len(leaves) == 0 {
-		return false
-	}
-	return now.After(leaves[0].NotAfter)
 }

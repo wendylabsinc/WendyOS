@@ -8,10 +8,11 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -22,9 +23,9 @@ func TestReadOnlyMonitoringPreservesSelectedVMIdentity(t *testing.T) {
 	setTempConfig(t, cfg)
 	t.Setenv("WENDY_AGENT_SOCKET", "")
 	stubVMStatuses(t, runningVM("robot", vm.NetUser, 50055))
-	oldFlag, oldDial, oldChoice, oldUpdate := deviceFlag, dialAgentLadderFn, connectSimulatorChoiceFn, checkAndOfferUpdateFn
+	oldFlag, oldDial, oldChoice, oldUpdate := deviceFlag, cliDial.DialTarget, connectSimulatorChoiceFn, checkAndOfferUpdateFn
 	t.Cleanup(func() {
-		deviceFlag, dialAgentLadderFn, connectSimulatorChoiceFn, checkAndOfferUpdateFn = oldFlag, oldDial, oldChoice, oldUpdate
+		deviceFlag, cliDial.DialTarget, connectSimulatorChoiceFn, checkAndOfferUpdateFn = oldFlag, oldDial, oldChoice, oldUpdate
 	})
 	connectSimulatorChoiceFn = func(context.Context, *simulatorChoice, bool) (*SelectedDevice, error) {
 		t.Fatal("read-only monitoring entered the VM lifecycle/runtime connection")
@@ -35,7 +36,7 @@ func TestReadOnlyMonitoringPreservesSelectedVMIdentity(t *testing.T) {
 		return nil, nil
 	}
 	dials := 0
-	dialAgentLadderFn = func(ctx context.Context, target dialTarget) (*grpcclient.AgentConnection, error, error) {
+	cliDial.DialTarget = func(ctx context.Context, target agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		dials++
 		if target.PinKey != "vm:robot" || target.Addr != "127.0.0.1:50055" || target.Expected == nil || target.Expected.EntityID != "robot-device" {
 			t.Fatalf("lost selected VM identity: %+v", target)
@@ -62,13 +63,13 @@ func TestReadOnlyMonitoringPreservesSelectedVMIdentity(t *testing.T) {
 func TestReadOnlyMonitoringRefusesUnavailableVMWithoutLifecycle(t *testing.T) {
 	t.Setenv("WENDY_AGENT_SOCKET", "")
 	setTempConfig(t, &config.Config{})
-	oldFlag, oldChoice, oldDial := deviceFlag, connectSimulatorChoiceFn, dialAgentLadderFn
-	t.Cleanup(func() { deviceFlag, connectSimulatorChoiceFn, dialAgentLadderFn = oldFlag, oldChoice, oldDial })
+	oldFlag, oldChoice, oldDial := deviceFlag, connectSimulatorChoiceFn, cliDial.DialTarget
+	t.Cleanup(func() { deviceFlag, connectSimulatorChoiceFn, cliDial.DialTarget = oldFlag, oldChoice, oldDial })
 	connectSimulatorChoiceFn = func(context.Context, *simulatorChoice, bool) (*SelectedDevice, error) {
 		t.Fatal("monitoring attempted to start or reconcile VM")
 		return nil, nil
 	}
-	dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+	cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		t.Fatal("monitoring dialed an unavailable VM")
 		return nil, nil, nil
 	}
@@ -96,13 +97,13 @@ func TestReadOnlyMonitoringRefusesUnavailableVMWithoutLifecycle(t *testing.T) {
 func TestReadOnlyMonitoringNeverRelaxesIdentityRefusal(t *testing.T) {
 	setTempConfig(t, &config.Config{})
 	stubVMStatuses(t, runningVM("robot", vm.NetUser, 50055))
-	oldDial := dialAgentLadderFn
-	t.Cleanup(func() { dialAgentLadderFn = oldDial })
-	dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
-		return nil, nil, &deviceIdentityRefusalError{msg: "wrong VM identity"}
+	oldDial := cliDial.DialTarget
+	t.Cleanup(func() { cliDial.DialTarget = oldDial })
+	cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
+		return nil, nil, &agentdial.DeviceIdentityRefusalError{Msg: "wrong VM identity"}
 	}
 	_, matched, err := connectRunningSimulator(context.Background(), "vm:robot")
-	if !matched || !errors.Is(err, errDeviceIdentityRefused) {
+	if !matched || !errors.Is(err, agentdial.ErrDeviceIdentityRefused) {
 		t.Fatalf("identity failure changed: %v, %v", matched, err)
 	}
 }
@@ -137,15 +138,15 @@ func TestReadOnlyMonitoringSelectorValidationAndOptIn(t *testing.T) {
 func TestReadOnlyMonitoringReportsTLSFailureWithoutClockRecovery(t *testing.T) {
 	setTempConfig(t, &config.Config{})
 	t.Setenv("WENDY_AGENT_SOCKET", "")
-	oldFlag, oldDial, oldDiscover, oldBroadcast, oldAttempted := deviceFlag, dialAgentLadderFn, discoverLANDevices, broadcastTimeFn, clockSkewSyncAttempted
+	oldFlag, oldDial, oldDiscover, oldBroadcast, oldAttempted := deviceFlag, cliDial.DialTarget, discoverLANDevices, broadcastTimeFn, clockSkewSyncAttempted
 	t.Cleanup(func() {
-		deviceFlag, dialAgentLadderFn, discoverLANDevices, broadcastTimeFn, clockSkewSyncAttempted = oldFlag, oldDial, oldDiscover, oldBroadcast, oldAttempted
+		deviceFlag, cliDial.DialTarget, discoverLANDevices, broadcastTimeFn, clockSkewSyncAttempted = oldFlag, oldDial, oldDiscover, oldBroadcast, oldAttempted
 	})
 	deviceFlag = "192.0.2.1:50051"
 	clockSkewSyncAttempted = false
-	cause := newTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate"))
+	cause := agentdial.NewTLSHandshakeRejectedError(errors.New("remote error: tls: bad certificate"))
 	dials := 0
-	dialAgentLadderFn = func(context.Context, dialTarget) (*grpcclient.AgentConnection, error, error) {
+	cliDial.DialTarget = func(context.Context, agentdial.Target) (*grpcclient.AgentConnection, error, error) {
 		dials++
 		return nil, nil, cause
 	}
