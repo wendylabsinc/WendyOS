@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/wendylabsinc/wendy/go/containerops"
+	"github.com/wendylabsinc/wendy/go/modelruntime"
 	"io"
 	"net"
 	"net/http"
@@ -84,7 +85,7 @@ func loadTwinBundle(directory, arch string) (twinBundle, []byte, string, error) 
 	return bundle, layer, cfg.Version, nil
 }
 func ensureTwin(ctx context.Context, conn *grpcclient.AgentConnection, directory string) error {
-	hardware := commands.DesktopModelHardware(ctx, conn)
+	hardware := modelruntime.Hardware(ctx, conn.AgentService, conn.ContainerService)
 	if hardware.OS != "linux" {
 		return errors.New("select a Linux device for Digital Twin")
 	}

@@ -15,9 +15,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/cli/mcp"
+	"github.com/wendylabsinc/wendy/go/internal/cli/assets"
+	climcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
@@ -92,7 +94,7 @@ func main() {
 	conn.IsMTLS = true
 	conn.Host = "evaluation-fixture"
 	conn.Addr = "evaluation-fixture"
-	srv := mcp.New(&config.Config{}, nil)
+	srv := mcp.NewServer(&config.Config{}, nil, assets.FS)
 	srv.SetConn(conn)
 	srv.SetLANDiscoverer(func(context.Context, time.Duration) ([]models.LANDevice, error) { return nil, nil })
 	if err = srv.SetToolGroups([]string{"observability"}); err != nil {
@@ -103,7 +105,7 @@ func main() {
 			panic(err)
 		}
 	}
-	if err = srv.Start(context.Background()); err != nil {
+	if err = climcp.Start(context.Background(), srv); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

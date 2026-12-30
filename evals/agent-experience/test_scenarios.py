@@ -37,7 +37,7 @@ print(json.dumps({{"type": "usage", "usage": {{"input_tokens": 10, "output_token
 print(json.dumps({{"type": "done", "text": "done"}}))
 """
 CATALOG = HERE / "scenarios.json"
-TOOL_GROUPS_GO = HERE.parents[1] / "go/internal/cli/mcp/tool_groups.go"
+TOOL_GROUPS_GO = HERE.parents[1] / "go/internal/shared/mcp/tool_groups.go"
 MINIMAL = {"id": "probe", "group": "core", "environments": ["simulator"], "prompt": "Do it on {device}.",
            "expect": {"right": [{"tool": "write_thing"}]}}
 

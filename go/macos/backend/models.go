@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/modelruntime"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
+	"github.com/wendylabsinc/wendy/go/chat"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
-	"github.com/wendylabsinc/wendy/go/internal/cli/modelhub"
+	"github.com/wendylabsinc/wendy/go/modelhub"
 )
 
 type ModelRunSnapshot struct {
@@ -40,7 +41,7 @@ func (b *Backend) ModelHardware(session uint64) (modelhub.Hardware, error) {
 	ctx, cancel := context.WithTimeout(b.life, 15*time.Second)
 	b.mu.Unlock()
 	defer cancel()
-	return commands.DesktopModelHardware(ctx, conn), nil
+	return modelruntime.Hardware(ctx, conn.AgentService, conn.ContainerService), nil
 }
 
 func (b *Backend) StartModelRun(session, job uint64, port, accelerator uint32, repo, file, revision string, install, acceptCapacityWarning bool) error {
@@ -117,7 +118,7 @@ func (b *Backend) StartModelRun(session, job uint64, port, accelerator uint32, r
 			if !found {
 				return errors.New("the selected model file is no longer available")
 			}
-			hardware := commands.DesktopModelHardware(ctx, conn)
+			hardware := modelruntime.Hardware(ctx, conn.AgentService, conn.ContainerService)
 			if install && (hardware.OS != "linux" || (hardware.Architecture != "arm64" && hardware.Architecture != "aarch64" && hardware.Architecture != "amd64" && hardware.Architecture != "x86_64")) {
 				return errors.New("automatic runtime installation requires a Linux arm64 or x86-64 device")
 			}
@@ -147,7 +148,7 @@ func (b *Backend) StartModelRun(session, job uint64, port, accelerator uint32, r
 					}
 					return false, fmt.Errorf("could not check port %d: %w", candidate, e)
 				}
-				chosen, e := commands.DesktopSelectModelPort(ctx, conn, accelerator, probePort)
+				chosen, e := modelruntime.SelectPort(ctx, conn.ContainerService, accelerator, probePort)
 				if e != nil {
 					return e
 				}
@@ -196,7 +197,7 @@ func (b *Backend) StartModelRun(session, job uint64, port, accelerator uint32, r
 			}
 			progress("Downloading model weights on the device")
 			if install {
-				if err = commands.DesktopVerifyModelRuntime(ctx, conn, port); err != nil {
+				if err = modelruntime.Verify(ctx, conn.ContainerService, port); err != nil {
 					return err
 				}
 			}
@@ -210,7 +211,7 @@ func (b *Backend) StartModelRun(session, job uint64, port, accelerator uint32, r
 				return err
 			}
 			if install {
-				if err = commands.DesktopVerifyModelRuntime(ctx, conn, port); err != nil {
+				if err = modelruntime.Verify(ctx, conn.ContainerService, port); err != nil {
 					return err
 				}
 			}

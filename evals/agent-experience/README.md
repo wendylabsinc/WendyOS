@@ -571,7 +571,7 @@ measured": recapture it against the candidate.
 Four Go tests keep agent-facing text honest, two for tools and two for CLI commands:
 
 ```sh
-go -C go test ./internal/cli/mcp -run 'TestAgentFacingTextNamesOnlyRealTools|TestToolReferenceAllowlistIsStillNeeded'
+go -C go test ./internal/shared/mcp -run 'TestAgentFacingTextNamesOnlyRealTools|TestToolReferenceAllowlistIsStillNeeded'
 go -C go test ./internal/cli/commands -run 'TestAgentFacingTextNamesOnlyRealCLIFlags|TestCLIReferenceAllowlistIsStillNeeded'
 ```
 
@@ -594,7 +594,7 @@ allowlist entry that matches no invocation or has no reason.
 
 ```sh
 python3 -m unittest discover -s evals/agent-experience -v
-go test ./go/internal/cli/chat
+go test ./go/chat
 ```
 
 The automated tests cover accounting semantics, incomplete usage, failed-attempt

@@ -16,30 +16,12 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/meshhost"
 )
-
-// DesktopPinRecovery returns the exact target of the CLI's unpin advice. Never
-// infer a trust-reset action from an arbitrary connection error's text.
-func DesktopPinRecovery(err error) string {
-	var refusal *deviceIdentityRefusalError
-	if !errors.As(err, &refusal) {
-		return ""
-	}
-	var mismatch *devicepin.PinMismatchError
-	if errors.As(err, &mismatch) {
-		return mismatch.Key
-	}
-	if refusal.diagnostic != nil {
-		return refusal.diagnostic.hostname
-	}
-	return ""
-}
 
 // DesktopUnpin uses the same store clearing and broker invalidation as the CLI.
 func DesktopUnpin(target string) error {
@@ -191,18 +173,29 @@ func DesktopRecordingConnect(ctx context.Context, selector string, secureLAN boo
 	})
 }
 
-type desktopLoginURLKey struct{}
-
-// DesktopLogin uses the CLI's OIDC/PKCE login, reporting the browser URL to UI.
+// DesktopLogin always starts an interactive sign-in. A service-account key
+// intended for scripts must never change the identity selected by the UI.
 func DesktopLogin(ctx context.Context, development bool, openURL func(string)) error {
-	ctx = context.WithValue(ctx, desktopLoginURLKey{}, openURL)
-	cmd := newAuthLoginCmd()
-	args := []string{}
-	if development {
-		args = append(args, "--development")
+	if openURL == nil {
+		return errors.New("browser sign-in needs a URL handler")
 	}
-	cmd.SetArgs(args)
-	return cmd.ExecuteContext(ctx)
+	return runOIDCLogin(ctx, desktopLoginOptions(development), oidcLoginHooks{authorize: openURL})
+}
+
+func desktopLoginOptions(development bool) oidcLoginOptions {
+	target := productionCloudLoginTarget
+	if development {
+		target = developmentCloudLoginTarget
+	}
+	return oidcLoginOptions{
+		AuthorizationBase: target.authBase,
+		ClientID:          defaultLoginClientID,
+		CloudResource:     target.cloudResource,
+		IdentityResource:  defaultPKIIdentityResource,
+		IdentityEndpoint:  target.identityEndpoint,
+		CloudURL:          target.cloudDashboard,
+		CloudGRPC:         target.cloudGRPC,
+	}
 }
 
 // DesktopConnectSecureLAN dials an advertised enrolled agent using only the

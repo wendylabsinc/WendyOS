@@ -115,7 +115,7 @@ runs and physical Linux-host VM acceptance remain to be checked.
 
 main removed the ChatGPT gateway and the MCP App, so the gateway scene and MCP
 App checks recorded above no longer exist. The MCP `simulator_create` case moved
-to `go/internal/cli/mcp/tools_simulator_test.go`.
+to `go/internal/shared/mcp/tools_simulator_test.go`.
 
 On a Linux/amd64 host, the rebuilt image passed all six runtime tests with real
 OSMesa rendering, including a new check that `/api/pose` accepts the exact joint

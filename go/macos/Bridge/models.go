@@ -6,7 +6,7 @@ package main
 import "C"
 import (
 	"context"
-	"github.com/wendylabsinc/wendy/go/internal/cli/modelhub"
+	"github.com/wendylabsinc/wendy/go/modelhub"
 	"time"
 	"unsafe"
 )

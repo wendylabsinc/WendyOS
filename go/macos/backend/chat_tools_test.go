@@ -9,7 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
+	"github.com/wendylabsinc/wendy/go/chat"
+	"github.com/wendylabsinc/wendy/go/internal/cli/assets"
 )
 
 type testDesktopChatTools struct{ calls atomic.Int32 }
@@ -124,7 +125,7 @@ func TestDesktopChatLoadsCoreAndFullSkills(t *testing.T) {
 		t.Fatal("core skill missing")
 	}
 	profile, _ := chat.ResolveProfile("general")
-	tools := &chat.ProfileTools{Base: &testDesktopChatTools{}, Profile: profile}
+	tools := &chat.ProfileTools{Resources: assets.FS, Base: &testDesktopChatTools{}, Profile: profile}
 	result, err := tools.Execute(context.Background(), chat.ToolCall{Name: "profile_skill", Arguments: json.RawMessage(`{"path":"wendy-data/SKILL.md"}`)})
 	if err != nil || !strings.Contains(result, "campaign") {
 		t.Fatalf("skill=%q err=%v", result, err)

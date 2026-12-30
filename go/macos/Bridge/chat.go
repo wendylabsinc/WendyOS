@@ -7,7 +7,7 @@ import "C"
 import (
 	"context"
 	"errors"
-	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
+	"github.com/wendylabsinc/wendy/go/chat"
 	"unsafe"
 )
 

@@ -12,6 +12,7 @@ on:
     branches: [main]
     paths:
       - 'go/**'
+      - 'sdk/bridge/**'
       - 'Proto/**'
       - 'go.mod'
       - 'go.sum'

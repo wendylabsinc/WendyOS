@@ -10,7 +10,9 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
+	"github.com/wendylabsinc/wendy/go/chat"
+	"github.com/wendylabsinc/wendy/go/internal/cli/assets"
+	"github.com/wendylabsinc/wendy/go/internal/cli/chatui"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 )
 
@@ -81,7 +83,7 @@ would otherwise ask a person.`,
 			if jsonOutput {
 				return fmt.Errorf("wendy chat is interactive; remove --json to start the chat")
 			}
-			resolved, err := chat.Setup(cmd.Context(), chat.SetupOptions{
+			resolved, err := chatui.Setup(cmd.Context(), chatui.SetupOptions{
 				Config: cfg, Force: setup, Input: cmd.InOrStdin(), Output: cmd.OutOrStdout(),
 			})
 			if errors.Is(err, tui.ErrCancelled) || errors.Is(err, context.Canceled) {
@@ -93,7 +95,7 @@ would otherwise ask a person.`,
 			voiceKey := chat.VoiceKey(resolved)
 			voiceSupportError := chat.VoiceSupportError()
 			if voice && voiceKey == "" && voiceSupportError == nil {
-				voiceKey, err = chat.SetupVoice(cmd.Context(), resolved, cmd.InOrStdin(), cmd.OutOrStdout())
+				voiceKey, err = chatui.SetupVoice(cmd.Context(), resolved, cmd.InOrStdin(), cmd.OutOrStdout())
 				if errors.Is(err, tui.ErrCancelled) {
 					voice = false
 				} else if err != nil {
@@ -114,13 +116,13 @@ would otherwise ask a person.`,
 			}()
 			initialPrompt := strings.Join(args, " ")
 			var engine *chat.Engine
-			state := new(chat.UIState)
+			state := new(chatui.UIState)
 			for {
 				if engine == nil {
 					if session != nil {
 						_ = session.Close()
 					}
-					session, err = chat.NewSession(ctx, chat.SessionOptions{Config: resolved, Profile: profile,
+					session, err = chat.NewSession(ctx, chat.SessionOptions{Resources: assets.FS, Config: resolved, Profile: profile,
 						Executable: executable, Workspace: workspace, Device: preferredDevice, NoMemory: noMemory, AgentModels: models, Peers: peers})
 					if err != nil {
 						return err
@@ -134,7 +136,7 @@ would otherwise ask a person.`,
 					key := voiceKey
 					voiceFactory = func(ctx context.Context) (chat.VoiceSession, error) { return chat.StartVoice(ctx, key) }
 				}
-				err = chat.Run(ctx, chat.UIOptions{
+				err = chatui.Run(ctx, chatui.UIOptions{
 					Engine: engine, Provider: resolved.Provider, Model: resolved.Model, Profile: profile.Name,
 					State:     state,
 					Workspace: workspace, Device: preferredDevice,
@@ -144,8 +146,8 @@ would otherwise ask a person.`,
 				})
 				initialPrompt = ""
 				voice = state.Voice
-				if errors.Is(err, chat.ErrVoiceSetup) {
-					key, setupErr := chat.SetupVoice(ctx, resolved, cmd.InOrStdin(), cmd.OutOrStdout())
+				if errors.Is(err, chatui.ErrVoiceSetup) {
+					key, setupErr := chatui.SetupVoice(ctx, resolved, cmd.InOrStdin(), cmd.OutOrStdout())
 					if errors.Is(setupErr, tui.ErrCancelled) {
 						continue
 					}
@@ -155,10 +157,10 @@ would otherwise ask a person.`,
 					voiceKey, voice = key, true
 					continue
 				}
-				if !errors.Is(err, chat.ErrReconfigure) {
+				if !errors.Is(err, chatui.ErrReconfigure) {
 					return err
 				}
-				nextConfig, err := chat.Setup(ctx, chat.SetupOptions{Config: cfg, Force: true, Input: cmd.InOrStdin(), Output: cmd.OutOrStdout()})
+				nextConfig, err := chatui.Setup(ctx, chatui.SetupOptions{Config: cfg, Force: true, Input: cmd.InOrStdin(), Output: cmd.OutOrStdout()})
 				if errors.Is(err, tui.ErrCancelled) {
 					// Resume the current conversation if setup was canceled.
 					initialPrompt = ""
@@ -170,7 +172,7 @@ would otherwise ask a person.`,
 				resolved = nextConfig
 				noMemory = !engine.MemoryEnabled()
 				engine = nil
-				state = new(chat.UIState)
+				state = new(chatui.UIState)
 				initialPrompt = ""
 			}
 		},
@@ -266,7 +268,7 @@ func runChatHeadless(cmd *cobra.Command, opts chatHeadlessOptions) error {
 	}
 	ctx, cancel := context.WithCancel(cmd.Context())
 	defer cancel()
-	session, err := chat.NewSession(ctx, chat.SessionOptions{Config: resolved, Profile: opts.Profile,
+	session, err := chat.NewSession(ctx, chat.SessionOptions{Resources: assets.FS, Config: resolved, Profile: opts.Profile,
 		Executable: executable, Workspace: opts.Workspace, Device: opts.Device, NoMemory: opts.NoMemory, AgentModels: opts.AgentModels, Peers: opts.Peers})
 	if err != nil {
 		return err

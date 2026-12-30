@@ -7,7 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
+	"github.com/wendylabsinc/wendy/go/chat"
+	"github.com/wendylabsinc/wendy/go/internal/cli/assets"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 )
 
@@ -66,7 +67,7 @@ func TestCloudChatIntegration(t *testing.T) {
 	t.Logf("Discovered %d models and received a streamed reply: %s", len(models), reply.Content)
 	if binary := os.Getenv("WENDY_TEST_CHAT_CLI"); binary != "" {
 		b.chatToolsFactory = func(ctx context.Context, selector string) (desktopChatTools, error) {
-			return chat.NewMCPTools(ctx, binary, selector)
+			return chat.NewMCPTools(ctx, binary, selector, assets.FS)
 		}
 		if err := b.StartChat(1, 1, port, model, []chat.Message{{Role: "user", Content: "Reply with just the word hello. No device actions are needed."}}); err != nil {
 			t.Fatal(err)

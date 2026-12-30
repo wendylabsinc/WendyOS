@@ -16,7 +16,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	wendymcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
+	"github.com/wendylabsinc/wendy/go/hostdiag"
+	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 )
 
@@ -154,7 +155,7 @@ func TestDoctorDoesNotCreateConfigOrRepairStoppedVM(t *testing.T) {
 		}
 		return ""
 	}
-	d.readJSON = doctorReadJSON
+	d.readJSON = hostdiag.ReadJSON
 	d.probe = func(context.Context, string) doctorTargetEvidence {
 		t.Fatal("stopped VM must not be probed")
 		return doctorTargetEvidence{}
@@ -268,13 +269,13 @@ func TestDoctorAddressesOnlyAcceptsDirectTargets(t *testing.T) {
 		"device.local:50051": {"device.local:50051"},
 		"device.local:65535": {"device.local:65535"},
 	} {
-		got, err := doctorAddresses(input)
+		got, err := hostdiag.Addresses(input)
 		if err != nil || !reflect.DeepEqual(got, want) {
-			t.Errorf("doctorAddresses(%q) = %q, %v; want %q", input, got, err, want)
+			t.Errorf("hostdiag.Addresses(%q) = %q, %v; want %q", input, got, err, want)
 		}
 	}
 	for _, input := range []string{"", "42", "42:50051", "host:0", "host:65536", "host:bad", ":50051", "https://device.local", "user@device.local", "device.local/path", "device.local\n"} {
-		if _, err := doctorAddresses(input); err == nil {
+		if _, err := hostdiag.Addresses(input); err == nil {
 			t.Errorf("accepted invalid or indirect selector %q", input)
 		}
 	}
@@ -337,7 +338,7 @@ func TestDoctorProbeTargetsShareDeadlineWithoutBlockingTLS(t *testing.T) {
 	defer cancel()
 	plaintextStarted := make(chan struct{})
 	started := time.Now()
-	evidence := doctorProbeTargets(ctx, func(ctx context.Context, address string) doctorTargetEvidence {
+	evidence := hostdiag.ProbeTargets(ctx, func(ctx context.Context, address string) doctorTargetEvidence {
 		if address == "device.local:50051" {
 			close(plaintextStarted)
 			<-ctx.Done()
@@ -365,7 +366,7 @@ func TestDoctorProbeTargetKeepsTCPReachabilityWhenRPCFails(t *testing.T) {
 	// TCP accepts connections, but no unauthenticated RPC can complete.
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	evidence := doctorProbeTarget(ctx, listener.Addr().String())
+	evidence := hostdiag.ProbeTarget(ctx, listener.Addr().String())
 	if !evidence.Reachable || evidence.AgentResponding || evidence.NotProvisioned {
 		t.Fatalf("TCP reachability must survive an RPC failure: %+v", evidence)
 	}
@@ -426,10 +427,10 @@ func TestDoctorReadJSONRejectsUnboundedInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var value any
-	if err := doctorReadJSON(path, &value); err == nil {
+	if err := hostdiag.ReadJSON(path, &value); err == nil {
 		t.Fatal("oversized JSON accepted")
 	}
-	if err := doctorReadJSON(dir, &value); err == nil {
+	if err := hostdiag.ReadJSON(dir, &value); err == nil {
 		t.Fatal("directory accepted")
 	}
 }

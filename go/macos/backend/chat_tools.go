@@ -3,15 +3,14 @@ package backend
 import (
 	"context"
 	_ "embed"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sync"
 
+	"github.com/wendylabsinc/wendy/go/chat"
 	"github.com/wendylabsinc/wendy/go/internal/cli/assets"
-	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 )
 
@@ -67,27 +66,30 @@ func (t *embeddedChatTools) Close() error {
 }
 
 func bundledChatTools(ctx context.Context, selector string) (desktopChatTools, error) {
-	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
-		srv, closeServer, err := commands.DesktopEmbeddedMCP(ctx)
+	// Prefer the bundled CLI where present. A standalone native build has the
+	// same in-process implementation as mobile.
+	if runtime.GOOS != "ios" && runtime.GOOS != "android" {
+		executable, err := os.Executable()
 		if err != nil {
 			return nil, err
 		}
-		tools, err := chat.NewEmbeddedMCPTools(ctx, srv, selector)
-		if err != nil {
-			closeServer()
+		binary := filepath.Join(filepath.Dir(executable), "wendy")
+		if info, err := os.Stat(binary); err == nil && !info.IsDir() {
+			return chat.NewMCPTools(ctx, binary, selector, assets.FS)
+		} else if err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
-		return &embeddedChatTools{Tools: tools, closeServer: closeServer}, nil
 	}
-	executable, err := os.Executable()
+	srv, closeServer, err := commands.DesktopEmbeddedMCP(ctx)
 	if err != nil {
 		return nil, err
 	}
-	binary := filepath.Join(filepath.Dir(executable), "wendy")
-	if info, err := os.Stat(binary); err != nil || info.IsDir() {
-		return nil, errors.New("the app's bundled Wendy CLI is missing; rebuild or reinstall Wendy")
+	tools, err := chat.NewEmbeddedMCPTools(ctx, srv, selector, assets.FS)
+	if err != nil {
+		closeServer()
+		return nil, err
 	}
-	return chat.NewMCPTools(ctx, binary, selector)
+	return &embeddedChatTools{Tools: tools, closeServer: closeServer}, nil
 }
 
 // The MCP process and its connections persist across turns, but never outlive
@@ -127,7 +129,7 @@ func (e *desktopChatEnvironment) get(ctx context.Context) (chat.Executor, error)
 		return nil, fmt.Errorf("Wendy MCP is unavailable")
 	}
 	profile, _ := chat.ResolveProfile("general")
-	return &chat.ProfileTools{Base: e.tools, Profile: profile}, nil
+	return &chat.ProfileTools{Resources: assets.FS, Base: e.tools, Profile: profile}, nil
 }
 func (e *desktopChatEnvironment) close() {
 	e.closeOnce.Do(func() {
