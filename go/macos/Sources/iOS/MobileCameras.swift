@@ -3,28 +3,52 @@ import SwiftUI
 struct CameraWallView: View {
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var model: AppModel
+    @State private var modeActions = AsyncActions()
     @State private var fullscreen: CameraFeed?
     @State private var settings: CameraFeed?
 
     var body: some View {
+        let feeds = model.cameraWallFeeds
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
                 if let error = model.camerasErrorFailure { FailureNote(message: error) }
-                else if model.cameraFeeds.isEmpty && model.camerasInitialLoading {
+                else if feeds.isEmpty && model.camerasInitialLoading {
                     MobileLoadingPlaceholder(label: "Loading cameras…", style: .camera)
                 }
-                else if model.cameraFeeds.isEmpty { ContentUnavailableView("No cameras attached", systemImage: "video.slash") }
-                ForEach(model.cameraFeeds) { feed in
+                else if feeds.isEmpty { ContentUnavailableView("No cameras attached", systemImage: "video.slash") }
+                ForEach(feeds) { feed in
                     MobileCameraPlayer(feed: feed, model: model, expand: { fullscreen = feed })
                         .aspectRatio(4.0 / 3.0, contentMode: .fit)
                         .clipShape(.rect(cornerRadius: 18))
+                        .overlay(alignment: .topTrailing) {
+                            if let input = feed.camera.liteInput {
+                                let modes = model.cameraFeeds.filter { $0.camera.liteInput == input }
+                                if modes.count > 1 {
+                                    Menu {
+                                        ForEach(modes) { mode in
+                                            Button {
+                                                modeActions.submit { await model.selectCameraMode(mode, replacing: feed) }
+                                            } label: {
+                                                Label("\(mode.camera.name) · \(mode.camera.id)",
+                                                      systemImage: mode === feed ? "checkmark" : "video")
+                                            }
+                                        }
+                                    } label: {
+                                        Image(systemName: "slider.horizontal.3")
+                                            .frame(width: 44, height: 44).foregroundStyle(.white)
+                                            .background(.black.opacity(0.55), in: Circle())
+                                    }
+                                    .accessibilityLabel("Camera mode").padding(8)
+                                }
+                            }
+                        }
                 }
-                if !model.cameraFeeds.isEmpty {
+                if !feeds.isEmpty {
                     Text("CAMERA CONTROLS").font(.footnote.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 16)
                     VStack(spacing: 0) {
-                        ForEach(model.cameraFeeds) { feed in
+                        ForEach(feeds) { feed in
                             MobileCameraSettingsLink(feed: feed) { settings = feed }
-                            if feed.id != model.cameraFeeds.last?.id { Divider().padding(.leading, 70) }
+                            if feed.id != feeds.last?.id { Divider().padding(.leading, 70) }
                         }
                     }.background(RecordingAppearance.card, in: .rect(cornerRadius: 22))
                 }
@@ -33,13 +57,14 @@ struct CameraWallView: View {
         .background(MobileLensStyle.background)
         .refreshable { await model.refreshDetails() }
         .scrollBounceBehavior(.always, axes: .vertical)
+        .task { await modeActions.run() }
         .task(id: scenePhase) {
             if scenePhase == .active { await model.showCameraWall() }
             else if scenePhase == .background { model.hideCameraWall() }
         }
         .onDisappear { if fullscreen == nil { model.hideCameraWall() } }
         .onChange(of: model.deviceSession) { _, _ in fullscreen = nil; settings = nil }
-        .onChange(of: model.cameraFeeds.map(\.id)) { _, ids in
+        .onChange(of: model.cameraWallFeeds.map(\.id)) { _, ids in
             if let fullscreen, !ids.contains(fullscreen.id) { self.fullscreen = nil }
             if let settings, !ids.contains(settings.id) { self.settings = nil }
         }
@@ -145,7 +170,7 @@ private struct MobileCameraFullscreen: View {
             if scenePhase == .active { await model.showCameraWall() }
             else if scenePhase == .background { model.hideCameraWall() }
         }
-        .onChange(of: model.cameraFeeds.map(\.id)) { _, ids in if !ids.contains(feed.id) { dismiss() } }
+        .onChange(of: model.cameraWallFeeds.map(\.id)) { _, ids in if !ids.contains(feed.id) { dismiss() } }
     }
 }
 
@@ -188,7 +213,7 @@ private struct MobileCameraSettings: View {
     @State private var error: String?
     @State private var actions = AsyncActions()
 
-    private var current: Bool { model.deviceSession == session && model.selectedDeviceReady && model.cameraFeeds.contains { $0 === feed } }
+    private var current: Bool { model.deviceSession == session && model.selectedDeviceReady && model.cameraWallFeeds.contains { $0 === feed } }
     var body: some View {
         NavigationStack {
             Form {

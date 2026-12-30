@@ -10,6 +10,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/liteclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 	"github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
@@ -53,16 +54,36 @@ func (b *Backend) IsLite(session uint64) bool {
 	return session == b.session && b.lite != nil
 }
 
-func (b *Backend) liteCameras() ([]*pb.VideoDevice, error) {
+type LiteCameraMode struct {
+	Input     uint32
+	Preferred bool
+}
+
+func (b *Backend) liteCameras(modes map[uint32]LiteCameraMode) ([]*pb.VideoDevice, error) {
 	manifest, err := b.lite.GetSensorManifest(3 * time.Second)
 	if err != nil {
 		return nil, err
 	}
-	result := []*pb.VideoDevice{}
+	preferred := make(map[uint32]*sensorlinkpb.SensorDescriptor)
+	result := make([]*pb.VideoDevice, 0, len(manifest.GetSensors()))
 	for _, channel := range manifest.GetSensors() {
-		if channel.GetVideo() != nil {
-			result = append(result, &pb.VideoDevice{Id: channel.GetChannelId(), Name: channel.GetName(), Path: fmt.Sprintf("SensorLink channel %d", channel.GetChannelId())})
+		if channel.GetVideo() == nil {
+			continue
 		}
+		id, input := channel.GetChannelId(), channel.GetInputId()
+		result = append(result, &pb.VideoDevice{Id: id, Name: channel.GetName(), Path: fmt.Sprintf("SensorLink channel %d", id)})
+		if modes == nil {
+			continue
+		}
+		modes[id] = LiteCameraMode{Input: input}
+		// Both input zero and channel zero are valid. Keep one visible error
+		// for an input that has no supported codecs.
+		if current := preferred[input]; current == nil || commands.PreferLiteCameraMode(channel, current) {
+			preferred[input] = channel
+		}
+	}
+	for input, channel := range preferred {
+		modes[channel.GetChannelId()] = LiteCameraMode{Input: input, Preferred: true}
 	}
 	return result, nil
 }
@@ -95,6 +116,9 @@ func (b *Backend) startLiteCamera(camera uint32, streamID uint64) error {
 	stream, err := commands.DesktopSubscribeLiteCamera(ctx, b.lite, selected)
 	if err != nil {
 		cancel()
+		if errors.Is(err, liteclient.ErrBusy) {
+			return failure.Wrap(err, failure.ServiceBusy, failure.Wait)
+		}
 		return err
 	}
 	if b.videoStops == nil {

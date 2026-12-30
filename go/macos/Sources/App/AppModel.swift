@@ -46,9 +46,34 @@ final class AppModel: ObservableObject {
     @Published private var camerasReadSession: UInt64?
     var appsInitialLoading: Bool { selectedDeviceReady && appsReadSession != session }
     var camerasInitialLoading: Bool { selectedDeviceReady && camerasReadSession != session }
+
+    private static let refreshSeconds = 15
+    private var cameraRevision: UInt64 = 0
+    private var publishedCameraRevision: UInt64 = 0
+    private var cameraErrorRevision: UInt64 = 0
+    private var liteCameraRequest: UInt64?
+    private var isMobileLite: Bool {
+        #if os(iOS)
+        connectedLite
+        #else
+        false
+        #endif
+    }
     @Published var cameras: [Camera] = []
     @Published var logs: [LogEntry] = []
     @Published var cameraFeeds: [CameraFeed] = []
+    @Published private var selectedLiteModes: [UInt32: UUID] = [:]
+
+    // The viewfinder can select any channel. Only the mobile wall autoplays
+    // them together, and SensorLink permits one active mode per physical input.
+    var cameraWallFeeds: [CameraFeed] {
+        guard isMobileLite else { return cameraFeeds }
+        return cameraFeeds.filter { feed in
+            guard let input = feed.camera.liteInput else { return true }
+            if let selected = selectedLiteModes[input] { return feed.id == selected }
+            return feed.camera.litePreferred
+        }
+    }
     @Published var logApp = ""
     @Published var connectingDevice: Device?
     @Published var failedConnection: Device?
@@ -353,6 +378,7 @@ final class AppModel: ObservableObject {
             let newSession = connection.session
             connectedLite = connection.lite
             cameraFeeds.forEach { $0.pause() }
+            selectedLiteModes.removeAll()
             cameraFeeds = []; cameras = []; apps = []; logs = []
             appsReadSession = nil; camerasReadSession = nil
             deviceChat.stop()
@@ -444,7 +470,7 @@ final class AppModel: ObservableObject {
         var lastDiscovery = Date.distantPast
         while !Task.isCancelled && initialized && experienceObserver == observer {
             let retrying = detailError.map(ConnectionRecovery.canRetry) == true
-            let delay = retrying ? min(10, pow(2, Double(min(failures + 1, 4)))) : 15
+            let delay = retrying ? min(10, pow(2, Double(min(failures + 1, 4)))) : Double(Self.refreshSeconds)
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             guard !Task.isCancelled, experienceObserver == observer else { return }
             guard setupSessions == 0 else { continue }
@@ -614,25 +640,76 @@ final class AppModel: ObservableObject {
                 appsReadSession = capturedSession
             }
         }
+        await refreshCameras(for: capturedSession)
+    }
+
+    private func refreshCameras(for capturedSession: UInt64, confirmingLiteInventory: Bool = false) async {
         guard session == capturedSession, selectedDeviceReady, !Task.isCancelled else { return }
+        cameraRevision &+= 1
+        let revision = cameraRevision
+        let liteRead = isMobileLite
+        if liteRead { liteCameraRequest = revision }
+        defer {
+            if liteCameraRequest == revision { liteCameraRequest = nil }
+        }
         do {
             let result = try await loadDeviceCameras()
             guard session == capturedSession, selectedDeviceReady, !Task.isCancelled else { return }
-            cameras = result
-            let previous = Dictionary(uniqueKeysWithValues: cameraFeeds.map { ($0.camera.id, $0) })
-            for feed in cameraFeeds where !cameras.contains(feed.camera) {
-                pauseCamera(feed, manually: false)
+            let superseded = liteRead && revision != cameraRevision
+            // A newer request may fail or be cancelled. Keep the newest
+            // successful inventory, including removal of an existing camera.
+            if superseded && revision <= publishedCameraRevision { return }
+            if liteRead && camerasInitialLoading && result.isEmpty && (!confirmingLiteInventory || superseded) {
+                // Early Lite manifests can omit video. Confirm an empty
+                // first list on the visible wall's delayed check.
+                return
             }
-            cameraFeeds = cameras.map { camera in
-                if let feed = previous[camera.id], feed.camera == camera { return feed }
+            publishedCameraRevision = revision
+            cameras = result
+            let previousWall = liteRead ? cameraWallFeeds : []
+            var previous = Dictionary(uniqueKeysWithValues: cameraFeeds.map { ($0.camera.id, $0) })
+            let updated = cameras.map { camera in
+                if let feed = previous[camera.id], feed.reuse(for: camera) {
+                    previous.removeValue(forKey: camera.id)
+                    return feed
+                }
                 return CameraFeed(camera: camera)
             }
+            for removed in previous.values { pauseCamera(removed, manually: false) }
+            cameraFeeds = updated
             applyCameraOrder()
-            camerasError = nil
+            if liteRead {
+                // Keep a live or deliberately selected mode when the preferred
+                // channel changes. A real user pause belongs to the input.
+                let current = Set(updated.map(\.id))
+                var choices: [UInt32: UUID] = [:]
+                var paused: Set<UInt32> = []
+                for feed in previousWall {
+                    guard let input = feed.camera.liteInput else { continue }
+                    if feed.manuallyPaused { paused.insert(input) }
+                    // Even a decoder failure may still own a subscription.
+                    if current.contains(feed.id), feed.stream != 0 || feed.manuallyPaused || selectedLiteModes[input] == feed.id {
+                        choices[input] = feed.id
+                    }
+                }
+                selectedLiteModes = choices
+                for feed in cameraWallFeeds {
+                    if let input = feed.camera.liteInput, paused.contains(input), !feed.manuallyPaused {
+                        pauseCamera(feed)
+                    }
+                }
+            }
+            // A cancelled refresh publishes no warning of its own.
+            if !liteRead || revision > cameraErrorRevision { camerasError = nil }
             camerasReadSession = capturedSession
             if cameraWallVisible { await playCameras() }
+        } catch {
+            guard session == capturedSession, selectedDeviceReady, !Task.isCancelled else { return }
+            if liteRead && revision != cameraRevision { return }
+            cameraErrorRevision = revision
+            camerasErrorFailure = WendyError(error)
+            camerasReadSession = capturedSession
         }
-        catch { if session == capturedSession && selectedDeviceReady && !Task.isCancelled { camerasErrorFailure = WendyError(error); camerasReadSession = capturedSession } }
     }
 
     func moveCamera(_ source: String, before target: String) {
@@ -687,22 +764,62 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func selectCameraMode(_ next: CameraFeed, replacing previous: CameraFeed) async {
+        guard isMobileLite, cameraWallVisible, let input = previous.camera.liteInput,
+              next !== previous, next.camera.liteInput == input,
+              cameraWallFeeds.contains(where: { $0 === previous }),
+              cameraFeeds.contains(where: { $0 === next }) else { return }
+        let generation = cameraRecoveryGeneration
+        let stream = previous.stream
+        // Publish the choice before suspension so an intervening refresh can
+        // fall back if it disappears. Switching is not a user pause.
+        selectedLiteModes[input] = next.id
+        previous.pause()
+        previous.allowAutoplay()
+        next.allowAutoplay()
+        if stream != 0 {
+            try? await client.stopCamera(id: previous.camera.id, stream: stream, session: session)
+        }
+        guard !Task.isCancelled, cameraWallVisible, generation == cameraRecoveryGeneration,
+              selectedLiteModes[input] == next.id else { return }
+        await playCameras()
+    }
+
     func showCameraWall(limit: Int? = nil) async {
         let opening = !cameraWallVisible
         cameraWallVisible = true
         cameraPreviewLimit = limit
         if opening {
-            for feed in cameraFeeds.prefix(limit ?? cameraFeeds.count) { feed.allowAutoplay() }
+            // Reopening the same Lite device reuses its connection. An empty
+            // list from the previous visit still needs a fresh check.
+            if isMobileLite && cameras.isEmpty && camerasErrorFailure == nil && camerasReadSession == session {
+                camerasReadSession = nil
+            }
+            for feed in cameraWallFeeds.prefix(limit ?? cameraFeeds.count) { feed.allowAutoplay() }
         }
         cameraRecoveryGeneration &+= 1
         let generation = cameraRecoveryGeneration
+        let wallSession = session
+        let retryInterval = Duration.seconds(2)
+        // A Lite camera can appear several seconds after the other sensors.
+        // Keep checking during the first normal refresh interval, including
+        // time spent waiting on slow reads. A genuinely empty wall then
+        // returns to the regular poll.
+        let discoveryDeadline = ContinuousClock.now + .seconds(Self.refreshSeconds)
         await playCameras()
         // The camera wall's view task owns retries and cancels on dismissal.
         while !Task.isCancelled {
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            let remaining = ContinuousClock.now.duration(to: discoveryDeadline)
+            let delay = isMobileLite && camerasInitialLoading && remaining > .zero ? min(remaining, retryInterval) : retryInterval
+            do { try await Task.sleep(for: delay) } catch { return }
             guard cameraWallVisible, cameraRecoveryGeneration == generation else { return }
+            if session == wallSession && isMobileLite && camerasInitialLoading && liteCameraRequest == nil {
+                let lastCheck = ContinuousClock.now >= discoveryDeadline
+                await refreshCameras(for: wallSession, confirmingLiteInventory: lastCheck)
+                continue
+            }
             let expectedSession = session
-            for feed in cameraFeeds.prefix(cameraPreviewLimit ?? cameraFeeds.count) where feed.shouldAutoStart(at: Date()) {
+            for feed in cameraWallFeeds.prefix(cameraPreviewLimit ?? cameraFeeds.count) where feed.shouldAutoStart(at: Date()) {
                 guard cameraWallVisible, cameraRecoveryGeneration == generation,
                       session == expectedSession, !Task.isCancelled else { return }
                 await playCamera(feed)
@@ -720,7 +837,7 @@ final class AppModel: ObservableObject {
         cameraBatch &+= 1
         let batch = cameraBatch
         let currentSession = session
-        for feed in cameraFeeds.prefix(cameraPreviewLimit ?? cameraFeeds.count) {
+        for feed in cameraWallFeeds.prefix(cameraPreviewLimit ?? cameraFeeds.count) {
             guard cameraWallVisible, cameraBatch == batch, session == currentSession, !Task.isCancelled else { return }
             if !feed.running && !feed.manuallyPaused { await playCamera(feed) }
         }
@@ -734,7 +851,7 @@ final class AppModel: ObservableObject {
     /// dismissal cleanup cannot stop the newer owner's camera subscription.
     func playOwnedCamera(_ feed: CameraFeed, inline: Bool = false) async -> UInt64 {
         guard connected != nil, (cameraWallVisible || inline),
-              cameraFeeds.contains(where: { $0 === feed }) else { return 0 }
+              (inline ? cameraFeeds : cameraWallFeeds).contains(where: { $0 === feed }) else { return 0 }
         cameraStream &+= 1
         let stream = cameraStream
         feed.start(stream: stream)

@@ -4,7 +4,7 @@ import ImageIO
 @MainActor
 final class CameraFeed: ObservableObject, Identifiable {
     let id = UUID()
-    let camera: Camera
+    private(set) var camera: Camera
     let decoder = H264AnnexBDecoder()
     @Published private(set) var jpeg: CGImage?
     @Published private(set) var thermalFrame: ThermalCameraFrame?
@@ -43,7 +43,16 @@ final class CameraFeed: ObservableObject, Identifiable {
 
     func shouldAutoStart(at now: Date) -> Bool {
         guard !manuallyPaused else { return false }
-        if let failure, !ConnectionRecovery.canRetry(failure) { return false }
+        if let failure, !ConnectionRecovery.canRetry(failure) {
+            // A Lite stop can be acknowledged before the last JPEG drains.
+            // Use the wall's existing backoff and keep the error visible.
+            #if os(iOS)
+            guard camera.liteInput != nil, failure.code == .serviceBusy,
+                  failure.remedy == .wait, startAttempts <= 2 else { return false }
+            #else
+            return false
+            #endif
+        }
         if running {
             return now.timeIntervalSince(lastVideoReceivedAt ?? startedAt) >= 15
         }
@@ -54,6 +63,15 @@ final class CameraFeed: ObservableObject, Identifiable {
 
 
     init(camera: Camera) { self.camera = camera }
+
+    // A preference change does not replace the channel or its active stream.
+    func reuse(for updated: Camera) -> Bool {
+        var channel = camera
+        channel.litePreferred = updated.litePreferred
+        guard channel == updated else { return false }
+        camera = updated
+        return true
+    }
 
     func start(stream: UInt64) {
         manuallyPaused = false
@@ -130,6 +148,7 @@ final class CameraFeed: ObservableObject, Identifiable {
                   let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
                 fail("The camera sent an invalid JPEG frame.", stream: event.stream); return
             }
+            if camera.liteInput != nil { startAttempts = 0 }
             jpeg = image
             jpegReceivedAt = Date()
             jpegSequence &+= 1
@@ -139,6 +158,7 @@ final class CameraFeed: ObservableObject, Identifiable {
             jpeg = nil
             jpegReceivedAt = nil
             lastVideoReceivedAt = Date()
+            if camera.liteInput != nil { startAttempts = 0 }
             decoder.feed(bytes)
             if !receivedVideo { receivedVideo = true }
         }

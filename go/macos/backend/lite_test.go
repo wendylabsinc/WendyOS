@@ -3,24 +3,29 @@ package backend
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/liteclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 	"github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
 )
 
 type fakeDesktopLite struct {
 	liteConnection
+	manifest     *sensorlinkpb.SensorManifest
 	mu           sync.Mutex
 	done         chan struct{}
 	once         sync.Once
 	listener     func(*sensorlinkpb.SensorData)
 	unsubscribed chan uint32
 	infoErr      error
+	subscribeErr error
 	conf         *litepb.WendyConf
 	mode         liteclient.ConfPushMode
 	reset        bool
@@ -37,6 +42,9 @@ func (f *fakeDesktopLite) GetDeviceInfo(time.Duration) (*liteclient.DeviceInfo, 
 	return &liteclient.DeviceInfo{OS: "wendy-lite", OSVersion: "1.2.3", Target: "esp32s3", CPUArchitecture: "xtensa"}, f.infoErr
 }
 func (f *fakeDesktopLite) GetSensorManifest(time.Duration) (*sensorlinkpb.SensorManifest, error) {
+	if f.manifest != nil {
+		return f.manifest, nil
+	}
 	return &sensorlinkpb.SensorManifest{Sensors: []*sensorlinkpb.SensorDescriptor{{ChannelId: 0, Name: "ESP camera", Format: &sensorlinkpb.SensorDescriptor_Video{Video: &sensorlinkpb.VideoFormat{Codec: sensorlinkpb.VideoFormat_MJPEG}}}}}, nil
 }
 func (f *fakeDesktopLite) AddSensorDataListener(fn func(*sensorlinkpb.SensorData)) func() {
@@ -49,6 +57,9 @@ func (f *fakeDesktopLite) SensorLinkSubscribe(ids []uint32, _ time.Duration) err
 	f.mu.Lock()
 	listener := f.listener
 	f.mu.Unlock()
+	if f.subscribeErr != nil {
+		return f.subscribeErr
+	}
 	// Emit during subscribe to exercise listener-before-ack ordering and assembly.
 	listener(&sensorlinkpb.SensorData{ChannelId: ids[0], FrameSeq: 7, Payload: []byte{0xff, 0xd8}})
 	listener(&sensorlinkpb.SensorData{ChannelId: ids[0], FrameSeq: 7, ChunkSeq: 1, Flags: 3, Payload: []byte{0xff, 0xd9}})
@@ -86,6 +97,83 @@ func nextLiteEvent(t *testing.T, b *Backend) Event {
 		return Event{}
 	}
 }
+func TestLiteWallPreservesChannelsAndPrefersOneModePerInput(t *testing.T) {
+	mode := func(input, id, width uint32, codec sensorlinkpb.VideoFormat_Codec) *sensorlinkpb.SensorDescriptor {
+		return &sensorlinkpb.SensorDescriptor{ChannelId: id, InputId: input,
+			Format: &sensorlinkpb.SensorDescriptor_Video{Video: &sensorlinkpb.VideoFormat{Codec: codec, Width: width, Height: 480}}}
+	}
+	small := mode(0, 3, 640, sensorlinkpb.VideoFormat_MJPEG)
+	large := mode(0, 7, 1280, sensorlinkpb.VideoFormat_MJPEG)
+	other := mode(8, 0, 640, sensorlinkpb.VideoFormat_H264)
+	tie := mode(8, 5, 640, sensorlinkpb.VideoFormat_MJPEG)
+	unsupported := mode(0, 1, 2560, sensorlinkpb.VideoFormat_CODEC_UNSPECIFIED)
+	sensor := &sensorlinkpb.SensorDescriptor{ChannelId: 9}
+	b := New()
+	defer b.Shutdown()
+	f := newFakeDesktopLite()
+	session := connectFakeLite(t, b, f)
+	for _, channels := range [][]*sensorlinkpb.SensorDescriptor{
+		{sensor, unsupported, tie, small, other, large},
+		{large, other, small, tie, unsupported},
+	} {
+		f.manifest = &sensorlinkpb.SensorManifest{Sensors: channels}
+		modes := make(map[uint32]LiteCameraMode)
+		rows, err := b.CamerasWithLiteModes(modes)
+		if err != nil || len(rows) != 5 || len(modes) != 5 {
+			t.Fatalf("want every video channel, got %v, %v, %v", rows, modes, err)
+		}
+		for _, row := range rows {
+			mode := modes[row.Id]
+			if mode.Preferred != (row.Id == 7 || row.Id == 0) || (mode.Input == 8) != (row.Id == 0 || row.Id == 5) {
+				t.Fatalf("channel %d got %+v", row.Id, mode)
+			}
+		}
+		raw, err := b.Cameras()
+		if err != nil || len(raw) != len(rows) || raw[0].Id != rows[0].Id {
+			t.Fatalf("raw channels = %v, %v", raw, err)
+		}
+	}
+	f.subscribeErr = errors.New("mode refused")
+	if err := b.StartCamera(7, 10, session); err == nil {
+		t.Fatal("expected refused mode")
+	}
+	f.subscribeErr = nil
+	if err := b.StartCamera(3, 11, session); err != nil {
+		t.Fatal(err)
+	}
+	if event := nextLiteEvent(t, b); event.Kind != EventJPEG || event.Stream != 11 {
+		t.Fatalf("alternate mode = %#v", event)
+	}
+	f.manifest = &sensorlinkpb.SensorManifest{Sensors: []*sensorlinkpb.SensorDescriptor{unsupported}}
+	modes := make(map[uint32]LiteCameraMode)
+	if _, err := b.CamerasWithLiteModes(modes); err != nil || !modes[1].Preferred {
+		t.Fatalf("unsupported-only input was lost: %v, %v", modes, err)
+	}
+}
+
+func TestLiteCameraBusyIsTyped(t *testing.T) {
+	b := New()
+	defer b.Shutdown()
+	f := newFakeDesktopLite()
+	session := connectFakeLite(t, b, f)
+	f.subscribeErr = fmt.Errorf("device returned error: %w", liteclient.ErrBusy)
+	err := b.StartCamera(0, 12, session)
+	if got := commands.DesktopFailure(err); got.Code != failure.ServiceBusy || got.Remedy != failure.Wait || !errors.Is(err, liteclient.ErrBusy) {
+		t.Fatalf("busy status = %+v, %v", got, err)
+	}
+	f.subscribeErr = errors.New("device returned error: device busy")
+	if err := b.StartCamera(0, 13, session); err == nil || commands.DesktopFailure(err).Code == failure.ServiceBusy {
+		t.Fatalf("untyped error treated as BUSY: %v", err)
+	}
+	f.subscribeErr = nil
+	if err := b.StartCamera(0, 14, session); err != nil {
+		t.Fatal(err)
+	}
+	if event := nextLiteEvent(t, b); event.Kind != EventJPEG || event.Stream != 14 {
+		t.Fatalf("retry = %#v", event)
+	}
+}
+
 func TestLiteDesktopSessionCameraConsoleAndWiFi(t *testing.T) {
 	b := New()
 	defer b.Shutdown()
