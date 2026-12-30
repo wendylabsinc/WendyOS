@@ -45,10 +45,13 @@ func newClientWithIssuer(auth config.AuthConfig, tenant, relayIssuer string) (*C
 	if tenant == "" || len(auth.Certificates) == 0 || auth.Certificates[0].TenantUUID() != tenant {
 		return nil, errors.New("Wendy login belongs to a different tenant or lacks a certificate")
 	}
-	if auth.OAuthIssuer == "" || auth.APIKey == "" || auth.DPoPPrivateKey == "" {
+	cert := auth.Certificates[0]
+	if auth.OAuthIssuer == "" || auth.APIKey == "" || (auth.DPoPPrivateKey == "" && cert.OpaqueSigner == nil) {
 		return nil, errors.New("a DPoP-bound Wendy login is required")
 	}
-	cert := auth.Certificates[0]
+	if cert.OpaqueSigner != nil && (auth.DPoPPrivateKey != "" || cert.PemPrivateKey != "") {
+		return nil, errors.New("conflicting Wendy login keys")
+	}
 	if cert.PemPrivateKey == "" {
 		cert.PemPrivateKey = auth.DPoPPrivateKey
 	}
@@ -57,7 +60,13 @@ func newClientWithIssuer(auth config.AuthConfig, tenant, relayIssuer string) (*C
 			return nil, errors.New("Wendy login must contain exported credentials")
 		}
 	}
-	sign, err := cloudrelay.PrincipalSigner(cert.PemCertificate, []byte(cert.PemPrivateKey))
+	var sign func([]byte) ([]byte, error)
+	var err error
+	if cert.OpaqueSigner != nil {
+		sign, err = cloudrelay.PrincipalSignerWithKey(cert.PemCertificate, cert.OpaqueSigner)
+	} else {
+		sign, err = cloudrelay.PrincipalSigner(cert.PemCertificate, []byte(cert.PemPrivateKey))
+	}
 	if err != nil {
 		return nil, err
 	}

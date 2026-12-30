@@ -88,7 +88,8 @@ func TestStoreOutlivesPendingCalls(t *testing.T) {
 }
 
 func TestAccountControl(t *testing.T) {
-	store := loadStore{load: func() ([]byte, error) { return nil, errors.New("store offline") }}
+	storeErr := errors.New("store offline")
+	store := loadStore{load: func() ([]byte, error) { return nil, storeErr }}
 	h := newAccount(deployment, store, func() {}).Handle
 	defer closeHandle(h)
 	control := func(op string) reply {
@@ -100,6 +101,10 @@ func TestAccountControl(t *testing.T) {
 	if code := control("assets").Error; code != "signIn" {
 		t.Fatalf("assets returned %q", code)
 	}
+	if code := control("begin").Error; code != "storage" {
+		t.Fatalf("login without access to the credential slot returned %q", code)
+	}
+	storeErr = nil
 	first := control("begin")
 	first.discard()
 	second := control("begin")
@@ -157,5 +162,53 @@ func TestEncodedBrowserAttemptOwnership(t *testing.T) {
 	}
 	if got := control("complete", b.Attempt).Error; got != "closed" {
 		t.Fatalf("replayed completion = %q", got)
+	}
+}
+
+type recoveryStore struct {
+	raw []byte
+	err error
+}
+
+func (s *recoveryStore) Load() ([]byte, error) { return s.raw, s.err }
+func (s *recoveryStore) Save(raw []byte) error { s.raw = raw; return nil }
+func (s *recoveryStore) Clear() error          { s.raw = nil; return nil }
+
+func TestCorruptAccountRequiresExplicitSignOut(t *testing.T) {
+	store := &recoveryStore{}
+	h := newAccount(deployment, store, func() {}).Handle
+	defer closeHandle(h)
+	control := func(op string) reply {
+		return call(t.Context(), request{Op: op, Handle: h, Redirect: "https://orchard.example/auth/callback"})
+	}
+	for _, raw := range []string{`{"version":3}`, `{"version":3,`, `{"keyReference":"ref",`, `{"version":4}`} {
+		store.raw = []byte(raw)
+		for _, op := range []string{"restore", "begin", "signOut"} {
+			if got := control(op).Error; got != "storage" || string(store.raw) != raw {
+				t.Fatalf("%s changed an incompatible slot or returned %q", op, got)
+			}
+		}
+	}
+	for _, raw := range []string{`{"version":1,"issuer":`, `{`} {
+		store.raw = []byte(raw)
+		store.err = errors.New("locked")
+		if got := control("signOut").Error; got != "storage" || string(store.raw) != raw {
+			t.Fatal("locked slot was not preserved")
+		}
+		store.err = nil
+		if got := control("restore").Error; got != "signIn" {
+			t.Fatalf("restore returned %q", got)
+		}
+		if got := control("begin").Error; got != "storage" || string(store.raw) != raw {
+			t.Fatal("implicit recovery discarded the damaged slot")
+		}
+		if got := control("signOut").Error; got != "" || store.raw != nil {
+			t.Fatalf("explicit recovery failed: %q", got)
+		}
+		login := control("begin")
+		login.discard()
+		if login.URL == "" {
+			t.Fatalf("could not begin after recovery: %q", login.Error)
+		}
 	}
 }

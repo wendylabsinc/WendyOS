@@ -146,6 +146,7 @@ targets:
     info:
       path: Resources/Mobile-Info.plist
       properties:
+        WendyProfileAccessGroup: group.dev.wendy.WendyCompanion
         ITSAppUsesNonExemptEncryption: false
         WendyPushEnvironment: "$(WENDY_PUSH_ENVIRONMENT)"
         BGTaskSchedulerPermittedIdentifiers: [dev.wendy.WendyCompanion.os-update]
@@ -253,6 +254,7 @@ targets:
     info:
       path: Resources/MobileNetwork-Info.plist
       properties:
+        WendyProfileAccessGroup: group.dev.wendy.WendyCompanion
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         CFBundleDisplayName: Wendy network

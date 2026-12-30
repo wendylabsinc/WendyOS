@@ -201,6 +201,93 @@ final class MobileTests: XCTestCase {
         try await GoClient.shared.initializeMobile(directory: directory)
     }
 
+    func testLegacyProfileIsProtectedBeforeCopyAndNeverOverwritesSharedData() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? files.removeItem(at: root) }
+        let legacy = root.appendingPathComponent("Legacy", isDirectory: true)
+        let shared = root.appendingPathComponent("Shared", isDirectory: true)
+        try files.createDirectory(at: legacy, withIntermediateDirectories: true)
+        let source = legacy.appendingPathComponent("config.json")
+        let destination = shared.appendingPathComponent("config.json")
+        let fixture = Data("fixture".utf8)
+        try fixture.write(to: source)
+
+        XCTAssertThrowsError(try GoClient.prepareMobileProfile(legacy: legacy, directory: shared) { _, obsolete in
+            XCTAssertFalse(obsolete)
+            throw WendyError(message: "Keychain unavailable")
+        })
+        XCTAssertEqual(try Data(contentsOf: source), fixture)
+        XCTAssertFalse(files.fileExists(atPath: shared.path))
+
+        let protected = Data("protected".utf8)
+        try GoClient.prepareMobileProfile(legacy: legacy, directory: shared) { url, obsolete in
+            XCTAssertFalse(obsolete)
+            XCTAssertEqual(url, legacy)
+            try protected.write(to: url.appendingPathComponent("config.json"))
+        }
+        XCTAssertEqual(try Data(contentsOf: destination), protected)
+        for url in [legacy, shared] {
+            XCTAssertEqual(try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        }
+        try fixture.write(to: source)
+        let newer = Data("newer".utf8)
+        try newer.write(to: destination)
+        try GoClient.prepareMobileProfile(legacy: legacy, directory: shared) { url, obsolete in
+            XCTAssertTrue(obsolete)
+            try protected.write(to: url.appendingPathComponent("config.json"))
+        }
+        XCTAssertEqual(try Data(contentsOf: source), protected)
+        XCTAssertEqual(try Data(contentsOf: destination), newer)
+    }
+
+    #if targetEnvironment(simulator)
+    func testProfileVaultSyntheticOnSimulator() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        addTeardownBlock {
+            try await GoClient.shared.setMobileState(active: false, account: "", organization: "")
+            try FileManager.default.removeItem(at: root)
+        }
+        try await GoClient.shared.setMobileState(active: false, account: "", organization: "")
+        let legacy = root.appendingPathComponent("Legacy", isDirectory: true)
+        let shared = root.appendingPathComponent("Shared", isDirectory: true)
+        try files.createDirectory(at: legacy, withIntermediateDirectories: true)
+        let source = legacy.appendingPathComponent("config.json")
+        let destination = shared.appendingPathComponent("config.json")
+        let input = Data("""
+            {"auth":[{"name":"fixture","cloudDashboard":"https://cloud.invalid",
+                      "cloudGRPC":"cloud.invalid:443","apiKey":"synthetic-secret"}]}
+            """.utf8)
+        try input.write(to: source)
+        func protect(_ url: URL) throws {
+            try GoClient.withCString(url.path) { try GoClient.finish(WDProtectMobileProfile($0)) }
+        }
+        try GoClient.prepareMobileProfile(legacy: legacy, directory: shared)
+        let blob = try Data(contentsOf: source)
+        XCTAssertNil(blob.range(of: Data("synthetic-secret".utf8)))
+        _ = try XCTUnwrap(blob.last)
+        XCTAssertEqual(try Data(contentsOf: destination), blob)
+        try protect(legacy)
+        let staleSecret = Data("old-private-secret".utf8)
+        try (Data("{".utf8) + staleSecret).write(to: source)
+        try GoClient.prepareMobileProfile(legacy: legacy, directory: shared)
+        XCTAssertNil(try Data(contentsOf: source).range(of: staleSecret))
+        XCTAssertEqual(try Data(contentsOf: destination), blob)
+        try protect(shared)
+        try await GoClient.shared.initializeMobile(directory: shared)
+        let list = try await GoClient.shared.accounts()
+        XCTAssertEqual(list.first?.id, "fixture")
+        var corrupted = blob
+        corrupted[corrupted.endIndex - 1] ^= 1
+        try corrupted.write(to: destination)
+        XCTAssertThrowsError(try protect(shared))
+        XCTAssertEqual(try Data(contentsOf: destination), corrupted)
+        try input.write(to: destination)
+        XCTAssertThrowsError(try protect(shared))
+    }
+    #endif
+
     func testEmbeddedGoInitializesInAppSandbox() async throws {
         try await initializeIsolatedSandbox()
         let account = try await GoClient.shared.account()

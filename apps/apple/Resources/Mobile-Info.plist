@@ -62,6 +62,8 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>WendyProfileAccessGroup</key>
+	<string>group.dev.wendy.WendyCompanion</string>
 	<key>WendyPushEnvironment</key>
 	<string>$(WENDY_PUSH_ENVIRONMENT)</string>
 </dict>

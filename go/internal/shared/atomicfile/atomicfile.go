@@ -55,18 +55,24 @@ var (
 // the device agent runs as root by design when it writes device keys and
 // certificates, and a key file it creates should stay root-owned.
 func Write(path string, data []byte, perm os.FileMode) error {
-	return write(path, data, perm, nil, replaceFile)
+	return WriteWithTempPrefix(path, data, perm, ".pem-tmp-")
 }
 
 // Create publishes a complete file only if path has no directory entry.
 // It requires hard link support on the destination filesystem.
 func Create(path string, data []byte, perm os.FileMode) error {
-	return write(path, data, perm, nil, func(tmp, path string) error {
+	return write(path, data, perm, ".pem-tmp-", nil, func(tmp, path string) error {
 		if err := os.Link(tmp, path); err != nil {
 			return err
 		}
 		return os.Remove(tmp)
 	})
+}
+
+// WriteWithTempPrefix is Write with a caller-reserved staging prefix, for
+// writers that can safely identify interrupted writes during recovery.
+func WriteWithTempPrefix(path string, data []byte, perm os.FileMode, prefix string) error {
+	return write(path, data, perm, prefix, nil, replaceFile)
 }
 
 // WritePreservingOwner is Write, except that when the caller is running as
@@ -82,7 +88,7 @@ func Create(path string, data []byte, perm os.FileMode) error {
 // config. This is the write path config.Save and flock.Acquire's lock file
 // need; Write itself must stay owner-agnostic (see above).
 func WritePreservingOwner(path string, data []byte, perm os.FileMode) error {
-	return write(path, data, perm, preserveOwnerHook, replaceFile)
+	return write(path, data, perm, ".pem-tmp-", preserveOwnerHook, replaceFile)
 }
 
 // preRenameHook runs against the temp file, just before it is renamed over
@@ -90,9 +96,9 @@ func WritePreservingOwner(path string, data []byte, perm os.FileMode) error {
 // any other failure in write.
 type preRenameHook func(tmpName, path string) error
 
-func write(path string, data []byte, perm os.FileMode, hook preRenameHook, publish func(string, string) error) error {
+func write(path string, data []byte, perm os.FileMode, prefix string, hook preRenameHook, publish func(string, string) error) error {
 	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".pem-tmp-*")
+	tmp, err := os.CreateTemp(dir, prefix)
 	if err != nil {
 		return err
 	}

@@ -36,5 +36,7 @@
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Wendy connects to your mesh internet gateway.</string>
+	<key>WendyProfileAccessGroup</key>
+	<string>group.dev.wendy.WendyCompanion</string>
 </dict>
 </plist>

@@ -41,6 +41,7 @@ var ErrSignIn = errors.New("a fresh Wendy login is required")
 // storage writes. Do not call methods on it from browser or store callbacks.
 // Existing device clients are independent snapshots. Close them before logout.
 type Account struct {
+	keys     SignerProvider
 	settings Settings
 	store    CredentialStore
 	session  *browserauth.Session
@@ -65,8 +66,29 @@ func NewAccount(settings Settings, store CredentialStore) (*Account, error) {
 	return a, nil
 }
 
+// SignerProvider supplies concurrency-safe ML-DSA-65 signers whose Public
+// method returns *mldsa.PublicKey. Sign signs raw messages with an empty
+// context. The reference must contain no exportable key material.
+type SignerProvider = browserauth.SignerProvider
+
+// NewOpaqueAccount requires platform-managed keys for new and restored logins.
+// Use a dedicated credential slot with a single writer. The provider must
+// remain usable until all derived device clients have closed.
+func NewOpaqueAccount(settings Settings, store CredentialStore, keys SignerProvider) (*Account, error) {
+	if keys == nil {
+		return nil, fmt.Errorf("%w: signer provider required", ErrInvalid)
+	}
+	a, err := NewAccount(settings, store)
+	if err != nil {
+		return nil, err
+	}
+	a.keys = keys
+	a.session.Keys = keys
+	return a, nil
+}
+
 func (a *Account) fresh() *browserauth.Session {
-	return &browserauth.Session{Settings: &a.settings, Store: a.store, Client: &http.Client{
+	return &browserauth.Session{Native: true, Keys: a.keys, Settings: &a.settings, Store: a.store, Client: &http.Client{
 		Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 }
@@ -103,7 +125,7 @@ func accountError(err error) error {
 // browser. The callback must be a registered app link at HTTPS /auth/callback.
 // Only one request can be outstanding. Call Cancel on dismissal.
 func (a *Account) Begin(ctx context.Context, email, redirect string) (string, error) {
-	start, _, err := a.begin(ctx, email, redirect)
+	start, _, err := a.begin(ctx, email, redirect, false)
 	return start, err
 }
 
@@ -111,7 +133,7 @@ func (a *Account) Begin(ctx context.Context, email, redirect string) (string, er
 // this browser round trip. Call it if the host dismisses sign-in or drops
 // the result. A delayed cancellation will not discard a newer request.
 func (a *Account) BeginAttempt(ctx context.Context, email, redirect string) (string, func(), error) {
-	start, pending, err := a.begin(ctx, email, redirect)
+	start, pending, err := a.begin(ctx, email, redirect, false)
 	if err != nil {
 		return "", nil, err
 	}
@@ -121,7 +143,18 @@ func (a *Account) BeginAttempt(ctx context.Context, email, redirect string) (str
 // BeginLogin returns an opaque attempt ID for event-driven hosts to pass
 // back with the browser result or dismissal, independently of request IDs.
 func (a *Account) BeginLogin(ctx context.Context, email, redirect string) (url, id string, err error) {
-	url, pending, err := a.begin(ctx, email, redirect)
+	return a.beginLogin(ctx, email, redirect, false)
+}
+
+// BeginLoginBeforeUnlock starts a browser attempt with the credential store
+// locked. Unlock the store before CompleteLogin. The callback is single-use
+// even if storage is unavailable. Platform signers still require prior access.
+func (a *Account) BeginLoginBeforeUnlock(ctx context.Context, email, redirect string) (url, id string, err error) {
+	return a.beginLogin(ctx, email, redirect, true)
+}
+
+func (a *Account) beginLogin(ctx context.Context, email, redirect string, deferUnlock bool) (url, id string, err error) {
+	url, pending, err := a.begin(ctx, email, redirect, deferUnlock)
 	if err != nil {
 		return "", "", err
 	}
@@ -144,7 +177,7 @@ func (a *Account) CompleteLogin(ctx context.Context, id, callback string) (Profi
 	return a.complete(ctx, callback, id)
 }
 
-func (a *Account) begin(ctx context.Context, email, redirect string) (string, *attempt, error) {
+func (a *Account) begin(ctx context.Context, email, redirect string, deferUnlock bool) (string, *attempt, error) {
 	if !strings.HasPrefix(redirect, "https://") {
 		return "", nil, fmt.Errorf("%w: HTTPS callback required", ErrInvalid)
 	}
@@ -156,6 +189,7 @@ func (a *Account) begin(ctx context.Context, email, redirect string) (string, *a
 		return "", nil, fmt.Errorf("%w: sign-in already pending", ErrInvalid)
 	}
 	next := &attempt{id: rand.Text(), session: a.fresh(), redirect: redirect}
+	next.session.UnlockAfterRedirect = deferUnlock
 	start, err := next.session.Begin(ctx, email, "", redirect)
 	if err != nil {
 		return "", nil, accountError(err)
@@ -186,7 +220,7 @@ func (a *Account) SignIn(ctx context.Context, email, redirect string, present fu
 	if present == nil {
 		return Profile{}, fmt.Errorf("%w: browser required", ErrInvalid)
 	}
-	start, pending, err := a.begin(ctx, email, redirect)
+	start, pending, err := a.begin(ctx, email, redirect, false)
 	if err != nil {
 		return Profile{}, err
 	}
@@ -274,6 +308,8 @@ func (a *Account) Client(ctx context.Context) (*Client, error) {
 }
 
 // SignOut attempts refresh-family revocation and clears the local login.
+// Use explicit sign-out to clear a damaged record before signing in again.
+// Unreadable stores and incompatible signing policies leave the slot intact.
 // Storage failures are returned even though the in-memory session is dropped.
 func (a *Account) SignOut(ctx context.Context) error {
 	if err := a.lock(ctx); err != nil {
