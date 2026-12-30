@@ -125,6 +125,29 @@ func (b *Backend) PreviewPoll(id uint64) []Event {
 	}
 	return p.backend.Poll()
 }
+
+// PreviewWait blocks for a nonempty, ordered batch of at most 32 events.
+// Use one consumer per preview. PreviewCancel, PreviewClose and account
+// retirement unblock a pending wait and return an empty terminal batch.
+func (b *Backend) PreviewWait(id uint64) []Event {
+	p := b.preview(id)
+	if p == nil || p.ctx.Err() != nil {
+		return []Event{}
+	}
+	select {
+	case <-p.ctx.Done():
+		return []Event{}
+	case first := <-p.backend.events:
+		p.backend.reader.mu.Lock()
+		batch := p.backend.drainEvents([]Event{first})
+		p.backend.reader.mu.Unlock()
+		if p.ctx.Err() != nil {
+			return []Event{}
+		}
+		return batch
+	}
+}
+
 func (p *cameraPreview) stop() {
 	p.cancel()
 	p.backend.ReserveConnection()

@@ -826,6 +826,8 @@ final class AppModel: ObservableObject {
                 NSWorkspace.shared.open(url)
                 #endif
             }
+        case .accountChanged:
+            refreshes.yield(())
         case .loginDone:
             signingIn = false; loginURL = nil
             refreshes.yield(())

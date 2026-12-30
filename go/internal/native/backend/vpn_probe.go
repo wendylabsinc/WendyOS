@@ -8,8 +8,8 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/vpn"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+	"github.com/wendylabsinc/wendy/go/vpn"
 )
 
 // A VPN session owns at most one probe connection per selected device. Only
@@ -52,7 +52,7 @@ func (p *vpnProbes) Dial(ctx context.Context, selector string, port uint16) (net
 			return p.probe(probeCtx, selector, false)
 		})
 	}
-	return desktopDial(ctx, selector, port)
+	return p.dial(ctx, selector, port)
 }
 
 func (p *vpnProbes) Probe(ctx context.Context, selector string) error {

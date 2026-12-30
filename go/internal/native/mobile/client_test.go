@@ -84,3 +84,27 @@ func TestConnectTakesTheMTLSRequirement(t *testing.T) {
 		t.Fatal("a call without the mTLS requirement must be rejected")
 	}
 }
+
+func TestABIEventWaitCancellation(t *testing.T) {
+	c := New()
+	c.ready = true
+	for _, test := range []struct{ method, args, result string }{
+		{"EventReaderCreate", "[]", "1"},
+		{"PreviewCreate", "[]", "1"},
+		{"PreviewCancel", "[1]", ""},
+		{"PreviewWait", "[1]", "[]"},
+		{"PreviewClose", "[1]", ""},
+		{"EventReaderCancel", "[1]", ""},
+		{"EventReaderWait", "[1]", "false"},
+		{"EventReaderRead", "[1]", "[]"},
+	} {
+		raw := c.Invoke([]byte(`{"method":"` + test.method + `","args":` + test.args + `}`))
+		var r struct {
+			Error string
+			Value json.RawMessage
+		}
+		if err := json.Unmarshal(raw, &r); err != nil || r.Error != "" || string(r.Value) != test.result {
+			t.Fatalf("%s returned %s", test.method, raw)
+		}
+	}
+}
