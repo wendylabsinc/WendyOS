@@ -333,9 +333,10 @@ cat /etc/avahi/services/wendyos-mdns.service
 avahi-browse -t _wendyos._udp
 avahi-daemon --check
 
-# radvd
-systemctl status radvd
+# IPv6 on USB
 ip -6 addr show usb0
+# Only on builds that include radvd
+systemctl status radvd
 
 # USB hardware (RPi5/DWC2)
 cat /sys/kernel/debug/usb/udc/1000480000.usb/ep1out

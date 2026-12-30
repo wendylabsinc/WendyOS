@@ -20,6 +20,7 @@ var forwarding = struct {
 }{users: make(map[string]bool)}
 
 var forwardingSysctl = "/proc/sys/net/ipv4/ip_forward"
+var forwardingWriteFile = os.WriteFile
 var forwardingMarker = "/run/wendy-lan-forwarding/previous"
 
 const forwardingComment = "wendy-scoped-forwarding-v1"
@@ -46,6 +47,14 @@ func withForwardingStateLock(fn func() error) error {
 // still need forwarding. New agent users cancel it; final successful CNI DEL
 // completes it. Unlike a PID, the exact kernel grant survives agent restart.
 func pendingForwardingPath() string { return forwardingMarker + ".internet" }
+
+// Keep the original marker readable by older CNI binaries. The companion
+// file belongs to the same lease and is only consulted while the marker exists.
+func redirectBaselinePath() string { return forwardingMarker + ".accept_redirects" }
+
+func redirectSysctl() string {
+	return filepath.Join(filepath.Dir(forwardingSysctl), "conf/all/accept_redirects")
+}
 
 func forwardingRules() [][]string {
 	return [][]string{
@@ -110,6 +119,15 @@ func enableScopedForwarding() error {
 		if err := os.MkdirAll(filepath.Dir(forwardingMarker), 0700); err != nil {
 			return err
 		}
+		// Changing ip_forward overwrites all.accept_redirects. Capture it once
+		// before publishing ownership, even if more consumers join later.
+		redirects, err := readRedirects(redirectSysctl())
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(redirectBaselinePath(), redirects, 0600); err != nil {
+			return err
+		}
 		if err := os.WriteFile(forwardingMarker, []byte("0\n"), 0600); err != nil {
 			return err
 		}
@@ -132,7 +150,7 @@ func enableScopedForwarding() error {
 			}
 		}
 		if current != "1" {
-			if err := os.WriteFile(forwardingSysctl, []byte("1\n"), 0600); err != nil {
+			if err := forwardingWriteFile(forwardingSysctl, []byte("1\n"), 0600); err != nil {
 				return err
 			}
 		}
@@ -154,10 +172,10 @@ func restoreForwarding() error {
 	}
 	// Disable first. Removing a fallback while forwarding is still enabled
 	// would briefly expose unrelated CNI or foreign forwarding rules.
-	if err := os.WriteFile(forwardingSysctl, []byte("0\n"), 0600); err != nil {
+	if err := forwardingWriteFile(forwardingSysctl, []byte("0\n"), 0600); err != nil {
 		return err
 	}
-	if err := keepRedirectsOff(); err != nil {
+	if err := restoreRedirects(); err != nil {
 		return err
 	}
 	for _, rule := range forwardingRules() {
@@ -168,27 +186,43 @@ func restoreForwarding() error {
 	if err := os.Remove(forwardingMarker); err != nil {
 		return err
 	}
+	if err := os.Remove(redirectBaselinePath()); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	if err := os.Remove(pendingForwardingPath()); err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	return nil
 }
 
-// Turning ip_forward off makes the kernel accept ICMP redirects again on every
-// interface. Keep them off where the host's default is off.
-func keepRedirectsOff() error {
-	conf := filepath.Join(filepath.Dir(forwardingSysctl), "conf")
-	b, err := os.ReadFile(filepath.Join(conf, "default/accept_redirects"))
+func readRedirects(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if string(b) != "0\n" && string(b) != "1\n" {
+		return nil, fmt.Errorf("invalid IPv4 redirect state in %s", path)
+	}
+	return b, nil
+}
+
+// Linux sets all.accept_redirects to 1 when forwarding stops. Restore the
+// saved global setting after that transition, including on cleanup retries.
+func restoreRedirects() error {
+	saved, err := readRedirects(redirectBaselinePath())
 	if errors.Is(err, os.ErrNotExist) {
+		// Older leases recorded only ip_forward. Their original global
+		// setting cannot be inferred from the default for new interfaces.
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(string(b)) != "0" {
-		return nil
+	current, err := readRedirects(redirectSysctl())
+	if err != nil || string(current) == string(saved) {
+		return err
 	}
-	return os.WriteFile(filepath.Join(conf, "all/accept_redirects"), []byte("0\n"), 0600)
+	return forwardingWriteFile(redirectSysctl(), saved, 0600)
 }
 
 func ReleaseForwarding(key string) error {

@@ -74,7 +74,7 @@ ip -6 addr show usb0
 # Example: inet6 fe80::a4b2:e1ff:fe9d:3c1a/64 scope link
 ```
 
-WendyOS runs radvd on `usb0` to signal IPv6 availability; the host self-assigns its link-local address independently. See [IPv6 Router Advertisements](./ipv6-ra.md).
+The host assigns its own link-local address even without [IPv6 router advertisements](./ipv6-ra.md).
 
 ## Serial Number Sources
 

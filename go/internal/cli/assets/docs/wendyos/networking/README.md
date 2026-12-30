@@ -41,7 +41,7 @@ WendyOS device                          Host computer
 | `gadget-setup.sh` | Configures the USB gadget in configfs at boot | `recipes-core/gadget-setup/` |
 | systemd-networkd | Manages `usb0` IP configuration | `recipes-core/systemd/` |
 | dnsmasq | Optional on-device DHCP server for `usb0` | `recipes-support/gadget-network-config/` |
-| radvd | IPv6 Router Advertisement daemon on `usb0` | `recipes-connectivity/radvd/` |
+| radvd | Optional IPv6 Router Advertisement daemon on `usb0` | `recipes-connectivity/radvd/` |
 | Avahi | mDNS service broadcasting (`_wendyos._udp`) | `recipes-connectivity/avahi/` |
 | `generate-hostname.sh` | Sets a stable device hostname before Avahi starts | `recipes-connectivity/avahi/` |
 | `update-mdns-uuid.sh` | Injects device UUID and name into the Avahi service file | `recipes-core/wendyos-identity/` |
@@ -51,7 +51,7 @@ WendyOS device                          Host computer
 - [USB NCM Gadget](./usb-ncm.md) — How the USB gadget is constructed and initialized
 - [MAC Address Generation](./mac-addresses.md) — Deterministic MAC generation and IPv6 link-local formation
 - [IPv4 DHCP](./ipv4-dhcp.md) — DHCP client and server modes for `usb0`, and host-side setup
-- [IPv6 Router Advertisements](./ipv6-ra.md) — radvd configuration for IPv6 link-local on `usb0`
+- [IPv6 Router Advertisements](./ipv6-ra.md) — optional radvd configuration for `usb0`
 - [mDNS / Avahi](./mdns.md) — Service broadcasting, hostname generation, and host-side discovery
 - [Troubleshooting](./troubleshooting.md) — Diagnosing common networking problems
 
