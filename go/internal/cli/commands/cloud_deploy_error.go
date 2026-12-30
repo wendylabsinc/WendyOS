@@ -28,15 +28,19 @@ func (e *cloudImagePrepareError) Unwrap() error { return e.error }
 
 func cloudChunkTransferError(host string, snap chunkPushSnapshot, uploadErr, reconnectErr error) error {
 	message := fmt.Sprintf("The Cloud connection to %s was lost during the upload. Sent %s of %s planned.", host, formatBytes(snap.SentBytes), formatBytes(snap.PlannedBytes))
+	// A dropped upload says nothing about the device: a session can end while
+	// the device still answers others. Only a failed reconnect does.
+	category := errTransferFailed
 	if reconnectErr != nil {
 		message += " Could not reconnect."
+		category = errDeviceUnreachable
 	}
 	message += "\n" + cloudRegistryFallbackNote
 	cause := errors.Join(uploadErr, reconnectErr)
 	if os.Getenv("WENDY_TLS_DEBUG") != "" {
 		fmt.Fprintf(os.Stderr, "[chunk-upload] %v\n", cause)
 	}
-	return withNextSteps(classifyCommandError(errDeviceUnreachable, &cloudDeployError{message: message, cause: cause}), cloudUploadRetryHint, cloudRegistryRetryHint)
+	return withNextSteps(classifyCommandError(category, &cloudDeployError{message: message, cause: cause}), cloudUploadRetryHint, cloudRegistryRetryHint)
 }
 
 func cloudRunStartConnectionError(host string, cause error) error {
