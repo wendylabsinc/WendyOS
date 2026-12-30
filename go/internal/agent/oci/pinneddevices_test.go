@@ -3,8 +3,10 @@ package oci
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -183,6 +185,141 @@ func TestRefreshHostDeviceNumbers_ReportsMissing(t *testing.T) {
 	}
 	if len(got.Missing) != 1 || got.Missing[0] != "/dev/kfd" {
 		t.Errorf("Missing = %v; want [/dev/kfd]", got.Missing)
+	}
+}
+
+// An absent screen node is dropped with its rule and pin instead of refusing
+// the start; the cards and render nodes that are there stay as they are.
+func TestRefreshHostDeviceNumbers_DropsAbsentScreenNodes(t *testing.T) {
+	withStubbedStat(t, map[string][2]int64{
+		"/dev/dri/card1": {226, 1}, "/dev/dri/card2": {226, 2}, "/dev/dri/renderD128": {226, 128},
+	})
+
+	spec := pinnedSpec()
+	add := func(path string, major, minor int64) {
+		spec.Linux.Devices = append(spec.Linux.Devices, LinuxDevice{Path: path, Type: "c", Major: major, Minor: minor})
+		spec.Linux.Resources.Devices = append(spec.Linux.Resources.Devices,
+			LinuxDeviceCgroup{Allow: true, Type: "c", Major: new(major), Minor: new(minor), Access: "rwm"})
+		RecordPinnedDevice(spec, path, "c", major, minor)
+	}
+	add("/dev/dri/card0", 226, 0)
+	add("/dev/dri/card1", 226, 1)
+	add("/dev/dri/card2", 226, 2)
+	add("/dev/dri/renderD128", 226, 128)
+	add("/dev/fb0", 29, 0)
+
+	got := RefreshHostDeviceNumbers(spec)
+	if len(got.Missing) != 0 || len(got.Errors) != 0 {
+		t.Fatalf("an absent screen node refused the start: missing=%v errors=%v", got.Missing, got.Errors)
+	}
+	if !reflect.DeepEqual(got.Removed, []string{"/dev/dri/card0", "/dev/fb0"}) || !got.Changed() {
+		t.Fatalf("Removed = %v, Changed = %v; want [/dev/dri/card0 /dev/fb0], true", got.Removed, got.Changed())
+	}
+	var paths []string
+	for _, d := range spec.Linux.Devices {
+		paths = append(paths, d.Path)
+	}
+	if want := []string{"/dev/dri/card1", "/dev/dri/card2", "/dev/dri/renderD128"}; !reflect.DeepEqual(paths, want) {
+		t.Errorf("devices = %v; want %v", paths, want)
+	}
+	if ruleFor(t, spec, 226, 0) || ruleFor(t, spec, 29, 0) || !ruleFor(t, spec, 226, 1) || !ruleFor(t, spec, 226, 2) {
+		t.Errorf("rules after the drop: %+v", spec.Linux.Resources.Devices)
+	}
+	if again := RefreshHostDeviceNumbers(spec); again.SpecModified() {
+		t.Errorf("second refresh changed the spec again: %+v", again)
+	}
+}
+
+// Only screen nodes are dropped: a render node is the accelerator itself, so
+// one that is gone still refuses the start. The refresh then fails as a whole,
+// and the absent card stays in the spec.
+func TestRefreshHostDeviceNumbers_MissingRenderNodeKeepsAbsentCard(t *testing.T) {
+	withStubbedStat(t, map[string][2]int64{"/dev/dri/card1": {226, 1}})
+
+	spec := pinnedSpec()
+	for i, path := range []string{"/dev/dri/card0", "/dev/dri/card1", "/dev/dri/renderD128"} {
+		spec.Linux.Devices = append(spec.Linux.Devices, LinuxDevice{Path: path, Type: "c", Major: 226, Minor: int64(i)})
+		RecordPinnedDevice(spec, path, "c", 226, int64(i))
+	}
+	before, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := RefreshHostDeviceNumbers(spec)
+	if !reflect.DeepEqual(got.Missing, []string{"/dev/dri/renderD128"}) || len(got.Removed) != 0 {
+		t.Fatalf("Missing = %v, Removed = %v", got.Missing, got.Removed)
+	}
+	if after, _ := json.Marshal(spec); !bytes.Equal(before, after) {
+		t.Error("a failed refresh changed the spec")
+	}
+}
+
+// A static card has no host node to look for, so it is never taken as absent.
+func TestRefreshHostDeviceNumbers_KeepsAStaticCard(t *testing.T) {
+	withStubbedStat(t, map[string][2]int64{})
+
+	spec := pinnedSpec()
+	spec.Linux.Devices = []LinuxDevice{{Path: "/dev/dri/card0", Type: "c", Major: 226, Minor: 0}}
+	RecordPinnedDeviceMapping(spec, PinnedDevice{Path: "/dev/dri/card0", Type: "c", Major: 226, Minor: 0, Static: true})
+
+	if got := RefreshHostDeviceNumbers(spec); len(got.Removed) != 0 || len(got.Missing) != 0 || len(spec.Linux.Devices) != 1 {
+		t.Fatalf("a static card was touched: %+v", got)
+	}
+}
+
+// With its last pin dropped the record goes too, or the next start would find
+// the card pinned again.
+func TestRefreshHostDeviceNumbers_DroppingTheLastPinClearsTheRecord(t *testing.T) {
+	withStubbedStat(t, map[string][2]int64{})
+
+	spec := pinnedSpec()
+	spec.Linux.Devices = []LinuxDevice{{Path: "/dev/dri/card0", Type: "c", Major: 226, Minor: 0}}
+	RecordPinnedDevice(spec, "/dev/dri/card0", "c", 226, 0)
+
+	if got := RefreshHostDeviceNumbers(spec); !reflect.DeepEqual(got.Removed, []string{"/dev/dri/card0"}) {
+		t.Fatalf("Removed = %v", got.Removed)
+	}
+	if _, kept := spec.Annotations[pinnedDevicesAnnotation]; kept || len(spec.Linux.Devices) != 0 {
+		t.Errorf("leftovers: annotations=%v devices=%v", spec.Annotations, spec.Linux.Devices)
+	}
+	if again := RefreshHostDeviceNumbers(spec); again.SpecModified() || len(again.Missing) != 0 {
+		t.Errorf("second refresh: %+v", again)
+	}
+}
+
+// Only a card that is absent is dropped. One the host has but cannot hand out
+// as a device is an error, as for any other node.
+func TestRefreshHostDeviceNumbers_UnreadableCardIsAnError(t *testing.T) {
+	withStubbedStat(t, map[string][2]int64{})
+	resolvePinnedDevice = func(PinnedDevice) (int64, int64, error) { return 0, 0, errors.New("not a character device") }
+
+	spec := pinnedSpec()
+	spec.Linux.Devices = []LinuxDevice{{Path: "/dev/dri/card0", Type: "c", Major: 226, Minor: 0}}
+	RecordPinnedDevice(spec, "/dev/dri/card0", "c", 226, 0)
+
+	if got := RefreshHostDeviceNumbers(spec); len(got.Errors) != 1 || len(got.Removed) != 0 || len(spec.Linux.Devices) != 1 {
+		t.Fatalf("an unreadable card was not reported as an error: %+v", got)
+	}
+}
+
+// Two entries can share one pair. The rule stays while one of them is there.
+func TestRefreshHostDeviceNumbers_DroppedCardKeepsASharedRule(t *testing.T) {
+	withStubbedStat(t, map[string][2]int64{"/dev/dri/by-path/display-card": {226, 0}})
+
+	spec := pinnedSpec()
+	spec.Linux.Devices = []LinuxDevice{
+		{Path: "/dev/dri/card0", Type: "c", Major: 226, Minor: 0},
+		{Path: "/dev/dri/by-path/display-card", Type: "c", Major: 226, Minor: 0},
+	}
+	spec.Linux.Resources.Devices = []LinuxDeviceCgroup{{Allow: true, Type: "c", Major: new(int64(226)), Minor: new(int64(0)), Access: "rwm"}}
+
+	got := RefreshHostDeviceNumbers(spec)
+	if !reflect.DeepEqual(got.Removed, []string{"/dev/dri/card0"}) || len(got.Missing) != 0 {
+		t.Fatalf("Removed = %v, Missing = %v", got.Removed, got.Missing)
+	}
+	if !ruleFor(t, spec, 226, 0) {
+		t.Error("the rule of a device that stays was dropped")
 	}
 }
 
