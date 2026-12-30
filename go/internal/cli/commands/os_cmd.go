@@ -485,8 +485,16 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 			}
 
 			// Only set when the manifest resolved the target; a local artifact or
-			// --artifact-url leaves it empty and limits the pre-flight to a warning.
+			// --artifact-url leaves it empty.
 			var targetVersion, targetCommit string
+			// What the driver pre-flight checks. A published --artifact-url names a
+			// release too; a local artifact or an unpublished URL leaves the version
+			// empty and limits the pre-flight.
+			driverVersion, driverPR := "", prNumber
+			if len(args) == 0 && artifactURL != "" && !noDrivers {
+				// Before the URL can be swapped for a locally served copy.
+				driverVersion, driverPR = releaseOfArtifact(ctx, versionResp.GetDeviceType(), artifactURL)
+			}
 
 			// No artifact provided — auto-detect from the reported device type.
 			if len(args) == 0 && artifactURL == "" {
@@ -516,6 +524,10 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 					if autoErr != nil {
 						return autoErr
 					}
+				} else {
+					// Not for a device type picked by hand: the pre-flight looks the
+					// release up under the type the device reports.
+					driverVersion = latestVer
 				}
 				if osVer := versionResp.GetOsVersion(); osVer != "" && latestVer != "" {
 					if osUpdateShouldSkipAlreadyCurrent(prNumber, osVer, preUpdateOSBuild, latestVer, nightly) {
@@ -589,9 +601,9 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 			// Last point before anything transfers. Staging a rebuild that fails is
 			// the case where the device loses a driver it has today, so the operator
 			// decides rather than finding out after the reboot.
-			pf := warnDriverAddonsBeforeUpdate(ctx, conn, versionResp.GetDeviceType(), targetVersion, driversDir, prNumber, !noDrivers)
+			pf := warnDriverAddonsBeforeUpdate(ctx, conn, versionResp.GetDeviceType(), driverVersion, driversDir, driverPR, !noDrivers, artifactURL)
 			if !noDrivers && pf.blocking() {
-				if err := confirmDriverPreflight(pf); err != nil {
+				if err := confirmDriverPreflight(pf, isInteractiveTerminal()); err != nil {
 					return err
 				}
 			}
@@ -599,7 +611,7 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 			baseline := readOSUpdateBaseline(ctx, conn)
 			baseline.preVersion = preUpdateOSVersion
 			baseline.wantBuild = osBuild{label: installedOSBuild(prNumber, targetVersion), commit: targetCommit}
-			recordCleared, err := applyOSUpdate(ctx, conn, artifactURL)
+			recordCleared, err := applyOSUpdate(ctx, conn, artifactURL, noDrivers || pf.blocking())
 			baseline.recordCleared = recordCleared
 			if err != nil {
 				return err
@@ -625,7 +637,7 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 	cmd.Flags().StringVar(&driversDir, "drivers-dir", "",
 		"Stage driver add-ons for the target kernel from local .raw files in this directory, instead of the registry (for networks with no internet access)")
 	cmd.Flags().BoolVar(&noDrivers, "no-drivers", false,
-		"Update even though driver add-ons will not be staged for the target kernel; skips staging and the confirmation")
+		"Update even if driver add-ons cannot be staged for the target kernel; skips this command's staging and its confirmation")
 	cmd.Flags().IntVar(&prNumber, "pr", 0, "OTA-update to the image built by wendyos-builder PR #N (debug build; mutually exclusive with a positional artifact path and --artifact-url)")
 
 	return cmd
@@ -634,13 +646,14 @@ The device uses its in-house wendyos-update engine to apply the update.`,
 // streamOSUpdate starts an UpdateOS stream for artifactURL on conn and reports
 // progress: a spinner when interactive, a silent drain otherwise. It does not
 // wait for the post-update reboot.
-func streamOSUpdate(ctx context.Context, conn *grpcclient.AgentConnection, artifactURL, updaterBackend string) error {
+func streamOSUpdate(ctx context.Context, conn *grpcclient.AgentConnection, artifactURL, updaterBackend string, allowDriverLoss bool) error {
 	// Cancelling the stream once Completed arrives tells the agent it can reboot.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stream, err := conn.AgentService.UpdateOS(ctx, &agentpb.UpdateOSRequest{
-		ArtifactUrl:    artifactURL,
-		UpdaterBackend: updaterBackend,
+		ArtifactUrl:     artifactURL,
+		UpdaterBackend:  updaterBackend,
+		AllowDriverLoss: allowDriverLoss,
 	})
 	if err != nil {
 		return fmt.Errorf("starting OS update: %w", err)
@@ -895,14 +908,14 @@ const osUpdateResultMaxAge = 30 * time.Minute
 // applyOSUpdate streams the update to conn's agent. recordCleared reports
 // whether that agent drops its old status record once the update installs,
 // which every agent with the status RPC does; it is asked before the reboot.
-func applyOSUpdate(ctx context.Context, conn *grpcclient.AgentConnection, artifactURL string) (recordCleared bool, err error) {
+func applyOSUpdate(ctx context.Context, conn *grpcclient.AgentConnection, artifactURL string, allowDriverLoss bool) (recordCleared bool, err error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	_, probeErr := conn.AgentService.GetOSUpdateStatus(probeCtx, &agentpb.GetOSUpdateStatusRequest{})
 	cancel()
 	// A transport failure cannot establish support for clearing old receipts.
 	// Without a successful probe, require independent freshness/slot evidence.
 	recordCleared = probeErr == nil
-	return recordCleared, streamOSUpdate(ctx, conn, artifactURL, "")
+	return recordCleared, streamOSUpdate(ctx, conn, artifactURL, "", allowDriverLoss)
 }
 
 // A prior committed update can have the same version and still be within the
@@ -1761,7 +1774,7 @@ func ensureAgentUpToDate(ctx context.Context, conn *grpcclient.AgentConnection, 
 		fmt.Printf("Agent is up to date (%s)\n", agentVer)
 		return conn, nil
 	}
-	next, err := updateAgentTo(ctx, conn, versionResp, latestVer, nightly)
+	next, _, err := updateAgentTo(ctx, conn, versionResp, latestVer, nightly)
 	if next == conn {
 		fmt.Println("Continuing with the OS update.")
 	}
@@ -1770,7 +1783,8 @@ func ensureAgentUpToDate(ctx context.Context, conn *grpcclient.AgentConnection, 
 
 // updateAgentTo installs the channel's latest agent (latestVer names it) and
 // returns the connection to it, or conn when the device refuses or pauses.
-func updateAgentTo(ctx context.Context, conn *grpcclient.AgentConnection, versionResp *agentpb.GetAgentVersionResponse, latestVer string, nightly bool) (*grpcclient.AgentConnection, error) {
+// The SHA identifies a possible upload even when its verdict could not be read.
+func updateAgentTo(ctx context.Context, conn *grpcclient.AgentConnection, versionResp *agentpb.GetAgentVersionResponse, latestVer string, nightly bool) (*grpcclient.AgentConnection, string, error) {
 	agentVer := versionResp.GetVersion()
 	fmt.Printf("Updating agent: %s → %s\n", agentVer, latestVer)
 	sha, err := performAgentUpdateFn(ctx, conn, versionResp.GetOs(), versionResp.GetCpuArchitecture(), nightly)
@@ -1780,9 +1794,9 @@ func updateAgentTo(ctx context.Context, conn *grpcclient.AgentConnection, versio
 		var paused *agentUpdatesPausedError
 		if errors.As(err, &refused) || errors.As(err, &paused) {
 			fmt.Printf("%v; the device kept agent %s.\n", err, agentVer)
-			return conn, nil
+			return conn, "", nil
 		}
-		return nil, fmt.Errorf("agent update failed: %w", err)
+		return nil, "", fmt.Errorf("agent update failed: %w", err)
 	}
 	conn.Close()
 
@@ -1801,47 +1815,112 @@ func updateAgentTo(ctx context.Context, conn *grpcclient.AgentConnection, versio
 			if next != nil {
 				next.Close()
 			}
-			return nil, fmt.Errorf("could not confirm the agent update after losing the upload acknowledgement: %w", verifyErr)
+			return nil, sha, fmt.Errorf("could not confirm the agent update after losing the upload acknowledgement: %w", verifyErr)
 		}
-		return next, nil
+		return next, sha, nil
 	}
 	// The OS update must not start while the new agent is on trial.
-	return confirmAgentAfterRestart(ctx, versionResp.GetSupervision() != nil, reconnect, sha, os.Stdout)
+	next, err := confirmAgentAfterRestart(ctx, versionResp.GetSupervision() != nil, reconnect, sha, os.Stdout)
+	return next, sha, err
 }
+
+// How many times, and how far apart, the agent take-back is tried; seams for tests.
+var (
+	takeBackAttempts   = 3
+	takeBackRetryDelay = 15 * time.Second
+)
 
 // takeAgentBackToRelease replaces a nightly agent with the release once a stable
 // update has replaced a nightly or PR image: the device keeps an agent newer than
-// the image's own. The OS update already succeeded, so a failure only warns.
+// the image's own. The upload can drop, so each try first asks the device which
+// agent runs, and a failed try is tried again. The OS update already succeeded,
+// so a failure only warns.
 func takeAgentBackToRelease(ctx context.Context, prior *grpcclient.AgentConnection) {
 	manifest, err := fetchAgentManifest()
 	if err != nil {
 		fmt.Printf("Could not check the agent after the OS update: %v\n", err)
 		return
 	}
+	release := manifest.Latest
+	var attemptedSHA string
+	var last error
+	for try := 0; try <= takeBackAttempts; try++ {
+		if try > 0 {
+			if ctx.Err() != nil {
+				return
+			}
+			fmt.Printf("Agent not switched yet; checking the device again in %s...\n", takeBackRetryDelay)
+			if sleepContext(ctx, takeBackRetryDelay) != nil {
+				return
+			}
+		}
+		conn, ver, err := runningAgent(ctx, prior)
+		if err != nil {
+			last = err
+			continue
+		}
+		// The supervisor may have rolled back while the device was unreachable.
+		// A rejection of a different binary says nothing about this upload.
+		sup := ver.GetSupervision()
+		if attemptedSHA != "" && sup.GetUpdateSha256() == attemptedSHA && sup.GetUpdateState() == agentpb.AgentUpdateState_AGENT_UPDATE_STATE_REJECTED {
+			conn.Close()
+			fmt.Printf("The OS is back on the release, but the device rejected the agent update (%s) and runs agent %s.\n", sup.GetReason(), ver.GetVersion())
+			return
+		}
+		// Only downgrade a known nightly. A missing entry or flag is inconclusive.
+		// The device takes an upload while it re-checks the nightly after the OS update.
+		if release == "" || !manifest.Versions[ver.GetVersion()].IsNightly || !agentAheadOfRelease(ver.GetVersion(), release) {
+			conn.Close()
+			if try == 0 || ver.GetVersion() != release {
+				return
+			}
+			// The release on trial can still roll back: it has not switched yet.
+			if sup.GetRole() == agentpb.AgentRole_AGENT_ROLE_TRIAL {
+				last = fmt.Errorf("the device is still testing agent %s", release)
+				continue
+			}
+			fmt.Printf("Agent is back on the release (%s).\n", release)
+			return
+		}
+		if try == takeBackAttempts {
+			conn.Close()
+			fmt.Printf("The OS is back on the release, but the device still runs agent %s (%v).\n", ver.GetVersion(), last)
+			return
+		}
+		next, sha, err := updateAgentTo(ctx, conn, ver, release, false)
+		if sha != "" {
+			attemptedSHA = sha
+		}
+		conn.Close()
+		next.Close()
+		var rejected *agentRejectedError
+		if errors.As(err, &rejected) || errors.Is(err, errAgentUploadRefused) {
+			fmt.Printf("The OS is back on the release, but the device kept agent %s: %v\n", ver.GetVersion(), err)
+			return
+		}
+		if err == nil {
+			// updateAgentTo has told the user the outcome.
+			return
+		}
+		last = err
+	}
+	fmt.Printf("The OS is back on the release, but the agent switch is not confirmed (%v). Check it later with 'wendy device info'.\n", last)
+}
+
+// runningAgent connects to the device and asks which agent it runs.
+func runningAgent(ctx context.Context, prior *grpcclient.AgentConnection) (*grpcclient.AgentConnection, *agentpb.GetAgentVersionResponse, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	conn, err := dialOSUpdateAgent(probeCtx, prior)
-	var ver *agentpb.GetAgentVersionResponse
-	if err == nil {
-		defer conn.Close()
-		ver, err = conn.AgentService.GetAgentVersion(probeCtx, &agentpb.GetAgentVersionRequest{})
-	}
 	if err != nil {
-		fmt.Printf("Could not check the agent after the OS update: %v\n", err)
-		return
+		return nil, nil, err
 	}
-	release := manifest.Latest
-	// Only downgrade a known nightly. A missing entry or flag is inconclusive.
-	if release == "" || !manifest.Versions[ver.GetVersion()].IsNightly || !agentAheadOfRelease(ver.GetVersion(), release) {
-		return
-	}
-	next, err := updateAgentTo(ctx, conn, ver, release, false)
-	if next != nil {
-		next.Close()
-	}
+	ver, err := conn.AgentService.GetAgentVersion(probeCtx, &agentpb.GetAgentVersionRequest{})
 	if err != nil {
-		fmt.Printf("The OS is back on the release, but the agent update outcome is unknown: %v\n", err)
+		conn.Close()
+		return nil, nil, err
 	}
+	return conn, ver, nil
 }
 
 // Seams over the release lookup and download, the upload and the OS step for tests.

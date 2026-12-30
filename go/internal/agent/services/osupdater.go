@@ -41,7 +41,7 @@ type osUpdater interface {
 	// install applies artifactURL up to "reboot required" (it does not reboot),
 	// streaming progress via onProgress(phase, percent). It returns a
 	// user-facing error on failure.
-	install(ctx context.Context, artifactURL string, onProgress func(phase string, percent int32)) error
+	install(ctx context.Context, artifactURL string, gate driverGate, onProgress func(phase string, percent int32)) error
 	// commit confirms a pending A/B update (exit-2 semantics => UpdaterNothingPending).
 	commit() oshealth.UpdaterResult
 	// rollback reverts an uncommitted A/B update.

@@ -34,15 +34,20 @@ func newTestDriverService(t *testing.T, payload []byte) *DriverService {
 	t.Helper()
 	tmp := t.TempDir()
 	return &DriverService{
-		logger:            zap.NewNop(),
-		verifier:          sigverify.DefaultVerifier,
-		enabledDir:        filepath.Join(tmp, "enabled"),
-		modulesDir:        filepath.Join(tmp, "modules-load.d"),
-		bakedModulesDir:   filepath.Join(tmp, "baked-modules-load.d"),
-		privatePayloadDir: filepath.Join(tmp, "private-payloads"),
-		activeStateDir:    filepath.Join(tmp, "active-state"),
-		applyScript:       testExecutable(t, "true"),
-		unameR:            func() string { return "6.6.0-test" },
+		supportsDriverGate: func(context.Context) (bool, error) { return true, nil },
+		logger:             zap.NewNop(),
+		fallbackSupported:  true,
+		verifier:           sigverify.DefaultVerifier,
+		enabledDir:         filepath.Join(tmp, "enabled"),
+		modulesDir:         filepath.Join(tmp, "modules-load.d"),
+		bakedModulesDir:    filepath.Join(tmp, "baked-modules-load.d"),
+		privatePayloadDir:  filepath.Join(tmp, "private-payloads"),
+		activeStateDir:     filepath.Join(tmp, "active-state"),
+		builtinDir:         filepath.Join(tmp, "builtin-drivers"),
+		disabledDir:        filepath.Join(tmp, "disabled"),
+		pciDevicesDir:      filepath.Join(tmp, "pci-devices"),
+		applyScript:        testExecutable(t, "true"),
+		unameR:             func() string { return "6.6.0-test" },
 		// Nothing resident by default, so a test never inherits the host's modules.
 		loadedModules: func() []string { return nil },
 		// Nor the host's merged extensions.
@@ -566,8 +571,10 @@ func TestCheckDialAddress(t *testing.T) {
 type fakeRemoveStream struct {
 	grpc.ServerStreamingServer[agentpbv2.DriverApplyResponse]
 	failed         bool
+	failMsg        string
 	completed      bool
 	rebootRequired bool
+	phases         []string
 	ctx            context.Context // nil means a live client
 }
 
@@ -575,6 +582,9 @@ func (f *fakeRemoveStream) Send(resp *agentpbv2.DriverApplyResponse) error {
 	switch resp.GetResponseType().(type) {
 	case *agentpbv2.DriverApplyResponse_Failed_:
 		f.failed = true
+		f.failMsg = resp.GetFailed().GetErrorMessage()
+	case *agentpbv2.DriverApplyResponse_Progress_:
+		f.phases = append(f.phases, resp.GetProgress().GetPhase())
 	case *agentpbv2.DriverApplyResponse_Completed_:
 		f.completed = true
 		f.rebootRequired = resp.GetCompleted().GetRebootRequired()
@@ -1479,5 +1489,23 @@ func TestRemoveDriver_EmptyOverrideDoesNotHideResidentModules(t *testing.T) {
 	if !stream.completed || !stream.rebootRequired {
 		t.Fatalf("completed=%v reboot=%v; want a reboot for the resident module",
 			stream.completed, stream.rebootRequired)
+	}
+}
+
+func TestDriverPlaceConfigFailureDoesNotPublishImage(t *testing.T) {
+	s, _, _ := newStagingDriverService(t, testKernel)
+	const name = "wendyos-hello"
+	tmp := filepath.Join(t.TempDir(), "incoming")
+	if err := os.WriteFile(tmp, driverImage(t, "a"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(s.confPath(testKernel, name), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.place(testKernel, name, tmp, []string{"wendyos_hello"}); err == nil {
+		t.Fatal("expected module config failure")
+	}
+	if _, err := os.Stat(s.rawPath(testKernel, name)); !os.IsNotExist(err) {
+		t.Fatalf("raw visible to a retry despite failed config: %v", err)
 	}
 }

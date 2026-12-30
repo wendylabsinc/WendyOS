@@ -335,3 +335,30 @@ func TestPublicationRequestToAnUnannouncedPeerGoesToTheHeartbeatSource(t *testin
 		t.Fatalf("heartbeat source received %+v, want one request for [1 2]", acks)
 	}
 }
+
+func TestEndpointActivityDoesNotAdmitUnsubscribedSamples(t *testing.T) {
+	p := newParticipant(Config{})
+	id := GUID{EntityID: 123}
+	ep := Endpoint{GUID: id, Topic: "rt/camera", Type: "Image"}
+	p.handleSEDPPublication(publicationData(ep, 1))
+	p.deliverUserData(id, 1, []byte{1})
+	p.handleSEDPPublication(publicationData(ep, 2))
+	if p.Endpoints()[0].LastData.IsZero() {
+		t.Fatal("replayed discovery lost data activity")
+	}
+	ep.Topic = "rt/other"
+	p.handleSEDPPublication(publicationData(ep, 3))
+	if !p.Endpoints()[0].LastData.IsZero() {
+		t.Fatal("activity followed the GUID to a different topic")
+	}
+	p.handleUserDataFrag(id.Prefix, &DataFragSubmessage{
+		WriterID: id.EntityID, SampleSize: 2, FragmentStartingNum: 1,
+		FragmentSize: 1, FragmentsInSubmessage: 1, Payload: []byte{1},
+	})
+	if p.Endpoints()[0].LastData.IsZero() {
+		t.Fatal("missing fragment activity")
+	}
+	if len(p.samples) != 0 || len(p.fragments) != 0 {
+		t.Fatal("unsubscribed data entered delivery or reassembly")
+	}
+}

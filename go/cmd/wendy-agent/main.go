@@ -470,6 +470,8 @@ func main() {
 	// Before anything reads the store: devices updated from an older agent still
 	// have add-ons in the pre-keyed flat layout.
 	driverSvc.MigrateStore()
+	agentSvc.SetDriverStager(driverSvc)
+	osUpdateSvc.SetDriverStager(driverSvc)
 	mcuSvc := services.NewMcuService(logger)
 	mcuSvc.SetAppStopper(func(ctx context.Context, appID string) error {
 		_, err := containerSvc.StopContainer(ctx, &agentpb.StopContainerRequest{AppName: appID})
@@ -940,6 +942,7 @@ func main() {
 				client := &cloudrelay.Agent{Endpoint: endpoint, Verifier: &cloudrelay.Verifier{Issuer: issuer},
 					StateDir: filepath.Join(configPath, "cloud-relay"), Credentials: provisioningSvc.ProvisioningCerts,
 					Logger: logger, MTLSPort: mtlsPortNum, OnRegistered: cloudReachedMark(logger), OnLost: cloudLostMark(logger),
+					Hardware: services.PresenceHardware,
 					ApplicationDial: func(ctx context.Context) (net.Conn, error) {
 						applicationRelayMu.RLock()
 						listener := applicationRelayListener

@@ -17,6 +17,7 @@ const (
 	mainDevicePicker
 	hilInferencePicker
 	buildHostPicker
+	enrollmentPicker
 )
 
 type devicePickerPurposeKey struct{}

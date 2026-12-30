@@ -1623,6 +1623,9 @@ public nonisolated struct Wendy_Agent_Services_V1_UpdateOSRequest: Sendable {
   /// Optional. Empty/'auto' selects the wendyos-update engine; 'wendyos'/'wendyos-update' force it. Retained for wire compatibility.
   public var updaterBackend: String = String()
 
+  /// Explicitly accept an update that may leave driver add-ons unavailable.
+  public var allowDriverLoss: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -4460,7 +4463,7 @@ nonisolated extension Wendy_Agent_Services_V1_ForgetBluetoothPeripheralResponse:
 
 nonisolated extension Wendy_Agent_Services_V1_UpdateOSRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".UpdateOSRequest"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}artifact_url\0\u{3}updater_backend\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}artifact_url\0\u{3}updater_backend\0\u{3}allow_driver_loss\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4470,6 +4473,7 @@ nonisolated extension Wendy_Agent_Services_V1_UpdateOSRequest: SwiftProtobuf.Mes
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.artifactURL) }()
       case 2: try { try decoder.decodeSingularStringField(value: &self.updaterBackend) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.allowDriverLoss) }()
       default: break
       }
     }
@@ -4482,12 +4486,16 @@ nonisolated extension Wendy_Agent_Services_V1_UpdateOSRequest: SwiftProtobuf.Mes
     if !self.updaterBackend.isEmpty {
       try visitor.visitSingularStringField(value: self.updaterBackend, fieldNumber: 2)
     }
+    if self.allowDriverLoss != false {
+      try visitor.visitSingularBoolField(value: self.allowDriverLoss, fieldNumber: 3)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: Wendy_Agent_Services_V1_UpdateOSRequest, rhs: Wendy_Agent_Services_V1_UpdateOSRequest) -> Bool {
     if lhs.artifactURL != rhs.artifactURL {return false}
     if lhs.updaterBackend != rhs.updaterBackend {return false}
+    if lhs.allowDriverLoss != rhs.allowDriverLoss {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

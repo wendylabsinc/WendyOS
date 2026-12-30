@@ -11,6 +11,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/camera"
 	"github.com/wendylabsinc/wendy/go/internal/rtps"
 )
 
@@ -100,28 +101,35 @@ type participantState struct {
 
 type cameraState struct {
 	Camera
-	pumpMu      sync.Mutex
-	endpoint    rtps.Endpoint
-	participant discoveryLease
-	subscribed  bool
-	ready       chan struct{}
-	readyClosed bool
-	writer      cameraWriter
-	loggedError bool
-	active      bool
-	viewRefs    int
-	lastFrame   time.Time
+	pumpMu        sync.Mutex
+	endpoint      rtps.Endpoint
+	participant   discoveryLease
+	subscribed    bool
+	ready         chan struct{}
+	readyClosed   bool
+	writer        cameraWriter
+	loggedError   bool
+	active        bool
+	viewRefs      int
+	lastFrame     time.Time
+	lastSuccess   time.Time
+	grace         time.Duration
+	recovery      *writerRecovery
+	check         validationSlot
+	recoveredH264 *h264Probe
 }
 
 // Manager owns DDS discovery and the frame pumps feeding ROS 2 loopback nodes.
 type Manager struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	logger    *zap.Logger
-	loopback  Loopback
-	graphs    GraphSource
-	registry  *registry
-	newWriter func(string) cameraWriter
+	ctx           context.Context
+	cancel        context.CancelFunc
+	logger        *zap.Logger
+	loopback      Loopback
+	graphs        GraphSource
+	registry      *registry
+	newWriter     func(string) cameraWriter
+	h264Decoder   func() h264Decoder
+	noH264Warning sync.Once
 
 	refresh         chan struct{}
 	reconcileMu     sync.Mutex
@@ -136,6 +144,8 @@ type Manager struct {
 	byKey           map[string]*cameraState
 	byWriter        map[writerKey]*cameraState
 	containerUse    bool
+	probeSlot       chan struct{}
+	probeBytes      int
 	started         bool
 	wg              sync.WaitGroup
 
@@ -162,6 +172,7 @@ func NewManager(ctx context.Context, logger *zap.Logger, loopback Loopback, regi
 		acquire:      func(ctx context.Context, cfg rtps.Config) (discoveryLease, error) { return pool.Acquire(ctx, cfg) },
 		participants: map[string]*participantState{}, cameras: map[uint32]*cameraState{},
 		byKey: map[string]*cameraState{}, byWriter: map[writerKey]*cameraState{},
+		h264Decoder: systemH264Decoder, probeSlot: make(chan struct{}, 1),
 	}
 }
 
@@ -383,8 +394,7 @@ func (m *Manager) stopStaleParticipants(desired map[string]bool) {
 		stale = append(stale, participant)
 		for _, cam := range m.cameras {
 			if cam.participant == participant.participant {
-				cam.active = false
-				m.unsubscribeLocked(cam)
+				m.retireCameraLocked(cam)
 				staleCameras = append(staleCameras, staleCamera{camera: cam, participant: participant.participant})
 			}
 		}
@@ -428,17 +438,42 @@ func (m *Manager) syncEndpoints(p *participantState) {
 	defer p.endpointMu.Unlock()
 
 	endpoints := p.participant.Endpoints()
-	present := make(map[rtps.GUID]bool, len(endpoints))
+	type wireTopic struct{ topic, typeName string }
+	present := make(map[rtps.GUID]wireTopic, len(endpoints))
+	writers := make(map[wireTopic][]rtps.GUID)
 	for _, ep := range endpoints {
-		present[ep.GUID] = true
+		key := wireTopic{ep.Topic, ep.Type}
+		present[ep.GUID] = key
+		if SupportsType(ep.Type) {
+			writers[key] = append(writers[key], ep.GUID)
+		}
 	}
 	m.mu.Lock()
 	var removed []*cameraState
 	for _, cam := range m.cameras {
-		if cam.participant == p.participant && cam.active && !present[cam.endpoint.GUID] {
-			cam.active = false
-			m.unsubscribeLocked(cam)
+		if cam.participant != p.participant || !cam.active {
+			continue
+		}
+		topic := wireTopic{cam.endpoint.Topic, cam.endpoint.Type}
+		// A coalesced disposal and announcement can reuse a GUID for a
+		// different topic. Release the old subscription before registering it.
+		if r := cam.recovery; r != nil {
+			for _, trial := range []*publisherTrial{r.candidate, r.overlap} {
+				if trial != nil && present[trial.GUID] != topic {
+					m.unsubscribeTrialLocked(cam, trial)
+					if r.candidate == nil {
+						m.stopProbeLocked(cam)
+					}
+				}
+			}
+		}
+		if present[cam.endpoint.GUID] != topic {
+			m.retireCameraLocked(cam)
 			removed = append(removed, cam)
+		} else {
+			// Update the timer's choices before releasing the lock. Registering
+			// another camera below can block while its node is created.
+			m.syncRecoveryLocked(cam, writers[topic])
 		}
 	}
 	m.mu.Unlock()
@@ -452,24 +487,37 @@ func (m *Manager) syncEndpoints(p *participantState) {
 		cam.pumpMu.Unlock()
 	}
 	for _, ep := range endpoints {
-		key := fmt.Sprintf("graph=%s;domain=%d;topic=%s", p.graphKey, p.domainID, TopicName(ep.Topic))
-		m.mu.Lock()
-		cam := m.byKey[key]
-		// Keep the selected writer while it is present. Snapshot iteration order
-		// must not switch subscriptions among multiple publishers of one topic.
-		selected := cam != nil && cam.active && cam.endpoint.GUID != ep.GUID && (cam.participant != p.participant || present[cam.endpoint.GUID])
-		m.mu.Unlock()
-		if !selected {
-			m.registerEndpoint(p, ep)
+		m.registerEndpoint(p, ep)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, cam := range m.cameras {
+		if cam.active && cam.participant == p.participant && cam.recovery == nil {
+			m.syncRecoveryLocked(cam, writers[wireTopic{cam.endpoint.Topic, cam.endpoint.Type}])
 		}
 	}
 }
 
+func (m *Manager) retireCameraLocked(cam *cameraState) {
+	m.unsubscribeLocked(cam)
+	delete(m.byWriter, writerKey{cam.participant, cam.endpoint.GUID})
+	cam.active = false
+	cam.recovery = nil
+}
+
 func (m *Manager) unsubscribeLocked(cam *cameraState) {
+	m.stopProbeLocked(cam)
 	if cam.subscribed && cam.participant != nil {
 		cam.participant.Unsubscribe(cam.endpoint.GUID)
 	}
 	cam.subscribed = false
+	cam.check.cancel()
+	if cam.recoveredH264 != nil {
+		// Reopening this publisher still needs split packet assembly.
+		// Never carry encoder settings across subscriptions.
+		cam.recoveredH264 = &h264Probe{}
+		cam.lastFrame = time.Time{}
+	}
 }
 
 func (m *Manager) closeWriterLocked(cam *cameraState) {
@@ -517,12 +565,13 @@ func (m *Manager) registerEndpoint(p *participantState, endpoint rtps.Endpoint) 
 		cam = &cameraState{Camera: Camera{ID: id, StableID: "ros2:" + base64.RawURLEncoding.EncodeToString([]byte(key)), Graph: p.graphKey, Name: name, Topic: topic, Type: endpoint.Type, DomainID: p.domainID, Interface: p.iface}, ready: make(chan struct{})}
 		m.byKey[key], m.cameras[id] = cam, cam
 	}
-	if cam.active && cam.participant != p.participant && cam.endpoint.GUID == endpoint.GUID {
+	// Discovery order must never displace a selected writer. Check under
+	// the same lock as any promotion from a successful frame.
+	if cam.active && cam.participant != nil && (cam.participant != p.participant || cam.endpoint.GUID != endpoint.GUID) {
 		m.mu.Unlock()
 		return
 	}
-	if cam.participant == p.participant && cam.endpoint.GUID == endpoint.GUID {
-		cam.active = true
+	if cam.active && cam.participant == p.participant && cam.endpoint.GUID == endpoint.GUID {
 		wanted := m.containerUse || cam.viewRefs > 0
 		m.mu.Unlock()
 		if wanted {
@@ -530,10 +579,13 @@ func (m *Manager) registerEndpoint(p *participantState, endpoint rtps.Endpoint) 
 		}
 		return
 	}
-	if cam.endpoint.GUID != (rtps.GUID{}) {
+	if cam.active {
 		delete(m.byWriter, writerKey{cam.participant, cam.endpoint.GUID})
 	}
 	m.unsubscribeLocked(cam)
+	cam.recovery = nil
+	cam.recoveredH264 = nil
+	cam.lastFrame = time.Time{}
 	cam.endpoint, cam.participant = endpoint, p.participant
 	cam.Type, cam.Interface = endpoint.Type, p.iface
 	cam.active = true
@@ -588,12 +640,16 @@ func (m *Manager) ensureSubscribed(cam *cameraState) error {
 		return err
 	}
 	cam.subscribed = true
+	cam.lastSuccess = time.Now()
+	cam.grace = writerSilence
+	m.watchWriterLocked(cam)
 	return nil
 }
 
 func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
+	key := writerKey{p, sample.Writer}
 	m.mu.Lock()
-	cam := m.byWriter[writerKey{p, sample.Writer}]
+	cam := m.byWriter[key]
 	wanted := cam != nil && cam.active && (cam.viewRefs > 0 || m.containerUse)
 	typeName := ""
 	if cam != nil {
@@ -614,47 +670,179 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 	}
 	now := time.Now()
 	m.mu.Lock()
-	if !cam.active || cam.participant != p || cam.endpoint.GUID != sample.Writer || (cam.viewRefs == 0 && !m.containerUse) {
+	if !cam.active || cam.participant != p || m.byWriter[key] != cam || (cam.viewRefs == 0 && !m.containerUse) {
 		m.mu.Unlock()
 		return
 	}
-	interval := frameInterval(typeName, len(sample.Payload))
-	if !cam.lastFrame.IsZero() && now.Sub(cam.lastFrame) < interval {
+	// The trial writer has its own rate limit. A malformed backup must
+	// never delay a picture from the returning original.
+	var probe *publisherTrial
+	lastFrame, h264 := &cam.lastFrame, cam.recoveredH264
+	if cam.endpoint.GUID != sample.Writer {
+		probe = cam.recovery.trial(sample.Writer)
+		if probe == nil {
+			m.mu.Unlock()
+			return
+		}
+		lastFrame = &probe.lastFrame
+		if isGo2Video(typeName) {
+			h264 = &probe.h264
+		}
+	}
+	interval := frameInterval(typeName, len(sample.Payload), probe != nil)
+	charge := now
+	limited := now.Sub(*lastFrame) < interval
+	if limited && h264 != nil && h264.inSync && !now.Before(*lastFrame) {
+		// A late reference picture can arrive just before every IDR.
+		// Allow one early picture and charge it to the next slot so
+		// small delivery jitter does not break the entire stream.
+		charge = lastFrame.Add(interval)
+		limited = false
+	}
+	if h264 != nil && !h264.acceptSequence(sample.SN) {
 		m.mu.Unlock()
 		return
 	}
-	cam.lastFrame = now
+	if limited && (h264 == nil || (h264.pending == nil && len(sample.Payload) > camera.H264ParameterSetCacheBytes)) {
+		if h264 != nil {
+			h264.inSync = false
+		}
+		m.mu.Unlock()
+		return
+	}
+	if h264 == nil {
+		*lastFrame = now
+	}
 	m.mu.Unlock()
+
 	frame, err := DecodeFrame(typeName, sample.Payload)
+	if err == nil && h264 != nil && frame.Codec == CodecH264 {
+		// Keep assembling this publisher's settings after promotion. A
+		// separate SPS/PPS can precede its picture by less than a millisecond.
+		frame.Data, err = h264.accessUnit(frame)
+		if err == nil && len(frame.Data) == 0 {
+			if probe != nil {
+				probe.waitingForKeyframe = true
+			}
+			return
+		}
+	}
+	if h264 != nil {
+		if h264.pending != nil {
+			m.holdReference(h264.pending, frame, err, now, max(cap(sample.Payload), cap(frame.Data)))
+			return
+		}
+		if limited || err != nil {
+			// Later pictures can depend on the missing data.
+			h264.inSync = false
+		}
+		if limited {
+			return
+		}
+		m.mu.Lock()
+		*lastFrame = charge
+		m.mu.Unlock()
+	}
 	if err != nil {
-		m.logCameraErrorOnce(cam, "decoding ROS 2 camera frame failed", err)
+		if probe != nil {
+			m.rejectProbeFrame(cam, key, err)
+		} else {
+			m.logCameraErrorOnce(cam, "decoding ROS 2 camera frame failed", err)
+		}
 		return
 	}
+	restarting := frame.Codec == CodecH264 && h264 != nil && !h264.inSync
+	if restarting || (probe != nil && !isRawImageType(typeName)) {
+		if frame.Codec != CodecH264 {
+			// Rule out incomplete scans before attempting the expensive check.
+			if _, whole := camera.JPEGFrameInBuffer(frame.Data); !whole {
+				m.rejectProbeFrame(cam, key, errors.New("incomplete MJPEG scan"))
+				return
+			}
+		}
+		if restarting {
+			h264.lastSN = sample.SN
+		}
+		m.checkReplacement(cam, key, probe, path, frame, now, max(cap(sample.Payload), cap(frame.Data)))
+		return
+	}
+	m.writeFrame(cam, key, probe, path, frame, now)
+}
+
+// Caller holds pumpMu. A trial can finish after the old camera resumed,
+// the viewer left or the same GUID was selected for a different attempt.
+func (m *Manager) writeFrame(cam *cameraState, key writerKey, probe *publisherTrial, path string, frame Frame, now time.Time) {
 	m.mu.Lock()
+	candidate := probe != nil
+	if m.ctx.Err() != nil || !cam.active || m.byWriter[key] != cam || (cam.viewRefs == 0 && !m.containerUse) ||
+		(candidate && cam.recovery.trial(key.guid) != probe) {
+		m.mu.Unlock()
+		return
+	}
 	if cam.writer == nil {
 		cam.writer = m.newWriter(path)
 	}
 	w := cam.writer
+	selected := cam.recoveredH264
 	m.mu.Unlock()
 	if err := w.WriteFrame(frame); err != nil {
-		m.logCameraErrorOnce(cam, "writing ROS 2 camera loopback failed", err)
+		if !candidate && selected != nil {
+			selected.inSync = false
+		}
+		if candidate {
+			m.rejectProbeFrame(cam, key, err)
+		} else {
+			m.logCameraErrorOnce(cam, "writing ROS 2 camera loopback failed", err)
+		}
+		return
+	}
+	if !candidate && frame.Codec == CodecH264 && !h264HasPicture(frame.Data) {
+		// Pass the active encoder's settings through without treating
+		// them as a picture or renewing its silence deadline.
 		return
 	}
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !cam.active || m.byWriter[key] != cam {
+		return
+	}
+	success := time.Now()
+	cam.grace = cam.nextGrace(success, candidate)
+	if candidate {
+		// Promote only after a usable frame reached the existing loopback.
+		// Keep the camera identity, writer and pending readiness signal.
+		delete(m.byWriter, writerKey{key.lease, cam.endpoint.GUID})
+		key.lease.Unsubscribe(cam.endpoint.GUID)
+		cam.endpoint = probe.Endpoint
+		cam.recoveredH264 = nil
+		if frame.Codec == CodecH264 {
+			cam.recoveredH264 = &probe.h264
+		}
+		cam.check.cancel()
+		cam.recovery.detach(probe)
+		cam.lastFrame = now
+	}
+	if cam.recoveredH264 != nil && frame.Codec == CodecH264 {
+		cam.recoveredH264.inSync = true
+	}
+	cam.lastSuccess = success
+	m.watchWriterLocked(cam)
 	if !cam.readyClosed {
 		close(cam.ready)
 		cam.readyClosed = true
 	}
-	m.mu.Unlock()
 }
 
-func frameInterval(typeName string, payloadBytes int) time.Duration {
-	if typeName != TypeImage && typeName != "sensor_msgs/msg/Image" {
+func isRawImageType(typeName string) bool {
+	return typeName == TypeImage || typeName == "sensor_msgs/msg/Image"
+}
+
+func frameInterval(typeName string, payloadBytes int, candidate bool) time.Duration {
+	if !candidate && !isRawImageType(typeName) {
 		return minFrameInterval
 	}
-	// SECURITY: Large raw samples are expensive to convert and encode. Apply a
-	// per-writer byte-size budget while leaving compressed JPEG passthrough at
-	// normal camera frame rates.
+	// Limit work on the shared lease by sample size for both raw encoding
+	// and candidate scan checks. Established compressed feeds pass through.
 	if payloadBytes > largeRawBytes {
 		return largeRawInterval
 	}

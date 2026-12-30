@@ -122,7 +122,7 @@ func TestJPEGFrameInBuffer(t *testing.T) {
 		{"empty", nil, nil},
 	}
 	for _, c := range cases {
-		got, ok := jpegFrameInBuffer(c.data)
+		got, ok := camera.JPEGFrameInBuffer(c.data)
 		if ok != (c.want != nil) || !bytes.Equal(got, c.want) {
 			t.Errorf("%s: jpegFrameInBuffer = %d bytes, %v; want %d bytes, %v", c.name, len(got), ok, len(c.want), c.want != nil)
 		}
@@ -143,14 +143,14 @@ func TestJPEGFrameInBufferHandsOnEveryImageTheDecoderReads(t *testing.T) {
 				t.Fatal(err)
 			}
 			padded := append(append([]byte{}, encoded.Bytes()...), make([]byte, 33)...)
-			frame, ok := jpegFrameInBuffer(padded)
+			frame, ok := camera.JPEGFrameInBuffer(padded)
 			if !ok || !bytes.Equal(frame, encoded.Bytes()) {
 				t.Fatalf("%dx%d at quality %d: the gate handed on %d of %d bytes, whole %v", size[0], size[1], quality, len(frame), encoded.Len(), ok)
 			}
 			if _, err := jpeg.Decode(bytes.NewReader(frame)); err != nil {
 				t.Fatalf("%dx%d at quality %d: the frame handed on does not decode: %v", size[0], size[1], quality, err)
 			}
-			if _, cut := jpegFrameInBuffer(padded[:encoded.Len()/2]); cut {
+			if _, cut := camera.JPEGFrameInBuffer(padded[:encoded.Len()/2]); cut {
 				t.Fatalf("%dx%d at quality %d: half the image was handed on as whole", size[0], size[1], quality)
 			}
 		}
@@ -185,11 +185,11 @@ func TestJPEGFrameInBufferHandsOnTheFramesGStreamerEncodes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		frame, ok := jpegFrameInBuffer(append(append([]byte{}, encoded...), make([]byte, 64)...))
+		frame, ok := camera.JPEGFrameInBuffer(append(append([]byte{}, encoded...), make([]byte, 64)...))
 		if !ok || !bytes.Equal(frame, encoded) {
 			t.Errorf("%s: the gate handed on %d of %d bytes, whole %v", filepath.Base(name), len(frame), len(encoded), ok)
 		}
-		if _, cut := jpegFrameInBuffer(encoded[:len(encoded)/2]); cut {
+		if _, cut := camera.JPEGFrameInBuffer(encoded[:len(encoded)/2]); cut {
 			t.Errorf("%s: half the image was handed on as whole", filepath.Base(name))
 		}
 	}

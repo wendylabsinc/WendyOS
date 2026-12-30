@@ -31,7 +31,7 @@ type NetworkSample struct {
 // A malformed row fails the sample rather than reporting partial zero totals.
 func ParseProcNetDev(data []byte) ([]NetworkInterface, error) {
 	var result []NetworkInterface
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		name, values, ok := strings.Cut(line, ":")
 		if !ok {
 			continue

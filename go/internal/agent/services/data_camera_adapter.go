@@ -14,6 +14,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/camera"
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -1523,30 +1524,12 @@ const (
 	h264NALAUD = 9 // access unit delimiter
 )
 
-// h264NextNAL finds the next NAL unit of an Annex-B payload at or after from.
-// start is the offset of its start code, three bytes or four, and header that
-// of the NAL header byte behind it; a start code with nothing after it is not
-// a unit. The unit runs to the start of the following one, or to the end of
-// the payload.
 func h264NextNAL(payload []byte, from int) (start, header int, ok bool) {
-	start, header, ok = h264NextStartCode(payload, from)
-	if !ok || header == len(payload) {
-		return 0, 0, false
-	}
-	return start, header, true
+	return camera.H264NextNAL(payload, from)
 }
 
-// A start code terminates the preceding NAL even if the next header is lost.
 func h264NextStartCode(payload []byte, from int) (start, header int, ok bool) {
-	for i := from; i+3 <= len(payload); i++ {
-		if payload[i] == 0 && payload[i+1] == 0 && payload[i+2] == 1 {
-			return i, i + 3, true
-		}
-		if i+4 <= len(payload) && payload[i] == 0 && payload[i+1] == 0 && payload[i+2] == 0 && payload[i+3] == 1 {
-			return i, i + 4, true
-		}
-	}
-	return 0, 0, false
+	return camera.H264NextStartCode(payload, from)
 }
 
 func (c *cameraCapture) sampleMapping(receipt int64) error {

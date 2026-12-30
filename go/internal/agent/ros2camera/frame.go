@@ -84,11 +84,15 @@ func TopicName(topic string) string {
 	return topic
 }
 
+func isGo2Video(typeName string) bool {
+	return typeName == TypeGo2FrontVideo || typeName == "unitree_go/msg/Go2FrontVideoData"
+}
+
 // DecodeFrame extracts one frame from a serialized ROS 2 sample. Standard ROS
 // image messages become MJPEG. Go2 firmware is seen in two wire layouts: the
 // SDK-declared three-JPEG form and a live single-resolution H.264 form.
 func DecodeFrame(typeName string, payload []byte) (Frame, error) {
-	if typeName == TypeGo2FrontVideo || typeName == "unitree_go/msg/Go2FrontVideoData" {
+	if isGo2Video(typeName) {
 		return decodeGo2Frame(payload)
 	}
 	data, width, height, err := DecodeJPEG(typeName, payload)

@@ -4,6 +4,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/camera"
 	"github.com/wendylabsinc/wendy/go/internal/episodeexport"
 )
 
@@ -275,19 +276,11 @@ func h264StartsIDR(au []byte) bool { return h264PictureStart(au) == h264NALIDR }
 // h264SlicePPSID returns the PPS named by the first slice, or -1.
 func h264SlicePPSID(au []byte, requireIDR bool) int {
 	header, ok := h264FirstSlice(au)
-	if !ok || header+1 >= len(au) || requireIDR && au[header]&0x1f != h264NALIDR {
+	if !ok || requireIDR && au[header]&0x1f != h264NALIDR {
 		return -1
 	}
-	body := au[header+1:]
-	if body[0]&0x80 == 0 { // first_mb_in_slice must be zero
-		return -1
-	}
-	sliceType, bit, ok := h264ExpGolomb(body, 1)
-	if !ok || sliceType > 9 {
-		return -1
-	}
-	id, _, ok := h264ExpGolomb(body, bit)
-	if !ok || id > h264MaxPPSID {
+	_, id, _, ok := camera.H264SliceHeader(au[header+1:])
+	if !ok {
 		return -1
 	}
 	return id

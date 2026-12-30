@@ -3,12 +3,13 @@ package commands
 import (
 	"context"
 	"fmt"
-	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
 	"os"
+	"slices"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/wendylabsinc/wendy/go/internal/cli/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
@@ -72,6 +73,9 @@ func newDevicePickerModel(ctx context.Context, local tui.PickerModel, auth *conf
 	}
 	if auth != nil {
 		m.cloud = newCloudDiscoverModel(ctx, auth, os.Getenv("WENDY_BROKER_URL"), false, true, nil)
+	}
+	if m.purpose == enrollmentPicker {
+		m.local.Title = "Enroll a device (Wendy Lite needs USB)"
 	}
 	// The enroll shortcut is suppressed for commands that enroll the picked
 	// device themselves (device enroll / cloud enroll-device); otherwise it
@@ -157,6 +161,10 @@ func (m devicePickerModel) loadOrgNameCmd() tea.Cmd {
 }
 
 func (m devicePickerModel) updateLocal(msg tea.Msg) (devicePickerModel, tea.Cmd) {
+	if batch, ok := msg.(tui.PickerAddMsg); ok && m.purpose == enrollmentPicker {
+		batch.Items = enrollmentPickerItems(batch.Items)
+		msg = batch
+	}
 	updated, cmd := m.local.Update(msg)
 	m.local = updated.(tui.PickerModel)
 	if m.enroll != nil && m.enroll.item != nil {
@@ -189,6 +197,10 @@ func (m devicePickerModel) updateSimulator(msg tea.Msg) (devicePickerModel, tea.
 }
 
 func (m devicePickerModel) updateCloud(msg tea.Msg) (devicePickerModel, tea.Cmd) {
+	if scan, ok := msg.(cloudScanMsg); ok && m.purpose == enrollmentPicker {
+		scan.devices = slices.DeleteFunc(slices.Clone(scan.devices), cloudDiscoveryDevice.isLite)
+		msg = scan
+	}
 	updated, cmd := m.cloud.Update(msg)
 	m.cloud = updated.(cloudDiscoverModel)
 	if m.cloud.selected != nil || m.cloud.selectedV2 != nil {
