@@ -4,6 +4,13 @@ import XCTest
 final class DevicesLensUITests: XCTestCase {
     private let app = XCUIApplication()
 
+    // On iPad the floating tab buttons have no TabBar ancestor. XCUITest
+    // exposes both the cell and its nested item with the same label.
+    private func lensTab(_ title: String) -> XCUIElement {
+        if app.tabBars.firstMatch.exists { return app.tabBars.buttons[title] }
+        return app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+    }
+
     private func launch(captureLauncher: Bool = false) {
         continueAfterFailure = false
         app.launchEnvironment["WENDY_MOBILE_TEST_HOST"] = "0"
@@ -32,7 +39,7 @@ final class DevicesLensUITests: XCTestCase {
             XCTAssertTrue(link.waitForExistence(timeout: 12))
             link.tap()
             XCTAssertTrue(app.navigationBars[lens == "Sites" ? "Home" : lens].waitForExistence(timeout: 5))
-            XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 5))
+            XCTAssertTrue(lensTab("Home").waitForExistence(timeout: 5))
             XCTAssertTrue(app.buttons["lens.chat"].exists)
             capture(lens + " native tabs and floating chat")
             swipeBack()
@@ -47,7 +54,7 @@ final class DevicesLensUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 5))
         swipeBack()
         XCTAssertTrue(app.navigationBars["Devices"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.tabBars.buttons["Devices"].exists)
+        XCTAssertFalse(lensTab("Devices").exists)
         app.buttons["devices.home.local"].tap()
         XCTAssertTrue(app.navigationBars["Local devices"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["lens.chat"].exists)
@@ -252,6 +259,7 @@ final class DevicesLensUITests: XCTestCase {
         XCTAssertTrue(app.segmentedControls.buttons["Cameras"].waitForExistence(timeout: 30))
         app.segmentedControls.buttons["Cameras"].tap()
         XCTAssertTrue(app.staticTexts["640 × 480"].firstMatch.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts["Live"].firstMatch.waitForExistence(timeout: 10))
         capture("Camera tiles")
         app.buttons["Full screen QA Camera"].tap()
         XCTAssertTrue(app.buttons["Close full screen"].waitForExistence(timeout: 10))
@@ -260,6 +268,7 @@ final class DevicesLensUITests: XCTestCase {
         capture("Camera full screen paused")
         app.buttons["Play QA Camera"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["640 × 480"].firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Live"].firstMatch.waitForExistence(timeout: 10))
         app.buttons["Close full screen"].tap()
         app.buttons["Settings for QA Camera"].tap()
         let gain = app.textFields["Gain"]
@@ -280,7 +289,7 @@ final class DevicesLensUITests: XCTestCase {
             throw XCTSkip("Requires the local Activity fixture.")
         }
         launch()
-        app.tabBars.buttons["Activity"].tap()
+        lensTab("Activity").tap()
         let preview = app.buttons["Play QA doorway"].firstMatch
         XCTAssertTrue(preview.waitForExistence(timeout: 60))
         preview.tap()
@@ -316,8 +325,8 @@ final class DevicesLensUITests: XCTestCase {
                 XCTAssertTrue(inventory.waitForExistence(timeout: 10))
                 app.navigationBars.buttons.firstMatch.tap()
                 XCTAssertTrue(tile.waitForExistence(timeout: 10))
-                app.tabBars.buttons["Activity"].tap()
-                app.tabBars.buttons["Home"].tap()
+                lensTab("Activity").tap()
+                lensTab("Home").tap()
                 tile.tap()
                 XCTAssertTrue(inventory.waitForExistence(timeout: 10),
                               "Home should still open the local inventory after switching tabs.")
@@ -397,12 +406,12 @@ final class DevicesLensUITests: XCTestCase {
 
     func testDevicesTabsAndGeneralHome() {
         launch(captureLauncher: true)
-        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(lensTab("Home").waitForExistence(timeout: 5))
         for tab in ["Home", "Data", "Activity"] {
-            XCTAssertTrue(app.tabBars.buttons[tab].exists)
+            XCTAssertTrue(lensTab(tab).exists)
         }
-        XCTAssertFalse(app.tabBars.buttons["Devices"].exists)
-        app.tabBars.buttons["Data"].tap()
+        XCTAssertFalse(lensTab("Devices").exists)
+        lensTab("Data").tap()
         XCTAssertTrue(app.navigationBars["Data"].waitForExistence(timeout: 5))
         app.buttons["lens.chat"].tap()
         XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 5))
@@ -883,9 +892,9 @@ final class DevicesLensUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Close recordings"].waitForExistence(timeout: 10))
         app.buttons["Close recordings"].tap()
         let warm = Date()
-        if app.tabBars.buttons["Activity"].exists {
-            app.tabBars.buttons["Activity"].tap()
-            app.tabBars.buttons["Data"].tap()
+        if lensTab("Activity").exists {
+            lensTab("Activity").tap()
+            lensTab("Data").tap()
             let card = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label CONTAINS[c] %@", "data.device.", name)).firstMatch
             XCTAssertTrue(card.waitForExistence(timeout: 5), "Previously loaded recordings disappeared")
         } else {

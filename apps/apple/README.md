@@ -24,7 +24,7 @@ Requirements:
 - The Go version required by the repository's `go.mod`.
 - XcodeGen, pkg-config, and libusb. On Homebrew, `brew install xcodegen pkg-config libusb`.
 
-From the repository root, build with the bundled CLI by default or pass `WENDY_BUNDLE_CLI=NO` to the build script to omit it.
+From the repository root, build with the bundled CLI by default or pass `WENDY_BUNDLE_CLI=NO` to the build script to omit it. First-boot verification works in either build. Flashing hardware through the terminal requires the bundled executable.
 
 ```sh
 apps/apple/Scripts/build.sh
@@ -488,11 +488,11 @@ competing with tests for backend lifecycle and account ownership.
 The optional `testLiveMeshDiscoveryManagementAndResume` uses the normal app's
 saved account, discovers a mesh target, connects and reads device info (and lists
 applications on WendyOS), then pauses/resumes the embedded participant and repeats
-management. It is skipped unless the
-test runner has `WENDY_LIVE_MESH_TENANT` set to the expected tenant UUID. Set
-`WENDY_LIVE_MESH_CLOUD` to assert the Cloud endpoint and optionally
-`WENDY_LIVE_MESH_SELECTOR` to require one canonical target. Sign in using the normal
-app first. For a Lite temperature source, set
+management. Sign in to the target organization in the app first. Set
+`WENDY_LIVE_MESH_DEVICE` to a unique fleet name or `WENDY_LIVE_MESH_TENANT` to
+the tenant UUID. With a name, the tenant checks the active sign-in before lookup.
+With a tenant alone, optionally set `WENDY_LIVE_MESH_SELECTOR` for a canonical target.
+Use `WENDY_LIVE_MESH_CLOUD` to check the Cloud endpoint. For a Lite temperature source, set
 `WENDY_LIVE_SENSORLINK_TEMPERATURE=1` to read real samples before and after resume.
 SensorLink controls allow ten seconds per exchange within a fifteen-second read,
 and foreground cancellation interrupts a blocked exchange and retires its client.
@@ -607,7 +607,15 @@ Open a device’s Cameras tab to play its feeds together in a grid. Tiles fit th
 
 ### Typed C FFI
 
-The build compiles Go with `-buildmode=c-archive` into `libwendydesktop.a` and links it into the macOS executable. Swift and cgo compile against the same [Bridge.h](Sources/Shared/Bridge.h) and [BridgeTypes.h](Sources/Shared/BridgeTypes.h). There is no JSON dispatcher, string method name, generic response envelope, or base64 video at the FFI boundary.
+The build compiles Go with `-buildmode=c-archive` into `libwendydesktop.a` and links it into the macOS executable. Swift and cgo compile against the [host SDK header](../../sdk/swift/Host/Sources/CWendyHost/include/WendyHost.h). The app’s [bridging header](Sources/Shared/Bridge.h) also imports its native vision code. There is no JSON dispatcher, string method name, generic response envelope, or base64 video at the FFI boundary.
+
+Both Apple apps call `HostSession.shared` from [WendyHost](../../sdk/swift/Host).
+The package owns the C declarations, recording and gallery data conversion,
+media file lifetime, device controls, and push registration. SwiftUI views
+supply the labels, filters, and confirmation steps. Keep a `RecordingSnapshot`
+alive while playing its media and a `RecordingExport` alive until sharing
+finishes. Use the matching Go archive from this build. Adding the standalone
+camera framework would link a second Go runtime.
 
 The desktop interface provides named functions:
 
@@ -627,7 +635,7 @@ Input pointers are borrowed only for the synchronous call. All returned memory i
 
 The VPN extension links `libwendyvpn.a` and uses [VPNBridge.h](../../sdk/swift/Companion/Sources/Tunnel/VPNBridge.h). `WVPNStart` takes a typed `WDVPNConfig`; packet I/O uses byte pointers and lengths. The separate Apple app-to-extension IPC uses a binary property list because the Network Extension runs in a separate process. The Go relay's existing network protocol is independent of this FFI.
 
-The bundled CLI executable remains the worker for persistent mesh sessions.
+The bundled CLI can host persistent mesh sessions. Standalone builds run the broker inside the app.
 
 ### Account and VPN status
 

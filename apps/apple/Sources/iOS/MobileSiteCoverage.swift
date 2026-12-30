@@ -54,7 +54,7 @@ struct MobileSiteCoverageScene: View {
         }
         return result
     }
-    private var sources: [UUID: SiteCameraColorSource] {
+    private func colorSources(for geometry: [UUID: SiteCameraGeometry]) -> [UUID: SiteCameraColorSource] {
         guard imagery, available, placing == nil else { return [:] }
         var result: [UUID: SiteCameraColorSource] = [:]
         for camera in saved.site.cameras where geometry[camera.id] != nil {
@@ -73,7 +73,7 @@ struct MobileSiteCoverageScene: View {
         }
         return result
     }
-    private var explanation: String {
+    private func explanation(geometry: [UUID: SiteCameraGeometry], sources: [UUID: SiteCameraColorSource]) -> String {
         if let error { return error }
         if saved.site.cameras.isEmpty { return "Add cameras to show their viewing areas." }
         if !checked { return "Checking camera alignment…" }
@@ -85,6 +85,9 @@ struct MobileSiteCoverageScene: View {
         return estimated > 0 ? "\(geometry.count) viewing areas · \(estimated) estimated. Cones show direction, not sensor range." : "\(geometry.count) calibrated viewing areas. Cones show direction, not sensor range."
     }
     var body: some View {
+        // Resolve each alignment once per update, including the menu and overlays.
+        let geometry = self.geometry
+        let sources = colorSources(for: geometry)
         Group {
             if realityPreview {
                 MobileSiteRealityView(saved: saved, cameraGeometry: geometry, showCoverage: coverage,
@@ -120,7 +123,7 @@ struct MobileSiteCoverageScene: View {
             .overlay(alignment: .bottomLeading) {
                 if coverage || imagery {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(explanation)
+                        Text(explanation(geometry: geometry, sources: sources))
                         if geometry.isEmpty {
                             ForEach(saved.site.cameras) { camera in
                                 if let status = automaticAlignment.statuses[camera.sourceID] { Text("\(camera.name): \(status)") }
@@ -134,7 +137,7 @@ struct MobileSiteCoverageScene: View {
                     }.font(.caption).padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)).padding()
                 }
             }
-            .onChange(of: sources.keys.sorted { $0.uuidString < $1.uuidString }) { _, ids in
+            .onChange(of: Set(sources.keys)) { _, ids in
                 let wanted = Set(saved.site.cameras.filter { ids.contains($0.id) }.map(\.sourceID))
                 for feed in model.cameraFeeds where wanted.contains(feed.camera.stableID) { feed.allowAutoplay() }
             }

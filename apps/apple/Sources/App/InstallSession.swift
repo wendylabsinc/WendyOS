@@ -101,20 +101,25 @@
     @MainActor
     final class InstallSession: NSObject, ObservableObject, LocalProcessTerminalViewDelegate {
         static let shared = InstallSession()
-        enum Operation { case install, verify }
-        @Published var board: InstallBoard = .pi5
+        @Published var board: InstallBoard = .pi5 { didSet { invalidateVerification() } }
         @Published var method: InstallMethod = .sd
         @Published var page = 0
         @Published var running = false
         @Published var result: String?
         @Published var installed = false
-        @Published var verified = false
+        @Published private(set) var verified = false
+        @Published private(set) var verifying = false
+        @Published private(set) var verificationError: String?
+
+        private func invalidateVerification() {
+            verified = false
+            verificationError = nil
+        }
         @Published var terminal: LocalProcessTerminalView?
         @Published var error: String?
-        @Published var address = ""
-        @Published var version = ""
-        @Published var requireEnrollment = false
-        private(set) var operation = Operation.install
+        @Published var address = "" { didSet { invalidateVerification() } }
+        @Published var version = "" { didSet { invalidateVerification() } }
+        @Published var requireEnrollment = false { didSet { invalidateVerification() } }
         var exitReceipt: InstallerExitReceipt?
         var guide: InstallGuide { InstallGuide(board: board, method: method) }
 
@@ -137,23 +142,60 @@
         }
         func install() {
             guard !running, board.methods.contains(method) else { return }
-            launchBundled(arguments: guide.arguments, operation: .install)
-        }
-        func verify() {
-            guard !running, installed else { return }
-            let host = address.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !host.isEmpty else { return }
-            var arguments = ["install", "verify", "--address", host]
-            if board != .other {
-                let release = version.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !release.isEmpty else { return }
-                arguments += [
-                    "--expected-device-type", board.rawValue, "--expected-os-version", release,
-                ]
+            guard let executable = bundledInstaller else {
+                error = installerUnavailableMessage
+                return
             }
-            if requireEnrollment { arguments += ["--require-enrollment"] }
-            launchBundled(arguments: arguments, operation: .verify)
+            launch(executable: executable.path, arguments: guide.arguments)
         }
+
+        struct BootRequest: Equatable {
+            let address: String
+            let deviceType: String?
+            let version: String?
+            let requireEnrollment: Bool
+        }
+
+        var bootRequest: BootRequest? {
+            let host = address.trimmingCharacters(in: .whitespacesAndNewlines)
+            let release = version.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !host.isEmpty, board == .other || !release.isEmpty else { return nil }
+            return BootRequest(
+                address: host, deviceType: board == .other ? nil : board.rawValue,
+                version: board == .other ? nil : release, requireEnrollment: requireEnrollment
+            )
+        }
+
+        func verify(using check: (BootRequest) async throws -> Void = { request in
+            try await GoClient.shared.verifyFirstBoot(
+                at: request.address, deviceType: request.deviceType, osVersion: request.version,
+                requireEnrollment: request.requireEnrollment
+            )
+        }) async {
+            guard !running, let request = bootRequest else { return }
+            invalidateVerification()
+            verifying = true
+            running = true
+            defer {
+                verifying = false
+                running = false
+            }
+            do {
+                try await check(request)
+                guard request == bootRequest, !Task.isCancelled else { return }
+                verified = true
+            } catch {
+                guard request == bootRequest, !Task.isCancelled else { return }
+                verificationError = error.localizedDescription
+            }
+        }
+
+        var menuTitle: String {
+            if verifying { return "Show first-boot check" }
+            if running { return "Show running installer" }
+            return bundledInstaller == nil ? "Verify an existing installation" : "Install or verify Wendy"
+        }
+
         var standalone: Bool {
             Bundle.main.url(forResource: "WendyCLI", withExtension: "disabled") != nil
         }
@@ -172,17 +214,9 @@
                 : "The bundled Wendy installer is missing. Rebuild or reinstall the macOS app."
         }
 
-        private func launchBundled(arguments: [String], operation: Operation) {
-            guard let executable = bundledInstaller else {
-                error = installerUnavailableMessage
-                return
-            }
-            launch(executable: executable.path, arguments: arguments, operation: operation)
-        }
-
         // No shell interpolation, no password capture, and no automatic responses to
         // target/erase prompts. The existing CLI owns those interactions in its PTY.
-        func launch(executable: String, arguments: [String], operation: Operation) {
+        func launch(executable: String, arguments: [String]) {
             guard !running else { return }
             let receipt: InstallerExitReceipt
             do {
@@ -192,11 +226,10 @@
                 return
             }
             exitReceipt = receipt
-            self.operation = operation
             error = nil
             result = nil
-            verified = false
-            if operation == .install { installed = false }
+            invalidateVerification()
+            installed = false
             let view = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 780, height: 420))
             view.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
             view.processDelegate = self
@@ -244,7 +277,7 @@
             return env.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
         }
         func interrupt() {
-            guard running else { return }
+            guard running, !verifying else { return }
             guard let terminal else { return }
             terminal.send(source: terminal, data: [3][...])
         }
@@ -259,7 +292,7 @@
                 // Accept one completion for the active process. A duplicate
                 // notification after it was reaped must not replace failure
                 // or unknown status with a zero-initialized exit status.
-                guard self.running, self.terminal.map(ObjectIdentifier.init) == sourceID else {
+                guard self.running, !self.verifying, self.terminal.map(ObjectIdentifier.init) == sourceID else {
                     return
                 }
                 self.running = false
@@ -267,20 +300,10 @@
                 self.exitReceipt?.remove()
                 self.exitReceipt = nil
                 if exitCode == 0 && commandStatus == 0 {
-                    if self.operation == .install {
-                        self.installed = true
-                        self.result =
-                            "Installer finished. Follow the boot steps, then verify the device."
-                    } else {
-                        self.verified = true
-                        self.result =
-                            "First boot verified at \(self.address). Application readiness has not been tested."
-                    }
+                    self.installed = true
+                    self.result = "Installer finished. Follow the boot steps, then verify the device."
                 } else {
-                    self.result =
-                        self.operation == .install
-                        ? "Installation did not finish successfully. Review the output before retrying; the target may have been partially written."
-                        : "First boot was not verified. Check the address, installed version and output, then try again."
+                    self.result = "Installation did not finish successfully. Review the output before retrying; the target may have been partially written."
                 }
             }
         }

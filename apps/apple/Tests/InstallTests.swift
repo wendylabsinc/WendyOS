@@ -99,20 +99,19 @@ final class InstallTests: XCTestCase {
         let session = InstallSession()
         session.launch(
             executable: "/bin/sh",
-            arguments: ["-c", "test -t 0 && test -t 1"],
-            operation: .install
+            arguments: ["-c", "test -t 0 && test -t 1"]
         )
-        session.launch(executable: "/usr/bin/false", arguments: [], operation: .install)
+        session.launch(executable: "/usr/bin/false", arguments: [])
         for _ in 0..<100 where session.running { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertFalse(session.running)
         XCTAssertTrue(session.installed, session.result ?? session.error ?? "no result")
         XCTAssertFalse(session.verified)
-        session.launch(executable: "/usr/bin/false", arguments: [], operation: .verify)
+        session.launch(executable: "/usr/bin/false", arguments: [])
         for _ in 0..<100 where session.running { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertFalse(session.running)
         XCTAssertFalse(session.verified)
-        XCTAssertTrue(session.installed)
-        XCTAssertTrue(session.result?.contains("not verified") == true)
+        XCTAssertFalse(session.installed)
+        XCTAssertTrue(session.result?.contains("not finish") == true)
     }
     @MainActor func testCompletedInstallerCannotBeChangedByDuplicateExitCallbacks() {
         for firstExit: Int32? in [256, nil] {
@@ -208,8 +207,7 @@ final class InstallTests: XCTestCase {
                 arguments: [
                     "-c", "test -t 0 && test -t 1 && test \"$1\" = \"$2\"", "literal", literal,
                     literal,
-                ],
-                operation: .install
+                ]
             )
             for _ in 0..<100 where session.running { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertFalse(session.running, "iteration \(iteration)")
@@ -217,12 +215,12 @@ final class InstallTests: XCTestCase {
                 session.installed,
                 session.result ?? session.error ?? "missing install result"
             )
-            session.launch(executable: "/usr/bin/false", arguments: [literal], operation: .verify)
+            session.launch(executable: "/usr/bin/false", arguments: [literal])
             for _ in 0..<100 where session.running { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertFalse(session.running)
             XCTAssertFalse(session.verified)
-            XCTAssertTrue(session.installed)
-            XCTAssertTrue(session.result?.contains("not verified") == true)
+            XCTAssertFalse(session.installed)
+            XCTAssertTrue(session.result?.contains("not finish") == true)
             XCTAssertNil(session.exitReceipt)
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: injected.path))
@@ -259,8 +257,7 @@ final class InstallTests: XCTestCase {
                 "-c",
                 "printf '%s\\n' \"$$\" > \"$1\"; exec /bin/sleep 30", "owned-interrupt",
                 childPID.path,
-            ],
-            operation: .verify
+            ]
         )
         for _ in 0..<100 where !FileManager.default.fileExists(atPath: childPID.path) {
             try await Task.sleep(for: .milliseconds(10))
@@ -277,7 +274,7 @@ final class InstallTests: XCTestCase {
         for _ in 0..<200 where session.running { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(session.running)
         XCTAssertFalse(session.verified)
-        XCTAssertTrue(session.installed)
+        XCTAssertFalse(session.installed)
         XCTAssertNil(session.exitReceipt)
         XCTAssertEqual(kill(pid, 0), -1, "owned interrupted command was not reaped by its wrapper")
         XCTAssertEqual(errno, ESRCH)
@@ -358,6 +355,50 @@ final class InstallTests: XCTestCase {
         XCTAssertNotNil(video.player?.currentItem)
     }
 
+    @MainActor func testNativeVerificationDoesNotNeedInstallerOrModifyInstallState() async {
+        let session = InstallSession()
+        session.address = " device.invalid "
+        XCTAssertNil(session.bootRequest)
+        session.version = " 1.0 "
+        session.requireEnrollment = true
+        await session.verify { request in
+            XCTAssertEqual(request.address, "device.invalid")
+            XCTAssertEqual(request.deviceType, "raspberry-pi-5")
+            XCTAssertEqual(request.version, "1.0")
+            XCTAssertTrue(request.requireEnrollment)
+            XCTAssertTrue(session.verifying)
+            session.install()
+            XCTAssertNil(session.terminal)
+        }
+        XCTAssertTrue(session.verified)
+        XCTAssertFalse(session.running)
+        XCTAssertFalse(session.installed)
+        session.address = "different.invalid"
+        XCTAssertFalse(session.verified)
+        await session.verify { _ in session.requireEnrollment = false }
+        XCTAssertFalse(session.verified)
+        session.select(.other)
+        session.installed = true
+        await session.verify { request in
+            XCTAssertNil(request.deviceType)
+            XCTAssertNil(request.version)
+            throw WendyError(message: "Enrollment unverified")
+        }
+        XCTAssertFalse(session.verified)
+        XCTAssertEqual(session.verificationError, "Enrollment unverified")
+        XCTAssertTrue(session.installed)
+    }
+
+    @MainActor func testNativeVerificationRejectsInvalidAddressThroughHostBridge() async {
+        let session = InstallSession()
+        session.select(.other)
+        session.address = "invalid address"
+        await session.verify()
+        XCTAssertFalse(session.verified)
+        XCTAssertTrue(session.verificationError?.contains("invalid device address") == true)
+        XCTAssertNil(session.terminal)
+    }
+
     @MainActor func testInstallerMatchesBundleMode() async throws {
         let session = InstallSession()
         if session.standalone {
@@ -371,7 +412,7 @@ final class InstallTests: XCTestCase {
         }
         let cli = try XCTUnwrap(Bundle.main.url(forAuxiliaryExecutable: "wendy"))
         XCTAssertEqual(session.bundledInstaller?.path, cli.path)
-        session.launch(executable: cli.path, arguments: ["install", "--help"], operation: .install)
+        session.launch(executable: cli.path, arguments: ["install", "--help"])
         for _ in 0..<200 where session.running { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertFalse(session.running)
         XCTAssertTrue(session.installed, session.result ?? session.error ?? "no result")

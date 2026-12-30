@@ -28,7 +28,7 @@ import MetalKit
     private var received: Date?
     private(set) var mountingWallOverlap = false
     private(set) var installed = false
-    private var geometryKey = ""
+    private var geometryKey: GeometryKey?
     private let depthSize = 1024
 
     init(model: Entity) throws {
@@ -55,8 +55,20 @@ import MetalKit
         retain(model)
     }
 
-    static func key(_ geometry: SiteCameraGeometry) -> String {
-        "\(geometry.pose.modelRevision)-\(geometry.pose.position)-\(geometry.pose.rotation)-\(String(describing: geometry.lens))"
+    // Manual alignment timestamps are generated on every view update. They
+    // affect validity at draw time, but never change the depth projection.
+    struct GeometryKey: Equatable {
+        let revision: UUID?
+        let position: SitePoint
+        let rotation: SIMD4<Double>
+        let lens: SiteCameraLens?
+
+        init(_ geometry: SiteCameraGeometry) {
+            revision = geometry.pose.modelRevision
+            position = geometry.pose.position
+            rotation = geometry.pose.rotation
+            lens = geometry.lens
+        }
     }
 
     func update(geometry: SiteCameraGeometry, source: SiteCameraColorSource, revision: UUID, now: Date) throws -> String {
@@ -67,7 +79,7 @@ import MetalKit
             restore()
             return "Waiting for fresh video at the aligned resolution…"
         }
-        let key = Self.key(geometry)
+        let key = GeometryKey(geometry)
         if geometryKey != key || atlas == nil {
             try renderDepth(geometry)
             geometryKey = key
