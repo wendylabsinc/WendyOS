@@ -1,4 +1,4 @@
-package commands
+package campaign
 
 import (
 	"context"
@@ -9,10 +9,9 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	legacy "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -22,22 +21,27 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// DesktopEnableCampaignNotifications is called only after the native review is
-// accepted. The grant belongs to the organization's campaign app, not one device.
-func DesktopEnableCampaignNotifications(ctx context.Context, conn *grpcclient.AgentConnection, name string) error {
-	return DesktopSetCampaignNotifications(ctx, conn, name, true)
+// NotificationAccess resolves Cloud credentials for the selected device only
+// after a local campaign check. Register is required when enabling a grant.
+type NotificationAccess struct {
+	Data      agentpb.DataServiceClient
+	Register  func(context.Context, string) error
+	WithCloud func(context.Context, func(context.Context, grpc.ClientConnInterface, Invoke, *agentpb.ProvisionedResponse) error) error
 }
 
-func DesktopSetCampaignNotifications(ctx context.Context, conn *grpcclient.AgentConnection, name string, enabled bool) error {
+// Invoke signs a Cloud mutation using credentials owned by the caller.
+type Invoke func(context.Context, grpc.ClientConnInterface, string, proto.Message, proto.Message) error
+
+func (access NotificationAccess) Set(ctx context.Context, name string, enabled bool) error {
 	if name == "" || name != strings.TrimSpace(name) || len(name) > 80 {
 		return errors.New("choose an existing campaign")
 	}
-	if conn == nil || conn.DataService == nil {
+	if access.Data == nil || access.WithCloud == nil {
 		return errors.New("reconnect the original chat device")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	campaigns, err := conn.DataService.Campaigns(ctx, &agentpb.DataCampaignsRequest{})
+	campaigns, err := access.Data.Campaigns(ctx, &agentpb.DataCampaignsRequest{})
 	if err != nil {
 		return err
 	}
@@ -61,48 +65,21 @@ func DesktopSetCampaignNotifications(ctx context.Context, conn *grpcclient.Agent
 	// An existing campaign may still have the old colon-based Cloud identity.
 	// Register its canonical runtime identity only after the user's grant approval.
 	if enabled {
-		if err := registerCloudApps(ctx, conn, []string{data.CampaignAppID(name)}, false); err != nil {
+		if access.Register == nil {
+			return errors.New("missing campaign registration service")
+		}
+		if err := access.Register(ctx, data.CampaignAppID(name)); err != nil {
 			return err
 		}
 	}
-	return withCampaignCloud(ctx, conn, func(ctx context.Context, cloud grpc.ClientConnInterface, auth *config.AuthConfig, device *agentpb.ProvisionedResponse) error {
-		return setCampaignCloudGrant(ctx, cloud, auth, device, data.CampaignAppID(name), enabled)
+	return access.WithCloud(ctx, func(ctx context.Context, cloud grpc.ClientConnInterface, invoke Invoke, device *agentpb.ProvisionedResponse) error {
+		return SetCloudGrant(ctx, cloud, invoke, device, data.CampaignAppID(name), enabled)
 	})
 }
 
-func withCampaignCloud(ctx context.Context, conn *grpcclient.AgentConnection, action func(context.Context, grpc.ClientConnInterface, *config.AuthConfig, *agentpb.ProvisionedResponse) error) error {
-	response, err := (deploymentProvisioningService{conn}).IsProvisioned(ctx, &agentpb.IsProvisionedRequest{})
-	if err != nil {
-		return err
-	}
-	device := response.GetProvisioned()
-	if device == nil {
-		return errors.New("this device must be enrolled in Wendy Cloud before enabling notifications")
-	}
-	cfg, err := config.Load()
-	if err != nil {
-		return err
-	}
-	auth, err := deploymentAuth(cfg, device)
-	if err != nil {
-		return err
-	}
-	cloud, err := dialCloudGRPC(auth)
-	if err != nil {
-		return err
-	}
-	defer cloud.Close()
-	cloudCtx, err := cloudContext(ctx, auth)
-	if err != nil {
-		return err
-	}
-	return action(cloudCtx, cloud, auth, device)
-}
-
-func enableCampaignCloudGrant(ctx context.Context, conn grpc.ClientConnInterface, auth *config.AuthConfig, device *agentpb.ProvisionedResponse, id string) error {
-	return setCampaignCloudGrant(ctx, conn, auth, device, id, true)
-}
-func setCampaignCloudGrant(ctx context.Context, conn grpc.ClientConnInterface, auth *config.AuthConfig, device *agentpb.ProvisionedResponse, id string, enabled bool) error {
+// SetCloudGrant applies the approved permission to the exact enrolled
+// organization and application, checking the resulting Cloud identity.
+func SetCloudGrant(ctx context.Context, conn grpc.ClientConnInterface, invoke Invoke, device *agentpb.ProvisionedResponse, id string, enabled bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -123,8 +100,11 @@ func setCampaignCloudGrant(ctx context.Context, conn grpc.ClientConnInterface, a
 		if app.GetCanSendNotifications() == enabled {
 			return nil
 		}
+		if invoke == nil {
+			return errors.New("missing campaign signing service")
+		}
 		updated := new(cloudpb.App)
-		err = cloudrequest.Invoke(ctx, conn, auth, cloudpb.AppService_UpdateApp_FullMethodName,
+		err = invoke(ctx, conn, cloudpb.AppService_UpdateApp_FullMethodName,
 			&cloudpb.UpdateAppRequest{Id: id, OrganizationId: tenant, CanSendNotifications: proto.Bool(enabled)}, updated)
 		if err != nil {
 			return fmt.Errorf("updating campaign notifications: %w", err)
@@ -159,33 +139,33 @@ func setCampaignCloudGrant(ctx context.Context, conn grpc.ClientConnInterface, a
 	return nil
 }
 
-type DesktopCampaignNotification struct {
+type Notification struct {
 	Name                                       string
 	Enabled, Registered, RequestsNotifications bool
 }
 
-func DesktopCampaignNotifications(ctx context.Context, conn *grpcclient.AgentConnection) ([]DesktopCampaignNotification, error) {
-	if conn == nil || conn.DataService == nil {
+func (access NotificationAccess) List(ctx context.Context) ([]Notification, error) {
+	if access.Data == nil || access.WithCloud == nil {
 		return nil, errors.New("select a device first")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	campaigns, err := conn.DataService.Campaigns(ctx, &agentpb.DataCampaignsRequest{})
+	campaigns, err := access.Data.Campaigns(ctx, &agentpb.DataCampaignsRequest{})
 	if err != nil {
 		return nil, err
 	}
-	rows := make([]DesktopCampaignNotification, 0, len(campaigns.GetCampaigns()))
+	rows := make([]Notification, 0, len(campaigns.GetCampaigns()))
 	for _, campaign := range campaigns.GetCampaigns() {
 		var plan data.Campaign
 		if err := json.Unmarshal(campaign.GetPlanJson(), &plan); err != nil {
 			return nil, errors.New("cannot read campaign notification settings")
 		}
-		rows = append(rows, DesktopCampaignNotification{Name: campaign.GetName(), RequestsNotifications: plan.Notify != nil})
+		rows = append(rows, Notification{Name: campaign.GetName(), RequestsNotifications: plan.Notify != nil})
 	}
 	if len(rows) == 0 {
 		return rows, nil
 	}
-	err = withCampaignCloud(ctx, conn, func(ctx context.Context, cloud grpc.ClientConnInterface, auth *config.AuthConfig, device *agentpb.ProvisionedResponse) error {
+	err = access.WithCloud(ctx, func(ctx context.Context, cloud grpc.ClientConnInterface, invoke Invoke, device *agentpb.ProvisionedResponse) error {
 		for i := range rows {
 			id := data.CampaignAppID(rows[i].Name)
 			if device.GetPrincipalUri() != "" {

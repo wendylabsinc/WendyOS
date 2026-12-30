@@ -8,12 +8,13 @@ import "C"
 import (
 	"context"
 	"errors"
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
-	"github.com/wendylabsinc/wendy/go/internal/cli/modelhub"
 	"strings"
 	"time"
 	"unsafe"
+
+	"github.com/wendylabsinc/wendy/go/campaign"
 	"github.com/wendylabsinc/wendy/go/hardware"
+	"github.com/wendylabsinc/wendy/go/internal/cli/modelhub"
 )
 
 func boolInt(v bool) C.int32_t {
@@ -173,7 +174,7 @@ func WDDeployCampaign(session C.uint64_t, in *C.WDCampaignInput) *C.WDStatus {
 	for _, l := range unsafe.Slice(in.labels, int(in.label_count)) {
 		labels = append(labels, C.GoString(l))
 	}
-	return statusResult(desktop.DeployCampaign(uint64(session), commands.DesktopCampaignInput{
+	return statusResult(desktop.DeployCampaign(uint64(session), campaign.Input{
 		Audio: audio, ROS2: ros2, Telemetry: in.telemetry != 0, Name: C.GoString(in.name), Camera: C.GoString(in.camera), Event: C.GoString(in.event), RunInference: in.trigger != C.WD_TRIGGER_APP_EVENT, Classification: in.trigger == C.WD_TRIGGER_CLASSIFICATION, Model: C.GoString(in.model), ModelRevision: C.GoString(in.model_revision), Labels: labels,
 		Notify: in.action == C.WD_ACTION_NOTIFY_AND_RECORD, Upload: in.upload != 0, Threshold: float64(in.threshold),
 		Cooldown: uint32(in.cooldown_seconds), Before: uint32(in.before_seconds), After: uint32(in.after_seconds)}))

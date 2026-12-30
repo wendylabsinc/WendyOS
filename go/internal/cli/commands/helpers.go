@@ -22,9 +22,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/wendylabsinc/wendy/go/internal/shared/ble/management"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/linklocal"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
@@ -32,6 +33,7 @@ import (
 	clitimesync "github.com/wendylabsinc/wendy/go/internal/cli/timesync"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	ble "github.com/wendylabsinc/wendy/go/internal/shared/ble/management"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
@@ -3291,13 +3293,7 @@ func preferValidCerts(all []config.CertificateInfo, now time.Time) []config.Cert
 // It uses the same tolerant decoder as config.CertificateInfo.CertificatePrincipal
 // so ML-DSA/pki-core certs with trailing ASN.1 bytes parse correctly; an
 // unparseable cert is treated as not-expired so it is still attempted.
-func certExpired(c config.CertificateInfo, now time.Time) bool {
-	leaves, _ := certs.ParseCertsFromPEM([]byte(c.PemCertificate))
-	if len(leaves) == 0 {
-		return false
-	}
-	return now.After(leaves[0].NotAfter)
-}
+func certExpired(c config.CertificateInfo, now time.Time) bool { return accountops.CertExpired(c, now) }
 
 func loadCLIAuth() *config.AuthConfig {
 	cfg, err := config.Load()

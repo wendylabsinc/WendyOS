@@ -55,7 +55,7 @@ data class CampaignDraft(
 ) {
     val valid: Boolean get() = name.isNotBlank() && (camera.isNotEmpty() || (trigger == "event" && (audio.isNotEmpty() || ros2.isNotEmpty() || telemetry))) &&
         event.isNotBlank() && (trigger == "event" || (model.isNotEmpty() && modelRevision.length == 40 && labels.isNotEmpty() && labels.size <= 32))
-    /** Arguments for the shared DesktopCampaignInput. */
+    /** Arguments for the shared campaign.Input. */
     fun input(): JSONObject = json("Name" to name.trim(), "Camera" to camera, "Event" to event.trim(), "RunInference" to (trigger != "event"), "Classification" to (trigger == "classification"),
         "Model" to model, "ModelRevision" to modelRevision, "Labels" to JSONArray(labels.sorted()), "Audio" to JSONArray(audio.sorted()), "ROS2" to JSONArray(ros2.sorted()),
         "Telemetry" to telemetry, "Notify" to notify, "Upload" to upload, "Threshold" to threshold, "Cooldown" to cooldown, "Before" to before, "After" to after)

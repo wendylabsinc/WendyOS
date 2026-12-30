@@ -1,4 +1,4 @@
-package commands
+package campaign
 
 import (
 	"math"
@@ -9,8 +9,8 @@ import (
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
-func TestDesktopCampaignHumanPlan(t *testing.T) {
-	raw, err := DesktopCampaignYAML(DesktopCampaignInput{Name: "human-detected", Camera: "*", RunInference: true, Notify: true, Threshold: .9, Cooldown: 30, Before: 10, After: 10})
+func TestCampaignHumanPlan(t *testing.T) {
+	raw, err := YAML(Input{Name: "human-detected", Camera: "*", RunInference: true, Notify: true, Threshold: .9, Cooldown: 30, Before: 10, After: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,14 +31,14 @@ func TestDesktopCampaignHumanPlan(t *testing.T) {
 
 // A model too slow for the campaign's rate showed "Detection: running" and
 // nothing else.
-func TestDesktopCampaignWarnsWhenTheModelMissesItsRate(t *testing.T) {
+func TestCampaignWarnsWhenTheModelMissesItsRate(t *testing.T) {
 	const summary = "model scores 0.11 frames/s of the 1 requested (about 9.1 s per frame on cpu)"
 	plan := func(tooSlow string) *pb.DataCampaign {
 		return &pb.DataCampaign{Name: "people-all-cameras", State: "armed", Warnings: []string{"deploy warning"},
 			PlanJson: []byte(`{"name": "people-all-cameras", "inference_status": {"state": "running",
 				"throughput": {"requested_fps": 1, "achieved_fps": 0.11, ` + tooSlow + `"summary": "` + summary + `"}}}`)}
 	}
-	slow := desktopCampaign(plan(`"model_too_slow": true, `))
+	slow := summarize(plan(`"model_too_slow": true, `))
 	if want := []string{"deploy warning", "Detection misses its rate: " + summary}; !slices.Equal(slow.Warnings, want) {
 		t.Fatalf("warnings %q, want %q", slow.Warnings, want)
 	}
@@ -46,18 +46,18 @@ func TestDesktopCampaignWarnsWhenTheModelMissesItsRate(t *testing.T) {
 		t.Fatalf("a slow model is not a failure: %+v", slow)
 	}
 	// A model that keeps up, or an agent that reports no throughput, adds nothing.
-	if keeps := desktopCampaign(plan("")); !slices.Equal(keeps.Warnings, []string{"deploy warning"}) {
+	if keeps := summarize(plan("")); !slices.Equal(keeps.Warnings, []string{"deploy warning"}) {
 		t.Fatalf("warnings %q", keeps.Warnings)
 	}
-	older := desktopCampaign(&pb.DataCampaign{PlanJson: []byte(`{"inference_status": {"state": "running"}}`)})
+	older := summarize(&pb.DataCampaign{PlanJson: []byte(`{"inference_status": {"state": "running"}}`)})
 	if len(older.Warnings) != 0 || older.InferenceState != "running" {
 		t.Fatalf("older agent: %+v", older)
 	}
 }
 
-func TestDesktopCampaignLiteralSourceAndAppEvent(t *testing.T) {
+func TestCampaignLiteralSourceAndAppEvent(t *testing.T) {
 	camera := "sensorlink:camera-1:camera\nnotify: injected"
-	raw, err := DesktopCampaignYAML(DesktopCampaignInput{Name: "door", Camera: camera, Event: "door_opened", After: 5})
+	raw, err := YAML(Input{Name: "door", Camera: camera, Event: "door_opened", After: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,24 +69,24 @@ func TestDesktopCampaignLiteralSourceAndAppEvent(t *testing.T) {
 		t.Fatal("input must stay literal and recording-only must not install a detector or send notifications")
 	}
 }
-func TestDesktopCampaignRejectsInvalidOptions(t *testing.T) {
-	base := DesktopCampaignInput{Name: "people", Camera: "*", RunInference: true, Notify: true, Threshold: .9, Cooldown: 30, Before: 10, After: 10}
-	for _, change := range []func(*DesktopCampaignInput){
-		func(p *DesktopCampaignInput) { p.Name = "../bad" }, func(p *DesktopCampaignInput) { p.Camera = "" },
-		func(p *DesktopCampaignInput) { p.Before = 301 }, func(p *DesktopCampaignInput) { p.After = 0 },
-		func(p *DesktopCampaignInput) { p.Threshold = math.NaN() }, func(p *DesktopCampaignInput) { p.Cooldown = 0 },
-		func(p *DesktopCampaignInput) { p.RunInference = false; p.Event = "" },
+func TestCampaignRejectsInvalidOptions(t *testing.T) {
+	base := Input{Name: "people", Camera: "*", RunInference: true, Notify: true, Threshold: .9, Cooldown: 30, Before: 10, After: 10}
+	for _, change := range []func(*Input){
+		func(p *Input) { p.Name = "../bad" }, func(p *Input) { p.Camera = "" },
+		func(p *Input) { p.Before = 301 }, func(p *Input) { p.After = 0 },
+		func(p *Input) { p.Threshold = math.NaN() }, func(p *Input) { p.Cooldown = 0 },
+		func(p *Input) { p.RunInference = false; p.Event = "" },
 	} {
 		p := base
 		change(&p)
-		if _, err := DesktopCampaignYAML(p); err == nil {
+		if _, err := YAML(p); err == nil {
 			t.Fatalf("accepted invalid campaign: %+v", p)
 		}
 	}
 }
 
-func TestDesktopCampaignClassifierAndMultipleLiteralLabels(t *testing.T) {
-	raw, err := DesktopCampaignYAML(DesktopCampaignInput{Name: "animals", Camera: "*", RunInference: true, Classification: true, Model: "google/vit-base-patch16-224", ModelRevision: "3f49326eb077187dfe1c2a2bb15fbd74e6ab91e3", Labels: []string{"cat, tabby", "dog"}, Event: "animal_seen", Notify: true, Threshold: .8, Cooldown: 30, After: 10})
+func TestCampaignClassifierAndMultipleLiteralLabels(t *testing.T) {
+	raw, err := YAML(Input{Name: "animals", Camera: "*", RunInference: true, Classification: true, Model: "google/vit-base-patch16-224", ModelRevision: "3f49326eb077187dfe1c2a2bb15fbd74e6ab91e3", Labels: []string{"cat, tabby", "dog"}, Event: "animal_seen", Notify: true, Threshold: .8, Cooldown: 30, After: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,9 +99,9 @@ func TestDesktopCampaignClassifierAndMultipleLiteralLabels(t *testing.T) {
 	}
 }
 
-func TestDesktopCampaignSensorSelection(t *testing.T) {
-	in := DesktopCampaignInput{Name: "sensors", Event: "capture", After: 10, Audio: []string{"audio:mic"}, ROS2: []string{"ros2:rmw_cyclonedds_cpp:domain-42:/scan"}, Telemetry: true}
-	raw, err := DesktopCampaignYAML(in)
+func TestCampaignSensorSelection(t *testing.T) {
+	in := Input{Name: "sensors", Event: "capture", After: 10, Audio: []string{"audio:mic"}, ROS2: []string{"ros2:rmw_cyclonedds_cpp:domain-42:/scan"}, Telemetry: true}
+	raw, err := YAML(in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestDesktopCampaignSensorSelection(t *testing.T) {
 		t.Fatalf("lost source selection: %+v", plan.Sources)
 	}
 	in.RunInference = true
-	if _, err := DesktopCampaignYAML(in); err == nil {
+	if _, err := YAML(in); err == nil {
 		t.Fatal("allowed vision inference without a camera")
 	}
 }

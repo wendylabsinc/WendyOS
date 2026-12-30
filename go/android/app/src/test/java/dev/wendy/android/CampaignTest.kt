@@ -34,7 +34,7 @@ class CampaignTest {
     @Test fun inputMatchesDesktopCampaignInputFields() {
         val input = CampaignDraft(modelRevision = "b".repeat(40), labels = setOf("person", "dog"), audio = setOf("mic"), notify = false).input()
         val fields = input.keys().asSequence().toSet()
-        // The Go bridge rejects unknown fields, so these must match commands.DesktopCampaignInput.
+        // The Go bridge rejects unknown fields, so these must match campaign.Input.
         assertEquals(setOf("Name", "Camera", "Event", "RunInference", "Classification", "Model", "ModelRevision", "Labels", "Audio", "ROS2", "Telemetry",
             "Notify", "Upload", "Threshold", "Cooldown", "Before", "After"), fields)
         assertTrue(input.getBoolean("RunInference"))
