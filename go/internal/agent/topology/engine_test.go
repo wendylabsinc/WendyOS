@@ -28,12 +28,13 @@ type network struct {
 }
 type node struct {
 	*network
-	id                      meshid.Device
-	snapshot                atomic.Pointer[localmesh.NodeSnapshot]
-	engine                  *Engine
-	graphCalls, reportCalls atomic.Int32
-	block                   chan struct{}
-	unsupported             bool
+	id                                  meshid.Device
+	snapshot                            atomic.Pointer[localmesh.NodeSnapshot]
+	engine                              *Engine
+	graphCalls, reportCalls             atomic.Int32
+	graphWatches, reportWatches, active atomic.Int32
+	block                               chan struct{}
+	unsupported                         bool
 }
 
 func newNetwork(t *testing.T) *network {

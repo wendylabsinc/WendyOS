@@ -35,6 +35,8 @@ const (
 type Peer interface {
 	GetGraph(context.Context, meshid.Device, *pb.CollectorRequest) (*pb.TopologyFrame, error)
 	GetDirectLinks(context.Context, meshid.Device, *pb.ReporterRequest) (*pb.TopologyFrame, error)
+	WatchGraph(context.Context, meshid.Device, *pb.CollectorRequest, func(*pb.TopologyFrame) error) error
+	WatchDirectLinks(context.Context, meshid.Device, *pb.ReporterRequest, func(*pb.TopologyFrame) error) error
 }
 
 type Roles interface {
@@ -55,6 +57,7 @@ type Engine struct {
 	cfg   Config
 	mu    sync.Mutex
 	calls map[binding]*read
+	feeds map[binding]*feed
 }
 
 type binding struct {
@@ -63,7 +66,7 @@ type binding struct {
 }
 
 func New(parent context.Context, cfg Config) *Engine {
-	return &Engine{ctx: parent, cfg: cfg, calls: make(map[binding]*read)}
+	return &Engine{ctx: parent, cfg: cfg, calls: make(map[binding]*read), feeds: make(map[binding]*feed)}
 }
 
 var unavailable = status.Error(codes.Unavailable, "no ready topology collector for this mesh")
@@ -97,9 +100,24 @@ func (e *Engine) StopRun(run uint64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	key := binding{e.cfg.Self, run}
+	if f := e.feeds[key]; f != nil {
+		f.cancel()
+		delete(e.feeds, key)
+	}
 	if c := e.calls[key]; c != nil {
 		c.cancel()
 		delete(e.calls, key)
+	}
+}
+
+// A stale signed advertisement can outlive its worker. Ask the manager for
+// one live confirmation after a failed use, never after a viewer cancellation.
+// The manager alone decides whether the exact run should be suppressed.
+func (e *Engine) suspect(b binding) {
+	if m, ok := e.cfg.Roles.(interface {
+		Suspect(string, meshid.Device, uint64)
+	}); ok && b.holder != e.cfg.Self {
+		m.Suspect(Role, b.holder, b.run)
 	}
 }
 
@@ -190,8 +208,17 @@ func (e *Engine) Get(ctx context.Context) (*pb.TopologyFrame, error) {
 		if err == nil {
 			return encode(g, meshid.Device{}, true)
 		}
-		if attempt != 0 || status.Code(err) != codes.Unavailable {
+		if attempt != 0 || status.Code(err) != codes.Unavailable || ctx.Err() != nil {
 			return nil, err
+		}
+		e.suspect(b)
+		// Give the recheck a chance to invalidate the stale binding before retry.
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-e.ctx.Done():
+			return nil, unavailable
+		case <-time.After(pollInterval):
 		}
 	}
 }
@@ -215,6 +242,16 @@ func (e *Engine) read(ctx context.Context, b binding) (mt.Graph, error) {
 		return mt.Graph{}, unavailable
 	}
 	e.mu.Lock()
+	if f := e.feeds[b]; f != nil {
+		f.users++
+		e.mu.Unlock()
+		defer e.release(b, f)
+		g, _, err := f.next(ctx)
+		if !e.active(b) {
+			return mt.Graph{}, unavailable
+		}
+		return g, err
+	}
 	c := e.calls[b]
 	if c == nil {
 		budget := collectionTimeout
@@ -374,7 +411,7 @@ func decorate(g *mt.Graph, s localmesh.NodeSnapshot) bool {
 
 // Membership is seeded only from live authenticated routes. A name inside
 // another reporter's link set cannot make us dial a new destination.
-func reporters(s localmesh.NodeSnapshot) ([]meshid.Device, bool) {
+func reporters(s localmesh.NodeSnapshot) ([]meshid.Device, bool, map[meshid.Device]localmesh.Manifest) {
 	eligible := meshroles.Reachable(s, time.Now())
 	peers := make([]meshid.Device, 0, len(eligible))
 	for id := range eligible {
@@ -383,7 +420,7 @@ func reporters(s localmesh.NodeSnapshot) ([]meshid.Device, bool) {
 		}
 	}
 	slices.SortFunc(peers, meshid.Compare)
-	return peers[:min(len(peers), maxReporters-1)], len(peers) >= maxReporters
+	return peers[:min(len(peers), maxReporters-1)], len(peers) >= maxReporters, eligible
 }
 
 func checkedReport(g mt.Graph, source meshid.Device, err error) mt.Report {
@@ -409,7 +446,7 @@ func (e *Engine) collect(ctx context.Context, run uint64) (mt.Graph, error) {
 	if s.Self != e.cfg.Self {
 		return mt.Graph{}, unavailable
 	}
-	peers, _ := reporters(s)
+	peers, _, _ := reporters(s)
 	results := make([]mt.Report, len(peers))
 	for i := range results {
 		results[i].Status = mt.Unavailable
@@ -452,7 +489,7 @@ dispatch:
 		return mt.Graph{}, unavailable
 	}
 	g := mt.Direct(s)
-	current, partial := reporters(s)
+	current, partial, _ := reporters(s)
 	g.Partial = partial
 	for _, id := range current {
 		if i, ok := slices.BinarySearchFunc(peers, id, meshid.Compare); ok {

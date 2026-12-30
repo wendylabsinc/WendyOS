@@ -68,8 +68,11 @@ func TestRPCIdentityRefusalsAreLogged(t *testing.T) {
 // independently reviewed list of device capabilities, including the API version.
 var rpcTestDeviceMethods = []string{
 	"/wendy.agent.services.v2.WendyMeshTopologyService/GetFullLocalMeshTopology",
+	"/wendy.agent.services.v2.WendyMeshTopologyService/WatchFullLocalMeshTopology",
 	"/wendy.mesh.topology.v1.WendyTopologyCollectorService/GetGraph",
+	"/wendy.mesh.topology.v1.WendyTopologyCollectorService/WatchGraph",
 	"/wendy.mesh.topology.v1.WendyTopologyReporterService/GetDirectLinks",
+	"/wendy.mesh.topology.v1.WendyTopologyReporterService/WatchDirectLinks",
 	"/wendy.mesh.roles.v1.WendyLeadershipService/ConfirmRole",
 	"/wendy.agent.services.v1.WendyContainerService/QueryChunks",
 	"/wendy.agent.services.v1.WendyContainerService/QueryLayers",
