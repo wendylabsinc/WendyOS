@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
@@ -26,6 +25,7 @@ import (
 // while its own tenant's login had expired. The rejection was then reported as
 // a possible device clock error and answered with time proofs.
 type expiredLogin struct {
+	identity config.LoginIdentity
 	tenant   string
 	context  string // auth context holding the login; "" when it is not stored
 	label    string // organization name, or the tenant when no name is cached
@@ -90,7 +90,7 @@ func expiredLoginForTenant(tenant string, credentials []config.CertificateInfo, 
 		if credential.TenantUUID() != tenant {
 			continue
 		}
-		notAfter, ok := certificateNotAfter(*credential)
+		notAfter, ok := cloudaccess.CertificateNotAfter(*credential)
 		if !ok || !now.After(notAfter) {
 			return nil
 		}
@@ -106,7 +106,7 @@ func expiredLoginForTenant(tenant string, credentials []config.CertificateInfo, 
 	// The context name, organization name and login kind are for the message
 	// and the renewal only; the expiry above comes from the dial's snapshot.
 	if cfg, err := config.Load(); err == nil {
-		if auth := authHoldingCertificate(cfg, *latest); auth != nil {
+		if auth := cloudaccess.AuthHoldingCertificate(cfg, *latest); auth != nil {
 			login.describe(auth)
 		}
 	}
@@ -114,6 +114,7 @@ func expiredLoginForTenant(tenant string, credentials []config.CertificateInfo, 
 }
 
 func (l *expiredLogin) describe(auth *config.AuthConfig) {
+	l.identity = *auth.ConnectionCertificate().LoginIdentity
 	l.context = auth.Name
 	if name := cachedCloudOrganizationName(auth); name != "" {
 		l.label = name
@@ -129,35 +130,6 @@ func (l *expiredLogin) describe(auth *config.AuthConfig) {
 	l.loginStep = fmt.Sprintf("Run '%s' and sign in to %s, then retry.", login, l.label)
 }
 
-// authHoldingCertificate finds the stored session the dial took cert from: the
-// same certificate, or failing that (another process renewed it meanwhile) the
-// session for the same tenant.
-func authHoldingCertificate(cfg *config.Config, cert config.CertificateInfo) *config.AuthConfig {
-	var sameTenant *config.AuthConfig
-	tenant := cert.TenantUUID()
-	for i := range cfg.Auth {
-		auth := &cfg.Auth[i]
-		if len(auth.Certificates) == 0 {
-			continue
-		}
-		if auth.Certificates[0].PemCertificate == cert.PemCertificate {
-			return auth
-		}
-		if sameTenant == nil && tenant != "" && auth.Certificates[0].TenantUUID() == tenant {
-			sameTenant = auth
-		}
-	}
-	return sameTenant
-}
-
-func certificateNotAfter(c config.CertificateInfo) (time.Time, bool) {
-	leaves, _ := certs.ParseCertsFromPEM([]byte(c.PemCertificate))
-	if len(leaves) == 0 {
-		return time.Time{}, false
-	}
-	return leaves[0].NotAfter, true
-}
-
 // expiredLoginRenewalAttempted limits renewal to one attempt per invocation, as
 // clockSkewSyncAttempted does for time proofs: each one spends the session's
 // rotating refresh token.
@@ -167,56 +139,12 @@ var expiredLoginRenewalAttempted bool
 // or the stored credentials.
 var renewExpiredLoginFn = renewExpiredLogin
 
-// renewExpiredLogin mints a new certificate for the expired OAuth login with
-// its refresh token, as prepareDefaultCloudCertificate does for a saved Cloud
-// device. It renews that login only, never the current context (WDY-3864), and
-// holds the auth refresh lock through persistence like 'wendy auth
-// refresh-certs'.
 func renewExpiredLogin(ctx context.Context, login *expiredLogin) error {
-	unlock, err := cloudaccess.AcquireAuthRefreshLock(ctx)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	cfg, err := config.Load()
-	if err != nil {
-		return fmt.Errorf("loading config: %w", err)
-	}
-	auth, ok := cfg.ContextByName(login.context)
-	if !ok || len(auth.Certificates) == 0 || auth.Certificates[0].TenantUUID() != login.tenant {
-		return fmt.Errorf("auth context %q no longer holds this login", login.context)
-	}
-	auth.InvalidateCachedSecrets()
-	if notAfter, ok := certificateNotAfter(auth.Certificates[0]); ok && time.Now().Before(notAfter) {
-		return nil // another process renewed it while this one waited for the lock
-	}
-	if auth.OAuthIssuer == "" || auth.ServiceAccount != "" {
-		return errors.New("this login has no refresh token to renew it with")
-	}
-	err = refreshCertsForAuthFn(ctx, auth)
-	// Issuance can fail after the refresh token rotates. Persist the session
-	// even then, so the next attempt can still use it.
-	if saveErr := cloudaccess.PersistOAuthSession(auth); err == nil {
-		err = saveErr
-	}
-	return err
+	return cloudaccess.RenewExpiredLogin(ctx, login.identity, refreshCertsForAuthFn)
 }
 
-// renewConnectionLogin renews the stored login that issued cert, for the MCP
-// certificate watch before it reconnects a long-running connection whose
-// certificate expired. Like renewExpiredLogin it renews that login only,
-// never the current context, and does nothing when the stored login is
-// already current.
 func renewConnectionLogin(ctx context.Context, cert config.CertificateInfo) error {
-	cfg, err := config.Load()
-	if err != nil {
-		return fmt.Errorf("loading config: %w", err)
-	}
-	auth := authHoldingCertificate(cfg, cert)
-	if auth == nil {
-		return errors.New("no stored login holds this connection's certificate")
-	}
-	return renewExpiredLoginFn(ctx, &expiredLogin{tenant: auth.Certificates[0].TenantUUID(), context: auth.Name})
+	return cloudaccess.RenewConnectionLogin(ctx, cert, refreshCertsForAuthFn)
 }
 
 // renewExpiredLoginAndRetry renews the login a device refused as expired and

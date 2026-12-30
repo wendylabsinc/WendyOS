@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
 	"github.com/wendylabsinc/wendy/go/simulator"
 )
 
@@ -24,13 +25,7 @@ func newVMRobotProjectCmd() *cobra.Command {
 }
 
 func runVMRobotProject(cmd *cobra.Command, action, folder string) error {
-	projects := simulator.Projects{ValidateSource: func(name string, profile simulator.RobotProfile) error {
-		runtime, err := robotRuntimeForKind(profile.Kind)
-		if err != nil {
-			return err
-		}
-		return runtime.validateSource(name, profile)
-	}}
+	projects := simulator.Projects{ValidateSource: managedvm.ValidateSource}
 	ctx := cmd.Context()
 	if action == "init" || action == "link" {
 		name, _ := cmd.Flags().GetString("vm")

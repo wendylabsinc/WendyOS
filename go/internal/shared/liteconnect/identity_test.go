@@ -1,4 +1,4 @@
-package providers
+package liteconnect
 
 import (
 	"bytes"
@@ -17,11 +17,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/ble"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 )
 
@@ -71,26 +71,26 @@ func localLiteTestSessions(t *testing.T, sessions ...config.AuthConfig) {
 	if err := config.Save(&config.Config{Auth: sessions}); err != nil {
 		t.Fatal(err)
 	}
-	previous, previousLeaf := LiteIdentityResolver, LiteLeafResolver
-	t.Cleanup(func() { LiteIdentityResolver, LiteLeafResolver = previous, previousLeaf })
+
 }
 
 func TestLocalLiteOffersLiteLeafAsAlternate(t *testing.T) {
+	connector := New()
 	primary := localLiteTestCertificate(t, localLiteOperator, true)
 	leaf := localLiteTestCertificate(t, localLiteOperator, false)
 	localLiteTestSessions(t, config.AuthConfig{Name: "work", Certificates: []config.CertificateInfo{primary}})
-	LiteIdentityResolver = func(context.Context, *config.AuthConfig) (config.CertificateInfo, string, error) {
+	connector.identity = func(context.Context, *config.AuthConfig) (config.CertificateInfo, string, error) {
 		return primary, "device trust", nil
 	}
 	handshake, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	LiteLeafResolver = func(ctx context.Context, auth *config.AuthConfig) (config.CertificateInfo, error) {
+	connector.Leaf = func(ctx context.Context, auth *config.AuthConfig) (config.CertificateInfo, error) {
 		if ctx != handshake || auth.Name != "work" {
 			t.Fatal("leaf resolver lost the handshake context or selected session")
 		}
 		return leaf, nil
 	}
-	err := connectWithCLIIdentities(context.Background(), "", func(cert tls.Certificate, _ string, _ liteclient.LiteDeviceCAChain, fallback liteclient.LiteOperatorLeaf) error {
+	err := connector.connectWithIdentities(context.Background(), "", func(cert tls.Certificate, _ string, _ liteclient.LiteDeviceCAChain, fallback liteclient.LiteOperatorLeaf) error {
 		primaryBlock, _ := pem.Decode([]byte(primary.PemCertificate))
 		if !bytes.Equal(cert.Certificate[0], primaryBlock.Bytes) {
 			t.Fatal("connection did not keep the primary as its certificate")
@@ -111,6 +111,7 @@ func TestLocalLiteOffersLiteLeafAsAlternate(t *testing.T) {
 }
 
 func TestLocalLiteIdentityAndTrust(t *testing.T) {
+	connector := New()
 	for _, useOverride := range []bool{false, true} {
 		name := "primary ML-DSA"
 		if useOverride {
@@ -127,14 +128,14 @@ func TestLocalLiteIdentityAndTrust(t *testing.T) {
 				selected.PemCertificateChain = issuer.PemCertificate
 			}
 			localLiteTestSessions(t, config.AuthConfig{Name: "work", Certificates: []config.CertificateInfo{primary}})
-			LiteIdentityResolver = func(ctx context.Context, auth *config.AuthConfig) (config.CertificateInfo, string, error) {
+			connector.identity = func(ctx context.Context, auth *config.AuthConfig) (config.CertificateInfo, string, error) {
 				if auth.Name != "work" || auth.Certificates[0].PemCertificate != primary.PemCertificate {
 					t.Fatal("resolver did not receive the complete selected session")
 				}
 				return selected, auth.Certificates[0].PemCertificateChain, nil
 			}
 			connected := false
-			err := connectWithCLIIdentities(context.Background(), "", func(cert tls.Certificate, trust string, _ liteclient.LiteDeviceCAChain, _ liteclient.LiteOperatorLeaf) error {
+			err := connector.connectWithIdentities(context.Background(), "", func(cert tls.Certificate, trust string, _ liteclient.LiteDeviceCAChain, _ liteclient.LiteOperatorLeaf) error {
 				connected = true
 				leaf, _ := pem.Decode([]byte(selected.PemCertificate))
 				ca, _ := pem.Decode([]byte(selected.PemCertificateChain))
@@ -161,6 +162,7 @@ func TestLocalLiteIdentityAndTrust(t *testing.T) {
 }
 
 func TestLocalLiteSkipsIneligibleSessionsAndTriesOtherContexts(t *testing.T) {
+	connector := New()
 	primary := localLiteTestCertificate(t, localLiteOperator, true)
 	legacy := localLiteTestCertificate(t, "urn:wendy:org:2:user:42", false)
 	// Stored metadata cannot make a legacy certificate into an operator login.
@@ -175,14 +177,14 @@ func TestLocalLiteSkipsIneligibleSessionsAndTriesOtherContexts(t *testing.T) {
 		config.AuthConfig{Name: "work", Certificates: []config.CertificateInfo{primary}},
 	)
 	var resolved, connected []string
-	LiteIdentityResolver = func(ctx context.Context, auth *config.AuthConfig) (config.CertificateInfo, string, error) {
+	connector.identity = func(ctx context.Context, auth *config.AuthConfig) (config.CertificateInfo, string, error) {
 		resolved = append(resolved, auth.Name)
 		if auth.Name == "expired" {
 			return config.CertificateInfo{}, "", errors.New("operator certificate expired")
 		}
 		return primary, auth.Name, nil
 	}
-	err := connectWithCLIIdentities(context.Background(), "", func(cert tls.Certificate, trust string, _ liteclient.LiteDeviceCAChain, _ liteclient.LiteOperatorLeaf) error {
+	err := connector.connectWithIdentities(context.Background(), "", func(cert tls.Certificate, trust string, _ liteclient.LiteDeviceCAChain, _ liteclient.LiteOperatorLeaf) error {
 		connected = append(connected, trust)
 		if trust == "wrong-issuer" {
 			return errors.New("untrusted issuer")
@@ -198,26 +200,33 @@ func TestLocalLiteSkipsIneligibleSessionsAndTriesOtherContexts(t *testing.T) {
 }
 
 func TestLocalLiteErrorsNameContexts(t *testing.T) {
+	connector := New()
+	expired := errors.New("operator certificate expired")
+	reset := errors.New("connection reset by peer")
 	primary := localLiteTestCertificate(t, localLiteOperator, true)
 	localLiteTestSessions(t,
 		config.AuthConfig{Name: "old", Certificates: []config.CertificateInfo{primary}},
 		config.AuthConfig{Name: "work", Certificates: []config.CertificateInfo{primary}},
 	)
-	LiteIdentityResolver = func(ctx context.Context, auth *config.AuthConfig) (config.CertificateInfo, string, error) {
+	connector.identity = func(ctx context.Context, auth *config.AuthConfig) (config.CertificateInfo, string, error) {
 		if auth.Name == "old" {
-			return config.CertificateInfo{}, "", errors.New("operator certificate expired")
+			return config.CertificateInfo{}, "", expired
 		}
 		return primary, "device trust", nil
 	}
-	err := connectWithCLIIdentities(context.Background(), "", func(tls.Certificate, string, liteclient.LiteDeviceCAChain, liteclient.LiteOperatorLeaf) error {
-		return errors.New("connection reset by peer")
+	err := connector.connectWithIdentities(context.Background(), "", func(tls.Certificate, string, liteclient.LiteDeviceCAChain, liteclient.LiteOperatorLeaf) error {
+		return reset
 	})
-	if err == nil || !strings.Contains(err.Error(), `context "old": operator certificate expired`) || !strings.Contains(err.Error(), `context "work": connection reset by peer`) || strings.Contains(err.Error(), "identity 1") {
+	if !errors.Is(err, expired) || !errors.Is(err, reset) {
+		t.Fatalf("lost underlying failures: %v", err)
+	}
+	if !strings.Contains(err.Error(), `context "old": operator certificate expired`) || !strings.Contains(err.Error(), `context "work": connection reset by peer`) || strings.Contains(err.Error(), "identity 1") {
 		t.Fatalf("missing context diagnostics: %v", err)
 	}
 }
 
 func TestLocalLiteTenantSelection(t *testing.T) {
+	connector := New()
 	for _, tc := range []struct {
 		name, tenant string
 		want         []string
@@ -238,11 +247,11 @@ func TestLocalLiteTenantSelection(t *testing.T) {
 				config.AuthConfig{Name: "work", Certificates: []config.CertificateInfo{primary}},
 			)
 			var resolved []string
-			LiteIdentityResolver = func(ctx context.Context, auth *config.AuthConfig) (config.CertificateInfo, string, error) {
+			connector.identity = func(ctx context.Context, auth *config.AuthConfig) (config.CertificateInfo, string, error) {
 				resolved = append(resolved, auth.Name)
 				return auth.Certificates[0], "device trust", nil
 			}
-			err := connectWithCLIIdentities(context.Background(), tc.tenant, func(tls.Certificate, string, liteclient.LiteDeviceCAChain, liteclient.LiteOperatorLeaf) error {
+			err := connector.connectWithIdentities(context.Background(), tc.tenant, func(tls.Certificate, string, liteclient.LiteDeviceCAChain, liteclient.LiteOperatorLeaf) error {
 				return nil
 			})
 			if (err != nil) != tc.wantError || !slices.Equal(resolved, tc.want) {
@@ -256,6 +265,7 @@ func TestLocalLiteTenantSelection(t *testing.T) {
 }
 
 func TestLocalLiteCancellationStopsIdentityFallback(t *testing.T) {
+	connector := New()
 	for _, phase := range []string{"before resolution", "during resolution", "during connection"} {
 		t.Run(phase, func(t *testing.T) {
 			primary := localLiteTestCertificate(t, localLiteOperator, true)
@@ -269,7 +279,7 @@ func TestLocalLiteCancellationStopsIdentityFallback(t *testing.T) {
 				cancel()
 			}
 			resolved, connected := 0, 0
-			LiteIdentityResolver = func(gotCtx context.Context, auth *config.AuthConfig) (config.CertificateInfo, string, error) {
+			connector.identity = func(gotCtx context.Context, auth *config.AuthConfig) (config.CertificateInfo, string, error) {
 				resolved++
 				if gotCtx != ctx {
 					t.Fatal("resolver lost the caller's context")
@@ -279,7 +289,7 @@ func TestLocalLiteCancellationStopsIdentityFallback(t *testing.T) {
 				}
 				return primary, "device trust", nil
 			}
-			err := connectWithCLIIdentities(ctx, "", func(tls.Certificate, string, liteclient.LiteDeviceCAChain, liteclient.LiteOperatorLeaf) error {
+			err := connector.connectWithIdentities(ctx, "", func(tls.Certificate, string, liteclient.LiteDeviceCAChain, liteclient.LiteOperatorLeaf) error {
 				connected++
 				cancel()
 				return errors.New("transport closed")
@@ -295,10 +305,11 @@ func TestLocalLiteCancellationStopsIdentityFallback(t *testing.T) {
 }
 
 func TestLocalLiteRequiresIdentityResolver(t *testing.T) {
+	connector := New()
 	primary := localLiteTestCertificate(t, localLiteOperator, true)
 	localLiteTestSessions(t, config.AuthConfig{Name: "work", Certificates: []config.CertificateInfo{primary}})
-	LiteIdentityResolver = nil
-	err := connectWithCLIIdentities(context.Background(), "", func(tls.Certificate, string, liteclient.LiteDeviceCAChain, liteclient.LiteOperatorLeaf) error {
+	connector.identity = nil
+	err := connector.connectWithIdentities(context.Background(), "", func(tls.Certificate, string, liteclient.LiteDeviceCAChain, liteclient.LiteOperatorLeaf) error {
 		t.Fatal("connection bypassed the configured identity resolver")
 		return nil
 	})
@@ -308,13 +319,14 @@ func TestLocalLiteRequiresIdentityResolver(t *testing.T) {
 }
 
 func TestLocalLiteRequiresTenantOperatorSession(t *testing.T) {
+	connector := New()
 	legacy := localLiteTestCertificate(t, "urn:wendy:org:2:user:42", false)
 	localLiteTestSessions(t, config.AuthConfig{Name: "legacy", Certificates: []config.CertificateInfo{legacy}})
-	LiteIdentityResolver = func(context.Context, *config.AuthConfig) (config.CertificateInfo, string, error) {
+	connector.identity = func(context.Context, *config.AuthConfig) (config.CertificateInfo, string, error) {
 		t.Fatal("attempted operator refresh for a legacy login")
 		return config.CertificateInfo{}, "", nil
 	}
-	err := connectWithCLIIdentities(context.Background(), "", func(tls.Certificate, string, liteclient.LiteDeviceCAChain, liteclient.LiteOperatorLeaf) error {
+	err := connector.connectWithIdentities(context.Background(), "", func(tls.Certificate, string, liteclient.LiteDeviceCAChain, liteclient.LiteOperatorLeaf) error {
 		t.Fatal("attempted a connection without an operator login")
 		return nil
 	})
@@ -324,6 +336,7 @@ func TestLocalLiteRequiresTenantOperatorSession(t *testing.T) {
 }
 
 func TestLocalLiteNetworkAuth(t *testing.T) {
+	connector := New()
 	primary := localLiteTestCertificate(t, localLiteOperator, true)
 	otherURI := strings.Replace(localLiteOperator, localLiteTenant, "22222222-2222-4222-8222-222222222222", 1)
 	other := localLiteTestCertificate(t, otherURI, true)
@@ -334,14 +347,14 @@ func TestLocalLiteNetworkAuth(t *testing.T) {
 	for _, transport := range []string{"LAN", "BLE"} {
 		t.Run(transport, func(t *testing.T) {
 			resolved := false
-			LiteIdentityResolver = func(ctx context.Context, auth *config.AuthConfig) (config.CertificateInfo, string, error) {
+			connector.identity = func(ctx context.Context, auth *config.AuthConfig) (config.CertificateInfo, string, error) {
 				if auth.Name != "work" {
 					t.Fatal("network transport did not filter by the advertised tenant before renewal")
 				}
 				resolved = true
 				return config.CertificateInfo{}, "", errors.New("operator refresh refused")
 			}
-			client, err := (&MicroWendyProvider{}).connectClient(context.Background(), models.ExternalDevice{
+			client, err := connector.Connect(context.Background(), models.ExternalDevice{
 				ConnectionInfo: map[string]string{
 					"type": transport, "mtls": "true", "ip": "invalid", "port": "0", "address": "invalid", "deviceId": "test", "enrolledDeviceId": "00000000-0000-4000-8000-441bf6804ff8", "tenantId": localLiteTenant,
 				},
@@ -364,7 +377,7 @@ func TestLiteLANPinsTheAdvertisedEnrolledDeviceID(t *testing.T) {
 		{"other tenant", "spiffe://wendy.sh/tenant/22222222-2222-4222-8222-222222222222/device/" + device, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			row := (&MicroWendyProvider{}).mdnsExternalDevice(discovery.MDNSService{
+			row := discovery.LiteMDNSDevice(discovery.MDNSService{
 				Hostname: "board.local", IPAddress: "192.0.2.1", Port: 5054,
 				TXTRecords: map[string]string{"id": "441bf6804ff8", "mtls": "true", "tenant": localLiteTenant, "principal": tc.principal},
 			})
@@ -386,7 +399,7 @@ func TestLiteBLEPinsTheAdvertisedPrincipal(t *testing.T) {
 		{"operator principal", localLiteOperator, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			row := (&MicroWendyProvider{}).bleExternalDevice(discovery.BLELiteDevice{
+			row := BLEDevice(discovery.BLELiteDevice{
 				Address: "invalid",
 				Info:    ble.LiteInfo{PSM: 129, DeviceID: "441bf6804ff8", MTLSEnabled: true, Principal: tc.principal},
 			})
@@ -401,6 +414,7 @@ func TestLiteBLEPinsTheAdvertisedPrincipal(t *testing.T) {
 }
 
 func TestLiteBLEResolvesTheEnrolledDeviceIDFromCloud(t *testing.T) {
+	connector := New()
 	const enrolled = "00000000-0000-4000-8000-441bf6804ff8"
 	primary := localLiteTestCertificate(t, localLiteOperator, true)
 	other := localLiteTestCertificate(t, strings.Replace(localLiteOperator, localLiteTenant, "22222222-2222-4222-8222-222222222222", 1), true)
@@ -408,8 +422,6 @@ func TestLiteBLEResolvesTheEnrolledDeviceIDFromCloud(t *testing.T) {
 		config.AuthConfig{Name: "other", Certificates: []config.CertificateInfo{other}},
 		config.AuthConfig{Name: "work", Certificates: []config.CertificateInfo{primary}},
 	)
-	previous := LiteBoardIdentityResolver
-	t.Cleanup(func() { LiteBoardIdentityResolver = previous })
 	for _, tc := range []struct {
 		name, advertised string
 		tenant           string
@@ -425,14 +437,14 @@ func TestLiteBLEResolvesTheEnrolledDeviceIDFromCloud(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			looked := false
-			LiteBoardIdentityResolver = func(_ context.Context, hardwareID string) (string, string, error) {
+			connector.Board = func(_ context.Context, hardwareID string) (string, string, error) {
 				looked = true
 				if hardwareID != "441bf6804ff8" {
 					t.Fatalf("looked up %q, not the advertised hardware id", hardwareID)
 				}
 				return localLiteTenant, enrolled, tc.lookupErr
 			}
-			LiteIdentityResolver = func(_ context.Context, auth *config.AuthConfig) (config.CertificateInfo, string, error) {
+			connector.identity = func(_ context.Context, auth *config.AuthConfig) (config.CertificateInfo, string, error) {
 				if tc.lookupErr != nil || tc.tenant != "" {
 					t.Fatal("resolved an operator identity for a board it cannot pin")
 				}
@@ -445,7 +457,7 @@ func TestLiteBLEResolvesTheEnrolledDeviceIDFromCloud(t *testing.T) {
 			if tc.advertised != "" && tenant == "" {
 				tenant = localLiteTenant
 			}
-			_, err := (&MicroWendyProvider{}).connectClient(context.Background(), models.ExternalDevice{
+			_, err := connector.Connect(context.Background(), models.ExternalDevice{
 				ConnectionInfo: map[string]string{"type": "BLE", "mtls": "true", "address": "invalid", "deviceId": "441bf6804ff8", "enrolledDeviceId": tc.advertised, "tenantId": tenant},
 			})
 			if looked != tc.wantLookup || err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -456,13 +468,12 @@ func TestLiteBLEResolvesTheEnrolledDeviceIDFromCloud(t *testing.T) {
 }
 
 func TestLiteLANRefusesPKIWithoutAdvertisedPrincipal(t *testing.T) {
-	previous := LiteIdentityResolver
-	t.Cleanup(func() { LiteIdentityResolver = previous })
-	LiteIdentityResolver = func(context.Context, *config.AuthConfig) (config.CertificateInfo, string, error) {
+	connector := New()
+	connector.identity = func(context.Context, *config.AuthConfig) (config.CertificateInfo, string, error) {
 		t.Fatal("resolved an operator identity for a board it cannot pin")
 		return config.CertificateInfo{}, "", nil
 	}
-	_, err := (&MicroWendyProvider{}).connectClient(context.Background(), models.ExternalDevice{
+	_, err := connector.Connect(context.Background(), models.ExternalDevice{
 		ConnectionInfo: map[string]string{"type": "LAN", "mtls": "true", "ip": "192.0.2.1", "port": "5054", "deviceId": "441bf6804ff8", "tenantId": localLiteTenant},
 	})
 	if err == nil || !strings.Contains(err.Error(), "mDNS principal=") {
@@ -473,26 +484,25 @@ func TestLiteLANRefusesPKIWithoutAdvertisedPrincipal(t *testing.T) {
 // A pin is a canonical device UUID whatever its source: a crafted mDNS or BLE
 // principal, or a pre-UUID asset found through Cloud, is refused before dialing.
 func TestLitePinRefusesANonUUIDDeviceIdentity(t *testing.T) {
+	connector := New()
 	const legacy = "lite-441bf6804ff8"
 	principal := "spiffe://wendy.sh/tenant/" + localLiteTenant + "/device/" + legacy
 	primary := localLiteTestCertificate(t, localLiteOperator, false)
 	localLiteTestSessions(t, config.AuthConfig{Name: "work", Certificates: []config.CertificateInfo{primary}})
-	LiteIdentityResolver = func(context.Context, *config.AuthConfig) (config.CertificateInfo, string, error) {
+	connector.identity = func(context.Context, *config.AuthConfig) (config.CertificateInfo, string, error) {
 		return primary, primary.PemCertificate, nil
 	}
-	previous := LiteBoardIdentityResolver
-	t.Cleanup(func() { LiteBoardIdentityResolver = previous })
-	LiteBoardIdentityResolver = func(context.Context, string) (string, string, error) { return localLiteTenant, legacy, nil }
-	p := &MicroWendyProvider{}
-	lan := p.mdnsExternalDevice(discovery.MDNSService{
+	connector.Board = func(context.Context, string) (string, string, error) { return localLiteTenant, legacy, nil }
+
+	lan := discovery.LiteMDNSDevice(discovery.MDNSService{
 		Hostname: "board.local", IPAddress: "192.0.2.1", Port: 5054,
 		TXTRecords: map[string]string{"id": "441bf6804ff8", "mtls": "true", "tenant": localLiteTenant, "principal": principal},
 	})
-	bleAdvertised := p.bleExternalDevice(discovery.BLELiteDevice{Address: "invalid", Info: ble.LiteInfo{PSM: 129, DeviceID: "441bf6804ff8", MTLSEnabled: true, Principal: principal}})
-	bleCloud := p.bleExternalDevice(discovery.BLELiteDevice{Address: "invalid", Info: ble.LiteInfo{PSM: 129, DeviceID: "441bf6804ff8", MTLSEnabled: true}})
+	bleAdvertised := BLEDevice(discovery.BLELiteDevice{Address: "invalid", Info: ble.LiteInfo{PSM: 129, DeviceID: "441bf6804ff8", MTLSEnabled: true, Principal: principal}})
+	bleCloud := BLEDevice(discovery.BLELiteDevice{Address: "invalid", Info: ble.LiteInfo{PSM: 129, DeviceID: "441bf6804ff8", MTLSEnabled: true}})
 	for name, device := range map[string]models.ExternalDevice{"LAN principal": lan, "BLE principal": bleAdvertised, "BLE cloud lookup": bleCloud} {
 		t.Run(name, func(t *testing.T) {
-			client, err := p.connectClient(context.Background(), device)
+			client, err := connector.Connect(context.Background(), device)
 			if client != nil {
 				client.Close()
 			}

@@ -21,7 +21,7 @@ func TestSO101ConfigureDoesNotBootAndPinsOwnRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	profile, exists, err := store.ReadRobotProfile("arm")
-	if err != nil || !exists || profile.Kind != vm.RobotKindSO101 || profile.SourceDigest != so101bundle.SourceDigest() || profile.PolicyBundle != so101ModelBundle {
+	if err != nil || !exists || profile.Kind != vm.RobotKindSO101 || profile.SourceDigest != so101bundle.SourceDigest() || profile.PolicyBundle != "so101-follower-a758567-v1" {
 		t.Fatalf("profile %+v %v %v", profile, exists, err)
 	}
 	if _, err := os.Stat(store.StatePath("arm")); !os.IsNotExist(err) {

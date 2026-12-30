@@ -145,14 +145,15 @@ type AuthConfig struct {
 
 // CertificateInfo holds certificate material for mTLS authentication.
 type CertificateInfo struct {
-	OpaqueSigner        crypto.Signer `json:"-"` // Runtime only. Never persist a platform signer.
-	PemCertificate      string        `json:"pemCertificate,omitempty"`
-	PemCertificateChain string        `json:"pemCertificateChain,omitempty"`
-	PemPrivateKey       string        `json:"pemPrivateKey,omitempty"`
-	OrganizationID      int           `json:"organizationId"`
-	UserID              string        `json:"userId,omitempty"`
-	AssetID             int           `json:"assetId,omitempty"`
-	PrincipalURI        string        `json:"principalUri,omitempty"`
+	LoginIdentity       *LoginIdentity `json:"-"` // Dial snapshot only. Never persist a login binding.
+	OpaqueSigner        crypto.Signer  `json:"-"` // Runtime only. Never persist a platform signer.
+	PemCertificate      string         `json:"pemCertificate,omitempty"`
+	PemCertificateChain string         `json:"pemCertificateChain,omitempty"`
+	PemPrivateKey       string         `json:"pemPrivateKey,omitempty"`
+	OrganizationID      int            `json:"organizationId"`
+	UserID              string         `json:"userId,omitempty"`
+	AssetID             int            `json:"assetId,omitempty"`
+	PrincipalURI        string         `json:"principalUri,omitempty"`
 }
 
 // TLSKeyPair resolves the certificate key without exporting a platform key.

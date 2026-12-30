@@ -1,16 +1,14 @@
-package commands
-
-// The wendy-auth sign-in as a background session. It writes nothing to
-// stdout, so `wendy mcp serve` — whose stdout is the MCP protocol stream — can
-// run it for the auth_login tool. performOIDCLogin runs the same steps for a
-// person at a terminal and prints each one.
+package mcp
 
 import (
 	"context"
+	"runtime"
 	"sync"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
 	"github.com/wendylabsinc/wendy/go/internal/shared/browserlogin"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -50,18 +48,17 @@ func (l *oidcLoginSession) finish(err error) {
 	close(l.done)
 }
 
-// beginOIDCLogin starts a wendy-auth sign-in and returns as soon as the sign-in
-// URL exists. Waiting for the browser (up to browserLoginTimeout), the token
-// exchange, certificate issuance and the save run in the background until Done
-// closes. Cancelling ctx ends the wait with ctx.Err(). saving, when set, may
-// adjust the config the new session is saved into.
-func beginOIDCLogin(ctx context.Context, opts oidcLoginOptions, saving func(cfg *config.Config, added config.AuthConfig)) (*oidcLoginSession, error) {
+// StartLogin starts the same production sign-in as wendy auth login, without
+// writing to the MCP protocol stream. It returns the link while the browser
+// redirect, certificate issuance and session save continue in the background.
+// Cancelling ctx ends the wait for the browser.
+func StartLogin(ctx context.Context) (LoginSession, error) {
 	session := &oidcLoginSession{done: make(chan struct{})}
 	urls := make(chan string, 1)
 	go func() {
-		session.finish(runOIDCLogin(ctx, opts, browserlogin.Hooks{
+		session.finish(browserlogin.Run(ctx, browserlogin.Defaults(false), browserlogin.Hooks{
 			Authorize: func(authURL string) { urls <- authURL },
-			Saving:    saving,
+			Saving:    func(cfg *config.Config, added config.AuthConfig) { adoptLogin(runtime.GOOS, cfg, added) },
 		}))
 	}()
 	select {
@@ -75,6 +72,26 @@ func beginOIDCLogin(ctx context.Context, opts oidcLoginOptions, saving func(cfg 
 			return nil, session.Err()
 		}
 	}
-	session.expiresAt = time.Now().Add(browserLoginTimeout)
+	session.expiresAt = time.Now().Add(browserlogin.Timeout)
 	return session, nil
+}
+
+// Mobile apps follow the new sign-in. Desktop hosts share the CLI profile:
+// recover from AUTH_REQUIRED without replacing a usable current account.
+func adoptLogin(platform string, cfg *config.Config, added config.AuthConfig) {
+	if platform != "ios" && platform != "android" {
+		current, err := config.ResolveAuth(cfg, "", nil)
+		if err == nil && len(current.Certificates) > 0 && !accountops.CertExpired(current.Certificates[0], time.Now()) {
+			return
+		}
+	}
+	browserlogin.SelectLogin(cfg, added)
+}
+
+// RenewConnectionLogin renews the expired login used by the MCP certificate
+// watch before it reconnects. It does not change the active account.
+func RenewConnectionLogin(ctx context.Context, cert config.CertificateInfo) error {
+	return cloudaccess.RenewConnectionLogin(ctx, cert, func(ctx context.Context, auth *config.AuthConfig) error {
+		return browserlogin.RefreshOperator(ctx, auth, nil)
+	})
 }

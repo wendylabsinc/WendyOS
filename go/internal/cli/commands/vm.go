@@ -5,16 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
 	"io"
 	"os"
 	"runtime"
-	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
-	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
 	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	"github.com/wendylabsinc/wendy/go/osimage"
 	"github.com/wendylabsinc/wendy/go/simulator"
@@ -554,70 +554,8 @@ func confirmVMSurvivedStartup(store *vm.Store, name string) error {
 	return fmt.Errorf("VM %q exited immediately after starting%s", name, vmConsoleTail(name))
 }
 
-// vmConsoleTail returns the last few console lines, to append to a boot
-// failure. Best-effort: a missing log just means there is nothing to add.
-func vmConsoleTail(name string) string {
-	store, err := vm.NewStore()
-	if err != nil {
-		return ""
-	}
-	data, err := readFileTail(store.LogPath(name), consoleTailBytes)
-	if err != nil {
-		return ""
-	}
-	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
-	if len(lines) > vmConsoleTailLines {
-		lines = lines[len(lines)-vmConsoleTailLines:]
-	}
-	for i, l := range lines {
-		lines[i] = sanitizeConsoleLine(l)
-	}
-	return fmt.Sprintf("\nlast console output (%s):\n  %s",
-		store.LogPath(name), strings.Join(lines, "\n  "))
-}
-
-// readFileTail returns at most n bytes from the end of path.
-func readFileTail(path string, n int64) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if info.Size() > n {
-		if _, err := f.Seek(-n, io.SeekEnd); err != nil {
-			return nil, err
-		}
-	}
-	return io.ReadAll(io.LimitReader(f, n))
-}
-
-// sanitizeConsoleLine strips control characters before guest output reaches the
-// terminal. The console is whatever the guest chose to print, and an escape
-// sequence in it would otherwise be executed by the user's terminal rather than
-// shown -- repositioning the cursor or rewriting what is already on screen.
-func sanitizeConsoleLine(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r == '\t' {
-			return r
-		}
-		// C0 and C1 both: 0x9b and 0x9d are the 8-bit CSI and OSC introducers,
-		// so stripping only the 7-bit ESC form leaves the same door open.
-		if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
-			return -1
-		}
-		return r
-	}, s)
-}
-
-// consoleTailBytes bounds the read. A console log grows for the life of the VM,
-// and only the last few lines are ever shown.
-const consoleTailBytes = 8 << 10
-
-const vmConsoleTailLines = 15
+func vmConsoleTail(name string) string    { return managedvm.ConsoleTail(name) }
+func sanitizeConsoleLine(s string) string { return managedvm.SanitizeConsoleLine(s) }
 
 // vmPrintReachability says how to reach the guest, which differs by net mode.
 // A user-mode VM is named by its alias, not its forwarded port: vm:<name>

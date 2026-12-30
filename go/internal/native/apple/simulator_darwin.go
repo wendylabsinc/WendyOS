@@ -15,8 +15,9 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/native/backend"
+	"github.com/wendylabsinc/wendy/go/internal/native/host"
+	"github.com/wendylabsinc/wendy/go/internal/shared/managedvm"
 	"github.com/wendylabsinc/wendy/go/simulator"
 )
 
@@ -28,7 +29,7 @@ func WDSimulators() *C.WDSimulatorsResult {
 	p := alloc[C.WDSimulatorsResult](1)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	items, err := commands.DesktopSimulators().List(ctx)
+	items, err := host.Simulators().Backend().List(ctx)
 	p.status = status(err)
 	if err != nil {
 		return p
@@ -74,7 +75,7 @@ func WDSimulatorCreate(name, profile, image *C.char, disk C.int32_t) *C.WDStatus
 	defer simulatorMutation.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
-	_, err := commands.DesktopSimulators().Create(ctx, simulator.CreateOptions{Name: C.GoString(name), Profile: C.GoString(profile), Image: C.GoString(image), DiskGiB: int(disk)})
+	_, err := host.Simulators().Backend().Create(ctx, simulator.CreateOptions{Name: C.GoString(name), Profile: C.GoString(profile), Image: C.GoString(image), DiskGiB: int(disk)})
 	return statusResult(err)
 }
 
@@ -88,7 +89,8 @@ func WDSimulatorPerform(name *C.char, action C.WDSimulatorAction) *C.WDSimulator
 	defer simulatorMutation.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
-	b := commands.DesktopSimulators()
+	service := host.Simulators()
+	b := service.Backend()
 	n := C.GoString(name)
 	var err error
 	switch action {
@@ -105,14 +107,14 @@ func WDSimulatorPerform(name *C.char, action C.WDSimulatorAction) *C.WDSimulator
 	case C.WDSimReset:
 		err = backend.ControlSimulator(ctx, n, "reset")
 	case C.WDSimUpdateRuntime:
-		err = commands.DesktopUpdateSimulatorRuntime(ctx, n)
+		err = service.UpdateRuntime(ctx, n)
 	case C.WDSimUpdateAgent:
 		_, err = b.UpdateAgent(ctx, n)
 	default:
 		err = fmt.Errorf("unknown simulator action")
 	}
 	p.status = status(err)
-	p.recovery = C.WDSimulatorRecovery(commands.DesktopSimulatorRecovery(err))
+	p.recovery = C.WDSimulatorRecovery(managedvm.RecoveryFor(err))
 	return p
 }
 

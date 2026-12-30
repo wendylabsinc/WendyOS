@@ -1,4 +1,4 @@
-package providers
+package liteconnect
 
 import (
 	"context"
@@ -6,13 +6,15 @@ import (
 	"crypto/x509"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshstatus"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 )
 
 func TestMeshLiteUsesSelectedPrimaryContextAndLiteCredential(t *testing.T) {
+	connector := New()
 	primary := localLiteTestCertificate(t, localLiteOperator, true)
 	lane := localLiteTestCertificate(t, localLiteOperator, false)
 	other := localLiteTestCertificate(t, localLiteOperator+"-other", false)
@@ -26,7 +28,7 @@ func TestMeshLiteUsesSelectedPrimaryContextAndLiteCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	LiteIdentityResolver = func(_ context.Context, auth *config.AuthConfig) (config.CertificateInfo, string, error) {
+	connector.identity = func(_ context.Context, auth *config.AuthConfig) (config.CertificateInfo, string, error) {
 		calls++
 		if auth.Name != "selected" || auth.Certificates[0].PemCertificate != primary.PemCertificate {
 			t.Fatal("wrong primary context", auth.Name)
@@ -34,7 +36,7 @@ func TestMeshLiteUsesSelectedPrimaryContextAndLiteCredential(t *testing.T) {
 		return lane, "device trust", nil
 	}
 	connected := false
-	err = connectWithScopedCLIPrincipal(context.Background(), localLiteTenant, 0, localLiteOperator, func(cert tls.Certificate, chain string, _ liteclient.LiteDeviceCAChain, _ liteclient.LiteOperatorLeaf) error {
+	err = connector.connectWithScopedPrincipal(context.Background(), localLiteTenant, 0, localLiteOperator, func(cert tls.Certificate, chain string, _ liteclient.LiteDeviceCAChain, _ liteclient.LiteOperatorLeaf) error {
 		leaf, err := x509.ParseCertificate(cert.Certificate[0])
 		if err != nil {
 			return err
@@ -55,7 +57,7 @@ func TestMeshLiteDescriptorPreservesNativeCapabilities(t *testing.T) {
 	const device = "33333333-3333-4333-8333-333333333333"
 	selector := "mesh://" + localLiteTenant + "/" + device
 	info := sessionbroker.OperatorTargetInfo{Selector: selector, Principal: "spiffe://wendy.sh/tenant/" + localLiteTenant + "/device/" + device, Tenant: localLiteTenant, Device: device, Platform: "Lite", Transport: "mtls-v1", Caps: []string{"sensors", "future-optional"}, Name: "C6"}
-	external, err := MeshLiteDevice(info)
+	external, err := meshstatus.LiteDevice(info)
 	if err != nil {
 		t.Fatal(err)
 	}

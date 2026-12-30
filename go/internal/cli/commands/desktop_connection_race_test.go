@@ -5,18 +5,15 @@ import (
 	"errors"
 	"io"
 	"net"
-	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
-	"github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"
@@ -201,25 +198,4 @@ func TestCLICloudTunnelNotReadyStaysLazyUntilLANFails(t *testing.T) {
 		t.Fatalf("connection = %v, %v; probes=%d; want the lazy tunnel without an extra call", conn, err, client.probes.Load())
 	}
 	conn.Close()
-}
-
-func TestCloudLANCandidatesAddBrowseSightingsToCloudHint(t *testing.T) {
-	t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
-	auth, _ := desktopConnectionTestSetup(t)
-	hint := "10.1.2.3"
-	a := &cloudpb.Asset{Id: 42, Name: "camera", IpAddress: &hint}
-	asset := cloudDiscoveryDevice{cloudAssetMetadata: a, legacy: a, key: "42"}
-	// The browse is still running. Its DHCP-renewed sighting is used without
-	// waiting for the browse to finish.
-	browse := &cloudLANBrowse{done: make(chan struct{}), updated: make(chan struct{}, 1), devices: []models.LANDevice{
-		{ID: "other-device", IsMTLS: true, IPAddress: "192.168.100.51", Port: 50052},
-		{ID: "42", IsMTLS: true, IPAddress: "192.168.100.60", Port: 50052},
-	}}
-	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), cloudLANBrowseKey{}, browse), time.Second)
-	defer cancel()
-	got := localCloudCandidates(ctx, asset, cloudDiscoveryIdentity(auth, asset))
-	want := []string{"10.1.2.3:50052", "192.168.100.60:50052", "192.168.100.60:50053"}
-	if !reflect.DeepEqual(got, want) || ctx.Err() != nil {
-		t.Fatalf("candidates = %v (ctx err %v), want %v without waiting", got, ctx.Err(), want)
-	}
 }

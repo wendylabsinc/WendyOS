@@ -15,13 +15,12 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudtransport"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
-
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
-
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/relaypb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -404,17 +403,23 @@ func TestHeldCloudConnectionReconnectsWithLoginOnDisk(t *testing.T) {
 	seedConfig(t, &config.Config{Auth: []config.AuthConfig{renewed}})
 	id := "00000000-0000-4000-8000-000000000042"
 	d := cloudDiscoveryDevice{cloudAssetMetadata: &cloudpbv2.Asset{Id: id}, v2: &cloudpbv2.Asset{Id: id}, key: id}
-	ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), cloudTunnelOnlyKey{}, true), 10*time.Second)
+	ctx, cancel := context.WithTimeout(tunnelsession.RequireTunnel(t.Context()), 10*time.Second)
 	defer cancel()
-	conn, err := connectCloudDiscoveryTransport(ctx, &held, d, "")
+	var dialedWith string
+	transport := cliCloudTransport()
+	transport.DialTunnel = func(_ context.Context, auth *config.AuthConfig, _ cloudtransport.Asset, _ string) (*grpcclient.AgentConnection, error) {
+		dialedWith = auth.Certificates[0].PemCertificate
+		return &grpcclient.AgentConnection{AgentService: &probeBudgetAgent{}}, nil
+	}
+	conn, err := transport.DialRelay(ctx, &held, d.transportAsset(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
 
 	later := time.Now().Add(2 * time.Hour) // past the held leaf's NotAfter
-	oldNow, oldDial := cloudaccess.TimeNowFn, desktopCloudDial
-	t.Cleanup(func() { cloudaccess.TimeNowFn, desktopCloudDial = oldNow, oldDial })
+	oldNow := cloudaccess.TimeNowFn
+	t.Cleanup(func() { cloudaccess.TimeNowFn = oldNow })
 	cloudaccess.TimeNowFn = func() time.Time { return later }
 	rpcCtx, rpcCancel := context.WithTimeout(ctx, 2*time.Second)
 	_, err = conn.AgentService.GetAgentVersion(rpcCtx, &agentpb.GetAgentVersionRequest{})
@@ -423,11 +428,6 @@ func TestHeldCloudConnectionReconnectsWithLoginOnDisk(t *testing.T) {
 		t.Fatalf("held connection with an expired leaf: %v", err)
 	}
 
-	var dialedWith string
-	desktopCloudDial = func(_ context.Context, auth *config.AuthConfig, _ cloudDiscoveryDevice, _ string) (*grpcclient.AgentConnection, error) {
-		dialedWith = auth.Certificates[0].PemCertificate
-		return &grpcclient.AgentConnection{AgentService: &probeBudgetAgent{}}, nil
-	}
 	next, err := conn.Reconnect(ctx)
 	if err != nil {
 		t.Fatalf("reconnect with a fresh login on disk: %v", err)

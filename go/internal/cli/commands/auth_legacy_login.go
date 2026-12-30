@@ -3,7 +3,7 @@ package commands
 // The legacy Wendy Cloud dashboard sign-in (`wendy auth login --legacy`) as a
 // background session that writes nothing to stdout. performLogin wraps it for
 // a person at a terminal and prints each step. The MCP auth_login tool runs
-// the wendy-auth sign-in instead (beginOIDCLogin).
+// the wendy-auth sign-in instead (mcp.StartLogin).
 
 import (
 	"context"

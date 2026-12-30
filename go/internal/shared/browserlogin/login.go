@@ -93,6 +93,17 @@ func Interactive(ctx context.Context, development bool, openURL func(string)) er
 	return err
 }
 
+// SelectLogin selects the account just saved by Run. Use it as a Saving hook
+// to resolve the account's final context name inside the same config update.
+func SelectLogin(cfg *config.Config, added config.AuthConfig) {
+	for i := range cfg.Auth {
+		if cloudaccess.SameOAuthSession(&cfg.Auth[i], &added) {
+			cfg.CurrentContext = cfg.Auth[i].Name
+			return
+		}
+	}
+}
+
 // Hooks leaves presentation and selection policy with the caller.
 // Authorize receives the browser URL once the loopback listener is ready.
 // Saving runs inside config.Update and must not load or save the profile.
