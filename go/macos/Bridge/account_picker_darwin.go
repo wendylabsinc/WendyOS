@@ -7,14 +7,14 @@ package main
 */
 import "C"
 import (
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 	"unsafe"
 )
 
 //export WDAccountChoices
 func WDAccountChoices() *C.WDAccountChoicesResult {
 	p := alloc[C.WDAccountChoicesResult](1)
-	entries, err := commands.DesktopAccountChoices()
+	entries, err := savedaccount.Choices()
 	p.status = status(err)
 	if err != nil {
 		return p
@@ -56,5 +56,5 @@ func WDAccountChoicesFree(p *C.WDAccountChoicesResult) {
 //export WDUseAccount
 func WDUseAccount(name *C.char) *C.WDStatus {
 	account := C.GoString(name)
-	return statusResult(desktop.RetirePreviews(func() error { return commands.DesktopUseAccount(account) }))
+	return statusResult(desktop.RetirePreviews(func() error { return savedaccount.SelectCertified(account) }))
 }

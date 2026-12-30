@@ -11,8 +11,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
-	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest/cloudrequesttest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest/cloudrequesttest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"

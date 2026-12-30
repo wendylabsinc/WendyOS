@@ -54,7 +54,7 @@ fi
 mkdir "$1"
 output=$(realpath "$1")
 script=$(realpath "$0")
-package=./go/internal/cli/linklocal
+package=./go/internal/shared/linklocal
 regression=TestLinkLocalTwoInterfacesKeepCorrectDeviceAndReplyPath
 python3 - "$output" <<'PY'
 import json
@@ -65,7 +65,7 @@ for name, path, before, after in (
     ('unbound-dials', 'bind_linux.go', 'unix.SO_BINDTODEVICE, ifi.Name)', 'unix.SO_BINDTODEVICE, "")'),
     ('unbound-listeners', 'linklocal.go', 'lc := net.ListenConfig{Control: pinTo(l)}', 'lc := net.ListenConfig{}'),
 ):
-    source = Path('go/internal/cli/linklocal', path).resolve()
+    source = Path('go/internal/shared/linklocal', path).resolve()
     original = source.read_text()
     assert original.count(before) == 1, f'{name} source site changed'
     replacement = out / (name + '.go')

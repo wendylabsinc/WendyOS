@@ -4,14 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -38,48 +38,7 @@ func fetchCloudAssetsV2(ctx context.Context, auth *config.AuthConfig, onlineOnly
 		return nil, err
 	}
 	defer conn.Close()
-	client := cloudpbv2.NewAssetServiceClient(conn)
-	assets := make([]*cloudpbv2.Asset, 0)
-	const pageSize = 200
-	for offset := int32(0); ; {
-		req := &cloudpbv2.ListAssetsRequest{
-			OrganizationId:  identity.TenantUUID,
-			IsComputeDevice: boolPtr(true),
-			Offset:          int32Ptr(offset),
-			Limit:           int32Ptr(pageSize),
-		}
-		if onlineOnly {
-			req.OnlineOnly = boolPtr(true)
-		}
-		cloudCtx, err := cloudContext(ctx, auth)
-		if err != nil {
-			return nil, err
-		}
-		stream, err := client.ListAssets(cloudCtx, req)
-		if err != nil {
-			return nil, fmt.Errorf("listing devices: %w", err)
-		}
-		var page, total int32
-		for {
-			resp, err := stream.Recv()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return nil, fmt.Errorf("listing devices: %w", err)
-			}
-			if len(assets) >= maxCloudAssets {
-				return nil, fmt.Errorf("cloud returned more than %d devices", maxCloudAssets)
-			}
-			assets = append(assets, resp.GetAsset())
-			page++
-			total = resp.GetTotal()
-		}
-		offset += page
-		if page == 0 || offset >= total {
-			return assets, nil
-		}
-	}
+	return cloudsession.Assets(ctx, conn, identity.TenantUUID, onlineOnly, func(ctx context.Context) (context.Context, error) { return cloudContext(ctx, auth) })
 }
 
 // cloudDiscoveryDevice preserves each API's identity while sharing the display,
@@ -252,29 +211,15 @@ func resolveCloudDiscoveryDevice(devices []cloudDiscoveryDevice, name string) (c
 		}
 		return cloudDiscoveryDevice{}, errNoCloudDevicesEnrolled
 	}
-	if name != "" {
-		// Prefer a UUID match, so duplicate display names never hide an exact ID.
-		for _, d := range devices {
-			if strings.EqualFold(d.key, strings.TrimSpace(name)) {
-				return d, nil
-			}
-		}
-		var match *cloudDiscoveryDevice
-		for i := range devices {
-			if strings.EqualFold(devices[i].GetName(), name) {
-				if match != nil {
-					return cloudDiscoveryDevice{}, commandErrorf(errDeviceAmbiguous, "multiple devices match %q; use a device UUID", name)
-				}
-				match = &devices[i]
-			}
-		}
-		if match != nil {
-			return *match, nil
-		}
+	index, err := cloudsession.Select(devices, name, func(d cloudDiscoveryDevice) (string, string) { return d.key, d.GetName() })
+	if err == nil {
+		return devices[index], nil
+	}
+	if errors.Is(err, cloudsession.ErrMissing) {
 		return cloudDiscoveryDevice{}, &errCloudDeviceNotFound{name: name}
 	}
-	if len(devices) == 1 {
-		return devices[0], nil
+	if name != "" {
+		return cloudDiscoveryDevice{}, commandErrorf(errDeviceAmbiguous, "multiple devices match %q; use a device UUID", name)
 	}
 	var names []string
 	for _, d := range devices {

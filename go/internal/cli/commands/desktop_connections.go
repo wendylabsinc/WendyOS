@@ -2,27 +2,20 @@ package commands
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json"
-	"errors"
+
 	"fmt"
-	"net"
-	"net/netip"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
-	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/connectivity"
 )
 
 // A foreground account generation owns channels. Keys include the credential
@@ -48,22 +41,7 @@ func desktopSessionConnect(ctx context.Context, auth *config.AuthConfig, target 
 	if closed {
 		return nil, context.Canceled
 	}
-	key, err := desktopConnectionKey(auth, target)
-	if err != nil {
-		return nil, err
-	}
-	if stale != nil {
-		return g.devices.Refresh(ctx, key, stale, dial)
-	}
-	return g.devices.Acquire(ctx, key, dial)
-}
-
-func desktopConnectionKey(auth *config.AuthConfig, target string) (string, error) {
-	credentials, err := json.Marshal(auth.Certificates)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%s\x00%s\x00%x\x00%s", auth.Name, auth.CloudGRPC, sha256.Sum256(credentials), target), nil
+	return g.devices.Connect(ctx, auth, target, stale, dial)
 }
 
 func desktopRememberCloudTarget(ctx context.Context, auth *config.AuthConfig, asset cloudDiscoveryDevice, identity string) {
@@ -75,23 +53,7 @@ func desktopRememberCloudTarget(ctx context.Context, auth *config.AuthConfig, as
 	if err != nil {
 		return
 	}
-	alias, err := desktopConnectionKey(auth, selector)
-	if err != nil {
-		return
-	}
-	key, err := desktopConnectionKey(auth, identity)
-	if err != nil {
-		return
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.closed {
-		return
-	}
-	if g.deviceAliases == nil {
-		g.deviceAliases = make(map[string]string)
-	}
-	g.deviceAliases[alias] = key
+	g.devices.Remember(auth, selector, identity)
 }
 
 // A selector resolved in this account generation can reuse its authenticated
@@ -103,20 +65,13 @@ func desktopExistingCloudConnection(ctx context.Context, auth *config.AuthConfig
 		// A shared channel may be on the LAN, without a TCP tunnel transport.
 		return nil, nil
 	}
-	alias, err := desktopConnectionKey(auth, selector)
-	if err != nil {
-		return nil, err
-	}
 	g.mu.Lock()
-	key, closed := g.deviceAliases[alias], g.closed
+	closed := g.closed
 	g.mu.Unlock()
 	if closed {
 		return nil, context.Canceled
 	}
-	if key == "" {
-		return nil, nil
-	}
-	return g.devices.Lookup(ctx, key)
+	return g.devices.Lookup(ctx, auth, selector)
 }
 
 // Older saved camera rows omitted the advertised mTLS flag. A trusted saved
@@ -161,194 +116,47 @@ func desktopReconnectableCloudConnection(ctx context.Context, auth *config.AuthC
 
 // cloudLANBudget bounds the authenticated LAN attempt. A stale local sighting
 // must not turn a remote open into a long timeout.
-const cloudLANBudget = 2 * time.Second
+const cloudLANBudget = agentroute.LANBudget
 
 // The LAN attempt runs alone for this head start and then races the Cloud
 // tunnel. A device on the local network normally authenticates within it.
 // Cloud's ip_address for a remote device is usually a private address that
 // silently drops SYNs, so the tunnel must not wait out cloudLANBudget.
-var cloudTunnelHeadStart = 300 * time.Millisecond
+var cloudTunnelHeadStart = agentroute.HeadStart
 
 func connectCloudDevicePreferLAN(ctx context.Context, auth *config.AuthConfig, asset cloudDiscoveryDevice, brokerURL string) (conn *grpcclient.AgentConnection, err error) {
 	expected := cloudDiscoveryIdentity(auth, asset)
 	_, native := ctx.Value(tunnelContextKey{}).(*tunnelGeneration)
-	localCtx, cancelLocal := context.WithTimeout(ctx, cloudLANBudget)
-	tunnelCtx, cancelTunnel := context.WithCancel(ctx)
-	lan := make(chan *grpcclient.AgentConnection, 1)
-	go func() {
-		candidates := desktopLocalCandidates(localCtx, asset, expected)
-		if os.Getenv("WENDY_TLS_DEBUG") != "" {
-			fmt.Fprintf(terminaloutput.Stderr, "[tls-debug] LAN candidates for %s: %v\n", expected.IdentityKey(), candidates)
-		}
-		lan <- raceDesktopLocal(localCtx, candidates, auth.Certificates[0], expected)
-	}()
-	// tunnel is dialed but may not be established yet; tunnelSettled reports
-	// once whether it is. tunnelErr records a tunnel that failed.
-	var tunnel *grpcclient.AgentConnection
-	var tunnelSettled chan error
-	var tunnelErr error
-	headStart := time.NewTimer(cloudTunnelHeadStart)
-	defer func() {
-		headStart.Stop()
-		cancelLocal()
-		cancelTunnel()
-		if lan != nil {
-			go closeLateConnection(lan)
-		}
-		if tunnel != nil && tunnel != conn {
-			tunnel.Close()
-		}
-	}()
-	startTunnel := func() {
-		cliLogln("Connecting to %s via cloud tunnel...", asset.GetName())
-		if tunnel, tunnelErr = cloudTunnelDial()(ctx, auth, asset, brokerURL); tunnelErr != nil {
-			tunnel = nil
-			return
-		}
-		tunnelSettled = make(chan error, 1)
-		go func(conn *grpcclient.AgentConnection) { tunnelSettled <- establishCloudTunnel(tunnelCtx, conn, native) }(tunnel)
-	}
-	for {
-		select {
-		case local := <-lan:
-			lan = nil
-			if local != nil {
-				// A CLI restart must retain the selected identity and wait for the
-				// device to return, even if its LAN address changes during the restart.
-				local.Reconnect = func(next context.Context) (*grpcclient.AgentConnection, error) {
-					return asset.reconnect(carryTunnelSession(next, ctx), auth, brokerURL)
-				}
-				cliLogln("Connected to %s via LAN (%s).", asset.GetName(), local.Addr)
-				return local, nil
+	conn, err = agentroute.PreferLocal(ctx, cloudLANBudget, cloudTunnelHeadStart, native,
+		func(localCtx context.Context) *grpcclient.AgentConnection {
+			candidates := desktopLocalCandidates(localCtx, asset, expected)
+			if os.Getenv("WENDY_TLS_DEBUG") != "" {
+				fmt.Fprintf(terminaloutput.Stderr, "[tls-debug] LAN candidates for %s: %v\n", expected.IdentityKey(), candidates)
 			}
-			if err := ctx.Err(); err != nil {
-				return nil, err
+			return raceDesktopLocal(localCtx, candidates, auth.Certificates[0], expected)
+		}, func(ctx context.Context) (*grpcclient.AgentConnection, error) {
+			cliLogln("Connecting to %s via cloud tunnel...", asset.GetName())
+			return cloudTunnelDial()(ctx, auth, asset, brokerURL)
+		}, func(local *grpcclient.AgentConnection) {
+			local.Reconnect = func(next context.Context) (*grpcclient.AgentConnection, error) {
+				return asset.reconnect(carryTunnelSession(next, ctx), auth, brokerURL)
 			}
-			if tunnel == nil && tunnelErr == nil {
-				startTunnel()
-			}
-			if tunnelErr != nil {
-				return nil, tunnelErr
-			}
-			if !native {
-				// A CLI connection stays lazy: its first call waits for the
-				// tunnel or reports why it failed, as it did without the race.
-				return tunnel, nil
-			}
-		case <-headStart.C:
-			if tunnel == nil && tunnelErr == nil && ctx.Err() == nil {
-				startTunnel()
-			}
-		case settled := <-tunnelSettled:
-			tunnelSettled = nil
-			if settled == nil {
-				return tunnel, nil
-			}
-			if native {
-				tunnel.Close()
-				tunnel, tunnelErr = nil, settled
-			}
-			if lan == nil {
-				if tunnelErr != nil {
-					return nil, tunnelErr
-				}
-				return tunnel, nil
-			}
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
+			cliLogln("Connected to %s via LAN (%s).", asset.GetName(), local.Addr)
+		})
+	return conn, err
 }
 
-// establishCloudTunnel reports whether a dialed tunnel can win the race. A
-// native channel is shared with waiters, so it completes the lazy handshake
-// first. A CLI channel makes no extra call; its transport only starts early.
-func establishCloudTunnel(ctx context.Context, conn *grpcclient.AgentConnection, native bool) error {
-	if !native {
-		return awaitChannelReady(ctx, conn.Conn)
-	}
-	version, err := conn.AgentService.GetAgentVersion(ctx, &agentpb.GetAgentVersionRequest{})
-	if err != nil {
-		return err
-	}
-	conn.CacheAgentVersion(version)
-	return nil
-}
+const desktopLocalCandidateLimit = agentroute.CandidateLimit
 
-var errChannelNotReady = errors.New("device channel is not ready")
-
-// awaitChannelReady starts cc's transport and waits for its first attempt.
-func awaitChannelReady(ctx context.Context, cc *grpc.ClientConn) error {
-	if cc == nil {
-		return nil // Nothing to establish.
-	}
-	cc.Connect()
-	for {
-		switch state := cc.GetState(); state {
-		case connectivity.Ready:
-			return nil
-		case connectivity.TransientFailure, connectivity.Shutdown:
-			return errChannelNotReady
-		default:
-			if !cc.WaitForStateChange(ctx, state) {
-				return ctx.Err()
-			}
-		}
-	}
-}
-
-// closeLateConnection closes a LAN winner that arrives after the race ended.
-func closeLateConnection(result <-chan *grpcclient.AgentConnection) {
-	if conn := <-result; conn != nil {
-		conn.Close()
-	}
-}
-
-const desktopLocalCandidateLimit = 8
-
-// Multiple stale DHCP or service-port hints must not consume the whole local
-// budget before a live address gets a chance. Each successful loser owns its
-// cleanup; returning the winner never waits for another endpoint to time out.
 func raceDesktopLocal(ctx context.Context, candidates []string, cert config.CertificateInfo, expected certs.WendyIdentity) *grpcclient.AgentConnection {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	results := make(chan *grpcclient.AgentConnection)
 	dial := desktopLocalDial
-	count := min(len(candidates), desktopLocalCandidateLimit)
-	for _, address := range candidates[:count] {
-		go func() {
-			conn, err := dial(ctx, address, cert, expected)
-			if err != nil && os.Getenv("WENDY_TLS_DEBUG") != "" {
-				fmt.Fprintf(terminaloutput.Stderr, "[tls-debug] LAN candidate %s: %v\n", address, err)
-			}
-			if err != nil && conn != nil {
-				conn.Close()
-				conn = nil
-			}
-			select {
-			case results <- conn:
-			case <-ctx.Done():
-				if conn != nil {
-					conn.Close()
-				}
-			}
-		}()
-	}
-	for range count {
-		select {
-		case conn := <-results:
-			if conn != nil {
-				if ctx.Err() != nil {
-					conn.Close()
-					return nil
-				}
-				return conn
-			}
-		case <-ctx.Done():
-			return nil
+	return agentroute.RaceLocal(ctx, candidates, func(ctx context.Context, address string) (*grpcclient.AgentConnection, error) {
+		conn, err := dial(ctx, address, cert, expected)
+		if err != nil && os.Getenv("WENDY_TLS_DEBUG") != "" {
+			fmt.Fprintf(terminaloutput.Stderr, "[tls-debug] LAN candidate %s: %v\n", address, err)
 		}
-	}
-	return nil
+		return conn, err
+	})
 }
 
 func dialDesktopLocal(ctx context.Context, address string, cert config.CertificateInfo, expected certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
@@ -356,12 +164,12 @@ func dialDesktopLocal(ctx context.Context, address string, cert config.Certifica
 	if err != nil {
 		return nil, err
 	}
-	version, err := conn.AgentService.GetAgentVersion(ctx, &agentpb.GetAgentVersionRequest{})
+	err = agentroute.Probe(ctx, conn)
 	if err != nil {
 		conn.Close()
 		return nil, err
 	}
-	conn.CacheAgentVersion(version)
+
 	return conn, nil
 }
 
@@ -370,7 +178,7 @@ func dialDesktopLocal(ctx context.Context, address string, cert config.Certifica
 func localCloudCandidates(ctx context.Context, asset cloudDiscoveryDevice, expected certs.WendyIdentity) []string {
 	var addresses []string
 	add := func(ip string, port int, iface string) {
-		for _, address := range desktopLocalAddressCandidates(ip, port, iface, discovery.OnLink, desktopLocalInterface) {
+		for _, address := range agentroute.Addresses(ip, port, iface, discovery.OnLink, agentroute.Interface) {
 			if len(addresses) >= desktopLocalCandidateLimit {
 				return
 			}
@@ -434,55 +242,4 @@ func localCloudCandidates(ctx context.Context, asset cloudDiscoveryDevice, expec
 		}
 	}
 	return addresses
-}
-
-func desktopLocalInterface(zone string) (*net.Interface, error) {
-	if index, err := strconv.Atoi(zone); err == nil {
-		return net.InterfaceByIndex(index)
-	}
-	return net.InterfaceByName(zone)
-}
-
-// A link-local address is meaningful only on a known, currently up interface.
-// Private addresses can cross LAN subnets or a VPN; public addresses must be
-// on a local subnet. These are routing hints only: mTLS verifies the identity.
-func desktopLocalAddressCandidates(ip string, port int, iface string, onLink func(string) bool, lookup func(string) (*net.Interface, error)) []string {
-	address, err := netip.ParseAddr(strings.TrimSpace(ip))
-	if err != nil || address.IsUnspecified() || address.IsLoopback() || address.IsMulticast() {
-		return nil
-	}
-	if address.IsLinkLocalUnicast() {
-		zone := address.Zone()
-		if zone == "" {
-			zone = iface
-		} else if iface != "" && iface != zone {
-			return nil
-		}
-		if zone == "" {
-			return nil
-		}
-		link, err := lookup(zone)
-		if err != nil || link == nil || link.Flags&net.FlagUp == 0 || link.Flags&net.FlagLoopback != 0 {
-			return nil
-		}
-		if address.Is6() {
-			address = address.WithZone(zone)
-		}
-	} else if address.Zone() != "" || (!address.IsPrivate() && !onLink(address.String())) {
-		return nil
-	}
-	if port > 65535 {
-		return nil
-	}
-	defaultPort := port <= 0
-	if defaultPort {
-		port = defaultAgentPort + 1
-	}
-	result := []string{net.JoinHostPort(address.String(), strconv.Itoa(port))}
-	// Older advertisements can retain the plaintext agent port after their
-	// probe discovers enrollment. Keep the existing ladder's TLS-only +1 rung.
-	if !defaultPort && port < 65535 {
-		result = append(result, net.JoinHostPort(address.String(), strconv.Itoa(port+1)))
-	}
-	return result
 }

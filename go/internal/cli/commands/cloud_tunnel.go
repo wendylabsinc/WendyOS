@@ -11,15 +11,15 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/wendylabsinc/wendy/go/internal/cli/clouddefaults"
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshname"
-	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc"
@@ -27,7 +27,7 @@ import (
 	"google.golang.org/grpc/keepalive"
 )
 
-const maxCloudAssets = 10_000
+const maxCloudAssets = cloudsession.MaxAssets
 
 // Cloud connection setup includes authorization, broker admission, end-to-end
 // device TLS, and HTTP/2 startup. A borrowed BLE uplink can legitimately take
@@ -247,58 +247,16 @@ func waitForCloudAgentRestart(ctx context.Context, auth *config.AuthConfig, asse
 // agent reached through Cloud to answer again after it restarts. It is longer
 // than a LAN restart wait: the new agent process must first register its
 // presence with the Cloud relay again, and only then can a new tunnel reach it.
-const cloudAgentRestartTimeout = 60 * time.Second
+const cloudAgentRestartTimeout = agentroute.RestartBudget
 
-const cloudAgentRestartProbeTimeout = 15 * time.Second
+const cloudAgentRestartProbeTimeout = agentroute.RestartProbeBudget
 
 func waitForCloudDeviceRestart(ctx context.Context, name, id string, connect func(context.Context) (*grpcclient.AgentConnection, error)) (*grpcclient.AgentConnection, error) {
-	ctx, cancel := context.WithTimeout(ctx, cloudAgentRestartTimeout)
-	defer cancel()
-	restartErr := func() error {
-		return fmt.Errorf("timed out waiting for %s (id=%s) to restart", name, id)
+	conn, err := agentroute.AfterRestart(ctx, cloudAgentRestartTimeout, cloudAgentRestartProbeTimeout, time.Second, connect)
+	if err != nil {
+		return nil, fmt.Errorf("timed out waiting for %s (id=%s) to restart", name, id)
 	}
-	// Give the agent a moment to begin shutdown.
-	select {
-	case <-time.After(time.Second):
-	case <-ctx.Done():
-		return nil, restartErr()
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, restartErr()
-		default:
-		}
-		// connect only creates a lazy client, so the tunnel itself (Cloud
-		// authorization, both sides joining the relay, the mTLS handshake) is
-		// built inside the probe RPC. That takes 6-10 s when the device is on a
-		// slow uplink, so the probe gets the whole attempt budget. A short
-		// probe deadline cancels every attempt and reports a successful
-		// restart as a timeout.
-		attemptCtx, attemptCancel := context.WithTimeout(ctx, cloudAgentRestartProbeTimeout)
-		conn, err := connect(attemptCtx)
-		if err != nil {
-			attemptCancel()
-			select {
-			case <-time.After(time.Second):
-			case <-ctx.Done():
-				return nil, restartErr()
-			}
-			continue
-		}
-		resp, probeErr := conn.AgentService.GetAgentVersion(attemptCtx, &agentpb.GetAgentVersionRequest{})
-		attemptCancel()
-		if probeErr == nil {
-			conn.CacheAgentVersion(resp)
-			return conn, nil
-		}
-		conn.Close()
-		select {
-		case <-time.After(time.Second):
-		case <-ctx.Done():
-			return nil, restartErr()
-		}
-	}
+	return conn, nil
 }
 
 // connectCloudAgentTransport uses the normal agent mTLS policy over the

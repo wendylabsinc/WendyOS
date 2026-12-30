@@ -11,9 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 
 func TestDesktopLocalAddressCandidates(t *testing.T) {
@@ -58,7 +59,7 @@ func TestDesktopLocalAddressCandidates(t *testing.T) {
 		{"hostname", "camera.local", "", 0, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := desktopLocalAddressCandidates(tc.ip, tc.port, tc.iface, onLink, lookup); !reflect.DeepEqual(got, tc.want) {
+			if got := agentroute.Addresses(tc.ip, tc.port, tc.iface, onLink, lookup); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("candidates = %v, want %v", got, tc.want)
 			}
 		})

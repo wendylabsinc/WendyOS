@@ -89,7 +89,7 @@ Original browser action: independent storage/refresh and auth-proxy coverage
   Sources: web-client/tests/credential-store.test.mjs,
   web-client/tests/auth-proxy.test.mjs, web-client/tests/wendy-web-bridge.test.mjs,
   go/cmd/wendy-web/credentials_js_test.go,
-  go/internal/cli/browserauth/storage_test.go.
+  go/internal/shared/browserauth/storage_test.go.
   Existing Browser WASM job runs actual built Go WASM/worker code, WebCrypto
   wrapping and IndexedDB adapters, restored sessions/token rotation, and
   single-use transactions across worker contexts. Auth proxy tests execute the

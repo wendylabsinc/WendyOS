@@ -402,7 +402,7 @@ operator signs in again.
 
 ```sh
 # From the repository root:
-go test -race ./go/internal/cli/browserauth
+go test -race ./go/internal/shared/browserauth
 node go/experiments/wasmgrpc/auth-worker.mjs
 node web-client/tests/credential-store.test.mjs
 node web-client/tests/wendy-web-bridge.test.mjs   # after npm run build:wasm
@@ -411,7 +411,7 @@ node web-client/tests/wendy-web-bridge.test.mjs   # after npm run build:wasm
 node web-client/tests/redirect-navigation.mjs chromium
 node web-client/tests/redirect-navigation.mjs webkit
 node web-client/tests/redirect-navigation.mjs webkit --mobile
-GOOS=js GOARCH=wasm go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./go/cmd/wendy-web ./go/internal/cli/browserauth
+GOOS=js GOARCH=wasm go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./go/cmd/wendy-web ./go/internal/shared/browserauth
 node --experimental-strip-types web-client/tests/telemetry.test.mjs
 node --experimental-strip-types --test web-client/tests/auth-proxy.test.mjs
 

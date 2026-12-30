@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/wendylabsinc/wendy/go/internal/cli/cloudenroll"
-	"github.com/wendylabsinc/wendy/go/internal/cli/liteenroll"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudenroll"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteenroll"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	litepb "github.com/wendylabsinc/wendy/go/proto/gen/litepb"
