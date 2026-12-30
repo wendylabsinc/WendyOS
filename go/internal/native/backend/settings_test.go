@@ -48,7 +48,7 @@ func (f *meshDesktopLite) SetNetConfig(config *litepb.WendyComNetConfig, _ time.
 }
 
 func TestLiteMeshParticipationPreservesCarriersAndLimits(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	defer b.Shutdown()
 	f := &meshDesktopLite{fakeDesktopLite: newFakeDesktopLite(), status: &litepb.WendyComNetStatus{
 		Desired: &litepb.WendyComNetConfig{Ble: true, InfrastructureWifi: true, MaxLinks: 8, BleLinks: 3, WifiLinks: 8, NanLinks: 1,
@@ -165,7 +165,7 @@ func settingsBackend(t *testing.T) (*Backend, *settingsAgent) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := New()
+	b := newTestBackend()
 	b.conn = grpcclient.NewFromConn(conn)
 	b.session = 7
 	b.life, b.stop = context.WithCancel(context.Background())

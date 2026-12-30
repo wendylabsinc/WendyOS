@@ -1,4 +1,4 @@
-package clitimesync
+package timeproof
 
 import (
 	"encoding/base64"
@@ -23,7 +23,7 @@ import (
 const proofCacheFile = "timeproof.json"
 
 // The server's own fields are cached, not the encoded datagram: the wire format
-// identifies the server by its index in timesync.Servers, so a cached packet
+// identifies the server by its index in roughtime.Servers, so a cached packet
 // would name the wrong verification key after that list is reordered.
 type cachedProof struct {
 	Server      string `json:"server"`

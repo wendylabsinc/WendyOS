@@ -7,17 +7,12 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"time"
 
 	"github.com/spf13/cobra"
 	climcp "github.com/wendylabsinc/wendy/go/internal/cli/mcp"
-	"github.com/wendylabsinc/wendy/go/internal/shared/assets"
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
-	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
@@ -85,39 +80,16 @@ func newMCPServeCmd() *cobra.Command {
 // newMCPServer builds the wendy MCP server shared by `wendy mcp serve` and
 // `wendy cloud mcp`.
 func newMCPServer(deviceFlag string, toolGroups []string) (*wendymcp.Server, error) {
-	srv, err := newEmbeddedServer(deviceFlag, toolGroups)
-	if err == nil {
-		srv.SetCommandLauncher(climcp.Launch)
-		srv.SetCLIUpdateChecker(checkCLIUpdateIfDue)
-	}
-	return srv, err
-}
-
-func newEmbeddedServer(deviceFlag string, toolGroups []string) (*wendymcp.Server, error) {
 	cfg, err := config.Load()
 	if err != nil {
 		return nil, fmt.Errorf("loading config: %w", err)
 	}
-	return embeddedServerForConfig(cfg, deviceFlag, toolGroups)
-}
-
-func embeddedServerForConfig(cfg *config.Config, deviceFlag string, toolGroups []string) (*wendymcp.Server, error) {
-	srv := wendymcp.NewServer(cfg, connectMCPDevice, assets.FS)
-	srv.SetCloudProfile(config.Load, cloudaccess.EnsureCloudAccessToken)
-	srv.SetWiFiSetupConnect(connectMCPWiFiDevice)
-	srv.SetTransientConnectError(isTransientDeviceConnectError)
-	srv.SetLoginRenewer(renewConnectionLogin)
-	if err := srv.SetToolGroups(toolGroups); err != nil {
+	srv, err := MCPServices().Server(cfg, toolGroups)
+	if err != nil {
 		return nil, err
 	}
-	srv.SetInstallationBackend(installationJobBackend())
-	srv.SetSimulatorBackend(simulatorBackend())
-	srv.SetProjectBackend(wendymcp.ProjectBackend{Run: runMCPProject, Validate: validateMCPProject, WaitReadyUnsupported: waitReadyUnsupportedForMCP})
-	srv.SetLANDiscoverer(func(ctx context.Context, timeout time.Duration) ([]models.LANDevice, error) {
-		return discovery.CollectLAN(ctx, cliLANStreamOptions(ctx), timeout)
-	})
-	srv.SetLoginStarter(mcpLoginStarter)
-	srv.SetUSBSetupNotice(pendingUSBSetupNotice)
+	srv.SetCommandLauncher(climcp.Launch)
+	srv.SetCLIUpdateChecker(checkCLIUpdateIfDue)
 	address := mcpStartupDevice(deviceFlag)
 	switch {
 	case os.Getenv("WENDY_AGENT_SOCKET") != "":
@@ -167,10 +139,8 @@ func enterLocalMCPChannel() error {
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
-	if auth, err := config.ResolveAuth(cfg, "", nil); err == nil {
-		if err := wendymcp.RealmAllowsMCP(auth); err != nil {
-			return err
-		}
+	if err := wendymcp.CheckLocalRealm(cfg); err != nil {
+		return err
 	}
 	return cloudrequest.SetChannel(cloudpbv2.RequestChannel_REQUEST_CHANNEL_MCP_LOCAL, "", "")
 }

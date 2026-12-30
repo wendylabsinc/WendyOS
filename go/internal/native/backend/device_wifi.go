@@ -41,7 +41,7 @@ func (b *Backend) DeviceWiFiCreate(selector string, secure bool) uint64 {
 	if s.entries == nil {
 		s.entries = make(map[uint64]*deviceWiFiSession)
 	}
-	child := New()
+	child := newBackend(b.services, b.pairingPolicy)
 	child.connectTarget = b.connectTarget
 	child.appTunnelContext = b.appTunnelContext
 	ctx, cancel := context.WithCancel(context.Background())

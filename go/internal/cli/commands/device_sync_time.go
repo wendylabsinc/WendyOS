@@ -7,7 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
-	clitimesync "github.com/wendylabsinc/wendy/go/internal/cli/timesync"
+	"github.com/wendylabsinc/wendy/go/internal/shared/timeproof"
 )
 
 func newDeviceSyncTimeCmd() *cobra.Command {
@@ -42,12 +42,12 @@ device-nonce-bound replies; the firmware requires two agreeing pinned servers.`,
 				fmt.Fprintf(cmd.OutOrStdout(), "Wendy Lite clock synchronized to %s using verified Roughtime consensus.\n", when.UTC().Format(time.RFC3339))
 				return nil
 			}
-			result, err := clitimesync.BroadcastTime(cmd.Context())
+			result, err := timeproof.BroadcastTime(cmd.Context())
 			if err != nil {
 				return err
 			}
 			source := "live query"
-			if cached, age := clitimesync.ProofFromCache(); cached {
+			if cached, age := timeproof.ProofFromCache(); cached {
 				source = fmt.Sprintf("proof cached %s ago — no route to a Roughtime server",
 					age.Round(time.Minute))
 			}

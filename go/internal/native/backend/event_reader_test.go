@@ -7,7 +7,7 @@ import (
 
 func TestEventReaderKeepsUnreadEventsAcrossCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b := New()
+		b := newTestBackend()
 		first := b.EventReaderCreate()
 		if first == 0 || b.EventReaderCreate() != 0 {
 			t.Fatal("expected exclusive ownership of the host queue")
@@ -64,7 +64,7 @@ func TestEventReaderKeepsUnreadEventsAcrossCancellation(t *testing.T) {
 
 func TestPreviewWaitIsolatedAcrossAccountChange(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b := New()
+		b := newTestBackend()
 		reader := b.EventReaderCreate()
 		global := make(chan bool, 1)
 		go func() { global <- b.EventReaderWait(reader) }()

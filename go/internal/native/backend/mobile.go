@@ -37,7 +37,9 @@ func (b *Backend) SetMobileState(active bool, account, organization string) erro
 			return err
 		}
 	}
-	if active && account != "" {
+	// A browser callback can finish while paused. Commit the new default
+	// after draining the old scope, keeping the broker suspended until resume.
+	if (active || changed) && account != "" {
 		if err := savedaccount.SelectMobile(account, organization); err != nil {
 			return err
 		}

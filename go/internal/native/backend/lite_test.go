@@ -87,7 +87,7 @@ func nextLiteEvent(t *testing.T, b *Backend) Event {
 	}
 }
 func TestLiteDesktopSessionCameraConsoleAndWiFi(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	defer b.Shutdown()
 	f := newFakeDesktopLite()
 	session := connectFakeLite(t, b, f)
@@ -170,7 +170,7 @@ func TestLiteDesktopSessionCameraConsoleAndWiFi(t *testing.T) {
 	}
 }
 func TestFailedLiteProbeKeepsCurrentConnection(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	defer b.Shutdown()
 	current := newFakeDesktopLite()
 	session := connectFakeLite(t, b, current)
@@ -192,7 +192,7 @@ func TestFailedLiteProbeKeepsCurrentConnection(t *testing.T) {
 	}
 }
 func TestCancelledLiteConnectClosesLateResult(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	defer b.Shutdown()
 	started, release := make(chan struct{}), make(chan struct{})
 	f := newFakeDesktopLite()
@@ -221,7 +221,7 @@ func TestCancelledLiteConnectClosesLateResult(t *testing.T) {
 }
 
 func TestLiteRelayContextLivesUntilDisconnect(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	defer b.Shutdown()
 	f := newFakeDesktopLite()
 	var relayCtx context.Context
@@ -244,7 +244,7 @@ func TestLiteRelayContextLivesUntilDisconnect(t *testing.T) {
 }
 
 func TestLiteReconnectReleasesExclusiveTransportBeforeDial(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	defer b.Shutdown()
 	old := newFakeDesktopLite()
 	session := connectFakeLite(t, b, old)

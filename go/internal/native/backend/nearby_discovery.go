@@ -5,7 +5,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 )
 
@@ -40,7 +39,7 @@ func (b *Backend) Nearby() ([]discovery.Target, error) {
 		d.flight = f
 		fetch := b.discoverNearby
 		if fetch == nil {
-			fetch = commands.DesktopNearby
+			fetch = b.services.Nearby
 		}
 		go func() {
 			devices, err := fetch(ctx)
@@ -74,7 +73,8 @@ func (b *Backend) Nearby() ([]discovery.Target, error) {
 	if d.blocked || f.generation != d.generation {
 		return nil, context.Canceled
 	}
-	return append([]discovery.Target(nil), f.devices...), f.err
+	// A successful empty scan must cross the mobile JSON bridge as [] instead of null.
+	return append([]discovery.Target{}, f.devices...), f.err
 }
 
 func (b *Backend) resetNearbyDiscovery(blocked bool) {

@@ -29,12 +29,12 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
-	clitimesync "github.com/wendylabsinc/wendy/go/internal/cli/timesync"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	ble "github.com/wendylabsinc/wendy/go/internal/shared/ble/management"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/timeproof"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discoverycache"
@@ -42,6 +42,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/linklocal"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/nearby"
 	"github.com/wendylabsinc/wendy/go/internal/shared/resetcleanup"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
@@ -985,7 +986,7 @@ func lanRowState(ev discovery.LANEvent) (probe tui.ProbeState, insecure bool) {
 // same cache+probe acceleration and the same idea of what a device is. ctx
 // bounds the filter's background learning; pass the session's.
 func cliLANStreamOptions(ctx context.Context) discovery.StreamOptions {
-	return discovery.StreamOptions{UseCache: true, Prober: lanProber, Exclude: newSimulatorFilter(ctx)}
+	return nearby.LANOptions(lanProber, newSimulatorFilter(ctx))
 }
 
 // SelectedDevice represents either a gRPC agent, BLE device, or an external provider device.
@@ -3379,7 +3380,7 @@ func connectBLEAgent(device *models.BluetoothDevice) (*ble.AgentClient, error) {
 	// Best-effort time sync before mTLS handshake — gives the device a chance
 	// to advance its clock before we attempt the TLS handshake.
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	clitimesync.BroadcastTime(ctx) //nolint:errcheck
+	timeproof.BroadcastTime(ctx) //nolint:errcheck
 	cancel()
 
 	client, err := attemptBLEConnect(device, cert, pins)

@@ -33,6 +33,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
+	"github.com/wendylabsinc/wendy/go/internal/shared/registrykey"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"github.com/wendylabsinc/wendy/go/release"
 )
@@ -774,7 +775,7 @@ func registryFixture(t *testing.T, keys ...*cloudpb.RecipientKey) (*registryOp, 
 	root, _ := base64.StdEncoding.DecodeString(v.Root)
 	session := tenantOperatorSession(t, defaultDevCloudGRPC)
 	session.Certificates[0].PemCertificateChain = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root}))
-	priv, err := sessionRegistryKey(&session)
+	priv, err := registrykey.SessionKey(&session)
 	if err != nil {
 		t.Fatal(err)
 	}

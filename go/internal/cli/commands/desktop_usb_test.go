@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshstatus"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 )
@@ -30,7 +31,7 @@ func TestDesktopLiteMergesUSBAndMeshByTenantIdentity(t *testing.T) {
 	device := "22222222-2222-4222-8222-222222222222"
 	principal := "spiffe://wendy.sh/tenant/" + tenant + "/device/" + device
 	now := time.Now()
-	mesh := DesktopMeshDevices(sessionbroker.OperatorDirectory{State: "ready", Captured: now.UnixMilli(), Devices: []sessionbroker.OperatorTargetInfo{{
+	mesh := meshstatus.Devices(sessionbroker.OperatorDirectory{State: "ready", Captured: now.UnixMilli(), Devices: []sessionbroker.OperatorTargetInfo{{
 		Selector: "mesh://" + tenant + "/" + device, Principal: principal, Tenant: tenant, Device: device,
 		Name: "camera", Platform: "Lite", Transport: "mtls-v1", Address: "[fd00::1234]:43024", Expires: now.Add(time.Minute).UnixMilli(),
 	}}})

@@ -78,7 +78,7 @@ func TestGalleryContentBadgesUsePayloads(t *testing.T) {
 }
 
 func TestGalleryMediaReadsManifestWithoutDownloadingEvents(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	defer b.galleryReset(true)
 	// This client supports Inspect only: any attempt to download events fails the test.
 	client := &campaignClipClient{manifests: map[string]data.Manifest{

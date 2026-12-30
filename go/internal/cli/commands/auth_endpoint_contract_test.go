@@ -3,8 +3,6 @@ package commands
 import (
 	"context"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 )
 
@@ -40,26 +38,5 @@ func TestAuthEndpointContract(t *testing.T) {
 				t.Fatalf("OIDC=%q legacy=%q; want %q %q", oidc, legacy, tc.oidc, tc.legacy)
 			}
 		})
-	}
-	results := make(chan oidcCallbackResult, 1)
-	server := httptest.NewServer(oidcCallbackHandler("bound-state", signedInURL(defaultProdAuthBase), results))
-	defer server.Close()
-	client := server.Client()
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	response, err := client.Get(server.URL + "/callback?code=fixture-code&state=bound-state&iss=https%3A%2F%2Fauth.wendy.dev%2Frealms%2Facme")
-	if err != nil {
-		t.Fatal(err)
-	}
-	response.Body.Close()
-	if response.StatusCode != http.StatusSeeOther || response.Header.Get("Location") != "https://auth.wendy.dev/signed-in" {
-		t.Fatalf("callback status=%d redirect=%q", response.StatusCode, response.Header.Get("Location"))
-	}
-	select {
-	case result := <-results:
-		if result.Err != nil || result.Code != "fixture-code" {
-			t.Fatalf("callback=%+v", result)
-		}
-	default:
-		t.Fatal("callback did not deliver the authorization code")
 	}
 }

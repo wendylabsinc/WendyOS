@@ -51,7 +51,7 @@ func TestCheckOSReleaseFetchesCatalogWithoutBackendLock(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
 	})
-	b := New()
+	b := newTestBackend()
 	defer b.tunnelSession.SetActive(false)
 	defer b.Disconnect()
 	type outcome struct {

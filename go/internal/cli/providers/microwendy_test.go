@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/espidftoolchain"
-	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/ble"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
+	"github.com/wendylabsinc/wendy/go/internal/shared/espidftoolchain"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/serialsession"
 	"google.golang.org/grpc"
@@ -232,51 +232,6 @@ func TestSerialExternalDeviceResponsive(t *testing.T) {
 	}
 	if got, want := dev.ConnectionInfo["enrolledDeviceId"], "0b8e3a52-6f1d-4c8e-9a47-2d5f1e6c7b90"; got != want {
 		t.Errorf("enrolledDeviceId = %q, want %q", got, want)
-	}
-}
-
-func TestConnectableLiteMDNSService(t *testing.T) {
-	tests := []struct {
-		name string
-		svc  discovery.MDNSService
-		want bool
-	}{
-		{name: "resolved", svc: discovery.MDNSService{IPAddress: "192.0.2.10", Port: 5054}, want: true},
-		{name: "stale record without address", svc: discovery.MDNSService{Hostname: "old.local", Port: 5054}, want: false},
-		{name: "missing port", svc: discovery.MDNSService{IPAddress: "192.0.2.10"}, want: false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := connectableLiteMDNSService(tt.svc); got != tt.want {
-				t.Errorf("connectableLiteMDNSService(%+v) = %v, want %v", tt.svc, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestContendedPortsError(t *testing.T) {
-	tests := []struct {
-		name  string
-		ports []string
-		want  string
-	}{
-		{
-			name:  "single port",
-			ports: []string{"/dev/cu.usbmodem101"},
-			want:  "found an ESP32 serial port but couldn't open it: /dev/cu.usbmodem101 is in use by another process (e.g. a running `wendy device camera view` or `wendy run`) — stop it and try again",
-		},
-		{
-			name:  "multiple ports",
-			ports: []string{"/dev/cu.usbmodem101", "/dev/cu.usbmodem201"},
-			want:  "found 2 ESP32 serial ports but couldn't open them: /dev/cu.usbmodem101, /dev/cu.usbmodem201 are in use by another process (e.g. a running `wendy device camera view` or `wendy run`) — stop it and try again",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := contendedPortsError(tt.ports).Error(); got != tt.want {
-				t.Errorf("contendedPortsError(%v) = %q, want %q", tt.ports, got, tt.want)
-			}
-		})
 	}
 }
 

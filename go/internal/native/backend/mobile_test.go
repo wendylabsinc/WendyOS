@@ -13,7 +13,7 @@ import (
 )
 
 func TestMobileBackgroundCancelsOperationBeforeDrainingDeviceState(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	started, finished := make(chan struct{}), make(chan struct{})
 	go func() {
 		ctx, done := b.begin()
@@ -42,27 +42,14 @@ func TestMobileBackgroundCancelsOperationBeforeDrainingDeviceState(t *testing.T)
 }
 
 func TestMobileClosesDeviceTransportBeforeStoppingRouter(t *testing.T) {
-	if os.Getenv("WENDY_TEST_MOBILE_CLOSE_ORDER") != "1" {
-		// Embedded IPC is process-wide; isolate it from desktop backend tests.
-		executable, err := os.Executable()
-		if err != nil {
-			t.Fatal(err)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		command := exec.CommandContext(ctx, executable, "-test.run=^TestMobileClosesDeviceTransportBeforeStoppingRouter$")
-		command.Env = append(os.Environ(), "WENDY_TEST_MOBILE_CLOSE_ORDER=1")
-		if output, err := command.CombinedOutput(); err != nil {
-			t.Fatalf("embedded transport shutdown: %v\n%s", err, output)
-		}
+	if isolateEmbeddedHost(t) {
 		return
 	}
-	sessionbroker.EnableEmbeddedHost()
 	for _, shutdown := range []bool{false, true} {
 		if err := sessionbroker.SetEmbeddedActive(context.Background(), true); err != nil {
 			t.Fatal(err)
 		}
-		b := New()
+		b := newTestBackend()
 		closed := false
 		b.conn = &grpcclient.AgentConnection{ExtraClosers: []io.Closer{mobileTransportCloser(func() error {
 			closed = true
@@ -92,3 +79,24 @@ func TestMobileClosesDeviceTransportBeforeStoppingRouter(t *testing.T) {
 type mobileTransportCloser func() error
 
 func (close mobileTransportCloser) Close() error { return close() }
+
+func isolateEmbeddedHost(t *testing.T) bool {
+	t.Helper()
+	if os.Getenv("WENDY_TEST_MOBILE_CLOSE_ORDER") != "1" {
+		// Embedded IPC is process-wide; isolate it from desktop backend tests.
+		executable, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		command := exec.CommandContext(ctx, executable, "-test.run=^"+t.Name()+"$")
+		command.Env = append(os.Environ(), "WENDY_TEST_MOBILE_CLOSE_ORDER=1")
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("embedded transport shutdown: %v\n%s", err, output)
+		}
+		return true
+	}
+	sessionbroker.EnableEmbeddedHost()
+	return false
+}

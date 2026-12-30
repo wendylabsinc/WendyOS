@@ -62,7 +62,7 @@ func TestTwinDeviceInstall(t *testing.T) {
 	if device == "" {
 		t.Skip("physical device installation is opt-in")
 	}
-	b := New()
+	b := newTestBackend()
 	defer b.Shutdown()
 	cli, err := exec.LookPath("wendy")
 	if err != nil {

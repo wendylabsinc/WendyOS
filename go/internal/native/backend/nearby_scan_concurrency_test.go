@@ -10,7 +10,7 @@ import (
 )
 
 func TestNearbyScanDoesNotBlockDeviceOperations(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	started, release := make(chan struct{}), make(chan struct{})
 	b.discoverNearby = func(ctx context.Context) ([]discovery.Target, error) {
 		close(started)
@@ -40,7 +40,7 @@ func TestNearbyScanDoesNotBlockDeviceOperations(t *testing.T) {
 }
 
 func TestNearbyScopeChangeDiscardsLateResults(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	started, release := make(chan struct{}), make(chan struct{})
 	b.discoverNearby = func(context.Context) ([]discovery.Target, error) {
 		close(started)
@@ -66,7 +66,7 @@ func TestNearbyScopeChangeDiscardsLateResults(t *testing.T) {
 }
 
 func TestNearbyBackgroundCancelsAndBlocksScans(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	started := make(chan struct{})
 	b.discoverNearby = func(ctx context.Context) ([]discovery.Target, error) {
 		close(started)
@@ -97,5 +97,14 @@ func TestNearbyBackgroundCancelsAndBlocksScans(t *testing.T) {
 	devices, err := b.Nearby()
 	if err != nil || len(devices) != 1 || devices[0].Name != "new-scope" {
 		t.Fatalf("foreground scan: %v %v", devices, err)
+	}
+}
+
+func TestNearbyEmptyScanReturnsAnArray(t *testing.T) {
+	b := newTestBackend()
+	b.discoverNearby = func(context.Context) ([]discovery.Target, error) { return nil, nil }
+	devices, err := b.Nearby()
+	if err != nil || devices == nil || len(devices) != 0 {
+		t.Fatalf("empty scan returned %#v, %v; want a non-nil empty slice", devices, err)
 	}
 }

@@ -27,7 +27,7 @@ func (c *controlsClient) SetCameraControls(_ context.Context, req *pb.SetCameraC
 }
 func TestCameraControlsRejectStaleAndInvalidWrites(t *testing.T) {
 	c := &controlsClient{}
-	b := New()
+	b := newTestBackend()
 	b.conn = &grpcclient.AgentConnection{VideoService: c}
 	b.life, b.stop = context.WithCancel(context.Background())
 	defer b.stop()

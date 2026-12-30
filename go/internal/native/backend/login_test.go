@@ -12,7 +12,7 @@ import (
 
 func TestLoginReplacementDiscardsQueuedAndLateBrowserEvents(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b := New()
+		b := newTestBackend()
 		if err := b.login(false, func(ctx context.Context, _ bool, open func(string)) error {
 			open("old")
 			<-ctx.Done()
@@ -39,7 +39,7 @@ func TestLoginReplacementDiscardsQueuedAndLateBrowserEvents(t *testing.T) {
 
 func TestCancelLoginRetiresPendingCompletionForActiveReader(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		b := New()
+		b := newTestBackend()
 		reader := b.EventReaderCreate()
 		if err := b.login(false, func(ctx context.Context, _ bool, open func(string)) error {
 			open("old")
@@ -74,7 +74,7 @@ func TestCommittedLoginSurvivesRetirement(t *testing.T) {
 			t.Run(timing+"/"+action, func(t *testing.T) {
 				store := filepath.Join(t.TempDir(), "account")
 				synctest.Test(t, func(t *testing.T) {
-					b := New()
+					b := newTestBackend()
 					reader := b.EventReaderCreate()
 					if err := b.login(false, func(ctx context.Context, _ bool, _ func(string)) error {
 						if err := os.WriteFile(store, []byte("saved"), 0600); err != nil {
@@ -137,7 +137,7 @@ func TestCommittedLoginSurvivesRetirement(t *testing.T) {
 func TestLoginSuccessWaitsForQueueSpaceOrShutdown(t *testing.T) {
 	for _, shutdown := range []bool{false, true} {
 		synctest.Test(t, func(t *testing.T) {
-			b := New()
+			b := newTestBackend()
 			for range cap(b.events) {
 				b.emit(t.Context(), Event{Kind: EventLog})
 			}

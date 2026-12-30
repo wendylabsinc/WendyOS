@@ -53,7 +53,7 @@ func TestOSRestartNeedsExplicitAcknowledgement(t *testing.T) {
 func TestOSUpdateCancellationIsSessionScoped(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	b := New()
+	b := newTestBackend()
 	b.osUpdate.session = 7
 	b.osUpdate.cancel = cancel
 	b.CancelMobileOSUpdate(6)

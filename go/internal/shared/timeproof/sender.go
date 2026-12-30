@@ -1,4 +1,5 @@
-package clitimesync
+// Package timeproof fetches, caches, and broadcasts signed time proofs for Wendy devices.
+package timeproof
 
 import (
 	"context"
@@ -8,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/agent/timesync"
 	"github.com/wendylabsinc/wendy/go/internal/shared/roughtime"
 	"golang.org/x/net/ipv4"
 )
@@ -59,7 +59,7 @@ func FetchProofPacket(ctx context.Context) ([]byte, roughtime.Result, error) {
 	if proofCached {
 		return proofPkt, proofResult, nil
 	}
-	result, err := roughtimeQueryFn(ctx, timesync.Servers)
+	result, err := roughtimeQueryFn(ctx, roughtime.Servers)
 	if err != nil {
 		// No route to a Roughtime server. Fall back to the proof kept from a run
 		// that did have one: it is signed by the same servers, and the agent only
@@ -113,12 +113,12 @@ func CacheProof(ctx context.Context) {
 }
 
 // encodeProofPacket builds the WendyDatagram packet the agent verifies. The wire
-// format names the server by its index in timesync.Servers, so a result naming a
+// format names the server by its index in roughtime.Servers, so a result naming a
 // server this build does not know cannot be encoded — silently sending index 0
 // would have the device verify against the wrong key.
 func encodeProofPacket(result roughtime.Result) ([]byte, error) {
 	serverIdx := -1
-	for i, s := range timesync.Servers {
+	for i, s := range roughtime.Servers {
 		if s.Name == result.Server {
 			serverIdx = i
 			break
@@ -128,7 +128,7 @@ func encodeProofPacket(result roughtime.Result) ([]byte, error) {
 		return nil, fmt.Errorf("unknown roughtime server %q", result.Server)
 	}
 	payload := roughtime.EncodeRoughtimePayload(roughtime.RoughtimePayload{
-		ServerIndex: uint8(serverIdx), //nolint:gosec — bounded by len(timesync.Servers)
+		ServerIndex: uint8(serverIdx), //nolint:gosec — bounded by len(roughtime.Servers)
 		Nonce:       result.Nonce,
 		Response:    result.RawResponse,
 	})

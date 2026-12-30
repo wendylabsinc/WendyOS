@@ -2,16 +2,11 @@ package commands
 
 import (
 	"context"
-	"crypto/hkdf"
-	"crypto/hpke"
-	"crypto/mldsa"
-	"crypto/sha256"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/registrykey"
 	"io"
-	"os"
 	"slices"
-	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
@@ -83,52 +78,6 @@ func newRegistrySessionCmd() *cobra.Command {
 // Cloud never takes a key from before the member was re-added.
 const startOver = "Ask an organization admin to remove and re-add you, then replace the key on each of your computers with: wendy registry key rotate"
 
-// revokedKeyError is Cloud's answer that this computer's key is revoked for
-// good, by its owner or because they were removed from the organization.
-type revokedKeyError struct{ err error }
-
-func (e *revokedKeyError) Error() string {
-	return "Cloud has revoked this computer's registry key, and a revoked key never comes back. Replace it with: wendy registry key rotate\n" +
-		"Warning: this computer then no longer opens what was shared with the old key. Approve it again, and ask someone with access to share secrets with it"
-}
-func (e *revokedKeyError) Unwrap() error { return e.err }
-
-// approvalKey is the session's ML-DSA-65 approval key, derived from its
-// registry key: the two live and end together, and an older CLI that rewrites
-// the saved session cannot drop one of them (Cloud takes an approval key once).
-func approvalKey(priv hpke.PrivateKey) (*mldsa.PrivateKey, error) {
-	raw, err := priv.Bytes() // the key's own memory: never clear it
-	if err != nil {
-		return nil, err
-	}
-	seed, err := hkdf.Key(sha256.New, raw, nil, "wendy-cli-session-approval-key-v1", mldsa.PrivateKeySize)
-	if err != nil {
-		return nil, err
-	}
-	defer clear(seed)
-	return mldsa.NewPrivateKey(mldsa.MLDSA65(), seed)
-}
-
-// approvableRegistration is the session's registration with its approval key
-// and the name the user recognizes it by.
-func approvableRegistration(org string, priv hpke.PrivateKey) (*cloudpb.RegisterEncryptionKeyRequest, error) {
-	key, err := approvalKey(priv)
-	if err != nil {
-		return nil, err
-	}
-	req := registrycrypto.Registration(org, priv.PublicKey())
-	req.ApprovalPublicKey = key.PublicKey().Bytes()
-	host, _ := os.Hostname()
-	if utf8.ValidString(host) {
-		for len(host) > registrycrypto.MaxMachineName {
-			_, n := utf8.DecodeLastRuneInString(host)
-			host = host[:len(host)-n]
-		}
-		req.MachineName = host
-	}
-	return req, nil
-}
-
 // mySessions reads this user's keys and their verified status.
 func (op *registryOp) mySessions(ctx context.Context) (*cloudpb.GetRecipientKeysResponse, []registrycrypto.Recipient, map[string]bool, error) {
 	resp, err := cloudpb.NewKeyDirectoryServiceClient(op.conn).GetRecipientKeys(ctx, &cloudpb.GetRecipientKeysRequest{OrganizationId: op.org, Principals: []string{op.me}})
@@ -177,7 +126,7 @@ func (op *registryOp) approveSession(ctx context.Context, target string, out io.
 		return errors.New("your approved sessions do not agree on one first session. " + startOver)
 	case k == nil && target == op.keyID:
 		// Never registered, or revoked: registering again tells which.
-		if err := bindRegistryKey(ctx, op.conn, op.auth, op.key); err != nil {
+		if err := registrykey.Bind(ctx, op.conn, op.auth, op.key); err != nil {
 			return err
 		}
 		return errors.New("this computer's key was not registered with Cloud; it is now. Run the command again")
@@ -209,11 +158,11 @@ func (op *registryOp) approveSession(ctx context.Context, target string, out io.
 			}
 		}
 		if !ready {
-			req, err := approvableRegistration(op.org, op.key)
+			req, err := registrykey.ApprovableRegistration(op.org, op.key)
 			if err != nil {
 				return err
 			}
-			if err := sendRegistryKey(ctx, op.conn, op.auth, req); err != nil {
+			if err := registrykey.Send(ctx, op.conn, op.auth, req); err != nil {
 				return err
 			}
 			if resp, _, _, err = op.mySessions(ctx); err != nil {
@@ -235,7 +184,7 @@ func (op *registryOp) approveSession(ctx context.Context, target string, out io.
 		}
 	}
 
-	key, err := approvalKey(op.key)
+	key, err := registrykey.ApprovalKey(op.key)
 	if err != nil {
 		return err
 	}

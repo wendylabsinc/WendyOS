@@ -123,7 +123,7 @@ func TestDesktopNearbyIDIgnoresProvenIdentity(t *testing.T) {
 	defer cancel()
 	dev := models.LANDevice{Hostname: "rpi5-bk.local", IPAddress: "192.0.2.61", Port: 50052, IsMTLS: true}
 
-	row, err := desktopNearbyStreamOptions(ctx).Prober(ctx, dev)
+	row, err := NearbyProbes().Options(ctx).Prober(ctx, dev)
 	if err != nil {
 		t.Fatal(err)
 	}

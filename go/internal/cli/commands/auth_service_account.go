@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/browserlogin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -87,7 +88,7 @@ func performServiceAccountLogin(ctx context.Context, opts serviceAccountLoginOpt
 	if err := config.Save(cfg); err != nil {
 		return fmt.Errorf("saving service-account session: %w", err)
 	}
-	fmt.Println(tui.SuccessMessage(fmt.Sprintf("Signed in to %s as service account %s.", issuerRealm(issuer), key.Subject)))
+	fmt.Println(tui.SuccessMessage(fmt.Sprintf("Signed in to %s as service account %s.", browserlogin.IssuerRealm(issuer), key.Subject)))
 	return nil
 }
 

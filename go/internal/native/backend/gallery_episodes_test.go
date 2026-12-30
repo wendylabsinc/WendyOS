@@ -21,7 +21,7 @@ func (c *galleryCloseCounter) Close() error { c.count++; return nil }
 
 func TestGalleryIndexPreservesActiveSessionAndReusesConnection(t *testing.T) {
 	for _, dialFailure := range []bool{false, true} {
-		b := New()
+		b := newTestBackend()
 		active := &grpcclient.AgentConnection{}
 		b.conn, b.session, b.deviceSelector = active, 42, "active"
 		closed := &galleryCloseCounter{}

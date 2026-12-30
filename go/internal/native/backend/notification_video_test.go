@@ -263,7 +263,7 @@ func TestNotificationVideoReportsClipTooLargeToOpen(t *testing.T) {
 
 func TestNotificationVideoAcceptsAnyUUIDCase(t *testing.T) {
 	const id = "dd97fd1c-db21-476f-b26f-b399d1fe229c"
-	b := New()
+	b := newTestBackend()
 	b.galleryReset(true) // Stop each lookup before it connects.
 	for _, eventID := range []string{id, strings.ToUpper(id), "{" + id + "}"} {
 		_, err := b.NotificationVideoNear("device", "thermal", eventID, 0, "")

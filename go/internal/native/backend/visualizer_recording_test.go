@@ -32,7 +32,7 @@ func (c *visualRecordingClient) Stop(context.Context, *pb.DataStopRequest, ...gr
 }
 func TestVisualRecordingUsesSelectedSessionAndSources(t *testing.T) {
 	client := &visualRecordingClient{}
-	b := New()
+	b := newTestBackend()
 	b.session = 7
 	b.conn = &grpcclient.AgentConnection{DataService: client}
 	for _, session := range []uint64{0, 6} {
@@ -82,7 +82,7 @@ func (c *homeCampaignClient) Status(context.Context, *pb.DataStatusRequest, ...g
 }
 func TestHomeCampaignScopesStatusAndTriggerToSessionAndCampaign(t *testing.T) {
 	client := &homeCampaignClient{rows: []*pb.DataEpisode{{Id: "mine", CampaignName: "person", State: "recording"}, {Id: "other", CampaignName: "motion"}}}
-	b := New()
+	b := newTestBackend()
 	b.session = 7
 	b.conn = &grpcclient.AgentConnection{DataService: client}
 	for _, session := range []uint64{0, 6} {

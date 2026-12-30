@@ -1,4 +1,4 @@
-package clitimesync
+package timeproof
 
 import (
 	"context"

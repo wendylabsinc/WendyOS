@@ -2,25 +2,19 @@ package commands
 
 import (
 	"context"
-	"crypto/hpke"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
-
+	"github.com/wendylabsinc/wendy/go/internal/shared/registrykey"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 )
 
 // The registry encryption key is per operator DEVICE (sem 2026-10-20 21:29):
@@ -79,7 +73,7 @@ func runRegistryKey(ctx context.Context, cloudGRPC string, rotate bool) error {
 	if rotate {
 		auth.RegistryPrivateKey, auth.RegistryKeyID = "", ""
 	}
-	priv, err := sessionRegistryKey(auth)
+	priv, err := registrykey.SessionKey(auth)
 	if err != nil {
 		return err
 	}
@@ -95,12 +89,12 @@ func runRegistryKey(ctx context.Context, cloudGRPC string, rotate bool) error {
 			}
 			auth.RegistryKeyID, status = "", "re-registered"
 		}
-		return bindRegistryKey(ctx, conn, auth, priv)
+		return registrykey.Bind(ctx, conn, auth, priv)
 	})
 	if err := persistRegistryKey(auth); err != nil {
 		return err
 	}
-	if _, revoked := errors.AsType[*revokedKeyError](regErr); revoked {
+	if _, revoked := errors.AsType[*registrykey.RevokedKeyError](regErr); revoked {
 		return regErr
 	}
 	if regErr != nil {
@@ -136,14 +130,17 @@ func registryKeyListed(ctx context.Context, conn grpc.ClientConnInterface, auth 
 // is reported and leaves the key unbound: the next sign-in, certificate
 // refresh or 'wendy registry key show' retries. The caller persists auth.
 func registerRegistryKeyAfterMint(ctx context.Context, auth *config.AuthConfig) {
-	err := registerRegistryKey(ctx, auth)
-	if revoked, ok := errors.AsType[*revokedKeyError](err); ok {
+	if err := registrykey.Register(ctx, auth); err != nil {
+		reportRegistryError(err)
+	}
+}
+
+func reportRegistryError(err error) {
+	if revoked, ok := errors.AsType[*registrykey.RevokedKeyError](err); ok {
 		cliLogln("%v", revoked)
 		return
 	}
-	if err != nil {
-		cliLogln("Registry key not registered yet (retried at the next sign-in, certificate refresh or 'wendy registry key show'): %v", err)
-	}
+	cliLogln("Registry key not registered yet (retried at the next sign-in, certificate refresh or 'wendy registry key show'): %v", err)
 }
 
 // retryRegistryKey registers an unbound registry key after the pre-flight
@@ -159,84 +156,6 @@ func retryRegistryKey(auth *config.AuthConfig) {
 	if err := persistRegistryKey(auth); err != nil {
 		cliLogln("Registry key not saved: %v", err)
 	}
-}
-
-func registerRegistryKey(ctx context.Context, auth *config.AuthConfig) error {
-	priv, err := sessionRegistryKey(auth)
-	if err != nil {
-		return err
-	}
-	if auth.RegistryKeyID == registrycrypto.KeyID(priv.PublicKey().Bytes()) {
-		return nil
-	}
-	return withCloud(ctx, auth, func(ctx context.Context, conn grpc.ClientConnInterface) error {
-		return bindRegistryKey(ctx, conn, auth, priv)
-	})
-}
-
-// bindRegistryKey sends the operator-signed RegisterUserEncryptionKey and
-// marks the key bound once Cloud acknowledges this key's id.
-func bindRegistryKey(ctx context.Context, conn grpc.ClientConnInterface, auth *config.AuthConfig, priv hpke.PrivateKey) error {
-	org := auth.Certificates[0].TenantUUID()
-	err := sendRegistryKey(ctx, conn, auth, registrycrypto.Registration(org, priv.PublicKey()))
-	if status.Code(err) == codes.AlreadyExists {
-		// The key has an approval key (wendy registry session approve), and
-		// Cloud takes it again only with that one.
-		req, keyErr := approvableRegistration(org, priv)
-		if keyErr != nil {
-			return keyErr
-		}
-		err = sendRegistryKey(ctx, conn, auth, req)
-	}
-	return err
-}
-
-func sendRegistryKey(ctx context.Context, conn grpc.ClientConnInterface, auth *config.AuthConfig, req *cloudpb.RegisterEncryptionKeyRequest) error {
-	keyID := registrycrypto.KeyID(req.GetPublicKey())
-	var resp cloudpb.RegisterEncryptionKeyResponse
-	if err := cloudrequest.Invoke(ctx, conn, auth, cloudpb.KeyDirectoryService_RegisterUserEncryptionKey_FullMethodName, req, &resp); err != nil {
-		// Cloud gives the reason only as text; its other refusals of this kind
-		// can be retried.
-		if s := status.Convert(err); s.Code() == codes.FailedPrecondition && strings.Contains(s.Message(), "key was revoked") {
-			return &revokedKeyError{err}
-		}
-		return fmt.Errorf("registering the registry key with Cloud: %w", err)
-	}
-	if resp.GetKeyId() != keyID {
-		return fmt.Errorf("Cloud registered registry key %q, not this machine's %q", resp.GetKeyId(), keyID)
-	}
-	auth.RegistryKeyID = keyID
-	return nil
-}
-
-// sessionRegistryKey returns the session's registry key, generating one (and
-// clearing the bound marker) when the session has none.
-func sessionRegistryKey(auth *config.AuthConfig) (hpke.PrivateKey, error) {
-	stored, err := auth.RegistryKey()
-	if err != nil {
-		return nil, fmt.Errorf("loading the registry key: %w", err)
-	}
-	if stored == "" {
-		priv, err := registrycrypto.KEM.GenerateKey()
-		if err != nil {
-			return nil, err
-		}
-		raw, err := priv.Bytes()
-		if err != nil {
-			return nil, err
-		}
-		auth.RegistryPrivateKey, auth.RegistryKeyID = base64.StdEncoding.EncodeToString(raw), ""
-		return priv, nil
-	}
-	raw, err := base64.StdEncoding.DecodeString(stored)
-	if err != nil {
-		return nil, errors.New("stored registry key is invalid; run 'wendy registry key rotate'")
-	}
-	priv, err := registrycrypto.KEM.NewPrivateKey(raw)
-	if err != nil {
-		return nil, errors.New("stored registry key is invalid; run 'wendy registry key rotate'")
-	}
-	return priv, nil
 }
 
 // persistRegistryKey writes the session's registry key and bound marker back

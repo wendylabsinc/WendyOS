@@ -87,7 +87,7 @@ func TestAgentRPCsAndStreamCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := New()
+	b := newTestBackend()
 	b.conn = grpcclient.NewFromConn(conn)
 	b.life, b.stop = context.WithCancel(context.Background())
 	b.session = 3
@@ -231,7 +231,7 @@ func TestAgentRPCsAndStreamCancellation(t *testing.T) {
 	}
 }
 func TestBackpressureCancellation(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	ctx, cancel := context.WithCancel(context.Background())
 	for i := 0; i < cap(b.events); i++ {
 		b.emit(ctx, Event{Kind: EventVideo, Session: 1, Stream: 2, Bytes: []byte{1}})
@@ -261,7 +261,7 @@ func (f *fakeAgent) StreamLogs(req *pb.StreamLogsRequest, stream grpc.ServerStre
 }
 
 func TestUnpinRetryIsBoundToFailedSelection(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	b.pinSelector, b.pinTarget = "ci-iq8.local:50052", "ci-iq8.local"
 	var cleared string
 	b.unpinDevice = func(target string) error { cleared = target; return nil }
@@ -297,7 +297,7 @@ func TestUnpinRetryIsBoundToFailedSelection(t *testing.T) {
 }
 
 func TestNormalConnectClearsOldRecovery(t *testing.T) {
-	b := New()
+	b := newTestBackend()
 	b.pinSelector, b.pinTarget = "old.local", "old.local"
 	b.connectDevice = func(context.Context, string) (*grpcclient.AgentConnection, error) {
 		return nil, status.Error(codes.Unavailable, "fixture offline")
@@ -343,7 +343,7 @@ func TestCameraWallIndependentStreams(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := New()
+	b := newTestBackend()
 	b.conn = grpcclient.NewFromConn(conn)
 	b.life, b.stop = context.WithCancel(context.Background())
 	b.session = 7
@@ -436,7 +436,7 @@ func TestCameraRejectsNonH264WithCodecSpecificMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := New()
+	b := newTestBackend()
 	b.conn = grpcclient.NewFromConn(conn)
 	b.life, b.stop = context.WithCancel(context.Background())
 	b.session = 4

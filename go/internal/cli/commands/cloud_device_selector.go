@@ -9,6 +9,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudroster"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
@@ -22,12 +23,7 @@ type cloudDeviceSelector cloudsession.Selector
 func (s cloudDeviceSelector) String() string { return cloudsession.Selector(s).String() }
 
 func cloudAssetSelector(auth *config.AuthConfig, asset *cloudpb.Asset) (string, error) {
-	if auth == nil || auth.CloudGRPC == "" || cloudAuthOrgID(auth) <= 0 || asset.GetId() <= 0 {
-		return "", fmt.Errorf("cloud selector requires a cloud endpoint, organization and asset ID")
-	}
-	key := (cloudDeviceSelector{Endpoint: auth.CloudGRPC, OrgID: cloudAuthOrgID(auth), AssetID: asset.GetId()}).String()
-	_, _, err := parseCloudDeviceSelector(key)
-	return key, err
+	return cloudroster.LegacySelector(auth, asset)
 }
 
 func cloudDiscoverySelector(auth *config.AuthConfig, device cloudDiscoveryDevice) (string, error) {
@@ -120,7 +116,8 @@ func connectCloudDeviceSelector(ctx context.Context, selector cloudDeviceSelecto
 			if asset.GetId() != selector.AssetUUID {
 				continue
 			}
-			if err := requireAppTunnelDevice(ctx, auth, cloudDiscoveryDevice{v2: asset, key: asset.GetId()}); err != nil {
+			identity := cloudDiscoveryIdentity(auth, cloudDiscoveryDevice{v2: asset, key: asset.GetId()})
+			if err := cloudaccess.RequireAppTunnelDevice(ctx, identity); err != nil {
 				return nil, err
 			}
 			if isLiteCloudAsset(asset) {
@@ -145,7 +142,8 @@ func connectCloudDeviceSelector(ctx context.Context, selector cloudDeviceSelecto
 		if asset.GetId() != selector.AssetID {
 			continue
 		}
-		if err := requireAppTunnelDevice(ctx, auth, cloudDiscoveryDevice{legacy: asset, key: fmt.Sprint(asset.GetId())}); err != nil {
+		identity := cloudDiscoveryIdentity(auth, cloudDiscoveryDevice{legacy: asset, key: fmt.Sprint(asset.GetId())})
+		if err := cloudaccess.RequireAppTunnelDevice(ctx, identity); err != nil {
 			return nil, err
 		}
 		conn, err := connectDefaultCloudAssetFn(ctx, auth, asset, os.Getenv("WENDY_BROKER_URL"))

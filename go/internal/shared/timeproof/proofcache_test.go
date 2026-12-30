@@ -1,4 +1,4 @@
-package clitimesync
+package timeproof
 
 import (
 	"bytes"
@@ -135,7 +135,7 @@ func TestFetchProofPacket_FallsBackWhenOurOwnDeadlineExpires(t *testing.T) {
 	}
 }
 
-// The wire format names the server by index into timesync.Servers, so a cached
+// The wire format names the server by index into roughtime.Servers, so a cached
 // proof naming a server this build does not know cannot be re-encoded — sending
 // index 0 would have the device verify against the wrong key.
 func TestFetchProofPacket_RejectsCachedProofFromUnknownServer(t *testing.T) {

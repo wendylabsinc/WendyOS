@@ -5,10 +5,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/apptunnel"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
@@ -33,7 +35,10 @@ func TestDesktopAppTunnelConnectorPreservesOperatorAndDevice(t *testing.T) {
 	observer.Observe(identity)
 	original := grpcclient.NewFromConnWithVerifiedIdentity(nil, observer)
 	original.CertInfo = originalLeaf
-	reconnect := DesktopAppTunnelConnector(original)
+	reconnect := apptunnel.PinnedConnector(original, DesktopConnectTunnel)
+	// Delayed browser requests must retain the initial snapshot even if
+	// the connection owner drops its credentials before the first request.
+	original.CertInfo = nil
 	oldFetch, oldConnect := fetchDefaultCloudAssetsV2Fn, connectDefaultCloudAssetV2Fn
 	t.Cleanup(func() { fetchDefaultCloudAssetsV2Fn, connectDefaultCloudAssetV2Fn = oldFetch, oldConnect })
 
@@ -85,7 +90,7 @@ func TestAppTunnelOperatorPinSurvivesAuthorizationReload(t *testing.T) {
 	replacement.Certificates = []config.CertificateInfo{*localUnenrollOperatorCert(t, appTunnelTestBob)}
 	setTempConfig(t, &config.Config{Auth: []config.AuthConfig{replacement}})
 
-	scope := context.WithValue(t.Context(), cloudaccess.AppTunnelIdentityKey{}, cloudaccess.AppTunnelIdentity{Operator: appTunnelTestAlice})
+	scope := cloudaccess.AppTunnelIdentity{Operator: appTunnelTestAlice}.Context(t.Context())
 	for _, tc := range []struct {
 		name    string
 		prepare func(context.Context, *config.AuthConfig) error
@@ -95,7 +100,7 @@ func TestAppTunnelOperatorPinSurvivesAuthorizationReload(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			snapshot := original
-			if err := tc.prepare(carryTunnelSession(t.Context(), scope), &snapshot); err == nil || !strings.Contains(err.Error(), "operator changed") {
+			if err := tc.prepare(tunnelsession.Carry(t.Context(), scope), &snapshot); err == nil || !strings.Contains(err.Error(), "operator changed") {
 				t.Fatalf("auth reload accepted a different operator: %v", err)
 			}
 		})

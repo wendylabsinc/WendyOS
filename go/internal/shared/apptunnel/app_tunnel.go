@@ -39,7 +39,7 @@ func (t *appTunnelTransport) closeOwned() {
 // RenewingDialer lets a forward outlive the original certificate. The caller
 // owns initial. A successful reconnect transfers ownership of a fresh transport
 // to the forward until its users drain or ctx ends.
-func RenewingDialer(ctx context.Context, selector string, initial *grpcclient.AgentConnection, connect func(context.Context, string) (*grpcclient.AgentConnection, error), now func() time.Time) func(context.Context, int) (net.Conn, error) {
+func RenewingDialer(ctx context.Context, selector string, initial *grpcclient.AgentConnection, connect Connector, now func() time.Time) func(context.Context, int) (net.Conn, error) {
 	var mu sync.Mutex
 	current := &appTunnelTransport{agent: initial, expiry: appTunnelExpiry(initial)}
 	var pending *appTunnelRenewal

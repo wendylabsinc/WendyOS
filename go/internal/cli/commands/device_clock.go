@@ -7,9 +7,9 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	clitimesync "github.com/wendylabsinc/wendy/go/internal/cli/timesync"
 	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
 	"github.com/wendylabsinc/wendy/go/internal/shared/timefmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/timeproof"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
@@ -28,7 +28,7 @@ var clockNowFn = time.Now
 
 // fetchProofPacketFn is indirected for tests.
 var fetchProofPacketFn = func(ctx context.Context) ([]byte, error) {
-	pkt, _, err := clitimesync.FetchProofPacket(ctx)
+	pkt, _, err := timeproof.FetchProofPacket(ctx)
 	return pkt, err
 }
 
