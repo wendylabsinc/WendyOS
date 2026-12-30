@@ -143,6 +143,7 @@ const (
 type subscription struct {
 	filter func(*wendypb.WendyComMessage) bool
 	ch     chan *wendypb.WendyComMessage
+	done   <-chan struct{} // closed before unsubscribe to interrupt a blocked delivery
 }
 
 // sensorDataListener boxes a listener so registrations have an identity:
@@ -1138,12 +1139,16 @@ func (c *WendyLiteClient) roundTrip(req *wendypb.WendyComMessage, timeout time.D
 // Subscribers are notified in reverse order of subscription: the most recent
 // subscriber receives messages first.
 func (c *WendyLiteClient) subscribe(filter func(*wendypb.WendyComMessage) bool, capacity int) (*subscription, error) {
+	return c.subscribeUntil(filter, capacity, nil)
+}
+
+func (c *WendyLiteClient) subscribeUntil(filter func(*wendypb.WendyComMessage) bool, capacity int, done <-chan struct{}) (*subscription, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.readErr != nil {
 		return nil, fmt.Errorf("connection lost: %w", c.readErr)
 	}
-	s := &subscription{filter: filter, ch: make(chan *wendypb.WendyComMessage, capacity)}
+	s := &subscription{filter: filter, done: done, ch: make(chan *wendypb.WendyComMessage, capacity)}
 	c.subs = append(c.subs, s)
 	return s, nil
 }
@@ -1245,7 +1250,10 @@ func (c *WendyLiteClient) dispatch(msg *wendypb.WendyComMessage) {
 	defer c.mu.Unlock()
 	for i := len(c.subs) - 1; i >= 0; i-- {
 		if s := c.subs[i]; s.filter(msg) {
-			s.ch <- msg
+			select {
+			case s.ch <- msg:
+			case <-s.done:
+			}
 			return
 		}
 	}

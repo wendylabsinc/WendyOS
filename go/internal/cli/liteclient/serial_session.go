@@ -104,6 +104,7 @@ type foreground struct {
 	mu         sync.Mutex
 	ids        map[uint32]uint32
 	events     map[uint32]uint32
+	topology   map[uint32]uint32 // subscriptions outlive their opening response
 	frames     chan *pb.WendyComMessage
 	cancel     context.CancelFunc
 	sensors    map[uint32]bool
@@ -123,8 +124,13 @@ func (f *foreground) deliver(m *pb.WendyComMessage) bool {
 		if !ok {
 			return false
 		}
-		if f.closing[r.RequestId] && r.Result != pb.WendyComResult_WENDY_COM_RESULT_OK {
-			f.needsReset = true
+		if r.Result != pb.WendyComResult_WENDY_COM_RESULT_OK {
+			if _, opening := f.topology[r.RequestId]; opening {
+				// A rejected watch leaves no subscription to cancel.
+				delete(f.topology, r.RequestId)
+			} else if f.closing[r.RequestId] {
+				f.needsReset = true
+			}
 		}
 		delete(f.closing, r.RequestId)
 		delete(f.ids, r.RequestId)
@@ -133,6 +139,16 @@ func (f *foreground) deliver(m *pb.WendyComMessage) bool {
 		default:
 		}
 		r.RequestId = id
+	case m.GetEvent().GetMeshTopology() != nil:
+		event := m.GetEvent().GetMeshTopology()
+		id, ok := f.topology[event.RequestId]
+		if !ok {
+			return false
+		}
+		if event.Frame == nil {
+			delete(f.topology, event.RequestId)
+		}
+		event.RequestId = id
 	case m.GetEvent() != nil:
 		e := m.GetEvent()
 		id, ok := f.events[e.EventId]
@@ -169,6 +185,24 @@ func (f *foreground) prepare(c *WendyLiteClient, m *pb.WendyComMessage) error {
 		return errors.New("too many outstanding WendyCom requests")
 	}
 	id := c.requestIdGen.Add(1)
+	if cmd.GetMeshTopology().GetWatch() {
+		if len(f.topology) != 0 {
+			return errors.New("USB topology watch already active")
+		}
+		f.topology = map[uint32]uint32{id: cmd.RequestId}
+		// If the caller exits first, drain the opening response and cancel
+		// an accepted watch without resetting the shared mesh carrier.
+		f.closing[id] = true
+	}
+	if req := cmd.GetMeshTopologyCancel(); req != nil {
+		wire, ok := findWatch(f.topology, req.RequestId)
+		if !ok {
+			return errors.New("unknown USB topology watch")
+		}
+		delete(f.topology, wire)
+		req.RequestId = wire
+		f.closing[id] = true
+	}
 	f.ids[id] = cmd.RequestId
 	cmd.RequestId = id
 	if a := cmd.GetConsoleAttach(); a != nil {
@@ -220,6 +254,15 @@ func (f *foreground) prepare(c *WendyLiteClient, m *pb.WendyComMessage) error {
 	return nil
 }
 
+func findWatch(watches map[uint32]uint32, target uint32) (uint32, bool) {
+	for wire, local := range watches {
+		if local == target {
+			return wire, true
+		}
+	}
+	return 0, false
+}
+
 // A CLI interrupted during logs may have sent a final detach without waiting
 // for its reply, or exited with a console subscription still on the device.
 func (f *foreground) finishConsole(parent context.Context, c *WendyLiteClient) bool {
@@ -233,7 +276,13 @@ func (f *foreground) finishConsole(parent context.Context, c *WendyLiteClient) b
 		}
 		if len(f.ids) == 0 {
 			events := slices.Collect(maps.Keys(f.events))
+			watches := slices.Collect(maps.Keys(f.topology))
 			f.mu.Unlock()
+			for _, id := range watches {
+				if err := c.cancelTopology(ctx, id); err != nil {
+					return false
+				}
+			}
 			for _, id := range events {
 				if err := c.sendConsoleDetach(ctx, id, false); err != nil {
 					return false
