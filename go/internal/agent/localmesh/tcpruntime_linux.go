@@ -107,6 +107,7 @@ func runTCPConfigWithNode(parent context.Context, configDir string, id TCPIdenti
 		return err
 	}
 	node.SetNameSource(id.NameSource)
+	cfg.advertiseWiFiProvisioningReview(&node.advertisement)
 	if id.Agent != nil {
 		metadata := *id.Agent
 		node.advertisement.Agent = &metadata
