@@ -7,16 +7,14 @@ import (
 	"io"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/telemetry"
+
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-// logStreamReceiver is the part of a StreamLogs client stream that
-// consumeLogStream reads. Tests substitute a scripted fake.
-type logStreamReceiver interface {
-	Recv() (*agentpb.StreamLogsResponse, error)
-}
+type logStreamReceiver = telemetry.LogStream
 
 // A reconnected stream that stayed open this long has recovered, even when a
 // quiet app sent nothing over it. A var so tests can shrink it.
@@ -199,15 +197,8 @@ func noFollowHint(res logReplayResult, tail int32) string {
 // background Recv on the !follow path.
 func consumeLogStream(ctx context.Context, stream logStreamReceiver, follow bool, handle func(*agentpb.StreamLogsResponse)) (logReplayResult, error) {
 	if follow {
-		for {
-			resp, err := stream.Recv()
-			if err != nil {
-				return logReplayResult{}, logStreamEndErr(ctx, err)
-			}
-			handle(resp)
-		}
+		return logReplayResult{}, logStreamEndErr(ctx, telemetry.Follow(ctx, stream, handle))
 	}
-
 	type frame struct {
 		resp *agentpb.StreamLogsResponse
 		err  error
