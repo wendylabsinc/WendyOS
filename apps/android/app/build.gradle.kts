@@ -4,6 +4,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 android {
+    sourceSets["test"].resources.srcDir("../../../sdk/kotlin/sites/src/test/resources")
     sourceSets["main"].assets.srcDir("../../../go/android/app/src/main/assets")
     sourceSets["androidTest"].assets.srcDir("../../../sdk/testdata/video")
     namespace = "dev.wendy.android"
@@ -27,14 +28,9 @@ android {
     packaging { jniLibs.useLegacyPackaging = false }
     buildTypes { release { isMinifyEnabled = false } }
 }
-val buildGo by tasks.registering(Exec::class) {
-    workingDir(rootProject.projectDir)
-    commandLine("bash", "scripts/build-go.sh")
-    doNotTrackState("Go tracks transitive sources, embedded assets and toolchain changes in its build cache.")
-    outputs.dir("src/main/jniLibs")
-}
-tasks.named("preBuild").configure { dependsOn(buildGo) }
 dependencies {
+    implementation(project(":wendy-sites"))
+    implementation(project(":wendy-vpn"))
     implementation(platform("androidx.compose:compose-bom:2026.03.01"))
     implementation("androidx.activity:activity-compose:1.12.1")
     implementation("androidx.compose.material3:material3")

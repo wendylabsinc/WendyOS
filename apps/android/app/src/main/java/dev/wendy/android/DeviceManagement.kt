@@ -1,5 +1,11 @@
 package dev.wendy.android
 
+import dev.wendy.kit.*
+import dev.wendy.ui.*
+import dev.wendy.sites.*
+import dev.wendy.vpn.*
+import dev.wendy.kit.DiscoveredDevice as Device
+
 import android.view.WindowManager
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
@@ -14,7 +20,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -136,20 +142,7 @@ private fun LocalResetPage(model: WendyModel, device: Device, session: Long, acc
     }
 }
 
-/** What the OS update page shows from a MobileOSUpdate snapshot (iOS OSUpdateSnapshot). */
-data class OSUpdateProgress(val running: Boolean, val phase: String, val fraction: Float?, val restartRequired: Boolean, val error: String) {
-    companion object {
-        fun parse(snapshot: JSONObject?): OSUpdateProgress {
-            val install = snapshot?.child("install") ?: JSONObject()
-            val status = snapshot?.child("status") ?: JSONObject()
-            val percent = install.optLong("percent", -1)
-            // An installed update waits for a restart until the agent records a newer result; protojson writes int64 as a string.
-            val restart = status.child("engineStatus").optJSONObject("pending") != null ||
-                install.flag("rebootRequired") && (status.text("createdAtUnix").toLongOrNull() ?: 0L) <= install.number("baseline")
-            return OSUpdateProgress(install.flag("active"), install.text("phase"), if (percent in 0L..100L) percent / 100f else null, restart, install.text("error"))
-        }
-    }
-}
+internal typealias OSUpdateProgress = dev.wendy.kit.OSUpdateProgress
 
 /** Install an OS artifact and follow the agent's status (iOS DeviceOSUpdateView). */
 @Composable
@@ -157,7 +150,13 @@ private fun OSUpdatePage(model: WendyModel, device: Device, session: Long) {
     val sameSession = isCurrent(model, session)
     val scope = rememberCoroutineScope()
     val activity = androidx.activity.compose.LocalActivity.current
-    var snapshot by remember { mutableStateOf<JSONObject?>(null) }
+    if (!sameSession) {
+        PageColumn { deviceChanged(device) }
+        return
+    }
+    val updates = remember(model.backend, session) { OSUpdates(PreviewTransport(model.backend::call), session) }
+    val snapshot by updates.state.collectAsStateWithLifecycle()
+    var interrupted by remember(updates) { mutableStateOf(false) }
     var info by remember { mutableStateOf<JSONObject?>(null) }
     var artifact by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -166,45 +165,40 @@ private fun OSUpdatePage(model: WendyModel, device: Device, session: Long) {
     var refresh by remember { mutableIntStateOf(0) }
     LaunchedEffect(session, refresh) {
         busy = true; error = null
-        try { info = model.backend.call("DeviceInfo", session).obj(); snapshot = model.backend.call("MobileOSUpdate", session, "", false).obj() }
+        try { info = model.backend.call("DeviceInfo", session).obj(); updates.refresh(); interrupted = false }
         catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message } finally { busy = false }
     }
-    val status = snapshot?.optJSONObject("status")
-    val connector = status?.optJSONObject("engineStatus")?.optString("connector").orEmpty()
-    val state = OSUpdateProgress.parse(snapshot)
+    val connector = snapshot?.connector.orEmpty()
+    val state = snapshot?.progress ?: OSUpdateProgress.parse(null)
     // Leaving Wendy closes the device connection, which stops the install, so the screen stays awake while it runs (iOS disables the idle timer).
-    val awake = state.running && sameSession
+    val awake = state.running && !interrupted
     DisposableEffect(activity, awake) {
         val window = activity?.window
         if (!awake || window == null) return@DisposableEffect onDispose {}
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
-    // Follows the install until it ends (iOS monitor). Only the connection that started it reports progress.
-    LaunchedEffect(session, state.running) {
+    LaunchedEffect(updates, state.operationId, state.running, refresh) {
+        val id = state.operationId ?: return@LaunchedEffect
         if (!state.running) return@LaunchedEffect
-        while (true) {
-            delay(3_000)
-            try {
-                val value = model.backend.call("MobileOSUpdate", session, "", false).obj()
-                snapshot = value
-                if (!OSUpdateProgress.parse(value).running) return@LaunchedEffect
-            } catch (e: CancellationException) { throw e } catch (_: Exception) {
-                snapshot = null; error = "Connection interrupted. Reconnect to this device and reopen OS update to verify its result."
-                return@LaunchedEffect
-            }
+        try {
+            updates.follow(id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            interrupted = true
+            error = "Connection interrupted. Reconnect to this device and reopen OS update to verify its result."
         }
     }
     PageColumn {
-        if (!sameSession) deviceChanged(device)
         formSection("Operating system") {
             LabeledRow("Device", device.title)
             info?.let { LabeledRow("Installed", it.text("os_version", "os")) }
-            status?.optString("newOsVersion")?.takeIf { it.isNotEmpty() }?.let { LabeledRow("Target version", it) }
-            snapshot?.optJSONObject("install")?.let { TechnicalDetails(it, "Install progress") }
-            status?.let { TechnicalDetails(it, "Agent status") }
+            snapshot?.targetVersion?.takeIf { it.isNotEmpty() }?.let { LabeledRow("Target version", it) }
+            snapshot?.installDetails()?.let { TechnicalDetails(it, "Install progress") }
+            snapshot?.statusDetails()?.let { TechnicalDetails(it, "Agent status") }
         }
-        if (state.running) formSection("Updating") {
+        if (state.running && !interrupted) formSection("Updating") {
             Text(state.phase.replaceFirstChar { it.uppercase() }.ifEmpty { "Updating" }, Modifier.padding(vertical = 6.dp))
             val fraction = state.fraction
             if (fraction != null) LinearProgressIndicator(progress = { fraction }, Modifier.fillMaxWidth()) else LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -227,7 +221,7 @@ private fun OSUpdatePage(model: WendyModel, device: Device, session: Long) {
         confirm = false
         scope.launch {
             busy = true; error = null
-            try { snapshot = model.backend.call("MobileOSUpdate", session, artifact.trim(), true).obj() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message } finally { busy = false }
+            try { updates.install(artifact) } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message } finally { busy = false }
         }
     }
 }

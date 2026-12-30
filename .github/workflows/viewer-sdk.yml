@@ -1,0 +1,75 @@
+name: Camera viewer SDKs
+on:
+  pull_request:
+    paths: &inputs
+      - 'go.mod'
+      - 'go.sum'
+      - 'go/**'
+      - '!go/apps/**'
+      - '!go/internal/agent/**'
+      - '!go/internal/cli/**'
+      - '!go/internal/native/**'
+      - 'sdk/**'
+      - '.github/actions/setup-go-ci/**'
+      - '.github/scripts/test-viewer-sdk.sh'
+      - '.github/workflows/viewer-sdk.yml'
+  push:
+    branches: [main]
+    paths: *inputs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: viewer-sdk-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  isolated:
+    name: Independent ${{ matrix.sdk }} viewer
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sdk: go
+            runner: ubuntu-latest
+          - sdk: kotlin
+            runner: ubuntu-latest
+          - sdk: swift
+            runner: macos-26
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-go-ci
+        with:
+          cache-name: viewer-${{ matrix.sdk }}
+      - name: Select Java and install Android toolchain
+        if: matrix.sdk == 'kotlin'
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;29.0.14206865'
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+      - name: Create Android test emulator
+        if: matrix.sdk == 'kotlin'
+        run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          image='system-images;android-35;google_apis;x86_64'
+          "$tools/sdkmanager" emulator "$image"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/orchard-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          "$tools/avdmanager" create avd --name Orchard --package "$image" <<<no
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx Orchard
+          echo "VIEWER_AVD=Orchard" >> "$GITHUB_ENV"
+      - name: Install XcodeGen
+        if: matrix.sdk == 'swift'
+        run: brew install xcodegen cmake ninja
+      - name: Test without product sources
+        run: bash .github/scripts/test-viewer-sdk.sh "${{ matrix.sdk }}"

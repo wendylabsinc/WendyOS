@@ -1,5 +1,10 @@
 package dev.wendy.android
 
+import dev.wendy.kit.*
+import dev.wendy.ui.*
+import dev.wendy.sites.*
+import dev.wendy.vpn.*
+
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.*
@@ -9,7 +14,6 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -19,9 +23,11 @@ import org.junit.runner.RunWith
 class RecordingTimelineTest {
     @get:Rule val compose = createComposeRule()
 
-    private val snapshot = RecordingSnapshot(JSONObject("""{"Start":0,"End":10000000000,
-        "Tracks":[{"ID":"temp","Name":"Temperature","Kind":"numeric"}],
-        "Samples":[{"Track":"temp","Time":1000000000,"Value":1,"HasValue":true},{"Track":"temp","Time":9000000000,"Value":2,"HasValue":true}]}"""))
+    private val snapshot = RecordingSnapshot(RecordingPlayback(
+        start = 0.0, end = 10.0,
+        tracks = listOf(RecordingTrack("temp", "Temperature", "numeric")),
+        samples = listOf(RecordingSample("temp", 1.0, value = 1.0), RecordingSample("temp", 9.0, value = 2.0)),
+    ))
 
     private fun show(): Pair<MutableState<TimelineViewport>, MutableState<Double>> {
         val viewport = mutableStateOf(TimelineViewport.fitted(0.0, 10.0))

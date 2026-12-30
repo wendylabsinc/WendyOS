@@ -1,0 +1,2 @@
+-keep class dev.wendy.kit.Bridge { *; }
+-keep class dev.wendy.kit.CredentialStoreCallbacks { *; }

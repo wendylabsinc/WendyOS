@@ -1,5 +1,11 @@
 package dev.wendy.android
 
+import dev.wendy.kit.*
+import dev.wendy.ui.*
+import dev.wendy.sites.*
+import dev.wendy.vpn.*
+import dev.wendy.kit.DiscoveredDevice as Device
+
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -90,9 +96,6 @@ data class HomeWidget(
         }
     }
 }
-
-/** Stable widget identity for a device across Nearby and Cloud (iOS HomeWidgetDevice uses recordingDeviceID). */
-fun widgetDeviceID(device: Device) = recordingDeviceID(device).ifEmpty { device.selector }
 
 /** Where one widget sits on the four-column grid; Small is 2×2, Medium 4×2, Large 4×4 (iOS HomeWidgetGridPlacement). */
 data class HomeWidgetPlacement(val column: Int, val row: Int, val columns: Int, val rows: Int)

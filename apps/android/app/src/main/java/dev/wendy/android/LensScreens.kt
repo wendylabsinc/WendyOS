@@ -1,5 +1,11 @@
 package dev.wendy.android
 
+import dev.wendy.kit.*
+import dev.wendy.ui.*
+import dev.wendy.sites.*
+import dev.wendy.vpn.*
+import dev.wendy.kit.DiscoveredDevice as Device
+
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -73,7 +79,7 @@ fun LensPreferenceScreen(initial: Lens = Lens.Devices, save: (Lens) -> Unit) {
 
 /** General Home: lens tiles and the widget deck (iOS MobileGeneralHome). */
 @Composable
-fun GeneralHomeScreen(model: WendyModel, widgets: HomeWidgetStore, editing: Boolean, setEditing: (Boolean) -> Unit, open: (Lens) -> Unit,
+fun GeneralHomeScreen(model: CompanionModel, widgets: HomeWidgetStore, editing: Boolean, setEditing: (Boolean) -> Unit, open: (Lens) -> Unit,
                       setup: () -> Unit, notifications: () -> Unit, recordings: () -> Unit, openDevice: (Device) -> Unit) {
     LaunchedEffect(model.account, model.organization) { setEditing(false); widgets.load(model.account, model.organization) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 96.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -94,9 +100,6 @@ fun GeneralHomeScreen(model: WendyModel, widgets: HomeWidgetStore, editing: Bool
         else LensLoading("Loading Home…")
     }
 }
-
-/** The app model for screens that only need it to draw shared chrome. */
-val LocalWendyModel = staticCompositionLocalOf<WendyModel?> { null }
 
 enum class DevicesTab(val title: String) { Home("Home"), Data("Data"), Activity("Activity") }
 
@@ -336,10 +339,12 @@ private enum class DeviceSegment(val title: String) { Apps("Apps"), Cameras("Cam
 
 /** A device: Apps, Cameras, Data, Location and Settings, with the More device tools menu (iOS MobileDeviceView). */
 @Composable
-fun DeviceLensPage(model: WendyModel, device: Device, openRecordings: () -> Unit = {}) {
+fun DeviceLensPage(model: CompanionModel, device: Device, openRecordings: () -> Unit = {}) {
     val nav = LocalNavigator.current
     val ready = model.selected?.selector == device.selector && model.session != 0L
     var segment by rememberSaveableString(DeviceSegment.Apps.name)
+    // The wall leaves composition during reconnect. Only retain its selection on this scoped device page.
+    val fullscreen = remember(device.selector, model.account, model.organization, segment) { mutableStateOf<FullscreenCamera?>(null) }
     LaunchedEffect(device.selector) { if (model.selected?.selector != device.selector || model.session == 0L) model.connect(device) }
     if (!ready) { DeviceConnectionScreen(model); return }
     if (model.lite) { LiteDeviceScreen(model); return }
@@ -348,7 +353,7 @@ fun DeviceLensPage(model: WendyModel, device: Device, openRecordings: () -> Unit
         Box(Modifier.weight(1f)) {
             when (DeviceSegment.valueOf(segment)) {
                 DeviceSegment.Apps -> DeviceAppsList(model, device)
-                DeviceSegment.Cameras -> CamerasScreen(model)
+                DeviceSegment.Cameras -> CamerasScreen(model, fullscreen)
                 DeviceSegment.Settings -> DeviceSettingsScreen(model)
                 DeviceSegment.Data -> Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
                     RecentRecordings(model, {})
