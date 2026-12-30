@@ -20,12 +20,15 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
-	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
+
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	wendymcp "github.com/wendylabsinc/wendy/go/internal/shared/mcp"
+
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -106,7 +109,7 @@ func openRelaySession(ctx context.Context, auth *config.AuthConfig) (relayStream
 	if auth.OAuthIssuer != "" {
 		// The broker dial authenticates with a copy aimed at the broker host,
 		// which cannot find its config entry to refresh: refresh this one first.
-		if err := ensureOAuthAccessToken(ctx, auth); err != nil {
+		if err := cloudaccess.EnsureCloudAccessToken(ctx, auth); err != nil {
 			return nil, nil, nil, err
 		}
 	}

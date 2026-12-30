@@ -6,10 +6,12 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -31,7 +33,7 @@ func cloudOrganizationName(ctx context.Context, auth *config.AuthConfig) string 
 	// issuer stays: it is what keeps a cnf-bound token on DPoP rather than a
 	// Bearer that Cloud rejects (WDY-3524). The margin outlasts the timeout
 	// below, so the in-call freshness check never triggers a refresh.
-	if auth.OAuthIssuer != "" && !oauthAccessTokenFreshFor(auth, 2*time.Minute) {
+	if auth.OAuthIssuer != "" && !cloudaccess.OAuthAccessTokenFreshFor(auth, 2*time.Minute) {
 		return cached
 	}
 	lookupAuth := *auth
@@ -83,7 +85,7 @@ func fetchCloudOrganizationName(ctx context.Context, auth *config.AuthConfig) st
 var listCloudOrganizationsV2 = listCloudOrganizationsV2Impl
 
 func listCloudOrganizationsV2Impl(ctx context.Context, auth *config.AuthConfig) ([]*pb.Organization, error) {
-	return (accountops.Services{Refresh: EnsureCloudAccessToken}).Organizations(ctx, auth)
+	return (accountops.Services{Refresh: cloudaccess.EnsureCloudAccessToken}).Organizations(ctx, auth)
 }
 
 // pickCloudOrgV2 shows the v2 organization picker. 'd' sets the default for

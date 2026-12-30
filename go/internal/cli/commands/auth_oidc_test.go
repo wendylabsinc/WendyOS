@@ -1,10 +1,5 @@
 package commands
 
-// Unit coverage for the OIDC primitives. The parts most worth pinning are the
-// ones whose failures are silent and intermittent: a thumbprint that is wrong
-// only when a coordinate has a leading zero byte, or a signature encoded as
-// ASN.1 instead of raw R||S.
-
 import (
 	"context"
 	"crypto/mldsa"
@@ -16,7 +11,14 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 )
+
+// Unit coverage for the OIDC primitives. The parts most worth pinning are the
+// ones whose failures are silent and intermittent: a thumbprint that is wrong
+// only when a coordinate has a leading zero byte, or a signature encoded as
+// ASN.1 instead of raw R||S.
 
 // testKey mints an operator credential. ML-DSA-65 since WDY-3032 — the DPoP
 // and token paths refuse anything else, so an EC key here would only test a
@@ -34,17 +36,17 @@ func testKey(t *testing.T) *mldsa.PrivateKey {
 // against the server silently stops matching.
 func TestJWKThumbprintMatchesRFC7638Construction(t *testing.T) {
 	key := testKey(t)
-	got, err := operatorJWKThumbprint(key)
+	got, err := cloudaccess.OperatorJWKThumbprint(key)
 	if err != nil {
-		t.Fatalf("operatorJWKThumbprint: %v", err)
+		t.Fatalf("cloudaccess.OperatorJWKThumbprint: %v", err)
 	}
 
 	// Recompute independently: canonical JSON with members in lexical order,
 	// SHA-256, base64url without padding. RFC 9964 puts "alg" in the AKP
 	// thumbprint input, unlike EC.
-	jwk, _, err := operatorPublicJWK(key)
+	jwk, _, err := cloudaccess.OperatorPublicJWK(key)
 	if err != nil {
-		t.Fatalf("operatorPublicJWK: %v", err)
+		t.Fatalf("cloudaccess.OperatorPublicJWK: %v", err)
 	}
 	canonical, err := json.Marshal(map[string]string{
 		"alg": jwk["alg"], "kty": jwk["kty"], "pub": jwk["pub"],
@@ -62,9 +64,9 @@ func TestJWKThumbprintMatchesRFC7638Construction(t *testing.T) {
 
 func TestNewDPoPProofStructure(t *testing.T) {
 	key := testKey(t)
-	proof, err := newDPoPProof(key, "POST", "https://auth.example/token", "")
+	proof, err := cloudaccess.NewDPoPProof(key, "POST", "https://auth.example/token", "")
 	if err != nil {
-		t.Fatalf("newDPoPProof: %v", err)
+		t.Fatalf("cloudaccess.NewDPoPProof: %v", err)
 	}
 	parts := strings.Split(proof, ".")
 	if len(parts) != 3 {
@@ -121,9 +123,9 @@ func TestNewDPoPProofStructure(t *testing.T) {
 
 func TestNewDPoPProofIncludesNonceWhenGiven(t *testing.T) {
 	key := testKey(t)
-	proof, err := newDPoPProof(key, "POST", "https://auth.example/token", "abc123")
+	proof, err := cloudaccess.NewDPoPProof(key, "POST", "https://auth.example/token", "abc123")
 	if err != nil {
-		t.Fatalf("newDPoPProof: %v", err)
+		t.Fatalf("cloudaccess.NewDPoPProof: %v", err)
 	}
 	payloadJSON, err := base64.RawURLEncoding.DecodeString(strings.Split(proof, ".")[1])
 	if err != nil {
@@ -140,9 +142,9 @@ func TestNewDPoPProofIncludesNonceWhenGiven(t *testing.T) {
 
 // RFC 9449 excludes query and fragment from htu.
 func TestCanonicalHTUStripsQueryAndFragment(t *testing.T) {
-	got, err := canonicalHTU("https://auth.example/realms/x/oauth2/token?a=1#frag")
+	got, err := cloudaccess.CanonicalHTU("https://auth.example/realms/x/oauth2/token?a=1#frag")
 	if err != nil {
-		t.Fatalf("canonicalHTU: %v", err)
+		t.Fatalf("cloudaccess.CanonicalHTU: %v", err)
 	}
 	if want := "https://auth.example/realms/x/oauth2/token"; got != want {
 		t.Fatalf("htu = %q, want %q", got, want)
@@ -192,28 +194,28 @@ func TestAudienceContains(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := audienceContains(tc.aud, want); got != tc.ok {
-				t.Fatalf("audienceContains(%v) = %v, want %v", tc.aud, got, tc.ok)
+			if got := cloudaccess.AudienceContains(tc.aud, want); got != tc.ok {
+				t.Fatalf("cloudaccess.AudienceContains(%v) = %v, want %v", tc.aud, got, tc.ok)
 			}
 		})
 	}
 }
 
 func TestConfirmationThumbprint(t *testing.T) {
-	if got := confirmationThumbprint(map[string]any{
+	if got := cloudaccess.ConfirmationThumbprint(map[string]any{
 		"cnf": map[string]any{"jkt": "abc"},
 	}); got != "abc" {
 		t.Fatalf("jkt = %q, want abc", got)
 	}
 	// A token with no cnf must yield "", which the login flow treats as a
 	// non-DPoP-bound client rather than a match.
-	if got := confirmationThumbprint(map[string]any{"sub": "x"}); got != "" {
+	if got := cloudaccess.ConfirmationThumbprint(map[string]any{"sub": "x"}); got != "" {
 		t.Fatalf("jkt = %q, want empty", got)
 	}
 }
 
 func TestDecodeJWTClaimsRejectsMalformed(t *testing.T) {
-	if _, err := decodeJWTClaims("not-a-jwt"); err == nil {
+	if _, err := cloudaccess.DecodeJWTClaims("not-a-jwt"); err == nil {
 		t.Fatal("expected an error for a non-JWS string")
 	}
 }
@@ -223,7 +225,7 @@ func TestDecodeJWTClaimsRejectsMalformed(t *testing.T) {
 // and the request is rejected with invalid_scope. Verified against a live
 // realm: "openid+email" fails, "openid%20email" succeeds.
 func TestBuildAuthorizeURLPercentEncodesScopeSpaces(t *testing.T) {
-	meta := &oidcProviderMetadata{AuthorizationEndpoint: "https://auth.example/realms/x/authorize"}
+	meta := &cloudaccess.OIDCProviderMetadata{AuthorizationEndpoint: "https://auth.example/realms/x/authorize"}
 	got, err := buildAuthorizeURL(meta, "wendy-cli", "http://127.0.0.1:8765/callback", "chal", "state", "nonce", defaultDevCloudResource, "")
 	if err != nil {
 		t.Fatalf("buildAuthorizeURL: %v", err)
@@ -339,7 +341,7 @@ func TestEffectiveLoginIssuerNamesCallbackMismatch(t *testing.T) {
 }
 
 func TestBuildAuthorizeURLLoginHint(t *testing.T) {
-	meta := &oidcProviderMetadata{AuthorizationEndpoint: "https://auth.example/authorize"}
+	meta := &cloudaccess.OIDCProviderMetadata{AuthorizationEndpoint: "https://auth.example/authorize"}
 	for _, hint := range []string{"", "wendy+a@example.com"} {
 		got, err := buildAuthorizeURL(meta, "wendy-cli", "http://127.0.0.1:8765/callback", "chal", "state", "nonce", "", hint)
 		if err != nil {
@@ -380,13 +382,13 @@ func TestRefreshOIDCTokenCarriesResourceAndDPoP(t *testing.T) {
 	}))
 	defer server.Close()
 
-	token, err := refreshOIDCToken(
+	token, err := cloudaccess.RefreshOIDCToken(
 		context.Background(), testKey(t),
-		&oidcProviderMetadata{TokenEndpoint: server.URL}, nil,
+		&cloudaccess.OIDCProviderMetadata{TokenEndpoint: server.URL}, nil,
 		"wendy-cli", "refresh-1", defaultDevCloudResource,
 	)
 	if err != nil {
-		t.Fatalf("refreshOIDCToken: %v", err)
+		t.Fatalf("cloudaccess.RefreshOIDCToken: %v", err)
 	}
 	if token.AccessToken != "access-2" || token.RefreshToken != "refresh-2" {
 		t.Fatalf("unexpected token response: %+v", token)

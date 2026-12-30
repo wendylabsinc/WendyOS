@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
@@ -147,7 +148,7 @@ func TestRequestPKIIdentityCertificateUsesBoundCSRFlow(t *testing.T) {
 			JWK map[string]string `json:"jwk"`
 		}
 		decodeProofPart(t, proof, 0, &header)
-		thumbprint, thumbErr := operatorJWKThumbprint(key)
+		thumbprint, thumbErr := cloudaccess.OperatorJWKThumbprint(key)
 		if thumbErr != nil {
 			t.Fatal(thumbErr)
 		}

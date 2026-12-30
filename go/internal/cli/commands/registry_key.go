@@ -15,9 +15,11 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
+
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -240,7 +242,7 @@ func sessionRegistryKey(auth *config.AuthConfig) (hpke.PrivateKey, error) {
 // persistRegistryKey writes the session's registry key and bound marker back
 // to the stored session.
 func persistRegistryKey(auth *config.AuthConfig) error {
-	unlock, err := acquireAuthRefreshLock(context.Background())
+	unlock, err := cloudaccess.AcquireAuthRefreshLock(context.Background())
 	if err != nil {
 		return err
 	}
@@ -250,7 +252,7 @@ func persistRegistryKey(auth *config.AuthConfig) error {
 		return fmt.Errorf("loading config: %w", err)
 	}
 	for i := range cfg.Auth {
-		if sameOAuthSession(&cfg.Auth[i], auth) {
+		if cloudaccess.SameOAuthSession(&cfg.Auth[i], auth) {
 			cfg.Auth[i].RegistryPrivateKey, cfg.Auth[i].RegistryKeyID = auth.RegistryPrivateKey, auth.RegistryKeyID
 			return config.Save(cfg)
 		}

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/env"
 )
 
@@ -39,7 +40,7 @@ func TestReportStaleCertificateInJSONMode(t *testing.T) {
 	var out strings.Builder
 	swapNoticeOut(t, &out)
 
-	reportStaleCertificate(errCertExpired)
+	reportStaleCertificate(cloudaccess.ErrCertExpired)
 	got := out.String()
 	if strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, "warning: ") || !strings.Contains(got, "wendy auth login") {
 		t.Errorf("stale-certificate notice = %q, want one warning line naming 'wendy auth login'", got)

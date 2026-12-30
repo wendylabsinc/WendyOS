@@ -7,10 +7,11 @@ import (
 	"os"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 
 // expiredLogin is the stored login whose operator certificate a device needs,
@@ -172,7 +173,7 @@ var renewExpiredLoginFn = renewExpiredLogin
 // holds the auth refresh lock through persistence like 'wendy auth
 // refresh-certs'.
 func renewExpiredLogin(ctx context.Context, login *expiredLogin) error {
-	unlock, err := acquireAuthRefreshLock(ctx)
+	unlock, err := cloudaccess.AcquireAuthRefreshLock(ctx)
 	if err != nil {
 		return err
 	}
@@ -195,7 +196,7 @@ func renewExpiredLogin(ctx context.Context, login *expiredLogin) error {
 	err = refreshCertsForAuthFn(ctx, auth)
 	// Issuance can fail after the refresh token rotates. Persist the session
 	// even then, so the next attempt can still use it.
-	if saveErr := persistOAuthSession(auth); err == nil {
+	if saveErr := cloudaccess.PersistOAuthSession(auth); err == nil {
 		err = saveErr
 	}
 	return err

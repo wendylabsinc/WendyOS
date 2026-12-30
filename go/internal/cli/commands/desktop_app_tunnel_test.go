@@ -5,9 +5,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
@@ -83,13 +85,13 @@ func TestAppTunnelOperatorPinSurvivesAuthorizationReload(t *testing.T) {
 	replacement.Certificates = []config.CertificateInfo{*localUnenrollOperatorCert(t, appTunnelTestBob)}
 	setTempConfig(t, &config.Config{Auth: []config.AuthConfig{replacement}})
 
-	scope := context.WithValue(t.Context(), appTunnelIdentityKey{}, appTunnelIdentity{operator: appTunnelTestAlice})
+	scope := context.WithValue(t.Context(), cloudaccess.AppTunnelIdentityKey{}, cloudaccess.AppTunnelIdentity{Operator: appTunnelTestAlice})
 	for _, tc := range []struct {
 		name    string
 		prepare func(context.Context, *config.AuthConfig) error
 	}{
 		{name: "certificate setup", prepare: prepareDefaultCloudCertificate},
-		{name: "tunnel grant token", prepare: ensureOAuthAccessToken},
+		{name: "tunnel grant token", prepare: cloudaccess.EnsureCloudAccessToken},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			snapshot := original

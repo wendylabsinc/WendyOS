@@ -22,9 +22,11 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/literelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+
 	wendypb "github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 	"google.golang.org/protobuf/proto"
 )
@@ -51,7 +53,7 @@ func TestLocalLiteDeviceInfoUsesTenantPrimaryIdentity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("WENDY_LITE_OPERATOR_CERT", "")
 			t.Setenv("WENDY_LITE_OPERATOR_KEY", "")
-			t.Setenv(renewEndpointEnv, "")
+			t.Setenv(cloudaccess.RenewEndpointEnv, "")
 			t.Setenv("WENDY_SECRET_STORE", "file")
 
 			auth, serverTLS := localLiteTestPKI(t)
@@ -243,19 +245,19 @@ func TestLocalLiteLeafUsesStoredLeafUnlessOverridden(t *testing.T) {
 }
 
 func TestLocalLiteIdentityRejectsExpiredPrimary(t *testing.T) {
-	t.Setenv(renewEndpointEnv, "")
+	t.Setenv(cloudaccess.RenewEndpointEnv, "")
 	auth := localLiteTestSession(t, "unused device CA", time.Now().Add(-time.Minute))
 	keyPEM, key := newP256KeyPEM(t)
 	auth.LiteCertificate = liteLeafPEM(t, key, auth.Certificates[0].PrincipalURI, time.Now().Add(time.Hour), true)
 	auth.LitePrivateKey = keyPEM
 	_, _, err := localLiteIdentity(context.Background(), auth)
-	if !errors.Is(err, errCertExpired) {
+	if !errors.Is(err, cloudaccess.ErrCertExpired) {
 		t.Fatalf("localLiteIdentity = %v, want expired primary rejection despite valid cached Lite leaf", err)
 	}
 }
 
 func TestLocalLiteIdentityHonorsCancellation(t *testing.T) {
-	t.Setenv(renewEndpointEnv, "")
+	t.Setenv(cloudaccess.RenewEndpointEnv, "")
 	auth := localLiteTestSession(t, "unused device CA", time.Now().Add(time.Hour))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

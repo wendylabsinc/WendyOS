@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/env"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
@@ -167,7 +168,7 @@ func TestCLIUpdateCheckPreservesRotatedOAuthSession(t *testing.T) {
 	t.Cleanup(func() { version.Version = originalVersion })
 
 	auth, calls := rotatingOAuthSession(t)
-	if err := ensureOAuthAccessToken(context.Background(), auth); err != nil {
+	if err := cloudaccess.EnsureCloudAccessToken(context.Background(), auth); err != nil {
 		t.Fatal(err)
 	}
 	checkedAt := time.Date(2026, time.September, 27, 12, 0, 0, 0, time.FixedZone("test", 2*60*60))

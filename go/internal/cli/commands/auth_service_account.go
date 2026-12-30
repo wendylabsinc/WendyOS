@@ -1,31 +1,26 @@
 package commands
 
-// Headless login for a wendy-auth service account (WDY-3421). The CLI holds
-// the account's private key and mints a DPoP-bound access token with an
-// RFC 7523 jwt-bearer assertion. There is no refresh token: an expired token
-// is replaced by minting a new assertion.
-
 import (
-	"bytes"
 	"context"
 	"crypto"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 )
 
-const jwtBearerGrantType = "urn:ietf:params:oauth:grant-type:jwt-bearer"
+// Headless login for a wendy-auth service account (WDY-3421). The CLI holds
+// the account's private key and mints a DPoP-bound access token with an
+// RFC 7523 jwt-bearer assertion. There is no refresh token: an expired token
+// is replaced by minting a new assertion.
 
 // serviceAccountKeyEnv holds the key file's contents for CI, where a secret
 // variable is easier to provide than a file.
@@ -54,87 +49,6 @@ func parseServiceAccountKey(data []byte) (*serviceAccountKey, crypto.Signer, err
 	return &key, signer, nil
 }
 
-// mintServiceAccountToken exchanges a fresh assertion for an access token at
-// the realm's token endpoint. The assertion signature is the proof of
-// possession, so the request carries no DPoP proof; wendy-auth binds the token
-// to the registered key named by kid.
-func mintServiceAccountToken(ctx context.Context, key crypto.Signer, issuer, subject, resource string) (*oidcTokenResponse, error) {
-	issuer = strings.TrimSuffix(issuer, "/")
-	meta, err := discoverOIDC(ctx, issuer)
-	if err != nil {
-		return nil, err
-	}
-	_, alg, err := operatorPublicJWK(key)
-	if err != nil {
-		return nil, err
-	}
-	kid, err := operatorJWKThumbprint(key)
-	if err != nil {
-		return nil, err
-	}
-	jti, err := randomURLSafe(16)
-	if err != nil {
-		return nil, fmt.Errorf("generating assertion jti: %w", err)
-	}
-	now := time.Now()
-	assertion, err := cloudrequest.SignJWS(key,
-		map[string]any{"alg": alg, "kid": kid},
-		map[string]any{
-			"iss": subject, "sub": subject, "aud": meta.TokenEndpoint, "jti": jti,
-			"iat": now.Unix(), "exp": now.Add(time.Minute).Unix(),
-		})
-	if err != nil {
-		return nil, fmt.Errorf("signing service-account assertion: %w", err)
-	}
-	form := url.Values{}
-	form.Set("grant_type", jwtBearerGrantType)
-	form.Set("assertion", assertion)
-	if resource != "" {
-		form.Set("resource", resource)
-	}
-	token, err := postForToken(ctx, issuer, meta.TokenEndpoint, "application/x-www-form-urlencoded", []byte(form.Encode()))
-	if err != nil {
-		return nil, fmt.Errorf("minting service-account token: %w", err)
-	}
-	if err := checkServiceAccountToken(token, kid, issuer, resource); err != nil {
-		return nil, err
-	}
-	return token, nil
-}
-
-func postForToken(ctx context.Context, issuer, endpoint, contentType string, body []byte) (*oidcTokenResponse, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", contentType)
-	resp, err := oidcHTTPClient(issuer, endpoint).Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	return parseTokenResponse(resp)
-}
-
-// checkServiceAccountToken refuses a token not bound to our key, from another
-// realm, or for another audience, before it is stored.
-func checkServiceAccountToken(token *oidcTokenResponse, kid, issuer, resource string) error {
-	claims, err := decodeJWTClaims(token.AccessToken)
-	if err != nil {
-		return fmt.Errorf("inspecting service-account access token: %w", err)
-	}
-	if confirmationThumbprint(claims) != kid {
-		return fmt.Errorf("service-account access token is not bound to this key")
-	}
-	if iss, _ := claims["iss"].(string); iss != issuer {
-		return fmt.Errorf("service-account access token issuer %q does not match %q", iss, issuer)
-	}
-	if resource != "" && !audienceContains(claims["aud"], resource) {
-		return fmt.Errorf("service-account access token audience does not include %s", resource)
-	}
-	return nil
-}
-
 type serviceAccountLoginOptions struct {
 	KeyFile   []byte
 	CloudURL  string
@@ -151,7 +65,7 @@ func performServiceAccountLogin(ctx context.Context, opts serviceAccountLoginOpt
 		return err
 	}
 	issuer := strings.TrimSuffix(key.Issuer, "/")
-	token, err := mintServiceAccountToken(ctx, signer, issuer, key.Subject, opts.Resource)
+	token, err := cloudaccess.MintServiceAccountToken(ctx, signer, issuer, key.Subject, opts.Resource)
 	if err != nil {
 		return err
 	}
@@ -165,7 +79,7 @@ func performServiceAccountLogin(ctx context.Context, opts serviceAccountLoginOpt
 		APIKey:         token.AccessToken,
 		OAuthIssuer:    issuer,
 		OAuthResource:  opts.Resource,
-		OAuthExpiresAt: tokenExpiry(token),
+		OAuthExpiresAt: cloudaccess.TokenExpiry(token),
 		DPoPPrivateKey: key.PrivateKey,
 		ServiceAccount: key.Subject,
 	})
@@ -175,30 +89,6 @@ func performServiceAccountLogin(ctx context.Context, opts serviceAccountLoginOpt
 	}
 	fmt.Println(tui.SuccessMessage(fmt.Sprintf("Signed in to %s as service account %s.", issuerRealm(issuer), key.Subject)))
 	return nil
-}
-
-func tokenExpiry(token *oidcTokenResponse) string {
-	return time.Now().Add(time.Duration(token.ExpiresIn) * time.Second).UTC().Format(time.RFC3339)
-}
-
-// remintServiceAccountSession replaces the session's access token with a newly
-// minted one and persists it. Callers hold the auth refresh lock.
-func remintServiceAccountSession(ctx context.Context, auth *config.AuthConfig) error {
-	keyPEM, err := auth.OAuthDPoPKey()
-	if err != nil {
-		return fmt.Errorf("loading service-account key: %w", err)
-	}
-	signer, err := certs.ParseSigningPrivateKeyPEM([]byte(keyPEM))
-	if err != nil {
-		return fmt.Errorf("parsing service-account key: %w", err)
-	}
-	token, err := mintServiceAccountToken(ctx, signer, auth.OAuthIssuer, auth.ServiceAccount, auth.OAuthResource)
-	if err != nil {
-		return err
-	}
-	auth.APIKey = token.AccessToken
-	auth.OAuthExpiresAt = tokenExpiry(token)
-	return persistOAuthSession(auth)
 }
 
 // enrollServiceAccount registers a new key for the service account named by a
@@ -227,16 +117,16 @@ func enrollServiceAccount(ctx context.Context, issuer, secret, outPath string) (
 	if err != nil {
 		return fmt.Errorf("parsing generated key: %w", err)
 	}
-	jwk, _, err := operatorPublicJWK(signer)
+	jwk, _, err := cloudaccess.OperatorPublicJWK(signer)
 	if err != nil {
 		return err
 	}
-	kid, err := operatorJWKThumbprint(signer)
+	kid, err := cloudaccess.OperatorJWKThumbprint(signer)
 	if err != nil {
 		return err
 	}
 	enrollURL := issuer + "/service-accounts/enroll"
-	pop, err := newDPoPProof(signer, http.MethodPost, enrollURL, "")
+	pop, err := cloudaccess.NewDPoPProof(signer, http.MethodPost, enrollURL, "")
 	if err != nil {
 		return fmt.Errorf("building enrollment proof: %w", err)
 	}
@@ -244,16 +134,16 @@ func enrollServiceAccount(ctx context.Context, issuer, secret, outPath string) (
 	if err != nil {
 		return err
 	}
-	token, err := postForToken(ctx, issuer, enrollURL, "application/json", body)
+	token, err := cloudaccess.PostForToken(ctx, issuer, enrollURL, "application/json", body)
 	if err != nil {
 		return fmt.Errorf("enrolling service account: %w", err)
 	}
 	// The enrollment response names neither the account nor the realm; both
 	// come from the access token it returns.
-	if err := checkServiceAccountToken(token, kid, issuer, ""); err != nil {
+	if err := cloudaccess.CheckServiceAccountToken(token, kid, issuer, ""); err != nil {
 		return err
 	}
-	claims, err := decodeJWTClaims(token.AccessToken)
+	claims, err := cloudaccess.DecodeJWTClaims(token.AccessToken)
 	if err != nil {
 		return err
 	}
