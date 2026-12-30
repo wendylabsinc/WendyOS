@@ -10,10 +10,12 @@
 package ble
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/binary"
 	"fmt"
 	"io"
+	"net"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/ble/central"
@@ -27,6 +29,11 @@ import (
 // needs that — and there is no higher-level timeout on this path, so the
 // deadline has to be set here.
 const agentReadTimeout = 30 * time.Second
+
+// agentHandshakeTimeout bounds the mTLS handshake. An open channel does not mean
+// an agent is behind it, and the channel itself never gives up on a silent one.
+// The agent ends a handshake after the same time. A variable for tests.
+var agentHandshakeTimeout = 30 * time.Second
 
 // DefaultL2CAPPSM is the PSM the WendyOS agent's L2CAP server listens on (see
 // agent/bluetooth/l2cap_server_linux.go, which must agree with this). It is the
@@ -59,13 +66,28 @@ func ConnectAgent(device *models.BluetoothDevice, tlsConfig *tls.Config) (*Agent
 		return nil, fmt.Errorf("opening L2CAP channel (PSM %d): %w", psm, err)
 	}
 
-	tlsConn := tls.Client(central.NewL2CAPStream(conn), tlsConfig)
-	if err := tlsConn.Handshake(); err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("BLE mTLS handshake: %w", err)
+	tlsConn, err := handshakeAgent(central.NewL2CAPStream(conn), tlsConfig)
+	if err != nil {
+		return nil, err
 	}
 
 	return &AgentClient{conn: conn, tlsConn: tlsConn}, nil
+}
+
+// handshakeAgent authenticates both sides over channel, which it closes on
+// failure.
+func handshakeAgent(channel net.Conn, tlsConfig *tls.Config) (*tls.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), agentHandshakeTimeout)
+	defer cancel()
+	tlsConn := tls.Client(channel, tlsConfig)
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		channel.Close()
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("the device did not finish connecting over Bluetooth within %s: %w", agentHandshakeTimeout, err)
+		}
+		return nil, fmt.Errorf("BLE mTLS handshake: %w", err)
+	}
+	return tlsConn, nil
 }
 
 // Close disconnects the BLE connection.
