@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/t234"
+	diskpart "github.com/wendylabsinc/wendy/go/internal/shared/partition"
 )
 
 // A Thor flash writes only the partitions FileToFlash.txt has a row for. The
@@ -24,7 +24,7 @@ import (
 // board would come back as the old enrolled device with its old apps.
 //
 // So the flash clears the start and end of every partition it has no row
-// for. The rule and the windows are the Orin writer's (t234.StaleExtents):
+// for. The rule and the windows are the Orin writer's (diskpart.StaleExtents):
 // they hold every signature that makes first boot reuse a partition, and
 // first boot then finds `data` blank and formats it. The old filesystem's
 // backup superblocks lie between the windows and are left, as on Orin: blkid
@@ -67,7 +67,7 @@ const primaryGPT = "primary_gpt"
 type staleTarget struct {
 	device  string
 	layout  gptLayout
-	written []t234.Extent
+	written []diskpart.Extent
 }
 
 // planStaleClear works out, from the package alone, where each disk of the
@@ -92,7 +92,7 @@ func planStaleClear(imagesDir string, parts []partition) ([]staleTarget, error) 
 		}
 		// A row's whole range is the flash's: resize2fs grows a filesystem
 		// to the end of its partition after the image is written.
-		targets[i].written = append(targets[i].written, t234.Extent{Start: p.Start, End: p.Start + p.Size})
+		targets[i].written = append(targets[i].written, diskpart.Extent{Start: p.Start, End: p.Start + p.Size})
 		if p.Name != primaryGPT {
 			continue
 		}
@@ -132,16 +132,16 @@ const gptImageMax = 1 << 20
 // sectors: the start and end of each partition, less what the flash writes.
 // Nothing at or past the backup GPT is returned. A diskSize of 0 is a disk
 // whose size is not known (a dry run); the end of the disk is then left out.
-func (t staleTarget) extents(diskSize int64) []t234.Extent {
+func (t staleTarget) extents(diskSize int64) []diskpart.Extent {
 	sector := t.layout.sectorSize
 	limit := int64(math.MaxInt64)
 	if diskSize > 0 {
 		limit = diskSize/sector*sector - t.layout.backupBytes
 	}
-	var parts []t234.Extent
+	var parts []diskpart.Extent
 	var last gptPartition
 	for _, p := range t.layout.partitions {
-		x := t234.Extent{Start: p.start, End: min(p.end, limit)}
+		x := diskpart.Extent{Start: p.start, End: min(p.end, limit)}
 		if x.End <= x.Start {
 			continue
 		}
@@ -152,10 +152,10 @@ func (t staleTarget) extents(diskSize int64) []t234.Extent {
 	}
 	// First boot grows the final data partition to the backup GPT.
 	if diskSize > 0 && last.name == "data" && last.end < limit {
-		parts = append(parts, t234.Extent{Start: last.start, End: limit})
+		parts = append(parts, diskpart.Extent{Start: last.start, End: limit})
 	}
-	var out []t234.Extent
-	for _, x := range t234.StaleExtents(parts, t.written) {
+	var out []diskpart.Extent
+	for _, x := range diskpart.StaleExtents(parts, t.written) {
 		x.Start = (x.Start + sector - 1) / sector * sector
 		x.End = x.End / sector * sector
 		if x.Start < x.End {
@@ -237,7 +237,7 @@ func (e *engine) deviceSize(dev string) (int64, error) {
 // written through nvdd, and checked by its md5 read-back, exactly as the
 // flash writes and checks its images; nvdd is a closed tool, so the check is
 // what shows the zeros reached the disk.
-func (e *engine) clearExtent(dev string, x t234.Extent) error {
+func (e *engine) clearExtent(dev string, x diskpart.Extent) error {
 	if err := e.streamFill(partition{Device: dev}, "stale", x.Start, x.End-x.Start, [4]byte{}); err != nil {
 		return err
 	}

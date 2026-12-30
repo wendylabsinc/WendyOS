@@ -108,9 +108,9 @@ func TestInstallAgentImageArchitecture(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var layout *imageGPT
 			if tc.parts != nil {
-				layout = &imageGPT{table: &gpt.Table{}}
+				layout = &imageGPT{Table: &gpt.Table{}}
 				for _, typ := range tc.parts {
-					layout.table.Partitions = append(layout.table.Partitions, &gpt.Partition{Type: typ})
+					layout.Table.Partitions = append(layout.Table.Partitions, &gpt.Partition{Type: typ})
 				}
 			}
 			err := (&localInstallAgent{arch: tc.binaryArch}).checkImage(layout, tc.device)

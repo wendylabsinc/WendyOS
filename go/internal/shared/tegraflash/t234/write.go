@@ -15,6 +15,8 @@ import (
 	"github.com/diskfs/go-diskfs/filesystem/ext4"
 	"github.com/diskfs/go-diskfs/filesystem/fat32"
 	"golang.org/x/sync/errgroup"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/partition"
 )
 
 // This file is the body of the hidden `wendy __t234-write` helper: it runs as
@@ -169,10 +171,10 @@ func writePlan(opts WriterOptions) error {
 	// is what the stale-data clear below must leave alone. copyFileAt pads an
 	// image's last sector with zeros, so the image fills whole sectors.
 	var total, done int64
-	var parts, written []Extent
+	var parts, written []partition.Extent
 	for _, p := range resolved.Partitions {
 		start := p.StartSector * sectorSize
-		parts = append(parts, Extent{start, start + p.SizeSectors*sectorSize})
+		parts = append(parts, partition.Extent{Start: start, End: start + p.SizeSectors*sectorSize})
 		if p.File == "" {
 			continue
 		}
@@ -185,7 +187,7 @@ func writePlan(opts WriterOptions) error {
 				p.Name, p.File, st.Size(), p.SizeSectors*sectorSize)
 		}
 		total += st.Size()
-		written = append(written, Extent{start, start + (st.Size()+sectorSize-1)/sectorSize*sectorSize})
+		written = append(written, partition.Extent{Start: start, End: start + (st.Size()+sectorSize-1)/sectorSize*sectorSize})
 	}
 
 	// Partition images first, GPT last: the disk only presents a valid
@@ -206,9 +208,9 @@ func writePlan(opts WriterOptions) error {
 	// Clear what the previous installation left where this layout writes no
 	// image: `data` and UDA have none, so without this the old /data
 	// filesystem, and the device identity on it, survive the flash (see
-	// StaleExtents). Before the blank filesystems below, which then land on
+	// partition.StaleExtents). Before the blank filesystems below, which then land on
 	// cleared space, and before the GPT, like every other write.
-	if err := ZeroExtents(dev, StaleExtents(parts, written), sectorSize); err != nil {
+	if err := partition.ZeroExtents(dev, partition.StaleExtents(parts, written), sectorSize); err != nil {
 		return fmt.Errorf("clearing stale partition data: %w", err)
 	}
 	// Create explicitly-requested blank filesystems directly at their partition

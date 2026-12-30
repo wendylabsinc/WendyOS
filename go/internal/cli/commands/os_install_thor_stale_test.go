@@ -16,9 +16,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/partition"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashengine"
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashpack"
-	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/t234"
 )
 
 // fakeThorGadget stands in for a Thor's flashing gadget: it keeps what is
@@ -133,18 +133,18 @@ func TestThorInstallJobClearsThePreviousInstallation(t *testing.T) {
 		t.Errorf("checkpoints %v; want the write boundary once", phases)
 	}
 
-	var cleared []t234.Extent
+	var cleared []partition.Extent
 	lastClear := -1
 	for _, w := range gadget.writes {
 		if w.zeros {
-			cleared, lastClear = append(cleared, t234.Extent{Start: w.start, End: w.end}), w.seq
+			cleared, lastClear = append(cleared, partition.Extent{Start: w.start, End: w.end}), w.seq
 		}
 	}
 	diskEnd := int64(disk - 33*512)
-	want := []t234.Extent{
-		{Start: staleDataStart, End: staleDataStart + t234.StaleHeadBytes}, // where the old filesystem starts
-		{Start: staleDataEnd - t234.StaleTailBytes, End: staleDataEnd},     // data's end as the layout sizes it
-		{Start: diskEnd - t234.StaleTailBytes, End: diskEnd},               // data's end once first boot has grown it
+	want := []partition.Extent{
+		{Start: staleDataStart, End: staleDataStart + partition.StaleHeadBytes}, // where the old filesystem starts
+		{Start: staleDataEnd - partition.StaleTailBytes, End: staleDataEnd},     // data's end as the layout sizes it
+		{Start: diskEnd - partition.StaleTailBytes, End: diskEnd},               // data's end once first boot has grown it
 	}
 	if !slices.Equal(cleared, want) {
 		t.Fatalf("cleared %v, want %v", cleared, want)

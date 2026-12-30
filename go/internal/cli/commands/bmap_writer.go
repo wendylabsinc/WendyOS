@@ -2,55 +2,22 @@ package commands
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"net/http"
 	"os"
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
+	"github.com/wendylabsinc/wendy/go/internal/shared/mediawrite"
 )
 
-// downloadBmap fetches a (small) .bmap XML file to dst. The bmap is tiny, so a
-// single GET with a short timeout is sufficient. Any failure is the caller's
-// cue to fall back to dd. The download is atomic: data is written to a
-// temporary file and renamed into place only on success, so an interrupted
-// download never leaves a corrupt file for a later run to parse.
 func downloadBmap(url, dst string) error {
-	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := client.Get(url)
-	if err != nil {
-		return fmt.Errorf("fetching bmap: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("bmap returned status %d", resp.StatusCode)
-	}
-
-	tmp := dst + ".tmp"
-	f, err := os.Create(tmp)
-	if err != nil {
-		return fmt.Errorf("creating bmap file: %w", err)
-	}
-	if _, err := io.Copy(f, io.LimitReader(resp.Body, 64<<20)); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return fmt.Errorf("writing bmap file: %w", err)
-	}
-	if err := f.Close(); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("closing bmap file: %w", err)
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("finalizing bmap file: %w", err)
-	}
-	return nil
+	return mediawrite.DownloadMap(context.Background(), url, dst)
 }
 
 // countingWriter wraps an io.Writer and reports cumulative bytes written via
@@ -140,9 +107,6 @@ func validateDeviceTarget(path string) error {
 // when positive, is the end of a drive smaller than the image (see imageFit):
 // mapped bytes past it are read and verified but not written.
 func runBmapWriteSeekable(devicePath, bmapPath, sourcePath string, writers int, writeLimit int64, stdout io.Writer) (retErr error) {
-	if writers > 0 {
-		bmapWriteConcurrency = writers
-	}
 	if err := validateDeviceTarget(devicePath); err != nil {
 		return err
 	}
@@ -150,7 +114,7 @@ func runBmapWriteSeekable(devicePath, bmapPath, sourcePath string, writers int, 
 	if err != nil {
 		return fmt.Errorf("reading bmap: %w", err)
 	}
-	b, err := parseBmap(data)
+	b, err := mediawrite.ParseBmap(data)
 	if err != nil {
 		return err
 	}
@@ -176,7 +140,7 @@ func runBmapWriteSeekable(devicePath, bmapPath, sourcePath string, writers int, 
 		}
 	}()
 	emit := func(n int64) { fmt.Fprintf(stdout, "%d\n", n) }
-	if err := applyBmapSeekable(si, clipWrites(dev, writeLimit), b, emit); err != nil {
+	if err := (mediawrite.BmapWriter{Writers: writers}).ApplySeekable(si, mediawrite.ClipWrites(dev, writeLimit), b, emit); err != nil {
 		return err
 	}
 	if err := dev.Sync(); err != nil && !errors.Is(err, syscall.ENOTTY) {
@@ -212,7 +176,7 @@ func runBmapWrite(devicePath, bmapPath string, image io.Reader, writeLimit int64
 	if err != nil {
 		return fmt.Errorf("reading bmap: %w", err)
 	}
-	b, err := parseBmap(data)
+	b, err := mediawrite.ParseBmap(data)
 	if err != nil {
 		return err
 	}
@@ -225,7 +189,7 @@ func runBmapWrite(devicePath, bmapPath string, image io.Reader, writeLimit int64
 			retErr = fmt.Errorf("closing device %s: %w", devicePath, closeErr)
 		}
 	}()
-	if err := applyBmap(image, clipWrites(dev, writeLimit), b, func(int64) {}); err != nil {
+	if err := (mediawrite.BmapWriter{}).Apply(image, mediawrite.ClipWrites(dev, writeLimit), b, func(int64) {}); err != nil {
 		return err
 	}
 	// Flush to media. fsync works on Linux block devices, but macOS raw

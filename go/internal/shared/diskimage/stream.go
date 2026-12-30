@@ -4,6 +4,7 @@ package diskimage
 import (
 	"archive/zip"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -115,10 +116,14 @@ type Stream struct {
 // the size is already known or the source is not measurable. progress
 // receives (compressedBytesRead, compressedTotal).
 func (s *Stream) MeasureUncompressedSize(progress func(read, total int64)) error {
+	return s.MeasureUncompressedSizeContext(context.Background(), progress)
+}
+
+func (s *Stream) MeasureUncompressedSizeContext(ctx context.Context, progress func(read, total int64)) error {
 	if s.UncompressedSize > 0 || s.SourcePath == "" {
 		return nil
 	}
-	size, err := MeasureGzipImage(s.SourcePath, progress)
+	size, err := measureGzipImage(ctx, s.SourcePath, progress)
 	if err != nil {
 		return err
 	}
@@ -134,6 +139,10 @@ func (s *Stream) MeasureUncompressedSize(progress func(read, total int64)) error
 // images. The pass is CPU-bound and costs a few tens of seconds for a
 // multi-GiB image, against minutes of disk writing.
 func MeasureGzipImage(path string, progress func(read, total int64)) (int64, error) {
+	return measureGzipImage(context.Background(), path, progress)
+}
+
+func measureGzipImage(ctx context.Context, path string, progress func(read, total int64)) (int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, fmt.Errorf("opening gzip image: %w", err)
@@ -154,6 +163,9 @@ func MeasureGzipImage(path string, progress func(read, total int64)) (int64, err
 	var size int64
 	buf := make([]byte, 1<<20)
 	for {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 		n, readErr := gr.Read(buf)
 		size += int64(n)
 		if progress != nil && n > 0 {

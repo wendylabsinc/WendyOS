@@ -22,6 +22,8 @@ import (
 	"unicode"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/agentdial"
+	"github.com/wendylabsinc/wendy/go/internal/shared/hostmedia"
+	"github.com/wendylabsinc/wendy/go/internal/shared/mediawrite"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
@@ -349,44 +351,44 @@ func runOSInstallDirect(ctx context.Context, imagePath string, driveID string, f
 	defer stream.Close()
 
 	if stream.UncompressedSize == 0 && stream.SourcePath != "" {
-		if err := measureImageWithProgress(stream); err != nil {
+		if err := measureImageWithProgress(ctx, stream); err != nil {
 			if errors.Is(err, context.Canceled) {
 				return err
 			}
 			fmt.Printf("Could not determine image size: %v\n", err)
 		}
 	}
-	layout := peekGPT(stream)
-	if err := agent.checkImage(layout, ""); err != nil {
-		return err
+	var writeStart time.Time
+	writer := mediawrite.Installer{
+		Capacity: targetDrive.SizeBytes,
+		Check:    func(g *imageGPT) error { return agent.checkImage(g, "") },
+		Prepare: func() error {
+			activationStep(ctx, "flash", map[string]string{"target_selected": "true"})
+			if hint := elevationHint(); hint != "" {
+				installNote(os.Stdout, "%s", hint)
+			}
+			return unmountBeforeWrite(*targetDrive)
+		},
+		Write: func(a mediawrite.Attempt) error {
+			installNote(os.Stdout, "Writing image to %s...", targetDrive.DevicePath)
+			writeStart = time.Now()
+			if err := writeImageToDisk(ctx, a.Reader, a.Size, *targetDrive, a.Fit, nil); err != nil {
+				return fmt.Errorf("writing image: %w", err)
+			}
+			return nil
+		},
 	}
-	fit, err := fitImageToDrive(stream.UncompressedSize, layout, *targetDrive)
+	total, err := writer.Install(ctx, mediawrite.Source{Stream: stream})
 	if err != nil {
-		return err
+		return describeDriveError(*targetDrive, err)
 	}
-
-	activationStep(ctx, "flash", map[string]string{"target_selected": "true"})
-	if hint := elevationHint(); hint != "" {
-		installNote(os.Stdout, "%s", hint)
-	}
-	if err := unmountBeforeWrite(*targetDrive); err != nil {
-		return err
-	}
-	// This mode has no progress bar; say what the long write is doing.
-	installNote(os.Stdout, "Writing image to %s...", targetDrive.DevicePath)
-	writeStart := time.Now()
-	if err := writeImageToDisk(stream, stream.UncompressedSize, *targetDrive, fit, nil); err != nil {
-		return fmt.Errorf("writing image: %w", err)
-	}
-	installDone(os.Stdout, "Image written", writtenDetail(fit.sequentialTotal(stream.UncompressedSize), time.Since(writeStart)))
+	installDone(os.Stdout, "Image written", writtenDetail(total, time.Since(writeStart)))
 	if agent != nil {
-		updated, attached, err := provisionConfigWithRetry(ctx, *targetDrive, nil, "", nil, true, agentSeed{local: agent})
-		var ejectErr error
-		if attached {
-			markFATVolumes(updated)
-			ejectErr = ejectDisk(updated)
-		}
-		err, stillMounted := splitStillMounted(err)
+		done := hostmedia.Finish(*targetDrive, func(d drive) (drive, bool, error) {
+			return provisionConfigWithRetry(ctx, d, nil, "", nil, true, agentSeed{local: agent})
+		}, releaseWrittenDrive)
+		updated, ejectErr := done.Target, done.ReleaseErr
+		err, stillMounted := splitStillMounted(done.ProvisionErr)
 		if err != nil {
 			return errors.Join(fmt.Errorf("the OS image was written, but --binary could not be installed: %w", err), ejectErr)
 		}
@@ -1121,217 +1123,46 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 	// A stream is only opened when the seekable path is not used; for a
 	// compressed stream, measure the size when no bmap is used (a usable bmap's
 	// ImageSize is the exact total).
-	src, err := resolveFlashSource(deviceKey, selectedVersion, storage, imgInfo, noBmap)
+	src, err := resolveFlashSource(ctx, deviceKey, selectedVersion, storage, imgInfo, noBmap)
 	if err != nil {
 		return err
 	}
-	seekableZst, seekableBmap, seekableTotal := src.seekableZst, src.seekableBmap, src.seekableTotal
-	stream, bmapPath, imageSize := src.stream, src.bmapPath, src.imageSize
-	if stream != nil {
-		defer stream.Close()
-
-		// Without a usable bmap the full image is written, so its size must be known.
-		if bmapPath == "" && stream.UncompressedSize == 0 && stream.SourcePath != "" {
-			if err := measureImageWithProgress(stream); err != nil {
+	if src.Stream != nil {
+		defer src.Stream.Close()
+		if src.MapPath == "" && src.Stream.UncompressedSize == 0 && src.Stream.SourcePath != "" {
+			if err := measureImageWithProgress(ctx, src.Stream); err != nil {
 				if errors.Is(err, context.Canceled) {
 					return err
 				}
 				fmt.Printf("Could not determine image size: %v\n", err)
 			}
 		}
-		if stream.UncompressedSize > 0 {
-			imageSize = stream.UncompressedSize
-		}
 	}
-
-	// Step 5c: Refuse a drive too small for the image before anything is
-	// written. A GPT image is measured by its partitions, not by the disk its
-	// header declares, and may then go onto a smaller drive (WDY-3974).
-	var layout *imageGPT
-	if seekableZst != "" {
-		layout = readImageGPTFrom(func() (io.ReadCloser, error) { return diskimage.OpenSeekableZstd(seekableZst) })
-	} else {
-		layout = peekGPT(stream)
+	var writeStart time.Time
+	writer := mediawrite.Installer{
+		Capacity: targetDrive.SizeBytes,
+		Check:    func(g *imageGPT) error { return agent.checkImage(g, deviceKey) },
+		Prepare: func() error {
+			if err := unmountBeforeWrite(targetDrive); err != nil {
+				return err
+			}
+			activationStep(ctx, "flash", nil)
+			writeStart = time.Now()
+			return nil
+		},
+		Write:  func(a mediawrite.Attempt) error { return writeWithProgress(ctx, targetDrive, src.Stream, a) },
+		Reopen: func(ctx context.Context) (*imageStream, error) { return reopenFlashImage(src, deviceKey, imgInfo) },
 	}
-	if err := agent.checkImage(layout, deviceKey); err != nil {
-		return err
-	}
-	fit, err := fitImageToDrive(imageSize, layout, targetDrive)
+	writeTotal, err := writer.Install(ctx, *src)
 	if err != nil {
-		return err
-	}
-
-	if err := unmountBeforeWrite(targetDrive); err != nil {
-		return err
-	}
-
-	activationStep(ctx, "flash", nil)
-	// Step 6: Write image to drive with progress bar.
-	writeProg := tui.NewProgress("Writing to " + targetDrive.DevicePath).Transient()
-	if seekableZst != "" || bmapPath != "" {
-		// a bmap failure falls back and its reason is printed then; suppress the TUI error render
-		writeProg = writeProg.WithoutErrorView()
-	}
-	writeStart := time.Now()
-
-	// Track how far the fast path got and which path ran, so a failure can
-	// report the offset it reached and frame the primary error (WDY-1841).
-	var lastWritten atomic.Int64
-	var writeTotal int64
-	var fastPathLabel string
-	switch {
-	case seekableZst != "":
-		writeTotal, fastPathLabel = seekableTotal, "seekable block-map write"
-	case bmapPath != "":
-		writeTotal, fastPathLabel = imageSize, "block-map write"
-	default:
-		writeTotal, fastPathLabel = fit.sequentialTotal(stream.UncompressedSize), "image write"
-	}
-
-	primaryErr, uiErr := runProgress("Writing to "+targetDrive.DevicePath, writeProg, func(send func(tui.ProgressUpdateMsg)) error {
-		progress := func(written int64) {
-			lastWritten.Store(written)
-			if seekableZst != "" {
-				var pct float64
-				if seekableTotal > 0 {
-					pct = float64(written) / float64(seekableTotal)
-				}
-				send(tui.ProgressUpdateMsg{
-					Percent: pct,
-					Written: written,
-					Total:   seekableTotal,
-				})
-			} else if bmapPath == "" && writeTotal < stream.UncompressedSize {
-				// The sequential write stops at the drive's end.
-				send(tui.ProgressUpdateMsg{
-					Percent: float64(written) / float64(writeTotal),
-					Written: written,
-					Total:   writeTotal,
-				})
-			} else if msg, ok := writeProgressMsg(stream, written); ok {
-				send(msg)
-			}
-		}
-		switch {
-		case seekableZst != "":
-			return writeImageWithBmapSeekable(seekableZst, seekableBmap, targetDrive, fit, progress)
-		case bmapPath != "":
-			return writeImageWithBmap(stream, stream.UncompressedSize, targetDrive, bmapPath, fit, progress)
-		default:
-			return writeImageToDisk(stream, stream.UncompressedSize, targetDrive, fit, progress)
-		}
-	})
-	if uiErr != nil {
-		return uiErr
-	}
-
-	if primaryErr != nil {
-		// User cancellation is not a write failure: don't classify it, and
-		// don't start a full-image fallback write on a flash the user just
-		// cancelled (same handling as the measure step above).
-		if errors.Is(primaryErr, context.Canceled) {
-			return primaryErr
-		}
-
-		// Frame the primary (fast-path) error with the offset it reached. This
-		// error is never discarded again below — it is the real failure, and
-		// WDY-1841 was caused by dropping it in favor of the fallback's error.
-		primary := framePrimaryFlashError(fastPathLabel, lastWritten.Load(), writeTotal, primaryErr)
-
-		// The image landed but its GPT could not be rewritten for the drive:
-		// writing the image again would end the same way.
-		var relocErr *gptRelocationError
-		if errors.As(primaryErr, &relocErr) {
-			return primary
-		}
-
-		// A device-level failure (permissions, a read-only card lock, no space,
-		// the device vanished, an I/O error, a short write) means the dd fallback
-		// writes to the same broken device and cannot succeed — skip it and fail
-		// fast with the real error plus actionable hints. Integrity failures
-		// (bmap checksum/size mismatch) and unrecognized causes still fall back.
-		if isDeviceFlashFailure(primaryErr) {
-			return fmt.Errorf("%w\n%s", primary, flashDeviceFailureHint)
-		}
-
-		// Bmap write failed (typically a checksum mismatch between the published
-		// bmap and the actual image). Fall back to a full sequential dd write.
-		// For the seekable-zstd path the .zst is already on disk — open it as a
-		// sequential reader to avoid re-downloading the full image. For the regular
-		// bmap path the zip is also already cached. Either file is hashed again
-		// first: the mismatch may be the cached file's, and then it must not be
-		// written in full.
-		var fallbackReader io.Reader
-		var fallbackSize int64
-		var fallbackCloser io.Closer
-		switch {
-		case seekableZst != "":
-			if verr := recheckCachedImage(seekableZst, imgInfo.ZstChecksum); verr != nil {
-				return fmt.Errorf("%w; full-image fallback skipped: %v", primary, verr)
-			}
-			si, ferr := diskimage.OpenSeekableZstd(seekableZst)
-			if ferr != nil {
-				return fmt.Errorf("%w; could not open image for full-image fallback: %v", primary, ferr)
-			}
-			fallbackReader, fallbackSize, fallbackCloser = si, si.Size(), si
-		case bmapPath != "":
-			cachePath, ferr := resolveOSImage(deviceKey, imgInfo)
-			if ferr != nil {
-				return fmt.Errorf("%w; could not open image for full-image fallback: %v", primary, ferr)
-			}
-			if verr := recheckCachedImage(cachePath, imgInfo.Checksum); verr != nil {
-				return fmt.Errorf("%w; full-image fallback skipped: %v", primary, verr)
-			}
-			fs, ferr := diskimage.Open(cachePath)
-			if ferr != nil {
-				return fmt.Errorf("%w; could not open image for full-image fallback: %v", primary, ferr)
-			}
-			fallbackReader, fallbackSize, fallbackCloser = fs, fs.UncompressedSize, fs
-		default:
-			// Plain dd primary (no bmap): there is no faster path to fall back
-			// from, so surface the framed primary error directly.
-			return primary
-		}
-		defer fallbackCloser.Close()
-		fallbackFit, err := fitImageToDrive(fallbackSize, layout, targetDrive)
-		if err != nil {
-			return fmt.Errorf("%w; full-image fallback skipped: %v", primary, err)
-		}
-		announceFastWriteFallback(os.Stdout, primary)
-		fallbackTotal := fallbackFit.sequentialTotal(fallbackSize)
-		writeTotal = fallbackTotal
-		fallbackProg := tui.NewProgress("Writing to " + targetDrive.DevicePath).Transient()
-		fallbackErr, uiErr := runProgress("Writing to "+targetDrive.DevicePath, fallbackProg, func(send func(tui.ProgressUpdateMsg)) error {
-			return writeImageToDisk(fallbackReader, fallbackSize, targetDrive, fallbackFit, func(written int64) {
-				if fallbackTotal > 0 {
-					send(tui.ProgressUpdateMsg{
-						Percent: float64(written) / float64(fallbackTotal),
-						Written: written,
-						Total:   fallbackTotal,
-					})
-				}
-			})
-		})
-		if uiErr != nil {
-			return uiErr
-		}
-		if fallbackErr != nil {
-			// Both writes failed: surface the primary (real) error AND the
-			// fallback's, clearly labeled, so we never again debug the wrong one.
-			return combineFlashFailure(primary, fallbackErr)
-		}
+		return describeDriveError(targetDrive, err)
 	}
 
 	installDone(os.Stdout, "Image written", writtenDetail(writeTotal, time.Since(writeStart)))
 	analytics.TrackStage(ctx, "image_written", "wendy install", "completed", "", nil)
 	activationStep(ctx, "provision", nil)
 	hasProvisioningData := agent != nil || len(preOpts.ownerKeys) > 0 || provisioningRequired(provCreds, provDeviceName, provisioningJSON)
-	var provisionErr error
-	// The drive can drop off the bus during provisioning and come back under a
-	// new device path; provisionConfigWithRetry reports where it is now, or
-	// that it never came back — then its old path may name another disk.
-	attached := true
-
+	var configure func(drive) (drive, bool, error)
 	if !configPartitionSupported {
 		// writeConfigPartition is not supported on this platform. Skip the
 		// agent download — paying 5–30s of network for a guaranteed-skipped
@@ -1349,16 +1180,13 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 		// provisioning and it was not applied — reported below, after the eject,
 		// so the drive is still safe to remove.
 		seed := agentSeed{local: agent, nightly: nightly, arch: installDeviceArchitecture(deviceKey), ownerKeys: preOpts.ownerKeys}
-		targetDrive, attached, provisionErr = provisionConfigWithRetry(ctx, targetDrive, provCreds, provDeviceName, provisioningJSON, hasProvisioningData, seed)
+		configure = func(d drive) (drive, bool, error) {
+			return provisionConfigWithRetry(ctx, d, provCreds, provDeviceName, provisioningJSON, hasProvisioningData, seed)
+		}
 	}
-
-	var ejectErr error
-	if attached {
-		markFATVolumes(targetDrive)
-		ejectErr = ejectDisk(targetDrive)
-	}
-
-	if err := diskInstallResult(device.Name+" "+imgInfo.Version, targetDrive.Name, provisionErr, ejectErr); err != nil {
+	done := hostmedia.Finish(targetDrive, configure, releaseWrittenDrive)
+	targetDrive = done.Target
+	if err := diskInstallResult(device.Name+" "+imgInfo.Version, targetDrive.Name, done.ProvisionErr, done.ReleaseErr); err != nil {
 		return err
 	}
 
@@ -1366,6 +1194,11 @@ func installLinuxImage(ctx context.Context, deviceKey string, device pickerDevic
 	installResult(os.Stdout, fmt.Sprintf("Installed WendyOS %s on %s.", imgInfo.Version, targetDrive.Name))
 	installNext(os.Stdout, "put the drive in the board, power it on, then run", "wendy discover")
 	return nil
+}
+
+func releaseWrittenDrive(d drive) error {
+	markFATVolumes(d)
+	return ejectDisk(d)
 }
 
 // diskInstallResult is how a disk install that wrote its image ends; nil means
@@ -1391,129 +1224,116 @@ func diskInstallResult(what, where string, provisionErr, ejectErr error) error {
 	return nil
 }
 
-// flashSource is what installLinuxImage writes: the seekable .zst and its
-// block map, or else a sequential stream, written through the block map at
-// bmapPath when one is usable.
-type flashSource struct {
-	seekableZst, seekableBmap string
-	seekableTotal             int64
-	stream                    *imageStream
-	bmapPath                  string
-	// imageSize is the block map's image size when one is used, else 0.
-	imageSize int64
+// Ignore the cache stamp after a failed sparse write. A damaged image must
+// never be retried as a full copy just because it passed an earlier check.
+func reopenFlashImage(src *mediawrite.Source, deviceKey string, img *imageInfo) (*imageStream, error) {
+	if src.SeekablePath != "" {
+		if err := recheckCachedImage(src.SeekablePath, img.ZstChecksum); err != nil {
+			return nil, err
+		}
+		s, err := diskimage.OpenSeekableZstd(src.SeekablePath)
+		if err != nil {
+			return nil, err
+		}
+		return &imageStream{ReadCloser: s, UncompressedSize: s.Size()}, nil
+	}
+	path, err := resolveOSImage(deviceKey, img)
+	if err != nil {
+		return nil, err
+	}
+	if err := recheckCachedImage(path, img.Checksum); err != nil {
+		return nil, err
+	}
+	return diskimage.Open(path)
 }
 
-// resolveFlashSource resolves the image and block map for img from the cache,
-// downloading what is missing. The caller closes the returned stream.
-func resolveFlashSource(deviceKey, version, storage string, img *imageInfo, noBmap bool) (*flashSource, error) {
-	src := &flashSource{}
-	// localZst is the seekable .zst once it is on disk. It decompresses to the
-	// full image (current manifests publish the same file as the image), so a
-	// full write streams it rather than downloading the image again (WDY-4088).
-	var localZst string
-	// Step 5a: Prefer the seekable-zstd fast path. When the manifest advertises a
-	// .zst for this storage plus a usable bmap (and --no-bmap wasn't passed), we
-	// download only the .zst + bmap and write mapped ranges, skipping holes —
-	// and crucially we do NOT download the full .zip image at all.
-	if !noBmap && img.ZstURL != "" && img.BmapURL != "" {
-		zstPath, zerr := resolveSeekableZst(deviceKey, version, storage, img.ZstURL, img.ZstChecksum)
-		// A download that is not the published image is an error, not a reason
-		// to fetch the full image: current manifests publish the same file as
-		// both, so that download would fail the same way.
-		var mismatch *imageChecksumError
-		if errors.As(zerr, &mismatch) {
-			return nil, zerr
-		}
-		bmapCandidate, berr := osCachedBmapPath(deviceKey, version, storage)
-		if zerr == nil {
-			localZst = zstPath
+func writeWithProgress(ctx context.Context, d drive, stream *imageStream, a mediawrite.Attempt) error {
+	title := "Writing to " + d.DevicePath
+	prog := tui.NewProgress(title).Transient()
+	if a.MapPath != "" {
+		prog = prog.WithoutErrorView()
+	}
+	if a.RetryCause != nil {
+		announceFastWriteFallback(os.Stdout, a.RetryCause)
+	}
+	var last atomic.Int64
+	label := "image write"
+	workErr, uiErr := runProgress(ctx, title, prog, func(ctx context.Context, send func(tui.ProgressUpdateMsg)) error {
+		progress := func(n int64) {
+			last.Store(n)
+			if a.Total > 0 {
+				send(tui.ProgressUpdateMsg{Percent: float64(n) / float64(a.Total), Written: n, Total: a.Total})
+			} else if stream != nil && a.RetryCause == nil {
+				if msg, ok := writeProgressMsg(stream, n); ok {
+					send(msg)
+				}
+			}
 		}
 		switch {
-		case zerr != nil:
-			installNote(os.Stdout, "could not fetch seekable image (%v); flashing the full image.", zerr)
-		case berr != nil:
-			installNote(os.Stdout, "cannot resolve block-map cache path (%v); flashing the full image.", berr)
+		case a.SeekablePath != "":
+			label = "seekable block-map write"
+			return writeImageWithBmapSeekable(ctx, a.SeekablePath, a.MapPath, d, a.Fit, progress)
+		case a.MapPath != "":
+			label = "block-map write"
+			return writeImageWithBmap(ctx, a.Reader, a.Size, d, a.MapPath, a.Fit, progress)
 		default:
-			var parsed *Bmap
-			if derr := downloadBmap(img.BmapURL, bmapCandidate); derr != nil {
-				// A block map an earlier run cached will do if it is for an image
-				// of this size; the write still checks every range's checksum.
-				if parsed = cachedBmapFor(bmapCandidate, zstPath); parsed != nil {
-					installNote(os.Stdout, "could not fetch block map (%v); using the cached copy.", derr)
-				} else {
-					installNote(os.Stdout, "could not fetch block map (%v); flashing the full image.", derr)
-				}
-			} else if b, perr := parseBmap(readFileOrNil(bmapCandidate)); perr != nil {
-				installNote(os.Stdout, "block map unusable (%v); flashing the full image.", perr)
-			} else {
-				parsed = b
-			}
-			if parsed != nil {
-				src.seekableZst, src.seekableBmap, src.seekableTotal = zstPath, bmapCandidate, mappedBytes(parsed)
-				src.imageSize = parsed.ImageSize
-			}
+			return writeImageToDisk(ctx, a.Reader, a.Size, d, a.Fit, progress)
 		}
-	} else if img.ZstURL != "" {
-		// --no-bmap, or no block map published: a cached .zst is still the image.
-		if cached, err := osCachedZstPath(deviceKey, version, storage); err == nil && cachedImageUsable(cached, img.ZstChecksum) {
-			installDone(os.Stdout, "Image ready", "(cached)")
-			localZst = cached
-		}
+	})
+	if uiErr != nil {
+		return &mediawrite.StopError{Err: uiErr}
 	}
-
-	// Step 5b: Fallback path — write the full image, resolving the .zip/.img
-	// stream only when NOT using the seekable path (so the seekable path never
-	// downloads the .zip), and prepare the legacy block map for it.
-	if src.seekableZst != "" {
-		return src, nil
+	if workErr == nil || a.RetryCause != nil || errors.Is(workErr, context.Canceled) {
+		return workErr
 	}
-	if localZst != "" {
-		stream, err := diskimage.OpenZstd(localZst)
-		if err == nil {
-			src.stream = stream
-			return src, nil
-		}
-		installNote(os.Stdout, "could not open %s (%v); flashing the full image.", localZst, err)
+	primary := framePrimaryFlashError(label, last.Load(), a.Total, workErr)
+	var reloc *gptRelocationError
+	if errors.As(workErr, &reloc) {
+		return &mediawrite.StopError{Err: primary}
 	}
-	stream, err := openOSImageStream(deviceKey, img)
-	if err != nil {
-		return nil, fmt.Errorf("opening OS image: %w", err)
+	if mediawrite.DeviceFailure(workErr) {
+		return fmt.Errorf("%w\n%s", primary, flashDeviceFailureHint)
 	}
-	src.stream = stream
-	if !noBmap && img.BmapURL != "" {
-		candidate, derr := osCachedBmapPath(deviceKey, version, storage)
-		if derr != nil {
-			installNote(os.Stdout, "cannot resolve block-map cache path (%v); flashing the full image.", derr)
-		} else if derr := downloadBmap(img.BmapURL, candidate); derr != nil {
-			installNote(os.Stdout, "could not fetch block map (%v); flashing the full image.", derr)
-		} else if parsed, perr := parseBmap(readFileOrNil(candidate)); perr != nil {
-			installNote(os.Stdout, "block map unusable (%v); flashing the full image.", perr)
-		} else if stream.UncompressedSize > 0 && parsed.ImageSize != stream.UncompressedSize {
-			installNote(os.Stdout, "block map is for a %d-byte image but this image is %d bytes; flashing the full image.", parsed.ImageSize, stream.UncompressedSize)
-		} else {
-			src.bmapPath = candidate
-			src.imageSize = parsed.ImageSize
-		}
-	}
-	return src, nil
+	return primary
 }
 
-// cachedBmapFor returns the block map cached at bmapPath when it parses and is
-// for an image the size of the seekable image at zstPath, else nil.
-func cachedBmapFor(bmapPath, zstPath string) *Bmap {
-	b, err := parseBmap(readFileOrNil(bmapPath))
-	if err != nil {
-		return nil
+// resolveFlashSource binds the installer to the CLI cache and progress output.
+func resolveFlashSource(ctx context.Context, deviceKey, version, storage string, img *imageInfo, noBmap bool) (*mediawrite.Source, error) {
+	resolver := mediawrite.Resolver{
+		Full: func(context.Context) (*imageStream, error) { return openOSImageStream(deviceKey, img) },
+		Notice: func(reason error, cached bool) {
+			if cached {
+				installNote(os.Stdout, "%v; using the cached copy.", reason)
+			} else {
+				installNote(os.Stdout, "%v; flashing the full image.", reason)
+			}
+		},
 	}
-	si, err := diskimage.OpenSeekableZstd(zstPath)
-	if err != nil {
-		return nil
+	if !noBmap && img.BmapURL != "" {
+		resolver.BlockMap = func(ctx context.Context) (string, error) {
+			path, err := osCachedBmapPath(deviceKey, version, storage)
+			if err != nil {
+				return "", fmt.Errorf("cannot resolve block-map cache path (%w)", err)
+			}
+			if err := mediawrite.DownloadMap(ctx, img.BmapURL, path); err != nil {
+				return path, fmt.Errorf("could not fetch block map (%w)", err)
+			}
+			return path, nil
+		}
 	}
-	defer si.Close()
-	if si.Size() != b.ImageSize {
-		return nil
+	if img.ZstURL != "" {
+		resolver.Seekable = func(context.Context) (string, error) {
+			return resolveSeekableZst(deviceKey, version, storage, img.ZstURL, img.ZstChecksum)
+		}
+		resolver.Cached = func() string {
+			if path, err := osCachedZstPath(deviceKey, version, storage); err == nil && cachedImageUsable(path, img.ZstChecksum) {
+				installDone(os.Stdout, "Image ready", "(cached)")
+				return path
+			}
+			return ""
+		}
 	}
-	return b
+	return resolver.Resolve(ctx)
 }
 
 // pickManifestVersion presents an interactive picker for available versions in a
@@ -2076,11 +1896,11 @@ func resolveOSImage(deviceKey string, img *imageInfo) (string, error) {
 // measureImageWithProgress runs stream.measureUncompressedSize behind a
 // progress bar tracking compressed bytes read. Returns context.Canceled when
 // the user quits the bar.
-func measureImageWithProgress(stream *imageStream) error {
+func measureImageWithProgress(ctx context.Context, stream *imageStream) error {
 	const title = "Determining image size (one-time per image)"
-	measureErr, uiErr := runProgress(title, tui.NewProgress(title+"..."), func(send func(tui.ProgressUpdateMsg)) error {
+	measureErr, uiErr := runProgress(ctx, title, tui.NewProgress(title+"..."), func(ctx context.Context, send func(tui.ProgressUpdateMsg)) error {
 		last := time.Time{}
-		return stream.MeasureUncompressedSize(func(read, total int64) {
+		return stream.MeasureUncompressedSizeContext(ctx, func(read, total int64) {
 			if time.Since(last) < 33*time.Millisecond && read < total {
 				return
 			}
@@ -2943,10 +2763,8 @@ func confirmDiskInstall(ctx context.Context, d drive, wifi wifiCLIOptions, devic
 // are only known to end within it, so a truncated copy may never boot.
 // An unknown size on either side skips the check.
 func checkImageFitsDrive(imageSize int64, d drive) error {
-	if imageSize <= 0 || d.SizeBytes <= 0 || imageSize <= d.SizeBytes {
-		return nil
-	}
-	return driveTooSmallError(d, formatBytes(imageSize))
+	_, err := fitImageToDrive(imageSize, nil, d)
+	return err
 }
 
 func driveTooSmallError(d drive, need string) error {
@@ -2966,39 +2784,17 @@ func preflightImageFits(deviceKey, version, storage string, img *imageInfo, d dr
 	if err != nil || downloadBmap(img.BmapURL, path) != nil {
 		return nil
 	}
-	parsed, err := parseBmap(readFileOrNil(path))
+	parsed, err := mediawrite.ParseBmap(readFileOrNil(path))
 	if err != nil {
 		return nil
 	}
-	if dataEnd, ok := bmapDataEndBeforeBackupGPT(parsed); ok {
+	if dataEnd, ok := mediawrite.DataEndBeforeBackupGPT(parsed); ok {
 		if dataEnd > d.SizeBytes {
 			return driveTooSmallError(d, "at least "+formatBytes(dataEnd))
 		}
 		return nil
 	}
 	return checkImageFitsDrive(parsed.ImageSize, d)
-}
-
-// gptBackupMaxBytes bounds a backup GPT: 32 sectors of entries plus the
-// header, at 4096-byte sectors.
-const gptBackupMaxBytes = 33 * 4096
-
-// bmapDataEndBeforeBackupGPT reports where an image's mapped data ends when
-// its last mapped range looks like a backup GPT: a short range that ends the
-// image. The drive need not reach that range (fitImageToDrive rewrites it at
-// the drive's end), so this is a lower bound for what the drive must hold;
-// the partition table, read once the image is local, gives the exact size.
-func bmapDataEndBeforeBackupGPT(b *Bmap) (int64, bool) {
-	n := len(b.Ranges)
-	if n < 2 {
-		return 0, false
-	}
-	last := b.Ranges[n-1]
-	start := last.First * b.BlockSize
-	if (last.Last+1)*b.BlockSize < b.ImageSize || b.ImageSize-start > gptBackupMaxBytes {
-		return 0, false
-	}
-	return min((b.Ranges[n-2].Last+1)*b.BlockSize, b.ImageSize), true
 }
 
 // provisionConfigPartitionFn is the provisioning entry point used by

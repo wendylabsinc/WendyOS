@@ -1,4 +1,4 @@
-package t234
+package partition
 
 import "testing"
 

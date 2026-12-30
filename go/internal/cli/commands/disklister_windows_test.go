@@ -11,6 +11,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/diskimage"
 	"github.com/wendylabsinc/wendy/go/internal/shared/env"
+	"github.com/wendylabsinc/wendy/go/internal/shared/mediawrite"
 )
 
 func TestParseDiskNumber(t *testing.T) {
@@ -66,10 +67,7 @@ func TestResolvePowershellExe(t *testing.T) {
 // handleWriterAt seeked the handle's shared file pointer before each write,
 // concurrent writers put chunks at each other's offsets.
 func TestHandleWriterAtConcurrentWrites(t *testing.T) {
-	oldChunk, oldWorkers := bmapChunkSize, bmapWriteConcurrency
-	bmapChunkSize = 512 // many small writes, so writers overlap often
-	bmapWriteConcurrency = writersForStorage(StorageNVMe)
-	defer func() { bmapChunkSize, bmapWriteConcurrency = oldChunk, oldWorkers }()
+	writer := mediawrite.BmapWriter{ChunkSize: 512, Writers: writersForStorage(StorageNVMe)}
 
 	img, b := buildRandomBmapImage()
 	si, err := diskimage.OpenSeekableZstdFromReader(bytes.NewReader(encodeSeekable(t, img, int(b.BlockSize))))
@@ -98,7 +96,7 @@ func TestHandleWriterAtConcurrentWrites(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateFile: %v", err)
 	}
-	writeErr := applyBmapSeekable(si, handleWriterAt(h), b, func(int64) {})
+	writeErr := writer.ApplySeekable(si, handleWriterAt(t.Context(), h), b, func(int64) {})
 	if err := syscall.CloseHandle(h); err != nil {
 		t.Fatalf("CloseHandle: %v", err)
 	}
@@ -111,6 +109,6 @@ func TestHandleWriterAtConcurrentWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	if wrong := wrongBlocks(disk, img, b); wrong != 0 {
-		t.Fatalf("%d of %d mapped blocks written at the wrong offset", wrong, mappedBytes(b)/b.BlockSize)
+		t.Fatalf("%d of %d mapped blocks written at the wrong offset", wrong, mediawrite.MappedBytes(b)/b.BlockSize)
 	}
 }

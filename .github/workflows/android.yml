@@ -6,6 +6,7 @@ on:
     paths:
       - 'apps/android/**'
       - 'sdk/kotlin/**'
+      - 'sdk/bridge/**'
       - 'sdk/testdata/**'
       - 'go/**'
       - '!go/apps/**'
@@ -13,6 +14,7 @@ on:
       - 'go.sum'
       - '.github/actions/setup-go-ci/**'
       - '.github/workflows/android.yml'
+      - '.github/scripts/check-native-independence.sh'
       - '!go/internal/shared/assets/docs/**'
       - '!go/**/*_test.go'
       - '!**/*.md'
@@ -24,6 +26,7 @@ on:
     paths:
       - 'apps/android/**'
       - 'sdk/kotlin/**'
+      - 'sdk/bridge/**'
       - 'sdk/testdata/**'
       - 'go/**'
       - '!go/apps/**'
@@ -31,6 +34,7 @@ on:
       - 'go.sum'
       - '.github/actions/setup-go-ci/**'
       - '.github/workflows/android.yml'
+      - '.github/scripts/check-native-independence.sh'
       - '!go/internal/shared/assets/docs/**'
       - '!go/**/*_test.go'
       - '!**/*.md'
@@ -60,6 +64,8 @@ jobs:
       - name: Build both ABIs, test Kotlin and run lint
         working-directory: apps/android
         run: ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+      - name: Build Android and SDK without CLI sources
+        run: bash .github/scripts/check-native-independence.sh android
       - name: Verify native 16 KB alignment
         shell: bash
         run: |

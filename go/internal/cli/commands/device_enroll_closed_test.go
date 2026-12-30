@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
-	"github.com/wendylabsinc/wendy/go/internal/cli/closedtest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/closedtest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudenroll"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/localkey"
