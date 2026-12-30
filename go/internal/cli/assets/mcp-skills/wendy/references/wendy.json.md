@@ -108,6 +108,20 @@ When enabled:
 
 **Note**: the `-secure` FastRPC nodes are the signed-PD path and are never granted.
 
+### Device Entitlement
+
+Devices that a driver add-on provides, named by CDI name (`vendor/class=device`). The app gets only the devices it names.
+
+```json
+{ "type": "device", "cdi": ["hailo.ai/npu=hailo0"] }
+```
+
+- `cdi` is required and not empty.
+- A named device must be declared and present. `vendor/class=all` gives every declared device that is present, and fails if none is.
+- A device is offered only while its add-on is active. A missing device refuses the deploy; if it goes away later, the next start fails with `device_unavailable`. Check `wendy device drivers list`, which does not show CDI names (the add-on's documentation should).
+- Needs a WendyOS image with driver device support; update with `wendy os update`.
+- Add it with `wendy project entitlements add device --cdi <vendor/class=device>`; `wendy init` cannot add it.
+
 ### Camera Entitlement
 
 Camera / V4L2 device access.

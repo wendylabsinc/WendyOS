@@ -520,6 +520,23 @@
         },
         {
           "properties": {
+            "type": { "const": "device" },
+            "cdi": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^([A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?/[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?)=([A-Za-z0-9](?:[A-Za-z0-9_.:-]*[A-Za-z0-9])?)$"
+              },
+              "minItems": 1,
+              "description": "CDI device names, e.g. \"hailo.ai/npu=hailo0\"; \"=all\" requests every present declared device of a kind."
+            }
+          },
+          "required": ["type", "cdi"],
+          "additionalProperties": false,
+          "description": "Devices a driver add-on provides, by CDI name."
+        },
+        {
+          "properties": {
             "type": { "const": "mcp" },
             "port": {
               "type": "integer",

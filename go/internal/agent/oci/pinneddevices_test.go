@@ -576,3 +576,22 @@ func TestRefreshHostDeviceNumbers_MixedGenerationPinsMustNotMergePermissions(t *
 		t.Fatal("ambiguous refresh changed the spec")
 	}
 }
+
+func TestRemovePinnedDevice(t *testing.T) {
+	spec := pinnedSpec()
+	RecordPinnedDevice(spec, "/dev/a", "c", 10, 1)
+	RecordPinnedDevice(spec, "/dev/b", "c", 10, 2)
+
+	RemovePinnedDevice(spec, "/dev/a")
+	if _, ok := LookupPinnedDevice(spec, "/dev/a"); ok {
+		t.Error("/dev/a still pinned")
+	}
+	if pin, ok := LookupPinnedDevice(spec, "/dev/b"); !ok || pin.Major != 10 || pin.Minor != 2 {
+		t.Errorf("/dev/b = %+v, %v; want kept at 10:2", pin, ok)
+	}
+
+	RemovePinnedDevice(spec, "/dev/b")
+	if _, ok := spec.Annotations[pinnedDevicesAnnotation]; ok {
+		t.Errorf("annotation = %q; want it gone with the last pin", spec.Annotations[pinnedDevicesAnnotation])
+	}
+}

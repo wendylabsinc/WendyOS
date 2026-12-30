@@ -178,6 +178,16 @@ radio with other apps and Wendy Net, so avoid radio-wide start, stop, or reset
 commands. See the [configuration reference](/docs/reference/app-configuration#nan) for the
 app's control socket, interface, and reply-directory settings.
 
+## Driver add-on devices
+
+Use `device` to give the app the devices a driver add-on provides, named by CDI
+name; see the [`device` reference](/docs/reference/app-configuration#device) and
+[devices for apps](/docs/device/managing-drivers#devices-for-apps-cdi).
+
+```json
+{ "type": "device", "cdi": ["hailo.ai/npu=hailo0"] }
+```
+
 ## Input
 
 The input entitlement allows the container to access Linux input devices such as game controllers, barcode scanners, keyboards, and other devices that appear under `/dev/input/`. This is separate from the USB entitlement — USB covers `/dev/bus/usb` (raw USB access), while input covers the higher-level Linux input subsystem.

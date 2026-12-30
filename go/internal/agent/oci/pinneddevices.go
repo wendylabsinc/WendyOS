@@ -100,6 +100,25 @@ func RecordPinnedDeviceMapping(spec *Spec, pin PinnedDevice) {
 	encodePinnedDevices(spec, append(pins, pin))
 }
 
+// LookupPinnedDevice returns the device a container path is pinned to, whether
+// the pin record or only a device entry names it.
+func LookupPinnedDevice(spec *Spec, path string) (PinnedDevice, bool) {
+	for _, pin := range unionWithDeviceList(decodePinnedDevices(spec), spec) {
+		if pin.Path == path {
+			return pin, true
+		}
+	}
+	return PinnedDevice{}, false
+}
+
+// RemovePinnedDevice drops the pin for a container path, for a provisioner
+// taking back a device nothing else in the spec still uses.
+func RemovePinnedDevice(spec *Spec, path string) {
+	kept := slices.DeleteFunc(decodePinnedDevices(spec), func(p PinnedDevice) bool { return p.Path == path })
+	delete(spec.Annotations, pinnedDevicesAnnotation)
+	encodePinnedDevices(spec, kept)
+}
+
 func (p PinnedDevice) sourcePath() string {
 	if p.HostPath != "" {
 		return p.HostPath

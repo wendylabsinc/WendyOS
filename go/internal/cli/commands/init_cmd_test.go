@@ -2102,3 +2102,10 @@ func TestValidateTemplateDestination_AcceptsNewAndEmptyDirectories(t *testing.T)
 		t.Fatal(err)
 	}
 }
+
+func TestInitRefusesDeviceEntitlement(t *testing.T) {
+	_, err := buildInitEntitlementsFromFlags(targetWendyOS, initOptions{entitlements: []string{"device"}, entitlementsSet: true})
+	if err == nil || !strings.Contains(err.Error(), "wendy project entitlements add device") {
+		t.Fatalf("err = %v, want a refusal naming the command that adds it", err)
+	}
+}

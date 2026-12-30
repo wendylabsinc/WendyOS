@@ -317,7 +317,7 @@ func terminationSummary(reason string, exitCode int32) string {
 		// Deliberately says where to look. This reason exists because the same
 		// failure used to surface as "crashed (exit 139)", which sends people
 		// into the app's code instead of at the device it asked for.
-		return "device unavailable on the host (see 'wendy device hardware list')"
+		return "device unavailable on the host (see 'wendy device hardware list' or 'wendy device drivers list')"
 	case "exited":
 		return "exited"
 	default:

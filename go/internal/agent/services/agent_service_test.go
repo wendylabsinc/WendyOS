@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
+	"github.com/wendylabsinc/wendy/go/internal/agent/cdi"
 	"github.com/wendylabsinc/wendy/go/internal/agent/gpudiscovery"
 	"github.com/wendylabsinc/wendy/go/internal/agent/oshealth"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
@@ -1336,5 +1337,20 @@ func TestGetAgentVersionReportsEntitlementTypes(t *testing.T) {
 		if !slices.Contains(resp.GetEntitlementTypes(), want) {
 			t.Errorf("entitlement types %v lack %q", resp.GetEntitlementTypes(), want)
 		}
+	}
+}
+
+func TestAdvertisedEntitlementTypesDevice(t *testing.T) {
+	old := cdi.AddonSpecDir
+	t.Cleanup(func() { cdi.AddonSpecDir = old })
+
+	cdi.AddonSpecDir = t.TempDir()
+	if got := advertisedEntitlementTypes(); !slices.Contains(got, appconfig.EntitlementDevice) {
+		t.Errorf("entitlement types %v lack %q with the spec directory present", got, appconfig.EntitlementDevice)
+	}
+
+	cdi.AddonSpecDir = filepath.Join(t.TempDir(), "missing")
+	if got := advertisedEntitlementTypes(); slices.Contains(got, appconfig.EntitlementDevice) {
+		t.Errorf("entitlement types %v list %q without the spec directory", got, appconfig.EntitlementDevice)
 	}
 }

@@ -40,6 +40,7 @@ var entitlementDescriptions = map[string]string{
 	appconfig.EntitlementSensorRead:    "Read paired generic SensorLink samples",
 	appconfig.EntitlementBuild:         "Grant privileges for nested container builds",
 	appconfig.EntitlementArduinoBridge: "Talk to the Arduino UNO Q microcontroller's sketch",
+	appconfig.EntitlementDevice:        "Use a device a driver add-on provides (CDI)",
 }
 
 // frameworkDescriptions mirrors entitlementDescriptions for the "frameworks"
