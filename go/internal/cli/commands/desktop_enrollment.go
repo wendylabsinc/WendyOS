@@ -21,7 +21,3 @@ func verifyAndSaveEnrollment(ctx context.Context, prior *grpcclient.AgentConnect
 	b.DeferSave, _ = ctx.Value(enrollmentBindingRecorderKey{}).(func(func() error))
 	return b.VerifyAndSave(ctx, prior, auth, identity, name)
 }
-
-func saveEnrollmentBinding(prior *grpcclient.AgentConnection, auth *config.AuthConfig, identity *certs.WendyIdentity, name string) error {
-	return enrollmentBinding().SaveBinding(prior, auth, identity, name)
-}

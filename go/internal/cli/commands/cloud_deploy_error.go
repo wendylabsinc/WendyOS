@@ -24,6 +24,8 @@ func (e *cloudDeployError) Unwrap() error { return e.cause }
 // an Unavailable preparation response is not mistaken for an upload drop.
 type cloudImagePrepareError struct{ error }
 
+func (*cloudImagePrepareError) ImagePreparationFailure() {}
+
 func (e *cloudImagePrepareError) Unwrap() error { return e.error }
 
 func cloudChunkTransferError(host string, snap chunkPushSnapshot, uploadErr, reconnectErr error) error {
