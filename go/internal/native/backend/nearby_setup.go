@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"github.com/wendylabsinc/wendy/go/internal/shared/ble/scan"
 	"github.com/wendylabsinc/wendy/go/internal/shared/enrollflow"
 	"github.com/wendylabsinc/wendy/go/nearbysetup"
@@ -37,8 +36,8 @@ type nearbyConnection interface {
 var nearbyConnectFn = func(ctx context.Context, address string) (nearbyConnection, error) {
 	return nearbysetup.Connect(ctx, address)
 }
-var nearbyPrepareFn = commands.DesktopPrepareNearbyEnrollment
-var nearbyCheckFn = commands.DesktopCheckNearbyEnrollment
+var nearbyPrepareFn = prepareNearbyEnrollment
+var nearbyCheckFn = checkNearbyEnrollment
 
 type nearbySetup struct {
 	mu       sync.Mutex

@@ -3,7 +3,6 @@ package commands
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
@@ -15,69 +14,12 @@ import (
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
-const cloudOrganizationNameTTL = time.Hour
-
-func cloudOrganizationName(ctx context.Context, auth *config.AuthConfig) string {
-	if auth != nil {
-		if fresh := config.FreshOrganizationName(auth.CloudGRPC, auth.OrganizationKey(), cloudOrganizationNameTTL); fresh != "" {
-			return fresh
-		}
-	}
-	cached := cachedCloudOrganizationName(auth)
-	if auth == nil {
-		return cached
-	}
-	// A background display lookup must not rotate refresh tokens or mutate
-	// the session being used by the picker/device scan. Use the current token;
-	// one that would need a refresh leaves the last known name in place. The
-	// issuer stays: it is what keeps a cnf-bound token on DPoP rather than a
-	// Bearer that Cloud rejects (WDY-3524). The margin outlasts the timeout
-	// below, so the in-call freshness check never triggers a refresh.
-	if auth.OAuthIssuer != "" && !cloudaccess.OAuthAccessTokenFreshFor(auth, 2*time.Minute) {
-		return cached
-	}
-	lookupAuth := *auth
-	lookupAuth.Certificates = append([]config.CertificateInfo(nil), auth.Certificates...)
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	name := fetchCloudOrganizationName(ctx, &lookupAuth)
-	if name == "" {
-		return cached
-	}
-	cacheCloudOrganizationName(auth.CloudGRPC, auth.OrganizationKey(), name)
-	return name
+func organizationDirectory() accountops.Directory {
+	return accountops.Directory{Refresh: cloudaccess.EnsureCloudAccessToken, Fresh: cloudaccess.OAuthAccessTokenFreshFor, Legacy: listOrgsFromCloud}
 }
 
-func fetchCloudOrganizationName(ctx context.Context, auth *config.AuthConfig) string {
-	if auth == nil || len(auth.Certificates) == 0 {
-		return ""
-	}
-	if tenant := auth.Certificates[0].TenantUUID(); tenant != "" {
-		conn, err := dialCloudGRPC(auth)
-		if err != nil {
-			return ""
-		}
-		defer conn.Close()
-		cloudCtx, err := cloudContext(ctx, auth)
-		if err != nil {
-			return ""
-		}
-		org, err := pb.NewOrganizationServiceClient(conn).GetOrganization(cloudCtx, &pb.GetOrganizationRequest{Id: tenant})
-		if err != nil || org.GetId() != tenant {
-			return ""
-		}
-		return org.GetName()
-	}
-	orgs, err := listOrgsFromCloud(ctx, auth)
-	if err != nil {
-		return ""
-	}
-	for _, o := range orgs {
-		if o.GetId() == cloudAuthOrgID(auth) {
-			return o.GetName()
-		}
-	}
-	return ""
+func cloudOrganizationName(ctx context.Context, auth *config.AuthConfig) string {
+	return organizationDirectory().Name(ctx, auth)
 }
 
 // listCloudOrganizationsV2 is a var so unit tests can stub the v2 org listing

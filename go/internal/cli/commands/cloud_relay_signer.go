@@ -2,13 +2,8 @@ package commands
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/x509"
-	"encoding/asn1"
 	"fmt"
 	"os"
-	"slices"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
@@ -134,10 +129,6 @@ func configuredTunnelSigner(auth *config.AuthConfig, signer func(string, []byte)
 // operator leaf, so a leaf with less left is re-requested first.
 const liteRenewMargin = 30 * time.Minute
 
-// oidLiteOperator is id-kp-wendyLiteOperator, the EKU pki-core sets on every
-// P-256 operator leaf and on no other certificate.
-var oidLiteOperator = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 65441, 1, 9}
-
 // liteOperatorCertificate returns the session's Lite leaf, requesting a new one
 // over the ML-DSA session when it is missing, expires within liteRenewMargin,
 // or renew is set (Cloud refused the stored one).
@@ -186,12 +177,12 @@ func sessionLiteCertificate(auth *config.AuthConfig, margin time.Duration) (conf
 	if auth.LiteCertificate == "" || auth.LitePrivateKey == "" || len(auth.Certificates) == 0 {
 		return config.CertificateInfo{}, false
 	}
-	leafPEM, chainPEM, leaf, err := splitCertificateChainPEM([]byte(auth.LiteCertificate))
+	leafPEM, chainPEM, leaf, err := cloudaccess.SplitCertificateChainPEM([]byte(auth.LiteCertificate))
 	if err != nil || !time.Now().Before(leaf.NotAfter) {
 		return config.CertificateInfo{}, false
 	}
 	if time.Until(leaf.NotAfter) <= margin {
-		_, _, primary, err := splitCertificateChainPEM([]byte(auth.Certificates[0].PemCertificate))
+		_, _, primary, err := cloudaccess.SplitCertificateChainPEM([]byte(auth.Certificates[0].PemCertificate))
 		if err != nil || leaf.NotAfter.Before(primary.NotAfter) {
 			return config.CertificateInfo{}, false
 		}
@@ -206,21 +197,4 @@ func sessionLiteCertificate(auth *config.AuthConfig, margin time.Duration) (conf
 		PemPrivateKey:       auth.LitePrivateKey,
 		PrincipalURI:        principal,
 	}, true
-}
-
-// checkLiteOperatorLeaf refuses anything but pki-core's Lite profile: a P-256
-// key and EKU exactly {clientAuth, id-kp-wendyLiteOperator}.
-func checkLiteOperatorLeaf(leafPEM string) error {
-	leaves, err := certs.ParseCertsFromPEM([]byte(leafPEM))
-	if err != nil || len(leaves) != 1 {
-		return fmt.Errorf("invalid Lite operator certificate")
-	}
-	leaf := leaves[0]
-	key, ok := leaf.PublicKey.(*ecdsa.PublicKey)
-	if !ok || key.Curve != elliptic.P256() ||
-		!slices.Equal(leaf.ExtKeyUsage, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}) ||
-		len(leaf.UnknownExtKeyUsage) != 1 || !leaf.UnknownExtKeyUsage[0].Equal(oidLiteOperator) {
-		return fmt.Errorf("pki-core did not return a Lite operator certificate (P-256, clientAuth + 1.3.6.1.4.1.65441.1.9)")
-	}
-	return nil
 }

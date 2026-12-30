@@ -19,7 +19,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/a2a"
 	"github.com/wendylabsinc/wendy/go/agentservice"
 	"github.com/wendylabsinc/wendy/go/chat"
-	"github.com/wendylabsinc/wendy/go/internal/cli/assets"
+	"github.com/wendylabsinc/wendy/go/internal/shared/assets"
 )
 
 func newAgentCmd() *cobra.Command {

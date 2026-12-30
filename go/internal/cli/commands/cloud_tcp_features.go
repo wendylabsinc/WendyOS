@@ -3,9 +3,9 @@ package commands
 import (
 	"context"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/agentroute"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 )
 
 type (
@@ -19,28 +19,9 @@ const cloudTCPFeatureTimeout = cloudrelay.TCPFeatureTimeout
 var WithCloudTCPFeatureProbe = cloudrelay.WithTCPFeatureProbe
 
 func cloudTCPFeaturesFor(ctx context.Context, auth *config.AuthConfig, asset cloudDiscoveryDevice) *cloudTCPFeatures {
-	g, shared := ctx.Value(tunnelContextKey{}).(*tunnelGeneration)
+	g, shared := tunnelsession.FromContext(ctx)
 	if !shared || !cloudTunnelOnly(ctx) {
 		return new(cloudTCPFeatures)
 	}
-	// The VPN owns its flow channels separately. Share only their observation
-	// with the management probe for the same credential, asset and device.
-	key, err := agentroute.ConnectionKey(auth, asset.key+"\x00"+cloudDiscoveryIdentity(auth, asset).IdentityKey())
-	if err != nil {
-		return new(cloudTCPFeatures)
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.closed {
-		return new(cloudTCPFeatures)
-	}
-	if existing := g.tcpFeatures[key]; existing != nil {
-		return existing
-	}
-	if g.tcpFeatures == nil {
-		g.tcpFeatures = make(map[string]*cloudTCPFeatures)
-	}
-	features := new(cloudTCPFeatures)
-	g.tcpFeatures[key] = features
-	return features
+	return g.Features(auth, asset.key, cloudDiscoveryIdentity(auth, asset).IdentityKey())
 }

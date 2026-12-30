@@ -15,12 +15,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
-	"github.com/wendylabsinc/wendy/go/internal/shared/netmesh"
-	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/discovery"
-	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshstatus"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
+	"github.com/wendylabsinc/wendy/go/internal/shared/netmesh"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 )
 
 // BLE may carry the TLS certificate chain and RPC over several mesh hops.
@@ -33,18 +33,9 @@ const meshPresenceGrace = 15 * time.Second
 // selectedMeshCertificate is deliberately non-interactive and never enrolls or
 // signs in. Only the selected organization's existing operator session can join.
 func selectedMeshCertificate(cfg *config.Config, endpoint string) (config.CertificateInfo, bool) {
-	auth, err := config.ResolveAuth(cfg, endpoint, nil)
-	if err != nil {
-		return config.CertificateInfo{}, false
-	}
-	for _, certificate := range auth.Certificates {
-		peer, err := meshid.PeerFromPrincipal(certificate.PrincipalURI)
-		if err == nil && peer.IsOperator() && certificate.PemCertificate != "" && certificate.PemPrivateKey != "" && certificate.PemCertificateChain != "" {
-			return certificate, true
-		}
-	}
-	return config.CertificateInfo{}, false
+	return meshstatus.SelectedCertificate(cfg, endpoint)
 }
+
 func meshFingerprint(c config.CertificateInfo) string {
 	sum := sha256.Sum256([]byte(c.PrincipalURI + "\x00" + c.PemCertificate + "\x00" + c.PemCertificateChain))
 	return hex.EncodeToString(sum[:])

@@ -4,7 +4,9 @@ import (
 	"errors"
 
 	"github.com/wendylabsinc/wendy/go/enrollment"
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudaccess"
+	"github.com/wendylabsinc/wendy/go/internal/shared/enrollflow"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/litepb"
 )
@@ -41,13 +43,13 @@ func (b *Backend) DeviceEnrollment(session uint64) (*enrollment.Status, error) {
 	if err != nil {
 		return nil, err
 	}
-	return commands.DesktopDeviceEnrollment(ctx, conn)
+	return enrollment.Read(ctx, conn.Conn, enrollmentDirectory().DeviceOrganizationName)
 }
 
-func (b *Backend) EnrollmentOrganizations() ([]commands.DesktopEnrollmentOrganization, error) {
+func (b *Backend) EnrollmentOrganizations() ([]accountops.EnrollmentOrganization, error) {
 	ctx, done := b.begin()
 	defer done()
-	return commands.DesktopEnrollmentOrganizations(ctx)
+	return enrollmentDirectory().EnrollmentOrganizations(ctx)
 }
 
 func (b *Backend) EnrollDevice(session uint64, account, organization, name string) error {
@@ -60,7 +62,7 @@ func (b *Backend) EnrollDevice(session uint64, account, organization, name strin
 	if err != nil {
 		return err
 	}
-	next, err := commands.DesktopEnrollDevice(ctx, conn, account, organization, name)
+	next, err := enrollflow.EnrollOnline(ctx, conn, account, organization, name, cloudaccess.EnsureFreshCertificate, savedAccounts().Refresh, enrollmentDirectory().DeviceOrganizationName)
 	if err != nil {
 		return err
 	}
@@ -78,4 +80,9 @@ func (b *Backend) replaceEnrolledConnection(next *grpcclient.AgentConnection) {
 	b.conn = next
 	b.publishDeviceRPCSession()
 	previous.Close()
+}
+
+func enrollmentDirectory() accountops.Directory {
+	svc := savedAccounts()
+	return accountops.Directory{Refresh: svc.Refresh, Fresh: cloudaccess.OAuthAccessTokenFreshFor, Legacy: svc.LegacyOrganizations}
 }

@@ -2,7 +2,6 @@ package commands
 
 import (
 	"context"
-
 	"fmt"
 	"os"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
 	"github.com/wendylabsinc/wendy/go/internal/shared/terminaloutput"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 )
 
 // A foreground account generation owns channels. Keys include the credential
@@ -31,21 +31,18 @@ func desktopSessionFreshConnection(ctx context.Context, auth *config.AuthConfig,
 }
 
 func desktopSessionConnect(ctx context.Context, auth *config.AuthConfig, target string, stale *grpcclient.AgentConnection, dial func(context.Context) (*grpcclient.AgentConnection, error)) (*grpcclient.AgentConnection, error) {
-	g, ok := ctx.Value(tunnelContextKey{}).(*tunnelGeneration)
+	g, ok := tunnelsession.FromContext(ctx)
 	if !ok {
 		return dial(ctx)
 	}
-	g.mu.Lock()
-	closed := g.closed
-	g.mu.Unlock()
-	if closed {
+	if g.Closed() {
 		return nil, context.Canceled
 	}
-	return g.devices.Connect(ctx, auth, target, stale, dial)
+	return g.Devices.Connect(ctx, auth, target, stale, dial)
 }
 
 func desktopRememberCloudTarget(ctx context.Context, auth *config.AuthConfig, asset cloudDiscoveryDevice, identity string) {
-	g, ok := ctx.Value(tunnelContextKey{}).(*tunnelGeneration)
+	g, ok := tunnelsession.FromContext(ctx)
 	if !ok {
 		return
 	}
@@ -53,31 +50,28 @@ func desktopRememberCloudTarget(ctx context.Context, auth *config.AuthConfig, as
 	if err != nil {
 		return
 	}
-	g.devices.Remember(auth, selector, identity)
+	g.Devices.Remember(auth, selector, identity)
 }
 
 // A selector resolved in this account generation can reuse its authenticated
 // channel even when Cloud's roster is temporarily unavailable. Never infer its
 // PKI identity from the asset UUID: Cloud can bind it to a different device name.
 func desktopExistingCloudConnection(ctx context.Context, auth *config.AuthConfig, selector string) (*grpcclient.AgentConnection, error) {
-	g, ok := ctx.Value(tunnelContextKey{}).(*tunnelGeneration)
+	g, ok := tunnelsession.FromContext(ctx)
 	if !ok || cloudTunnelOnly(ctx) {
 		// A shared channel may be on the LAN, without a TCP tunnel transport.
 		return nil, nil
 	}
-	g.mu.Lock()
-	closed := g.closed
-	g.mu.Unlock()
-	if closed {
+	if g.Closed() {
 		return nil, context.Canceled
 	}
-	return g.devices.Lookup(ctx, auth, selector)
+	return g.Devices.Lookup(ctx, auth, selector)
 }
 
 // Older saved camera rows omitted the advertised mTLS flag. A trusted saved
 // identity still requires mTLS and can use the same native connection pool.
 func desktopPinnedLAN(ctx context.Context, selector string) bool {
-	if _, native := ctx.Value(tunnelContextKey{}).(*tunnelGeneration); !native {
+	if _, native := tunnelsession.FromContext(ctx); !native {
 		return false
 	}
 	if strings.Contains(selector, "://") || strings.HasPrefix(selector, "mesh:") || strings.HasPrefix(selector, "vm:") || strings.HasPrefix(selector, "wendy-lite:") {
@@ -126,7 +120,7 @@ var cloudTunnelHeadStart = agentroute.HeadStart
 
 func connectCloudDevicePreferLAN(ctx context.Context, auth *config.AuthConfig, asset cloudDiscoveryDevice, brokerURL string) (conn *grpcclient.AgentConnection, err error) {
 	expected := cloudDiscoveryIdentity(auth, asset)
-	_, native := ctx.Value(tunnelContextKey{}).(*tunnelGeneration)
+	_, native := tunnelsession.FromContext(ctx)
 	conn, err = agentroute.PreferLocal(ctx, cloudLANBudget, cloudTunnelHeadStart, native,
 		func(localCtx context.Context) *grpcclient.AgentConnection {
 			candidates := desktopLocalCandidates(localCtx, asset, expected)

@@ -151,7 +151,7 @@ class PackageTests(unittest.TestCase):
         public_before = snapshot(public)
 
         # The current CLI group writer expects its assets directory to exist.
-        cli_skills = root / "go/internal/cli/assets/skills"
+        cli_skills = root / "go/internal/shared/assets/skills"
         cli_skills.mkdir(parents=True)
         for arguments in ([], ["--check"]):
             result = subprocess.run(
@@ -169,7 +169,7 @@ class PackageTests(unittest.TestCase):
         local_bundles = (
             root / "plugins/wendy-get-started/skills/wendy",
             root / "plugins/wendyos/skills/wendy",
-            root / "go/internal/cli/assets/mcp-skills/wendy",
+            root / "go/internal/shared/assets/mcp-skills/wendy",
         )
         for bundle in local_bundles:
             with self.subTest(bundle=bundle.relative_to(root).as_posix()):
@@ -180,7 +180,7 @@ class PackageTests(unittest.TestCase):
                         content,
                     )
 
-        embedded = root / "go/internal/cli/assets/chatgpt-plugin"
+        embedded = root / "go/internal/shared/assets/chatgpt-plugin"
         self.assertEqual(snapshot(embedded), {
             relative: public_files[relative]
             for relative in ("skills/wendy/SKILL.md",)

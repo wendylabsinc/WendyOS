@@ -40,7 +40,7 @@ targets:
       - path: Resources/Install3D
         type: folder
         buildPhase: resources
-      - path: ../../go/internal/cli/assets/docs/videos/installation
+      - path: ../../docs/videos/installation
         createIntermediateGroups: false
         type: folder
         buildPhase: resources

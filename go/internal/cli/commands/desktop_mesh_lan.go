@@ -13,6 +13,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 )
 
 var desktopMeshLocalCandidates = cachedMeshLocalCandidates
@@ -21,7 +22,7 @@ var desktopMeshLocalCandidates = cachedMeshLocalCandidates
 // Only native agent RPCs may take a verified LAN shortcut. CLI selections and
 // VPN flows retain the original mesh connection unchanged.
 func connectDesktopMeshAgent(ctx context.Context, selector string) (*grpcclient.AgentConnection, error) {
-	if _, native := ctx.Value(tunnelContextKey{}).(*tunnelGeneration); !native || cloudTunnelOnly(ctx) {
+	if _, native := tunnelsession.FromContext(ctx); !native || cloudTunnelOnly(ctx) {
 		return connectOperatorMeshSelector(ctx, selector)
 	}
 	device, matched, err := sessionbroker.ParseMeshSelector(selector)
@@ -67,11 +68,8 @@ func desktopMeshScopeCurrent(ctx context.Context, target, key string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if g, ok := ctx.Value(tunnelContextKey{}).(*tunnelGeneration); ok {
-		g.mu.Lock()
-		closed := g.closed
-		g.mu.Unlock()
-		if closed {
+	if g, ok := tunnelsession.FromContext(ctx); ok {
+		if g.Closed() {
 			return context.Canceled
 		}
 	}

@@ -361,7 +361,7 @@ func (d cloudDiscoveryDevice) openForwardMux(ctx context.Context, auth *config.A
 	if err != nil {
 		return nil, err
 	}
-	conn, expires, err := cloudrelay.OpenTCPMux(ctx, cloudCtx, entry.conn, entry.verifier, d.key, service, entry.sign)
+	conn, expires, err := cloudrelay.OpenTCPMux(ctx, cloudCtx, entry.Conn, entry.Verifier, d.key, service, entry.Sign)
 	if err != nil {
 		return nil, err
 	}

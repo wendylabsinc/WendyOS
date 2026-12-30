@@ -6,8 +6,9 @@ import (
 	"net"
 	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tunnelsession"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"github.com/wendylabsinc/wendy/go/vpn"
 )
@@ -19,7 +20,7 @@ type vpnProbes struct {
 	cancel  context.CancelFunc
 	connect func(context.Context, string) (*grpcclient.AgentConnection, error)
 	devices map[string]*vpnProbeDevice // immutable after construction
-	tunnels commands.TunnelSession
+	tunnels tunnelsession.Session
 }
 
 type vpnProbeDevice struct {
@@ -48,7 +49,7 @@ func (p *vpnProbes) tunnelContext(ctx context.Context, selector string) context.
 func (p *vpnProbes) Dial(ctx context.Context, selector string, port uint16) (net.Conn, error) {
 	if strings.HasPrefix(selector, "cloud://") {
 		ctx = p.tunnels.Context(ctx)
-		ctx = commands.WithCloudTCPFeatureProbe(ctx, func(probeCtx context.Context) error {
+		ctx = cloudrelay.WithTCPFeatureProbe(ctx, func(probeCtx context.Context) error {
 			return p.probe(probeCtx, selector, false)
 		})
 	}

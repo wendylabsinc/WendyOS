@@ -10,10 +10,10 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/localkey"
-	"github.com/wendylabsinc/wendy/go/internal/shared/config"
-	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
+	"github.com/wendylabsinc/wendy/go/internal/shared/pintarget"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -40,13 +40,7 @@ var localOperatorKeyFn = func() (crypto.Signer, error) {
 }
 
 // openLocalPinStoreFn opens the SPKI pin store the device key is pinned in.
-var openLocalPinStoreFn = func() (*devicepin.Store, error) {
-	dir, err := config.ConfigDir()
-	if err != nil {
-		return nil, err
-	}
-	return devicepin.OpenForLocalKeys(dir)
-}
+var openLocalPinStoreFn = pintarget.OpenLocalPinStore
 
 // hasSavedLocalDeviceKey guards both the LAN cloud-certificate attempt and
 // implicit cloud tunnels for a name with an established local identity. An
