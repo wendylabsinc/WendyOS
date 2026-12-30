@@ -19,6 +19,26 @@ func forwardingFixture(t *testing.T, initial string) *bool {
 	if err := os.WriteFile(forwardingSysctl, []byte(initial+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	setRedirects(t, "all", "0")
+	// Model the kernel's side effect only on an actual forwarding transition.
+	oldWrite := forwardingWriteFile
+	t.Cleanup(func() { forwardingWriteFile = oldWrite })
+	forwardingWriteFile = func(path string, data []byte, mode os.FileMode) error {
+		if path == forwardingSysctl {
+			before, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			if string(before) != string(data) {
+				if string(data) == "0\n" {
+					setRedirects(t, "all", "1")
+				} else {
+					setRedirects(t, "all", "0")
+				}
+			}
+		}
+		return os.WriteFile(path, data, mode)
+	}
 	forwarding.users = make(map[string]bool)
 	forwarding.lanOwners = make(map[string]string)
 	fail := false
@@ -261,4 +281,133 @@ func TestInternetGrantsDeferOnlyOwnedForwardingRestoration(t *testing.T) {
 	if err := withForwardingStateLock(restoreDeferredBridgeForwarding); err == nil {
 		t.Fatal("malformed deferred ownership accepted")
 	}
+}
+
+func setRedirects(t *testing.T, scope, value string) {
+	t.Helper()
+	dir := filepath.Join(filepath.Dir(forwardingSysctl), "conf", scope)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "accept_redirects"), []byte(value+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func wantRedirects(t *testing.T, scope, want string) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(forwardingSysctl), "conf", scope, "accept_redirects"))
+	if err != nil || string(b) != want+"\n" {
+		t.Fatalf("%s/accept_redirects=%q/%v, want %s", scope, b, err, want)
+	}
+}
+
+func TestForwardingRestoreRetriesRedirectPolicy(t *testing.T) {
+	forwardingFixture(t, "0")
+	if err := AcquireForwarding("mesh"); err != nil {
+		t.Fatal(err)
+	}
+	write := forwardingWriteFile
+	injected := errors.New("redirect write failed")
+	forwardingWriteFile = func(path string, data []byte, mode os.FileMode) error {
+		if path == redirectSysctl() {
+			return injected
+		}
+		return write(path, data, mode)
+	}
+	if err := ReleaseForwarding("mesh"); !errors.Is(err, injected) || !forwarding.users["mesh"] {
+		t.Fatal("lost failure or retry owner", err)
+	}
+	forwardingValue(t, "0")
+	wantRedirects(t, "all", "1")
+	forwardingWriteFile = write
+	if err := ReleaseForwarding("mesh"); err != nil {
+		t.Fatal(err)
+	}
+	wantRedirects(t, "all", "0")
+	if len(forwarding.users) != 0 {
+		t.Fatal("consumer kept after a successful retry")
+	}
+}
+
+func TestForwardingRestoreKeepsHostRedirectPolicy(t *testing.T) {
+	for _, global := range []string{"0", "1"} {
+		for _, def := range []string{"0", "1"} {
+			t.Run("all="+global+"/default="+def, func(t *testing.T) {
+				forwardingFixture(t, "0")
+				setRedirects(t, "all", global)
+				setRedirects(t, "default", def)
+				for _, key := range []string{"mesh", "lan"} {
+					if err := AcquireForwarding(key); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := ReleaseForwarding("mesh"); err != nil {
+					t.Fatal(err)
+				}
+				wantRedirects(t, "all", "0")
+				if err := ReleaseForwarding("lan"); err != nil {
+					t.Fatal(err)
+				}
+				wantRedirects(t, "all", global)
+				wantRedirects(t, "default", def)
+				if _, err := os.Stat(redirectBaselinePath()); !os.IsNotExist(err) {
+					t.Fatal("stale redirect baseline", err)
+				}
+			})
+		}
+	}
+}
+
+func TestForwardingFailedSetupPreservesGlobalRedirects(t *testing.T) {
+	forwardingFixture(t, "0")
+	setRedirects(t, "all", "1")
+	setRedirects(t, "default", "0")
+	tables := lanIPTables
+	lanIPTables = func(args ...string) ([]byte, error) { return nil, errors.New("chain creation failed") }
+	if err := AcquireForwarding("mesh"); err == nil {
+		t.Fatal("expected acquisition failure")
+	}
+	lanIPTables = tables
+	forwardingValue(t, "0")
+	if err := ReleaseForwarding("mesh"); err != nil {
+		t.Fatal(err)
+	}
+	wantRedirects(t, "all", "1")
+}
+
+func TestForwardingLegacyMarker(t *testing.T) {
+	forwardingFixture(t, "1")
+	if err := os.WriteFile(forwardingMarker, []byte("0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileUnusedForwarding(); err != nil {
+		t.Fatal(err)
+	}
+	forwardingValue(t, "0")
+	wantRedirects(t, "all", "1")
+}
+
+func TestForwardingRedirectsAfterDeferredBridgeCleanup(t *testing.T) {
+	forwardingFixture(t, "0")
+	if err := AcquireForwarding("mesh"); err != nil {
+		t.Fatal(err)
+	}
+	tables := lanIPTables
+	lanIPTables = func(args ...string) ([]byte, error) {
+		if args[2] == "-S" && args[3] == BridgeInternetChain {
+			return []byte("-A " + BridgeInternetChain + " -m comment --comment " + bridgeInternetMarker("owner") + " -j ACCEPT\n"), nil
+		}
+		return tables(args...)
+	}
+	if err := ReleaseForwarding("mesh"); err != nil {
+		t.Fatal(err)
+	}
+	forwardingValue(t, "1")
+	lanIPTables = tables
+	if err := withForwardingStateLock(restoreDeferredBridgeForwarding); err != nil {
+		t.Fatal(err)
+	}
+	forwardingValue(t, "0")
+	wantRedirects(t, "all", "0")
 }
