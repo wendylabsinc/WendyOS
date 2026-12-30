@@ -13,6 +13,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/meshsession"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	roles "github.com/wendylabsinc/wendy/go/proto/gen/meshrolespb/v1"
+	pb "github.com/wendylabsinc/wendy/go/proto/gen/meshtopologypb/v1"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -24,6 +25,7 @@ const (
 // LiteServer is installed on the mesh-only app TLS listener. The session
 // validates the device principal and installed route, then calls Serve.
 type LiteServer struct {
+	Graph   func(context.Context, meshid.Device, *pb.CollectorRequest, bool, func(*pb.TopologyFrame) error) error
 	Confirm func(context.Context, meshid.Device, *roles.ConfirmRoleRequest) (*roles.ConfirmRoleResponse, error)
 }
 
@@ -34,6 +36,8 @@ func (s LiteServer) Serve(ctx context.Context, peer meshid.Device, method uint16
 		return
 	}
 	switch method {
+	case getGraph:
+		s.serveGraph(ctx, peer, conn)
 	case confirmRole:
 		var req roles.ConfirmRoleRequest
 		if s.Confirm == nil || readProto(conn, &req, meshsession.MaxRoleRequest) != nil || !localmesh.ValidRole(req.Role) || req.Run == 0 {

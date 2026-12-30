@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"log"
 	"net"
 	"sync/atomic"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/wendylabsinc/wendy/go/internal/agent/meshpeer"
 	"github.com/wendylabsinc/wendy/go/internal/agent/meshroles"
 	"github.com/wendylabsinc/wendy/go/internal/agent/meshsession"
+	"github.com/wendylabsinc/wendy/go/internal/agent/topology"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 	rolespb "github.com/wendylabsinc/wendy/go/proto/gen/meshrolespb/v1"
 	"google.golang.org/grpc"
@@ -32,10 +34,12 @@ type roleRuntime struct {
 	ctx     context.Context
 	node    *localmesh.Node
 	manager *meshroles.Manager
+	graph   *topology.Engine
 }
 
 func (s *roleService) register(srv *grpc.Server) {
 	rolespb.RegisterWendyLeadershipServiceServer(srv, s)
+	s.registerTopology(srv)
 }
 
 func (s *roleService) start(parent context.Context, node *localmesh.Node) func() {
@@ -43,6 +47,11 @@ func (s *roleService) start(parent context.Context, node *localmesh.Node) func()
 	r := &roleRuntime{ctx: ctx, node: node}
 	r.manager = meshroles.New(meshroles.Config{Self: node.Credentials.Device, Snapshot: node.Snapshot, Publish: node.ReplaceRoles, Probe: r.probe})
 	done := make(chan struct{})
+	if err := r.startTopology(); err != nil {
+		log.Printf("Wendy Net topology registration failed: %v", err)
+		cancel()
+		return func() {}
+	}
 	s.current.Store(r)
 	go func() { defer close(done); r.manager.Run(ctx) }()
 	return func() { s.current.CompareAndSwap(r, nil); cancel(); <-done }
@@ -125,7 +134,7 @@ func (s *roleService) ConfirmRole(ctx context.Context, req *rolespb.ConfirmRoleR
 }
 
 func (s *roleService) liteServer() meshpeer.LiteServer {
-	return meshpeer.LiteServer{Confirm: func(_ context.Context, d meshid.Device, req *rolespb.ConfirmRoleRequest) (*rolespb.ConfirmRoleResponse, error) {
+	return meshpeer.LiteServer{Graph: s.liteGraph, Confirm: func(_ context.Context, d meshid.Device, req *rolespb.ConfirmRoleRequest) (*rolespb.ConfirmRoleResponse, error) {
 		r, _, err := s.admit(d)
 		if err != nil {
 			return nil, err
