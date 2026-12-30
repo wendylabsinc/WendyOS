@@ -116,6 +116,7 @@ func (l *quicNodeLink) WriteControl(m ControlMessage) error  { return WriteContr
 func (l *quicNodeLink) ReadControl() (ControlMessage, error) { return ReadControl(l.stream) }
 
 type nodeEvent struct {
+	roles         *RoleSet
 	services      *[]ManifestService
 	add           *nodePeer
 	id            babel.LinkID
@@ -561,6 +562,18 @@ func (n *Node) step(event babel.Event) error {
 	return nil
 }
 func (n *Node) handle(e nodeEvent) error {
+	if e.roles != nil {
+		old := n.advertisement.Roles
+		n.advertisement.Roles = *e.roles
+		if n.state.Babel == nil {
+			return nil
+		}
+		if err := n.publish(); err != nil {
+			n.advertisement.Roles = old
+			return err
+		}
+		return nil
+	}
 	if e.services != nil {
 		previous := n.advertisement.Services
 		n.advertisement.Services = cloneServices(*e.services)

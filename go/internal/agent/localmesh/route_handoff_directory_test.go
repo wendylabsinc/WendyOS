@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"maps"
 	"math/big"
 	"net/url"
 	"testing"
@@ -465,5 +466,63 @@ func TestRouteHandoffReplacedSignatureUsesActualSignerNotBefore(t *testing.T) {
 	auth := d.RouteAuthorizations(now)
 	if !auth[oldOrigin] || !auth[*next.Route] {
 		t.Fatalf("pure-seq handoff borrowed replaced old leaf metadata instead of actual retained signer: %v", auth)
+	}
+}
+
+func TestRoleEditsDuringRouteHandoff(t *testing.T) {
+	d, chain, key, device, now := directoryFixture(t)
+	old := routeManifest(device, now)
+	if _, err := d.Accept(signRouteTestManifest(t, old, chain, key, now), now); err != nil {
+		t.Fatal(err)
+	}
+	_, initial := d.SnapshotWithRoutes(now)
+	deadline := initial[*old.Route].Deadline
+	next := cloneManifest(old)
+	next.Route.Seqno++
+	for _, roles := range []RoleSet{{"example.worker.v1": 0}, {"example.worker.v1": 42}, nil} {
+		now = now.Add(time.Second)
+		next.Issued = now.UnixMilli()
+		next.Expires = now.Add(time.Minute).UnixMilli()
+		next.Revision++
+		next.Roles = roles
+		if _, err := d.Accept(signRouteTestManifest(t, next, chain, key, now), now); err != nil {
+			t.Fatal(err)
+		}
+		views, proofs := d.SnapshotWithRoutes(now)
+		if len(views) != 1 || !maps.Equal(views[0].Roles, roles) || *views[0].Route != *next.Route {
+			t.Fatalf("handoff resurrected an old role claim: %+v", views)
+		}
+		if retained := proofs[*old.Route]; len(proofs) != 2 || !retained.Retained || !retained.Deadline.Equal(deadline) {
+			t.Fatalf("role edit disrupted or extended retained forwarding: %+v", proofs)
+		}
+	}
+	// A role edit must never mask a simultaneous change to the endpoint.
+	next.Revision++
+	next.Roles = RoleSet{"example.worker.v1": 1}
+	next.AgentPort++
+	if _, err := d.Accept(signRouteTestManifest(t, next, chain, key, now), now); err != nil {
+		t.Fatal(err)
+	}
+	if d.RouteAuthorizations(now)[*old.Route] {
+		t.Fatal("role update masked an endpoint change")
+	}
+}
+
+func TestUnsupportedRoleProjectionCannotBridgeRouteHandoff(t *testing.T) {
+	d, chain, key, device, now := directoryFixture(t)
+	old := routeManifest(device, now)
+	if _, err := d.Accept(signRouteTestManifest(t, old, chain, key, now), now); err != nil {
+		t.Fatal(err)
+	}
+	next := cloneManifest(old)
+	next.Route.Seqno++
+	next.Revision++
+	next.Roles = RoleSet{"invalid claim": 7}
+	if _, err := d.Accept(rawRouteManifest(t, next, device, key), now); err != nil {
+		t.Fatal(err)
+	}
+	views, proofs := d.SnapshotWithRoutes(now)
+	if len(views) != 1 || len(views[0].Roles) != 0 || len(proofs) != 1 || proofs[*next.Route].Principal != device.Principal() {
+		t.Fatalf("expected only the independently verified current route: %+v", proofs)
 	}
 }

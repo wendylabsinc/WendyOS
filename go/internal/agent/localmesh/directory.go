@@ -39,6 +39,7 @@ const (
 // Manifest is a device's own signed advertisement. Version 4 authorizes one exact
 // route origin for its lease and includes the full principal in the signed input.
 type Manifest struct {
+	Roles   RoleSet        `json:"roles,omitempty" cbor:"h,omitempty"`
 	Agent   *AgentMetadata `json:"agent,omitempty" cbor:"agent,omitempty"`
 	Version int            `json:"version" cbor:"v"`
 	Device  uuid.UUID      `json:"device" cbor:"d"`
@@ -62,6 +63,8 @@ type Manifest struct {
 	// AdmittedUntil is a receiver-local lease projection, never signed or sent.
 	// The immutable Issued/Expires pair supplies only the bounded duration.
 	AdmittedUntil time.Time `json:"-" cbor:"-"`
+	// A skipped role extension cannot establish continuity of an old route.
+	unprojectedRoles bool
 }
 
 // LeaseDeadline is the receiver's admitted deadline. The UTC fallback supports
@@ -111,6 +114,9 @@ var ErrSupersededManifest = errors.New("superseded wendy net manifest")
 var ErrManifestOutlivesCertificate = errors.New("manifest outlives certificate")
 
 func (m Manifest) validate(_ time.Time) error {
+	if !m.Roles.valid() || (len(m.Roles) > 0 && (m.Owner != nil || m.Withdraw)) {
+		return errors.New("invalid manifest roles")
+	}
 	if a := m.Agent; a != nil {
 		if m.AgentPort == 0 || a.Version == "" || len(a.Version) > 255 || len(a.OS) > 128 || len(a.OSVersion) > 255 || len(a.DeviceType) > 128 || len(a.CPUArchitecture) > 32 {
 			return errors.New("invalid mesh agent metadata")
