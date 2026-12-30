@@ -29,8 +29,11 @@ func deviceRPCAllowed(method string) bool {
 	// Public graph reads admit devices without a manifest cache. Private
 	// collector and reporter calls additionally require mesh membership.
 	case agentpbv2.WendyMeshTopologyService_GetFullLocalMeshTopology_FullMethodName,
+		agentpbv2.WendyMeshTopologyService_WatchFullLocalMeshTopology_FullMethodName,
 		topologypb.WendyTopologyCollectorService_GetGraph_FullMethodName,
+		topologypb.WendyTopologyCollectorService_WatchGraph_FullMethodName,
 		topologypb.WendyTopologyReporterService_GetDirectLinks_FullMethodName,
+		topologypb.WendyTopologyReporterService_WatchDirectLinks_FullMethodName,
 		rolespb.WendyLeadershipService_ConfirmRole_FullMethodName:
 		return true
 	// A build host stages image content on a target. These methods do not

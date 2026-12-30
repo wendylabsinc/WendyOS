@@ -122,7 +122,7 @@ func (s *roleService) liteGraph(ctx context.Context, d meshid.Device, req *pb.Co
 		return status.Error(codes.InvalidArgument, "Lite entry requires a self-contained graph")
 	}
 	if watch {
-		return status.Error(codes.Unimplemented, "topology watch unavailable")
+		return s.peerGraph(ctx, r, d, req, send)
 	}
 	frame, err := s.readPeerGraph(ctx, r, d, req)
 	if err != nil {

@@ -45,6 +45,12 @@ func TestTopologyViewerWithoutManifest(t *testing.T) {
 		if _, err := s.viewer(ctx); (err == nil) != tc.allow {
 			t.Errorf("%s: %v", tc.principal, err)
 		}
+		watch, cancel := r.watchLifetime(ctx)
+		deadline, ok := watch.Deadline()
+		cancel()
+		if !ok || !deadline.Equal(leaf.NotAfter) {
+			t.Fatal("watch outlives credential")
+		}
 		leaf.NotAfter = time.Now().Add(-time.Second)
 		if _, err := s.viewer(ctx); err == nil {
 			t.Fatal("expired credential on reused session")

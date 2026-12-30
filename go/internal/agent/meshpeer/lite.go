@@ -36,8 +36,8 @@ func (s LiteServer) Serve(ctx context.Context, peer meshid.Device, method uint16
 		return
 	}
 	switch method {
-	case getGraph:
-		s.serveGraph(ctx, peer, conn)
+	case getGraph, watchGraph:
+		s.serveGraph(ctx, peer, conn, method == watchGraph)
 	case confirmRole:
 		var req roles.ConfirmRoleRequest
 		if s.Confirm == nil || readProto(conn, &req, meshsession.MaxRoleRequest) != nil || !localmesh.ValidRole(req.Role) || req.Run == 0 {
@@ -80,6 +80,10 @@ func readProto(r io.Reader, msg proto.Message, limit int) error {
 	if _, err := io.ReadFull(r, header[:]); err != nil {
 		return err
 	}
+	return readProtoBody(r, header, msg, limit)
+}
+
+func readProtoBody(r io.Reader, header [2]byte, msg proto.Message, limit int) error {
 	n := int(binary.BigEndian.Uint16(header[:]))
 	if n > limit {
 		return errors.New("mesh RPC frame exceeds limit")
