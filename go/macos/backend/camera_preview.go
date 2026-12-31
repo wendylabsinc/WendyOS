@@ -200,10 +200,15 @@ func (b *Backend) PreviewOpenApp(id uint64, app string) (string, error) {
 	if p == nil {
 		return "", errors.New("camera preview is closed")
 	}
+	endpoint, err := p.openApp(app, browserAccess)
+	return endpoint.url, err
+}
+
+func (p *cameraPreview) openApp(app string, access appAccess) (appEndpoint, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err := p.ctx.Err(); err != nil {
-		return "", err
+		return appEndpoint{}, err
 	}
-	return p.backend.OpenApp(app, p.backend.session)
+	return p.backend.openApp(app, p.backend.session, access)
 }
