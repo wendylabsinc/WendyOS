@@ -3,19 +3,21 @@ package liteenroll
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudenroll"
 	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/estcacerts"
 )
 
 const chainAlgorithmHeader = "X-Wendy-Chain-Algorithm"
@@ -143,17 +145,33 @@ func discoverLiteDeviceCAChain(ctx context.Context, client *http.Client, endpoin
 		chained = chained || !bytes.Equal(cert.RawIssuer, cert.RawSubject)
 		chain = append(chain, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})...)
 	}
-	// A PKI without full_chain support answers with the self-signed twin only.
+	// An old PKI without full_chain support answers with one self-issued CA.
 	if !chained {
 		return "", fmt.Errorf("PKI did not return the platform-chained Lite device CA; update PKI to support full_chain")
 	}
 	return string(chain), nil
 }
 
-func p256DiscoveryRoots(body []byte, header http.Header) ([]byte, error) {
-	roots, err := discoveryRootsForProfile(body, header.Get("Content-Type"), TrustProfile{})
+// liteAnchorHeader asks pki-core for the Lite-parent-issued form of the Lite
+// CAs; a server that served that form echoes it.
+const liteAnchorHeader, liteAnchorIssued = "X-Wendy-Lite-Anchor", "issued"
+
+// p256DiscoveryRoots returns the board's Lite anchor from P-256 CA discovery:
+// exactly one Lite Device CA in the form the tenant Lite parent issues.
+func p256DiscoveryRoots(body []byte, header http.Header, tenant string) ([]byte, error) {
+	certs, err := discoveryCertificates(body, header.Get("Content-Type"))
 	if err != nil {
 		return nil, fmt.Errorf("discovering P-256 device trust: %w", err)
+	}
+	var roots []byte
+	for _, cert := range certs {
+		if isSelfSignedLiteCA(cert) {
+			return nil, errSelfSignedLiteCA
+		}
+		roots = append(roots, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})...)
+	}
+	if err := validateTrustBundleForProfile(roots, TrustProfile{}); err != nil {
+		return nil, fmt.Errorf("discovered device roots: %w", err)
 	}
 	// Older PKI servers may ignore unknown query parameters. Do not reserve a
 	// credential for a new issuer after discovering a different CA hierarchy.
@@ -161,19 +179,62 @@ func p256DiscoveryRoots(body []byte, header http.Header) ([]byte, error) {
 	if len(values) != 1 || values[0] != cloudrequest.EnrollmentChainP256 {
 		return nil, fmt.Errorf("PKI did not confirm the requested P-256 device chain; update PKI to support chain_algorithm=ECDSA_P256")
 	}
-	for rest := roots; len(rest) > 0; {
-		block, tail := pem.Decode(rest)
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			return nil, err
-		}
-		key, ok := cert.PublicKey.(*ecdsa.PublicKey)
-		if !ok || key.Curve != elliptic.P256() || cert.SignatureAlgorithm != x509.ECDSAWithSHA256 || cert.CheckSignatureFrom(cert) != nil {
-			return nil, fmt.Errorf("PKI did not return a self-signed P-256 device CA")
-		}
-		rest = tail
+	if len(certs) != 1 {
+		return nil, fmt.Errorf("PKI returned %d certificates for the P-256 device chain, want only the Lite Device CA", len(certs))
+	}
+	if err := checkIssuedLiteDeviceCA(certs[0], tenant); err != nil {
+		return nil, err
 	}
 	return roots, nil
+}
+
+// errSelfSignedLiteCA names the cause: only a pki-core older than the issued
+// Lite CAs serves a self-signed one, and Wendy Lite firmware refuses it.
+var errSelfSignedLiteCA = errors.New("PKI served a self-signed Lite CA, which Wendy Lite firmware refuses; the PKI server is too old and must be updated to serve the Lite CAs issued by the tenant's Lite Parent CA")
+
+// errSelfSignedLiteCARoots is a self-signed Lite CA in supplied or
+// firmware-pinned device roots.
+var errSelfSignedLiteCARoots = errors.New("the device roots hold an old self-signed Lite CA, which Wendy Lite firmware refuses; supply new device roots with the Lite Device CA issued by the tenant's Lite Parent CA")
+
+// isSelfSignedLiteCA reports a Lite Device or Operator CA in the self-signed
+// form older PKI servers served, matching names as the firmware does.
+func isSelfSignedLiteCA(c *x509.Certificate) bool {
+	return c.IsCA && (anyLiteName(c, " Lite Device CA") || anyLiteName(c, " Lite Operator CA")) && isSelfSigned(c)
+}
+
+// anyLiteName reports a subject CN of any tenant's Lite CA with suffix: a
+// 36-character tenant id and suffix, ignoring case as mbedTLS does.
+func anyLiteName(c *x509.Certificate, suffix string) bool {
+	for _, attr := range c.Subject.Names {
+		v, ok := attr.Value.(string)
+		if ok && attr.Type.Equal(oidCommonName) && len(v) == 36+len(suffix) && strings.EqualFold(v[36:], suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+var oidCommonName = asn1.ObjectIdentifier{2, 5, 4, 3}
+
+// checkIssuedLiteDeviceCA accepts only the tenant's Lite Device CA as issued
+// by its Lite parent: a P-256 CA with pathLen 0 that may sign certificates,
+// signed with ECDSA-SHA256 by "<tenant> Lite Parent CA", never self-signed.
+// The board pins it as its anchor; the parent is never delivered.
+func checkIssuedLiteDeviceCA(c *x509.Certificate, tenant string) error {
+	if isSelfSigned(c) {
+		return errSelfSignedLiteCA
+	}
+	if !estcacerts.IsLiteDeviceCA(c, tenant) || !c.BasicConstraintsValid || c.KeyUsage&x509.KeyUsageCertSign == 0 {
+		return fmt.Errorf("PKI did not return the tenant's P-256 Lite Device CA (pathLen 0, keyCertSign)")
+	}
+	if c.SignatureAlgorithm != x509.ECDSAWithSHA256 || c.Issuer.CommonName != tenant+" Lite Parent CA" {
+		return fmt.Errorf("PKI returned a Lite Device CA not signed with ECDSA-SHA256 by the tenant's Lite Parent CA")
+	}
+	return nil
+}
+
+func isSelfSigned(c *x509.Certificate) bool {
+	return bytes.Equal(c.RawIssuer, c.RawSubject) || c.CheckSignatureFrom(c) == nil
 }
 
 // DiscoverLiteDeviceCAChainWithClient uses the caller's verified HTTPS transport.

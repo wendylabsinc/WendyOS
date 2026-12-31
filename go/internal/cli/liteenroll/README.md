@@ -4,11 +4,11 @@ RSA/ECDSA certificate algorithms. Firmware built with `CONFIG_WENDY_PKI_WOLFSSL=
 also advertises ML-DSA-44/65/87 certificate verification. The CLI permits those
 algorithms only after the selected board explicitly reports that capability.
 Older firmware and an absent or false capability select the P-256 device chain.
-The CLI sends `chain_algorithm=ECDSA_P256` to EST CA discovery and binds the same
-choice into the operator-signed enrollment request. The authenticated discovery
-response must confirm `X-Wendy-Chain-Algorithm: ECDSA_P256`, and its roots must be
-self-signed P-256/SHA-256 CAs. Servers that ignore the selector cannot silently
-substitute another chain. PKI issues the Class C token
+The CLI sends `chain_algorithm=ECDSA_P256` and `X-Wendy-Lite-Anchor: issued` to EST
+CA discovery and binds the same choice into the operator-signed enrollment request.
+The authenticated discovery response must confirm `X-Wendy-Chain-Algorithm: ECDSA_P256`
+and hold only the tenant's Lite Device CA: P-256, pathLen 0, signed with ECDSA-SHA256
+by `<tenant> Lite Parent CA`. The CLI refuses a self-signed Lite CA. PKI issues the Class C token
 for that tenant's separate P-256 device authority. ML-DSA-capable firmware retains
 the normal device authority. The device continues to generate its P-256 key and
 redeem the token itself; no firmware protocol change is needed.
