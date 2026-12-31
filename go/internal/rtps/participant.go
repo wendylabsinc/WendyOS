@@ -129,7 +129,7 @@ type Participant struct {
 	// different endpoint and will not be read as discovery traffic.
 	peers      map[GUIDPrefix][]Locator
 	lastReply  map[GUIDPrefix]time.Time
-	spdpRetry  map[GUIDPrefix]Locator
+	spdpRetry  map[GUIDPrefix]spdpRetry
 	peerExpiry map[GUIDPrefix]time.Time
 	// peerLease is the duration a peer advertised (0 = never expires), so any
 	// message from it can push peerExpiry out again without waiting for SPDP.
@@ -266,7 +266,7 @@ func newParticipant(cfg Config) *Participant {
 		subs:        map[uint32]GUID{},
 		peers:       map[GUIDPrefix][]Locator{},
 		lastReply:   map[GUIDPrefix]time.Time{},
-		spdpRetry:   map[GUIDPrefix]Locator{},
+		spdpRetry:   map[GUIDPrefix]spdpRetry{},
 		peerExpiry:  map[GUIDPrefix]time.Time{},
 		peerLease:   map[GUIDPrefix]time.Duration{},
 		endpointSN:  map[GUID]SequenceNumber{},
@@ -652,12 +652,12 @@ func (p *Participant) readLoop(ctx context.Context, conn *net.UDPConn, multicast
 		}
 		pkt := make([]byte, n)
 		copy(pkt, buf[:n])
-		p.handle(pkt, src)
+		p.handleDatagram(pkt, src, multicast)
 	}
 }
 
-// handle dispatches every submessage in one datagram.
-func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
+// handleDatagram dispatches every submessage in one datagram.
+func (p *Participant) handleDatagram(pkt []byte, src *net.UDPAddr, multicast bool) {
 	msg, err := ParseMessage(pkt)
 	if err != nil {
 		return
@@ -704,7 +704,7 @@ func (p *Participant) handle(pkt []byte, src *net.UDPAddr) {
 			switch d.WriterID {
 			case entitySPDPWriter:
 				p.statSPDP.Add(1)
-				p.handleSPDPFrom(msg.Prefix, d, src)
+				p.handleSPDPFrom(msg.Prefix, d, src, multicast)
 			case entitySEDPPubWriter:
 				p.statSEDP.Add(1)
 				p.noteSEDPReceived(msg.Prefix, d.WriterID, d.WriterSN)
@@ -951,27 +951,98 @@ func (p *Participant) handleDiscoveryGap(prefix GUIDPrefix, gap *GapSubmessage) 
 	p.mu.Unlock()
 }
 
+// A single advertised locator keeps the existing loopback multicast fallback
+// even when the next announcement arrives on a different socket.
+type spdpRetry struct {
+	single     Locator
+	sharedPort uint32
+	direct     bool
+}
+
+// Fast DDS can advertise one address per interface for the same listener.
+// Check the entire list for one standard metatraffic port in our domain
+// (RTPS 9.6.1.1). Never infer a unicast listener from multicast.
+func (p *Participant) spdpRetryFor(meta []Locator, src *net.UDPAddr, multicast bool) spdpRetry {
+	var retry spdpRetry
+	if !p.local.IsLoopback() || len(meta) == 0 {
+		return retry
+	}
+	if len(meta) == 1 {
+		retry.single = meta[0]
+	}
+	direct := !multicast && src != nil && src.IP.IsLoopback()
+	pinnedGroup := multicast && p.loopbackMulticast && len(meta) > 1
+	if !direct && !pinnedGroup {
+		return retry
+	}
+	port := meta[0].Port
+	offset := int(port) - spdpMulticastPort(p.cfg.DomainID)
+	if offset < 10 || offset >= domainIDGain || offset%2 != 0 {
+		return retry
+	}
+	// A peer may bind its interface address on the same port we use on loopback.
+	if p.ucast != nil && p.ucast.LocalAddr().(*net.UDPAddr).Port == int(port) {
+		return retry
+	}
+	for _, l := range meta {
+		addr, ok := l.UDPAddr()
+		if !ok || l.Port != port || addr.IP.IsLoopback() {
+			return retry
+		}
+	}
+	retry.sharedPort = port
+	retry.direct = direct
+	return retry
+}
+
+func (p *Participant) loopbackDiscoveryGroup() []Locator {
+	if !p.loopbackMulticast {
+		return nil
+	}
+	return []Locator{udpv4Locator(net.ParseIP(spdpMulticastAddr), spdpMulticastPort(p.cfg.DomainID))}
+}
+
 // Reserve replies under mu because both receive loops can see the same peer.
 // Fast DDS can announce itself before it is listening for our first reply.
-// If a new peer on loopback keeps announcing the same address without sending
-// endpoints, let it discover us once more before the 30s cooldown expires.
-func (p *Participant) spdpRepliesLocked(prefix GUIDPrefix, meta []Locator, seen bool, now time.Time) []Locator {
+// Allow one local retry before the 30s cooldown expires.
+func (p *Participant) spdpRepliesLocked(prefix GUIDPrefix, meta []Locator, seen bool, current spdpRetry, now time.Time) []Locator {
 	last := p.lastReply[prefix]
 	if last.IsZero() || now.Sub(last) >= announceInterval {
 		p.lastReply[prefix] = now
 		delete(p.spdpRetry, prefix)
-		if !seen && p.local.IsLoopback() && len(meta) == 1 {
-			p.spdpRetry[prefix] = meta[0]
+		if !seen && current != (spdpRetry{}) {
+			p.spdpRetry[prefix] = current
 		}
 		return meta
 	}
 
-	target, pending := p.spdpRetry[prefix]
-	if !pending || now.Sub(last) < spdpRetryDelay {
+	pending, ok := p.spdpRetry[prefix]
+	if !ok || now.Sub(last) < spdpRetryDelay {
 		return nil
 	}
 	delete(p.spdpRetry, prefix)
-	if len(meta) != 1 || meta[0] != target || p.subReaders[prefix] != nil {
+	if p.subReaders[prefix] != nil {
+		return nil
+	}
+
+	target := pending.single
+	sameSingle := target != (Locator{}) && target == current.single
+	if pending.sharedPort != 0 && pending.sharedPort == current.sharedPort {
+		// Preserve the cooldown when replacing a pinned multicast retry.
+		// An extra probe must not delay or crowd the next regular round.
+		if sameSingle && p.loopbackMulticast {
+			p.lastReply[prefix] = now
+		} else if now.Sub(last) > announceInterval-spdpRetryDelay {
+			return nil
+		}
+		// Only two direct probes justify inferring a loopback listener.
+		// Subnet discovery can instead hear one reply on the pinned group.
+		if pending.direct && current.direct {
+			return []Locator{udpv4Locator(p.local, int(pending.sharedPort))}
+		}
+		return p.loopbackDiscoveryGroup()
+	}
+	if !sameSingle {
 		return nil
 	}
 	// Localhost-only nodes can require unicast. Nodes with wider discovery
@@ -982,10 +1053,10 @@ func (p *Participant) spdpRepliesLocked(prefix GUIDPrefix, meta []Locator, seen 
 		return nil
 	}
 	if !addr.IP.IsLoopback() {
-		if !p.loopbackMulticast {
+		meta = p.loopbackDiscoveryGroup()
+		if len(meta) == 0 {
 			return nil
 		}
-		meta = []Locator{udpv4Locator(net.ParseIP(spdpMulticastAddr), spdpMulticastPort(p.cfg.DomainID))}
 	}
 	p.lastReply[prefix] = now
 	return meta
@@ -1047,7 +1118,7 @@ func (p *Participant) metatrafficWindowLocked(prefix GUIDPrefix, now time.Time, 
 // handleSPDPFrom records a peer and immediately unicasts our own announcement back
 // to its metatraffic locator, so it learns about us without waiting a full
 // announce interval.
-func (p *Participant) handleSPDPFrom(prefix GUIDPrefix, d *DataSubmessage, src *net.UDPAddr) {
+func (p *Participant) handleSPDPFrom(prefix GUIDPrefix, d *DataSubmessage, src *net.UDPAddr, multicast bool) {
 	if disposed, _ := discoveryDisposal(d); disposed {
 		p.mu.Lock()
 		p.removePeerLocked(prefix)
@@ -1117,6 +1188,8 @@ func (p *Participant) handleSPDPFrom(prefix GUIDPrefix, d *DataSubmessage, src *
 	if lease > 0 {
 		expiry = now.Add(lease)
 	}
+	// Validate the full advertisement before limiting discovery sends.
+	retry := p.spdpRetryFor(metaUnicast, src, multicast)
 	p.mu.Lock()
 	_, seen := p.peers[prefix]
 	metaUnicast = p.metatrafficWindowLocked(prefix, now, metaUnicast, next, preferred)
@@ -1126,7 +1199,7 @@ func (p *Participant) handleSPDPFrom(prefix GUIDPrefix, d *DataSubmessage, src *
 	}
 	p.peerExpiry[prefix] = expiry
 	p.peerLease[prefix] = lease
-	replies := p.spdpRepliesLocked(prefix, metaUnicast, seen, now)
+	replies := p.spdpRepliesLocked(prefix, metaUnicast, seen, retry, now)
 	p.mu.Unlock()
 	if !seen {
 		p.statPeers.Add(1)
