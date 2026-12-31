@@ -1552,6 +1552,10 @@ jobs:
         working-directory: go
         run: go test ./internal/cli/commands -run '^TestAnalytics' -count=1 -timeout 120s
 
+      - name: Test episode download paths on Windows
+        working-directory: go
+        run: go test ./internal/cli/commands -run '^(TestStagedFilePath|TestDownloadOne)' -count=1 -timeout 120s
+
       - name: Test CLI and MCP telemetry delivery and shared identity
         working-directory: go
         run: go test ./cmd/wendy -run '^(TestInvocationAnalytics|TestEnablingAnalyticsReportsTheCurrentInvocation|TestHelpDoesNotCountAsProductUse)' -v -count=1 -timeout 120s
