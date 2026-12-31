@@ -277,7 +277,7 @@ func TestLiveTransportRetainsNewestCompleteCameraFrame(t *testing.T) {
 					send = func(d *sensorlinkpb.SensorData) { client.frames <- d }
 					disconnected = func() { close(client.frames) }
 				}
-				next, closeStream, err := streamLiveFrames(context.Background(), tr, []uint32{1, 2, 3}, []uint32{1, 2}, nil)
+				next, _, closeStream, err := streamLiveFrames(context.Background(), tr, []uint32{1, 2, 3}, []uint32{1, 2}, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -329,7 +329,7 @@ func TestLiveTransportReportsOnlyReplacedCameraFramesAsDrops(t *testing.T) {
 					tr = &grpcTransport{logger: zap.New(core), client: client}
 					send = func(d *sensorlinkpb.SensorData) { client.frames <- d }
 				}
-				next, closeStream, err := streamLiveFrames(context.Background(), tr, []uint32{1}, []uint32{1}, nil)
+				next, _, closeStream, err := streamLiveFrames(context.Background(), tr, []uint32{1}, []uint32{1}, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
