@@ -25,6 +25,7 @@ const (
 // Only cameras with multiple matching publishers need recovery state. The
 // timer waits for silence or rotates among multiple potential replacements.
 type writerRecovery struct {
+	preparing     bool // extra readers during the original silence grace
 	candidate     *publisherTrial
 	overlap       *publisherTrial
 	writers       []rtps.GUID
@@ -82,6 +83,12 @@ func (m *Manager) syncRecoveryLocked(cam *cameraState, matches []rtps.GUID) {
 		backingOff := r.candidate == nil && r.attempts > 0
 		r.writers = matches
 		r.resetPass()
+		if r.preparing {
+			// A membership change during startup must not start rotation
+			// before the original silence deadline.
+			m.fillStartupReadersLocked(cam)
+			return
+		}
 		// When the sole backup is listening, new writers can be
 		// announced together or in separate snapshots. Fill the second
 		// slot in either case. Preserve an existing rotation unless all
@@ -132,11 +139,52 @@ func (m *Manager) syncRecoveryLocked(cam *cameraState, matches []rtps.GUID) {
 	}
 }
 
+// prepareBackupsLocked listens during the initial silence grace without
+// spending a turn in recovery. If all alternatives fit, keep both eligible
+// even when directed delivery gives us no activity hints. Larger sets need
+// rotation: try a recently active writer in the spare time, leaving the
+// normal cursor and deadlines intact.
+func (m *Manager) prepareBackupsLocked(cam *cameraState) {
+	r := cam.recovery
+	if !cam.active || !cam.subscribed || cam.readyClosed || r == nil ||
+		r.preparing || r.attempts != 0 || r.candidate != nil || r.timer == nil {
+		return
+	}
+	m.fillStartupReadersLocked(cam)
+	r.preparing = r.candidate != nil
+}
+
+func (m *Manager) fillStartupReadersLocked(cam *cameraState) {
+	r := cam.recovery
+	if len(r.writers) > 3 {
+		// A hint can guide an early read but must not count as an
+		// observation in the normal rotation.
+		preview := writerRecovery{writers: r.writers}
+		if r.candidate == nil {
+			if active, _ := preview.activeBackup(cam, false); active != (rtps.GUID{}) {
+				r.candidate = m.subscribeTrialLocked(cam, active)
+			}
+		}
+		return
+	}
+	for _, guid := range r.writers {
+		if guid == cam.endpoint.GUID || r.trial(guid) != nil {
+			continue
+		}
+		if r.candidate == nil {
+			r.candidate = m.subscribeTrialLocked(cam, guid)
+		} else {
+			r.overlap = m.subscribeTrialLocked(cam, guid)
+		}
+	}
+}
+
 func (m *Manager) stopProbeLocked(cam *cameraState) {
 	r := cam.recovery
 	if r == nil {
 		return
 	}
+	r.preparing = false
 	if r.timer != nil {
 		r.timer.Stop()
 		r.timer = nil
@@ -190,6 +238,11 @@ func (m *Manager) rejectProbeFrame(cam *cameraState, key writerKey, err error) {
 	}
 	m.logger.Debug("pausing malformed ROS 2 camera publisher", zap.String("topic", cam.Topic),
 		zap.Stringer("writer", key.guid), zap.Error(err))
+	if r.preparing {
+		// A failed early read does not consume a later scheduled turn.
+		m.unsubscribeTrialLocked(cam, probe)
+		return
+	}
 	// A rejected source cannot immediately reclaim its slot. Keep a
 	// count across subscriptions so two damaged writers cannot take
 	// turns displacing one another indefinitely.
@@ -202,7 +255,7 @@ func (m *Manager) rejectProbeFrame(cam *cameraState, key writerKey, err error) {
 		// A competing writer's next picture can precede the next timer.
 		// Refill the freed slot without cutting the other trial short.
 		if r.attempts > 1 && len(r.hints) > 0 && m.ctx.Err() == nil {
-			if active, _ := activeBackup(cam, false); active != (rtps.GUID{}) {
+			if active, _ := r.activeBackup(cam, false); active != (rtps.GUID{}) {
 				r.overlap = m.subscribeTrialLocked(cam, active)
 			}
 		}
@@ -228,6 +281,7 @@ func (m *Manager) watchWriterLocked(cam *cameraState) {
 		return
 	}
 	r.resetPass()
+	r.preparing = false
 	if r.candidate == nil && r.timer != nil && r.timer.Stop() {
 		r.timer.Reset(cam.grace)
 		return
@@ -298,7 +352,7 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 		}
 		var late rtps.GUID
 		if checkLate && r.candidate != nil {
-			active, confirmed := activeBackup(cam, true)
+			active, confirmed := r.activeBackup(cam, true)
 			ok := active != (rtps.GUID{})
 			// After the initial turn, a first hint can be the only
 			// chance to hear a returning writer. Keep the current reader
@@ -343,6 +397,7 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 		// another writer needs a slot. A finishing trial must still exit.
 		if r.candidate != nil && (len(r.writers) == 2 ||
 			(len(r.writers) == 3 && r.overlap != nil && !r.overlap.finishing)) {
+			r.preparing = false
 			return
 		}
 		m.startNextProbeLocked(cam, late)
@@ -403,7 +458,7 @@ func (m *Manager) startNextProbeLocked(cam *cameraState, late rtps.GUID) {
 	// With two active trials and more writers waiting, rotate one
 	// slot per half-window. Each new reader normally gets a full
 	// window, and a silent arrival cannot monopolize both slots.
-	share := r.overlap != nil && !r.overlap.finishing && len(r.writers) > 3
+	share := !r.preparing && r.overlap != nil && !r.overlap.finishing && len(r.writers) > 3
 	keep := pending
 	if share {
 		window = min(window, writerProbe/2)
@@ -475,7 +530,7 @@ func (r *writerRecovery) nextProbe(cam *cameraState, late rtps.GUID) (rtps.GUID,
 	// before starting the longer second pass.
 	restart := r.candidate == nil && r.attempts == len(r.writers)-1
 	if len(r.writers) > 2 && (r.attempts < 2 || restart) {
-		if active, _ := activeBackup(cam, false); active != (rtps.GUID{}) && (r.attempts == 0 || active != r.cursor) {
+		if active, _ := r.activeBackup(cam, false); active != (rtps.GUID{}) && (r.attempts == 0 || active != r.cursor) {
 			guid = active
 			if r.attempts == 0 {
 				// Give a sparse source extra time, but leave at least
@@ -494,9 +549,8 @@ func (r *writerRecovery) nextProbe(cam *cameraState, late rtps.GUID) (rtps.GUID,
 // Look for other active writers in stable order. The current trial may
 // receive only setup or dependent pictures while another has usable video.
 // Traffic only guides scheduling. A valid picture is still required.
-func activeBackup(cam *cameraState, recheck bool) (active rtps.GUID, confirmed bool) {
+func (r *writerRecovery) activeBackup(cam *cameraState, recheck bool) (active rtps.GUID, confirmed bool) {
 	var at time.Time
-	r := cam.recovery
 	// A packet can arrive after the endpoint copy but before Endpoints
 	// returns. Start the next interval before the read, including the
 	// first lookup. A rotation must not discard an interval in progress.
@@ -509,7 +563,8 @@ func activeBackup(cam *cameraState, recheck bool) (active rtps.GUID, confirmed b
 	busy := 0
 	recent := now.Add(-writerSilence)
 	for _, ep := range cam.participant.Endpoints() {
-		if r.trial(ep.GUID) != nil {
+		// The first scheduled turn must still consider early readers.
+		if !r.preparing && r.trial(ep.GUID) != nil {
 			if ep.LastData.After(recent) && ep.LastData.After(cam.lastSuccess) {
 				busy++
 			}

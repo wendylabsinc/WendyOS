@@ -631,10 +631,10 @@ func validTopicName(topic string) bool {
 func (m *Manager) ensureSubscribed(cam *cameraState) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.ensureSubscribedLocked(cam, writerSilence)
+	return m.ensureSubscribedLocked(cam)
 }
 
-func (m *Manager) ensureSubscribedLocked(cam *cameraState, grace time.Duration) error {
+func (m *Manager) ensureSubscribedLocked(cam *cameraState) error {
 	if cam.subscribed || (!m.containerUse && cam.viewRefs == 0) {
 		return nil
 	}
@@ -646,7 +646,7 @@ func (m *Manager) ensureSubscribedLocked(cam *cameraState, grace time.Duration) 
 	}
 	cam.subscribed = true
 	cam.lastSuccess = time.Now()
-	cam.grace = grace
+	cam.grace = writerSilence
 	m.watchWriterLocked(cam)
 	return nil
 }
@@ -1009,20 +1009,11 @@ func (m *Manager) PrepareContainer(ctx context.Context) func() {
 		if _, ok := m.loopback.NodePath(cam.ID); !ok {
 			continue
 		}
-		// Reserve one normal probe window for an already live replacement.
-		const grace = containerWait - writerProbe
 		cam.viewRefs++
-		if err := m.ensureSubscribedLocked(cam, grace); err != nil {
+		if err := m.ensureSubscribedLocked(cam); err != nil {
 			cam.viewRefs--
 			m.logger.Debug("subscribing to ROS 2 camera before start failed", zap.Uint32("camera_id", cam.ID), zap.Error(err))
 			continue
-		}
-		// A viewer may already be waiting for this same first frame.
-		// Only bring its initial silence timer forward, never restart an
-		// ongoing trial or move an earlier deadline back.
-		if r := cam.recovery; !cam.readyClosed && r != nil && r.candidate == nil &&
-			r.attempts == 0 && r.timer != nil && time.Until(r.probeDeadline) > grace && r.timer.Stop() {
-			m.scheduleProbeLocked(cam, grace)
 		}
 		held = append(held, cam)
 	}
@@ -1035,6 +1026,10 @@ func (m *Manager) PrepareContainer(ctx context.Context) func() {
 			m.release(cam)
 		}
 	})
+
+	// Give the selected writers the first chance, then use idle readers
+	// for one probe window. Never move a pending viewer's rotation timer.
+	probe := time.After(containerWait - writerProbe)
 
 	// Recheck the whole set after waking. A previously ready publisher
 	// may have restarted while a different camera was still silent.
@@ -1053,6 +1048,13 @@ func (m *Manager) PrepareContainer(ctx context.Context) func() {
 		}
 		select {
 		case <-pending:
+		case <-probe:
+			probe = nil
+			m.mu.Lock()
+			for _, cam := range held {
+				m.prepareBackupsLocked(cam)
+			}
+			m.mu.Unlock()
 		case <-ctx.Done():
 			m.logger.Debug("ROS 2 camera preparation ended before all writers were ready", zap.Error(ctx.Err()))
 			return release

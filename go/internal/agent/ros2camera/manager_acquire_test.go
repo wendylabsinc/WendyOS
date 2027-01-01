@@ -323,3 +323,97 @@ func TestPrepareContainerCancellationDuringWrite(t *testing.T) {
 	}
 	m.SetContainerConsumers(nil)
 }
+
+func TestPrepareContainerPreservesPublisherTurns(t *testing.T) {
+	// Each picture falls inside its writer's original turn, but after
+	// that turn would have ended if startup had advanced the rotation.
+	for _, tc := range []struct {
+		name          string
+		writers, live int
+		at            time.Duration
+		viewer        bool
+	}{
+		{"two backups", 3, 2, 8600 * time.Millisecond, true},
+		{"three backups", 4, 2, 6 * time.Second, true},
+		{"no viewer", 4, 2, 6 * time.Second, false},
+		{"last backup", 4, 4, 13600 * time.Millisecond, true},
+		{"four backups", 5, 3, 8400 * time.Millisecond, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var writers []rtps.Endpoint
+				for i := 1; i <= tc.writers; i++ {
+					writers = append(writers, imagePublisher(byte(i)))
+				}
+				f := newPublisherFixture(t, writers[0])
+				f.announce(writers...)
+				start := time.Now()
+				var view <-chan publisherView
+				if tc.viewer {
+					view = f.open(t.Context())
+					time.Sleep(100 * time.Millisecond)
+				}
+				release := f.manager.PrepareContainer(t.Context())
+				f.manager.SetContainerConsumers([]string{"app"})
+				release()
+				time.Sleep(tc.at - time.Since(start))
+				f.publish(writers[tc.live-1], f.frame)
+				if f.writer.frames != 1 {
+					t.Fatalf("missed writer %d at %v", tc.live, tc.at)
+				}
+				if view != nil {
+					f.requireView(t, view)()
+				}
+				f.manager.SetContainerConsumers(nil)
+				f.checkSubscriptions(t)
+			})
+		})
+	}
+}
+
+func TestPrepareContainerListensToBothBackups(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old, stale, live := imagePublisher(1), imagePublisher(2), imagePublisher(3)
+		f := newPublisherFixture(t, old)
+		f.hideActivity = true
+		f.announce(old, stale, live)
+		done := make(chan func(), 1)
+		go func() { done <- f.manager.PrepareContainer(t.Context()) }()
+		time.Sleep(800 * time.Millisecond)
+		synctest.Wait()
+		f.checkSubscriptions(t, old, stale, live)
+		f.publish(live, f.frame)
+		if len(done) != 1 || f.writer.frames != 1 {
+			t.Fatal("startup missed a live backup without activity hints")
+		}
+		f.manager.SetContainerConsumers([]string{"app"})
+		(<-done)()
+		f.checkSubscriptions(t, live)
+		f.manager.SetContainerConsumers(nil)
+		f.checkSubscriptions(t)
+	})
+}
+
+func TestPrepareContainerEarlyReaderKeepsItsScheduledTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old, other, live, last := imagePublisher(1), imagePublisher(2), imagePublisher(3), imagePublisher(4)
+		f := newPublisherFixture(t, old)
+		f.announce(old, other, live, last)
+		view := f.open(t.Context())
+		done := make(chan func(), 1)
+		go func() { done <- f.manager.PrepareContainer(t.Context()) }()
+		time.Sleep(100 * time.Millisecond)
+		f.publish(live, f.frame) // Activity hint before the reader opens.
+		release := <-done
+		f.checkSubscriptions(t, old, live)
+		f.manager.SetContainerConsumers([]string{"app"})
+		release()
+		// During normal selection the early reader is still eligible for
+		// the first turn. Its next frame precedes the second turn.
+		time.Sleep(4 * time.Second)
+		f.publish(live, f.frame)
+		f.requireView(t, view)()
+		f.manager.SetContainerConsumers(nil)
+		f.checkSubscriptions(t)
+	})
+}
