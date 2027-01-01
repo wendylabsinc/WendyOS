@@ -52,7 +52,7 @@ func newLegacyDeviceLocalMeshCmd() *cobra.Command {
 // Register this constructor under the device command's manage group.
 func newDeviceLocalMeshCmd() *cobra.Command {
 	root := &cobra.Command{Use: "wendy-net", Aliases: []string{"local-mesh", "nan-mesh"}, Short: "Manage Wendy Net connections and Internet sharing",
-		Long: "Use connect and disconnect to join or leave Wendy Net from this computer. Use configure and status with --device to manage a device discovered by wendy discover. Omitted device settings are preserved; reading status does not enable mesh participation."}
+		Long: "Use connect and disconnect to join or leave Wendy Net from this computer. Use status --local-cli to check this computer. Use configure and status with --device to manage a device discovered by wendy discover. Omitted device settings are preserved; reading status does not enable mesh participation."}
 	configure := &cobra.Command{
 		Use:   "configure",
 		Short: "Update selected Wendy Net settings",
@@ -184,7 +184,14 @@ func newDeviceLocalMeshCmd() *cobra.Command {
 		}
 		return printLocalMeshStatus(cmd, response)
 	}
-	inspect := &cobra.Command{Use: "status", Short: "Show saved Wendy Net settings and runtime state", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	var localStatus bool
+	inspect := &cobra.Command{Use: "status", Short: "Show device settings and runtime state or check this computer’s carriers with --local-cli", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		if localStatus {
+			if cmd.Flags().Changed("device") || cmd.InheritedFlags().Changed("device") {
+				return fmt.Errorf("choose --local-cli for this computer or --device for a device, not both")
+			}
+			return showOperatorStatus(cmd)
+		}
 		target, err := resolveTarget(cmd.Context(), SuppressUpdateCheck())
 		if err != nil {
 			return err
@@ -203,6 +210,7 @@ func newDeviceLocalMeshCmd() *cobra.Command {
 		}
 		return printLocalMeshStatus(cmd, response)
 	}}
+	inspect.Flags().BoolVar(&localStatus, "local-cli", false, "Show this computer’s Wendy Net carriers and authenticated peers without starting Wendy Net")
 	root.AddCommand(configure, inspect, newDeviceLocalMeshTopologyCmd(), newDeviceOperatorMeshConnectCmd(), newDeviceOperatorMeshDisconnectCmd(), newDeviceMeshForwardCmd(), newDeviceMeshServicesCmd())
 	return root
 }

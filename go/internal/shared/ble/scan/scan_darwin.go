@@ -22,15 +22,33 @@ import (
 // report powered-on before giving up.
 const readyTimeoutSeconds = 5
 
-// RunBLECheck reports whether BLE is usable on this host: 0 if available, 1 if
-// denied or restricted.
+func nativeFailure(state C.WendyBLEState) Failure {
+	switch state {
+	case C.WendyBLEReady:
+		return 0
+	case C.WendyBLEDenied:
+		return PermissionDenied
+	case C.WendyBLERestricted:
+		return Restricted
+	case C.WendyBLEPoweredOff:
+		return PoweredOff
+	case C.WendyBLEUnsupported:
+		return Unsupported
+	case C.WendyBLETimeout:
+		return AdapterTimeout
+	default:
+		return ScanFailed
+	}
+}
+
+// RunBLECheck returns zero on success or a specific Failure exit code.
 //
 // On macOS this touches CoreBluetooth, which can SIGABRT rather than return an
 // error when the terminal has no Bluetooth TCC permission. Run it in a
 // subprocess — a long-lived process cannot survive that abort — and wire the
 // result back through Options.Preflight.
 func RunBLECheck() int {
-	return int(C.wendy_blescan_check())
+	return int(nativeFailure(C.wendy_blescan_check()))
 }
 
 // darwinScanner holds a running CoreBluetooth scan session.
@@ -43,9 +61,10 @@ type darwinScanner struct {
 // unfiltered and the engine matches UUIDs in Go, because CoreBluetooth's own
 // service filter also drops peripherals whose advertisement omits the UUID.
 func newScanner(_ context.Context, _ []string) (scanner, error) {
-	handle := C.wendy_blescan_start(C.int(readyTimeoutSeconds))
+	var state C.WendyBLEState
+	handle := C.wendy_blescan_start(C.int(readyTimeoutSeconds), &state)
 	if handle == nil {
-		return nil, errors.New("Bluetooth unavailable - your terminal may not have Bluetooth permission")
+		return nil, nativeFailure(state)
 	}
 	return &darwinScanner{handle: handle}, nil
 }
@@ -62,6 +81,9 @@ func (s *darwinScanner) Snapshot(_ context.Context) ([]BLEDeviceInfo, error) {
 	defer C.wendy_blescan_free_snapshot(snapshot)
 
 	if snapshot.error != nil {
+		if reason := nativeFailure(snapshot.state); reason != 0 && reason != AdapterTimeout {
+			return nil, reason
+		}
 		return nil, errors.New(C.GoString(snapshot.error))
 	}
 	if snapshot.count == 0 || snapshot.devices == nil {

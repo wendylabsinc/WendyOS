@@ -7,10 +7,13 @@ package permission
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"sync"
+
+	"github.com/wendylabsinc/wendy/go/internal/shared/ble/scan"
 )
 
 // CheckArg is the hidden CLI subcommand a caller re-execs itself as to run
@@ -19,19 +22,9 @@ import (
 // command named CheckArg that runs the probe and exits with its result.
 const CheckArg = "__ble-check"
 
-// mu guards resolved/resolvedErr: the CheckArg subprocess canary result,
-// cached for the life of the process once it is genuinely known — terminal
-// Bluetooth permission cannot change while wendy is running, so a real
-// success or a real subprocess failure is worth never re-probing.
-//
-// A result is deliberately NOT cached, and the next call re-probes from
-// scratch, when the probe subprocess died only because the CALLER's ctx was
-// canceled or timed out while it was starting or still running: that proves
-// nothing about Bluetooth permission, only that this particular caller
-// stopped waiting. Preflight always execs with the caller's ctx (rather than
-// one scoped to itself) so a caller can still kill an in-flight probe
-// promptly on shutdown — trading that responsiveness away to get
-// unconditional caching is not this package's call to make.
+// Cache success and inconclusive subprocess failures (repeating an OS abort
+// can generate a crash report on every retry). Explicit adapter and permission
+// states can change while the local router runs and are checked again.
 var (
 	mu          sync.Mutex
 	resolved    bool
@@ -56,12 +49,6 @@ var runCheck = func(ctx context.Context, exe string) error {
 // SIGABRT the whole process instead of returning an error; running that
 // first touch in a disposable child re-exec'd with CheckArg means only the
 // child dies, and this process gets back a clean error instead.
-//
-// A genuinely determined result is cached for the process's lifetime (see
-// the resolved/-Err doc comment). A probe interrupted only by the caller's
-// own ctx ending is inconclusive: this call returns an error, but nothing is
-// cached, so the next call — presumably with a live context — gets a real
-// answer instead of being stuck with a false "unavailable" forever.
 func Preflight(ctx context.Context) error {
 	mu.Lock()
 	defer mu.Unlock()
@@ -71,8 +58,9 @@ func Preflight(ctx context.Context) error {
 
 	exe, exeErr := os.Executable()
 	if exeErr != nil {
-		resolved = true // can't locate self, assume BLE is available
-		return nil
+		// Never fall through to a potentially fatal CoreBluetooth call
+		// when the isolated permission check could not run.
+		return scan.CheckFailed
 	}
 
 	if runErr := runCheck(ctx, exe); runErr != nil {
@@ -90,7 +78,14 @@ func Preflight(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return fmt.Errorf("Bluetooth preflight interrupted: %w", ctx.Err())
 		}
-		resolvedErr = fmt.Errorf("Bluetooth unavailable - your terminal may not have Bluetooth permission")
+		var exit interface{ ExitCode() int }
+		if errors.As(runErr, &exit) {
+			switch code := scan.Failure(exit.ExitCode()); code {
+			case scan.PermissionDenied, scan.Restricted, scan.PoweredOff, scan.Unsupported, scan.AdapterTimeout:
+				return code
+			}
+		}
+		resolvedErr = scan.CheckFailed
 		resolved = true
 		return resolvedErr
 	}

@@ -23,14 +23,14 @@ var browseMDNS = discovery.BrowseMDNSServicesContinuous
 func defaultSources(cfg Config) []Source {
 	var sources []Source
 	if slices.Contains(cfg.SupportedTransports, TCP) {
-		sources = append(sources, usbSource(), lanSource(cfg.Credentials.Device, TCP))
+		sources = append(sources, NamedSource("usb", usbSource()), NamedSource(TCP, lanSource(cfg.Credentials.Device, TCP)))
 	}
 	if slices.Contains(cfg.SupportedTransports, QUIC) {
-		sources = append(sources, lanSource(cfg.Credentials.Device, QUIC))
+		sources = append(sources, NamedSource(QUIC, lanSource(cfg.Credentials.Device, QUIC)))
 	}
 	if slices.Contains(cfg.SupportedTransports, BLE) {
 		if source := nativeBLESource(cfg.Credentials.Device); source != nil {
-			sources = append(sources, source)
+			sources = append(sources, NamedSource(BLE, source))
 		}
 	}
 	return sources
@@ -93,7 +93,6 @@ func lanSource(self meshid.Device, transport string) Source {
 		service = quicService
 	}
 	return func(ctx context.Context, emit func([]Candidate)) error {
-		defer ReportSourceReady(ctx, transport, false)
 		for ctx.Err() == nil {
 			query, cancel := context.WithTimeout(ctx, 3*time.Second)
 			var once sync.Once

@@ -53,6 +53,9 @@ type Options struct {
 	ConnectAttempt func() string
 	// InitialScan reports whether the first scan found a physical candidate.
 	InitialScan func(bool)
+	// ProbeActive brackets each connection attempt, including its link lifetime.
+	// Different ports can call this concurrently.
+	ProbeActive func(bool)
 }
 
 // Run joins every worker and releases every serial port on cancellation.
@@ -212,24 +215,32 @@ func run(parent context.Context, list func() ([]discovery.SerialPortInfo, error)
 	ctx, cancel := context.WithCancel(parent)
 	var workers sync.WaitGroup
 	defer func() { cancel(); workers.Wait() }()
+	if active := options.ProbeActive; active != nil {
+		dial := connect
+		connect = func(ctx context.Context, path string) error {
+			active(true)
+			defer active(false)
+			return dial(ctx, path)
+		}
+	}
 	ports := make(map[string]portWorker)
 	for ctx.Err() == nil {
 		delay := poll
 		current, err := list()
+		present := make(map[string]discovery.SerialPortInfo, len(current))
+		for _, port := range current {
+			if port.Port != "" && port.Transport == discovery.SerialTransportNativeUSB {
+				present[port.Port] = port
+			}
+		}
 		if options.InitialScan != nil {
-			options.InitialScan(err == nil && len(current) > 0)
+			options.InitialScan(err == nil && len(present) > 0)
 			options.InitialScan = nil
 		}
 		if err != nil {
 			report(err)
 			delay = backoff
 		} else {
-			present := make(map[string]discovery.SerialPortInfo, len(current))
-			for _, port := range current {
-				if port.Port != "" && port.Transport == discovery.SerialTransportNativeUSB {
-					present[port.Port] = port
-				}
-			}
 			for path, worker := range ports {
 				if next, ok := present[path]; !ok || !worker.attachment.SameAttachment(next) {
 					worker.stop()

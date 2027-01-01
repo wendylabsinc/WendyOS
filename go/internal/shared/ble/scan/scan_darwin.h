@@ -14,6 +14,12 @@
 #include <stdint.h>
 #include <stddef.h>
 
+// Native reasons are mapped to stable helper exit codes in Go.
+typedef enum {
+    WendyBLEReady, WendyBLEDenied, WendyBLERestricted, WendyBLEPoweredOff,
+    WendyBLEUnsupported, WendyBLETimeout, WendyBLEFailed
+} WendyBLEState;
+
 // Opaque handle to a running scan session.
 typedef void *WendyBLEScanHandle;
 
@@ -43,12 +49,11 @@ typedef struct {
     WendyBLEScanDeviceC *devices;
     int count;
     const char *error; // NULL when fine, otherwise a message
+    WendyBLEState state;
 } WendyBLEScanSnapshot;
 
-// wendy_blescan_check tests whether CoreBluetooth is usable. Returns 0 when BLE
-// is available, 1 when denied, restricted or absent. May SIGABRT in a sandboxed
-// terminal, so callers run it in a subprocess.
-int wendy_blescan_check(void);
+// Probe in a subprocess: a sandboxed terminal can cause CoreBluetooth to abort.
+WendyBLEState wendy_blescan_check(void);
 
 // wendy_blescan_start begins an open-ended scan for every advertising
 // peripheral, waiting up to ready_timeout_seconds for the adapter to power on.
@@ -56,7 +61,7 @@ int wendy_blescan_check(void);
 // the caller: CoreBluetooth's own service filter drops peripherals whose
 // advertisement omits the UUID, which is exactly the case a name-based fallback
 // exists to catch.
-WendyBLEScanHandle wendy_blescan_start(int ready_timeout_seconds);
+WendyBLEScanHandle wendy_blescan_start(int ready_timeout_seconds, WendyBLEState *state);
 
 // wendy_blescan_snapshot copies out everything seen so far. The caller must
 // release it with wendy_blescan_free_snapshot.

@@ -4,6 +4,7 @@ package scan
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -11,6 +12,18 @@ import (
 	"github.com/godbus/dbus/v5"
 	"github.com/wendylabsinc/wendy/go/internal/shared/ble/bluez"
 )
+
+func TestLinuxScannerPermissionUsesDBusNames(t *testing.T) {
+	for _, name := range []string{"org.freedesktop.DBus.Error.AccessDenied", "org.bluez.Error.NotAuthorized", "org.bluez.Error.NotPermitted"} {
+		err := fmt.Errorf("starting scan: %w", dbus.Error{Name: name})
+		if !errors.Is(linuxScanError(err), PermissionDenied) {
+			t.Fatal(name)
+		}
+	}
+	if errors.Is(linuxScanError(dbus.Error{Name: "org.bluez.Error.Failed", Body: []any{"access denied"}}), PermissionDenied) {
+		t.Fatal("classified free text as permission denial")
+	}
+}
 
 func radioSignal(path string, changed map[string]dbus.Variant, invalidated ...string) *dbus.Signal {
 	return &dbus.Signal{Path: dbus.ObjectPath(path), Name: bluez.PropsChangedName, Body: []any{bluez.DeviceIface, changed, invalidated}}

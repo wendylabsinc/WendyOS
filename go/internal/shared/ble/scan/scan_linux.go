@@ -4,7 +4,9 @@ package scan
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -37,9 +39,21 @@ type linuxScanner struct {
 	observations linuxObservations
 }
 
+func linuxScanError(err error) error {
+	if errors.Is(err, os.ErrPermission) || bluez.IsErrorName(err, "org.freedesktop.DBus.Error.AccessDenied", "org.bluez.Error.NotAuthorized", "org.bluez.Error.NotPermitted") {
+		return fmt.Errorf("%w: %w", PermissionDenied, err)
+	}
+	return err
+}
+
 // newScanner powers on an adapter and starts LE discovery, filtered to the
 // requested services where BlueZ can do it natively.
 func newScanner(ctx context.Context, services []string) (scanner, error) {
+	sc, err := openLinuxScanner(ctx, services)
+	return sc, linuxScanError(err)
+}
+
+func openLinuxScanner(ctx context.Context, services []string) (scanner, error) {
 	s := &linuxScanner{}
 	observer := &linuxAdvertisementHandler{observations: &s.observations}
 	conn, err := dbus.ConnectSystemBus(dbus.WithSignalHandler(observer))
@@ -56,7 +70,7 @@ func newScanner(ctx context.Context, services []string) (scanner, error) {
 	adapterPath, err := bluez.ResolveAdapterPath(managed)
 	if err != nil {
 		conn.Close() //nolint:errcheck
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", NoAdapter, err)
 	}
 
 	if err := bluez.PowerOn(ctx, conn, adapterPath); err != nil {
@@ -117,9 +131,15 @@ func (s *linuxScanner) Snapshot(ctx context.Context) ([]BLEDeviceInfo, error) {
 	if s.limit > 0 {
 		// A quiet scan and a lost adapter can both have cached observations.
 		// Read only the scan state, keeping device data event-driven.
-		discovering, ok := bluez.LiveBoolProp(ctx, s.adapter, bluez.AdapterIface, "Discovering")
-		if !ok || !discovering {
-			return nil, fmt.Errorf("Bluetooth discovery is no longer running")
+		discovering, err := bluez.ReadBoolProp(ctx, s.adapter, bluez.AdapterIface, "Discovering")
+		if err != nil {
+			return nil, linuxScanError(err)
+		}
+		if !discovering {
+			if powered, ok := bluez.LiveBoolProp(ctx, s.adapter, bluez.AdapterIface, "Powered"); ok && !powered {
+				return nil, PoweredOff
+			}
+			return nil, DiscoveryStopped
 		}
 		return s.observations.snapshot(s.limit), nil
 	}

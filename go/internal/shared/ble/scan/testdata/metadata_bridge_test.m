@@ -32,6 +32,14 @@ int main(void) {
   session.centralManager = (CBCentralManager *)(id)central;
   central.state = CBManagerStatePoweredOff;
   assert(![session startScanning]);
+  WendyBLEScanSnapshot off = [session buildSnapshot];
+  assert(off.error && off.state == WendyBLEPoweredOff);
+  wendy_blescan_free_snapshot(off);
+  assert(authorizationState(CBManagerAuthorizationDenied) == WendyBLEDenied);
+  assert(authorizationState(CBManagerAuthorizationRestricted) == WendyBLERestricted);
+  assert(authorizationState(CBManagerAuthorizationNotDetermined) == WendyBLEReady);
+  assert(adapterState(CBManagerStateUnknown) == WendyBLETimeout);
+  assert(adapterState(CBManagerStateUnsupported) == WendyBLEUnsupported);
   central.state = CBManagerStatePoweredOn;
   assert([session startScanning]);
   FixturePeripheral *peer=[FixturePeripheral new];

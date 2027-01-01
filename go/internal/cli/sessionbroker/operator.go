@@ -12,11 +12,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/localmesh"
 	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/cli/netmesh/carriers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/operatormesh"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
@@ -449,6 +451,47 @@ func disconnectOperatorSpec(ctx context.Context, spec Spec) error {
 	}
 }
 
+// ReadOperatorStatus only probes an existing local broker. Unlike a normal
+// connection, this must never launch or replace a helper to obtain a result.
+func ReadOperatorStatus(ctx context.Context) (grpcclient.OperatorCarrierStatus, error) {
+	var empty grpcclient.OperatorCarrierStatus
+	certificate, operator, err := configuredOperator()
+	if err != nil {
+		return empty, err
+	}
+	if !configDirOwnershipSafe() {
+		return empty, errors.New("the Wendy settings directory is owned by another user")
+	}
+	directory, err := configDir()
+	if err != nil {
+		return empty, err
+	}
+	recipe, err := readEnabledOperatorRecipe(operatorRecipePath(directory, operator.Principal()))
+	if err != nil {
+		return empty, err
+	}
+	spec, err := operatorSpec(recipe, certificate)
+	if err != nil {
+		return empty, err
+	}
+	dir, err := brokerDir()
+	if err != nil {
+		return empty, err
+	}
+	if err = validatePrivateDir(dir); err == nil {
+		var client *grpcclient.AgentConnection
+		client, err = connectOperatorProxy(ctx, dir, spec, &certificate)
+		if err == nil {
+			defer client.Close()
+			return client.OperatorCarrierStatus, nil
+		}
+	}
+	if os.IsNotExist(err) {
+		return empty, errors.New("this computer’s Wendy Net service is not running or is still starting. Run 'wendy net connect' to start it.")
+	}
+	return empty, err
+}
+
 func connectOperatorProxy(ctx context.Context, dir string, spec Spec, certificate *config.CertificateInfo, targets ...meshid.Device) (*grpcclient.AgentConnection, error) {
 	socket, statePath := spec.paths(dir)
 	if err := validatePrivateFile(socket, true); err != nil {
@@ -518,7 +561,14 @@ func connectOperatorProxy(ctx context.Context, dir string, spec Spec, certificat
 	client.RegistryDialer = func(ctx context.Context, port int) (net.Conn, error) {
 		return openOperatorTCP(ctx, client.Conn, host, port, nil)
 	}
-	client.OperatorCarriers = observation.Carriers
+	// A different CLI build may supply newer codes. Forward only recognized
+	// reasons for unavailable local carriers, never raw backend text.
+	for name, reason := range observation.CarrierReasons {
+		if !slices.Contains(observation.UnavailableCarriers, name) || carriers.ReasonDetail(reason) == "" {
+			delete(observation.CarrierReasons, name)
+		}
+	}
+	client.OperatorCarrierStatus = observation.OperatorCarrierStatus
 	client.OperatorMeshTarget, _, _ = ParseMeshSelector(host)
 	client.AppDialer = func(ctx context.Context, port uint16) (net.Conn, error) {
 		return meshappstream.Dial(ctx, client.Conn, port)
@@ -563,12 +613,12 @@ func runOperator(ctx context.Context, dir string, spec Spec, idleTTL time.Durati
 	defer func() { cancel(); <-finished }()
 	remotes := newOperatorTargets(initial.session, nil, selected, directory, spec)
 	remotes.currentAdjacent = attachment.adjacent
-	remotes.readyCarriers = func() []string {
+	remotes.carrierStatus = func() grpcclient.OperatorCarrierStatus {
 		current, err := attachment.snapshot()
 		if err != nil {
-			return nil
+			return grpcclient.OperatorCarrierStatus{}
 		}
-		return current.session.ReadyCarriers()
+		return current.session.CarrierStatus()
 	}
 	remotes.localSnapshot = func() localmesh.NodeSnapshot {
 		current, err := attachment.snapshot()

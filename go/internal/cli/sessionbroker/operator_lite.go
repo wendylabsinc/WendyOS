@@ -34,14 +34,14 @@ const (
 const operatorIPCVersion = 8
 
 // Both principal fields can contain a complete valid operator URI.
-const operatorContextBytes = 2*operatorJSONPrincipalBytes + 256
+const operatorContextBytes = 2*operatorJSONPrincipalBytes + 512
 
 type operatorContextStatus struct {
-	Version   int      `json:"version"`
-	Principal string   `json:"principal"`
-	State     string   `json:"state"`
-	Source    string   `json:"source,omitempty"`
-	Carriers  []string `json:"carriers"` // null while starting, [] when all attempts failed
+	Version   int    `json:"version"`
+	Principal string `json:"principal"`
+	State     string `json:"state"`
+	Source    string `json:"source,omitempty"`
+	grpcclient.OperatorCarrierStatus
 }
 
 type OperatorTargetInfo struct {
@@ -137,8 +137,8 @@ func (r *operatorTargets) localManagement(stream grpc.ServerStream, a *activity)
 		if _, peer, err := r.adjacentPeer(); err == nil {
 			context.State, context.Source = "ready", peer.Principal()
 		}
-		if r.readyCarriers != nil {
-			context.Carriers = r.readyCarriers()
+		if r.carrierStatus != nil {
+			context.OperatorCarrierStatus = r.carrierStatus()
 		}
 		data, err := json.Marshal(context)
 		if err != nil {
