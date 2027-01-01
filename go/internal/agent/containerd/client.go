@@ -3305,7 +3305,8 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 		if releaseCameras != nil {
 			defer func() {
 				if !taskStarted {
-					releaseCameras()
+					// Draining a pending frame must not delay a canceled start.
+					go releaseCameras()
 				}
 			}()
 		}

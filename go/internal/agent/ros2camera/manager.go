@@ -18,6 +18,7 @@ import (
 const (
 	reconcileInterval = time.Minute
 	firstFrameTimeout = 15 * time.Second
+	containerWait     = 2 * time.Second
 	minFrameInterval  = 30 * time.Millisecond
 	mediumRawInterval = 60 * time.Millisecond
 	largeRawInterval  = 100 * time.Millisecond
@@ -630,6 +631,10 @@ func validTopicName(topic string) bool {
 func (m *Manager) ensureSubscribed(cam *cameraState) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.ensureSubscribedLocked(cam, writerSilence)
+}
+
+func (m *Manager) ensureSubscribedLocked(cam *cameraState, grace time.Duration) error {
 	if cam.subscribed || (!m.containerUse && cam.viewRefs == 0) {
 		return nil
 	}
@@ -641,7 +646,7 @@ func (m *Manager) ensureSubscribed(cam *cameraState) error {
 	}
 	cam.subscribed = true
 	cam.lastSuccess = time.Now()
-	cam.grace = writerSilence
+	cam.grace = grace
 	m.watchWriterLocked(cam)
 	return nil
 }
@@ -982,36 +987,75 @@ func (m *Manager) EnsureNodes(ctx context.Context) {
 	}
 }
 
-// PrepareContainer holds the same first-frame references as a viewer until
-// the running container takes over. A discovered node with exclusive caps
-// only advertises capture once the writer has configured it. Camera access
-// grants all nodes, so warm active topics concurrently on one short budget.
-// A silent publisher must not prevent an app from starting.
+// PrepareContainer holds demand through handoff, even when the first-frame
+// wait expires. Dropping the last reference would cancel publisher recovery
+// and wait for an in-flight write on the container start path.
 func (m *Manager) PrepareContainer(ctx context.Context) func() {
-	cameras := m.List()
-	if len(cameras) == 0 {
+	if m.loopback == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, containerWait)
 	defer cancel()
-	releases := make([]func(), len(cameras))
-	var wg sync.WaitGroup
-	for i, cam := range cameras {
-		wg.Go(func() {
-			_, release, err := m.Acquire(ctx, cam.ID)
-			if err != nil {
-				m.logger.Debug("ROS 2 camera not ready at container start", zap.Uint32("camera_id", cam.ID), zap.Error(err))
-				return
-			}
-			releases[i] = release
-		})
+
+	// Discovery and container creation provision nodes. Start all existing
+	// feeds before waiting for any one of them, using the same reader and
+	// readiness signal as Acquire. Never load a kernel module during start.
+	var held []*cameraState
+	m.mu.Lock()
+	for _, cam := range m.cameras {
+		if !cam.active {
+			continue
+		}
+		if _, ok := m.loopback.NodePath(cam.ID); !ok {
+			continue
+		}
+		// Reserve one normal probe window for an already live replacement.
+		const grace = containerWait - writerProbe
+		cam.viewRefs++
+		if err := m.ensureSubscribedLocked(cam, grace); err != nil {
+			cam.viewRefs--
+			m.logger.Debug("subscribing to ROS 2 camera before start failed", zap.Uint32("camera_id", cam.ID), zap.Error(err))
+			continue
+		}
+		// A viewer may already be waiting for this same first frame.
+		// Only bring its initial silence timer forward, never restart an
+		// ongoing trial or move an earlier deadline back.
+		if r := cam.recovery; !cam.readyClosed && r != nil && r.candidate == nil &&
+			r.attempts == 0 && r.timer != nil && time.Until(r.probeDeadline) > grace && r.timer.Stop() {
+			m.scheduleProbeLocked(cam, grace)
+		}
+		held = append(held, cam)
 	}
-	wg.Wait()
-	return func() {
-		for _, release := range releases {
-			if release != nil {
-				release()
+	m.mu.Unlock()
+	if len(held) == 0 {
+		return nil
+	}
+	release := sync.OnceFunc(func() {
+		for _, cam := range held {
+			m.release(cam)
+		}
+	})
+
+	// Recheck the whole set after waking. A previously ready publisher
+	// may have restarted while a different camera was still silent.
+	for {
+		var pending <-chan struct{}
+		m.mu.Lock()
+		for _, cam := range held {
+			if !cam.readyClosed {
+				pending = cam.ready
+				break
 			}
+		}
+		m.mu.Unlock()
+		if pending == nil {
+			return release
+		}
+		select {
+		case <-pending:
+		case <-ctx.Done():
+			m.logger.Debug("ROS 2 camera preparation ended before all writers were ready", zap.Error(ctx.Err()))
+			return release
 		}
 	}
 }

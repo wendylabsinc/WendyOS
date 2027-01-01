@@ -184,3 +184,142 @@ func TestPrepareContainerSilentCamerasShareDeadline(t *testing.T) {
 		}
 	})
 }
+
+func TestPrepareContainerLiveReplacement(t *testing.T) {
+	for _, viewer := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			old, live := imagePublisher(1), imagePublisher(2)
+			f := newPublisherFixture(t, old)
+			f.announce(old, live)
+			var waiting <-chan publisherView
+			if viewer {
+				waiting = f.open(t.Context())
+			}
+			start := time.Now()
+			done := make(chan func(), 1)
+			go func() { done <- f.manager.PrepareContainer(t.Context()) }()
+			synctest.Wait()
+			for len(done) == 0 && time.Since(start) < 2*time.Second {
+				time.Sleep(100 * time.Millisecond)
+				f.publish(live, f.frame)
+			}
+			release := <-done
+			if f.writer.frames == 0 || time.Since(start) >= 2*time.Second {
+				t.Fatalf("viewer=%v: stale writer delayed live camera, frames=%d elapsed=%v", viewer, f.writer.frames, time.Since(start))
+			}
+			if waiting != nil {
+				f.requireView(t, waiting)()
+			}
+			f.manager.SetContainerConsumers([]string{"app"})
+			release()
+			f.checkSubscriptions(t, live)
+			f.manager.SetContainerConsumers(nil)
+			f.checkSubscriptions(t)
+		})
+	}
+}
+
+func TestPrepareContainerKeepsSparseBackupAcrossTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old, live := imagePublisher(1), imagePublisher(2)
+		f := newPublisherFixture(t, old)
+		f.hideActivity = true
+		f.announce(old, live)
+		start := time.Now()
+		release := f.manager.PrepareContainer(t.Context())
+		if time.Since(start) != 2*time.Second {
+			t.Fatal("silent camera did not use the shared deadline")
+		}
+		f.manager.SetContainerConsumers(nil)
+		f.checkSubscriptions(t, old, live)
+		time.Sleep(time.Second)
+		f.manager.SetContainerConsumers([]string{"app"})
+		release()
+		// If handoff reset recovery, the first backup trial would be at
+		// 6s. The next picture 12s later would miss the app's retry window.
+		time.Sleep(2500 * time.Millisecond)
+		f.publish(live, f.frame)
+		if f.writer.frames != 1 {
+			t.Fatal("lost the sparse backup picture after handoff")
+		}
+		f.manager.SetContainerConsumers(nil)
+		f.checkSubscriptions(t)
+	})
+}
+
+type pendingFrameWriter struct {
+	fakeWriter
+	started, resume chan struct{}
+}
+
+func (w *pendingFrameWriter) WriteFrame(frame Frame) error {
+	close(w.started)
+	<-w.resume
+	return w.fakeWriter.WriteFrame(frame)
+}
+
+type notifyingLease struct {
+	*fakeDiscoveryLease
+	subscribed chan struct{}
+}
+
+func (l *notifyingLease) Subscribe(ep rtps.Endpoint) error {
+	err := l.fakeDiscoveryLease.Subscribe(ep)
+	select {
+	case <-l.subscribed:
+	default:
+		close(l.subscribed)
+	}
+	return err
+}
+
+func TestPrepareContainerCancellationDuringWrite(t *testing.T) {
+	m := NewManager(t.Context(), zap.NewNop(), &fakeLoopback{}, filepath.Join(t.TempDir(), "registry.json"), nil, nil)
+	defer m.Shutdown()
+	ep := imagePublisher(1)
+	lease := &notifyingLease{newFakeLease("lo"), make(chan struct{})}
+	writer := &pendingFrameWriter{started: make(chan struct{}), resume: make(chan struct{})}
+	m.newWriter = func(string) cameraWriter { return writer }
+	m.registerEndpoint(&participantState{participant: lease, graphKey: "host:lo"}, ep)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan func(), 1)
+	go func() { done <- m.PrepareContainer(ctx) }()
+	select {
+	case <-lease.subscribed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("camera never subscribed")
+	}
+	written := make(chan struct{})
+	payload := compressedSample(testJPEG(t, 8, 6))
+	go func() {
+		defer close(written)
+		m.handleSample(lease, rtps.Sample{Writer: ep.GUID, Payload: payload})
+	}()
+	select {
+	case <-writer.started:
+	case <-time.After(3 * time.Second):
+		close(writer.resume)
+		t.Fatal("writer never started")
+	}
+	// Expire the wait with a write in flight. A timer alone cannot prove
+	// that the call returned independently of a slow write.
+	cancel()
+	select {
+	case release := <-done:
+		close(writer.resume)
+		<-written
+		// A different app can take over while the canceled start unwinds.
+		m.SetContainerConsumers([]string{"other"})
+		release()
+	case <-time.After(time.Second):
+		close(writer.resume)
+		<-written
+		t.Fatal("startup waited for a blocked loopback write")
+	}
+	cam := m.cameras[m.List()[0].ID]
+	if writer.frames != 1 || !cam.readyClosed || cam.writer != writer || cam.viewRefs != 0 {
+		t.Fatal("lost the in-flight frame during handoff")
+	}
+	m.SetContainerConsumers(nil)
+}
