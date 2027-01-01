@@ -982,6 +982,40 @@ func (m *Manager) EnsureNodes(ctx context.Context) {
 	}
 }
 
+// PrepareContainer holds the same first-frame references as a viewer until
+// the running container takes over. A discovered node with exclusive caps
+// only advertises capture once the writer has configured it. Camera access
+// grants all nodes, so warm active topics concurrently on one short budget.
+// A silent publisher must not prevent an app from starting.
+func (m *Manager) PrepareContainer(ctx context.Context) func() {
+	cameras := m.List()
+	if len(cameras) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	releases := make([]func(), len(cameras))
+	var wg sync.WaitGroup
+	for i, cam := range cameras {
+		wg.Go(func() {
+			_, release, err := m.Acquire(ctx, cam.ID)
+			if err != nil {
+				m.logger.Debug("ROS 2 camera not ready at container start", zap.Uint32("camera_id", cam.ID), zap.Error(err))
+				return
+			}
+			releases[i] = release
+		})
+	}
+	wg.Wait()
+	return func() {
+		for _, release := range releases {
+			if release != nil {
+				release()
+			}
+		}
+	}
+}
+
 func (m *Manager) SetContainerConsumers(names []string) {
 	m.mu.Lock()
 	m.containerUse = len(names) != 0
