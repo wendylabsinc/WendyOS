@@ -417,3 +417,22 @@ func TestPrepareContainerEarlyReaderKeepsItsScheduledTurn(t *testing.T) {
 		f.checkSubscriptions(t)
 	})
 }
+
+func TestPrepareContainerFirstTurnWithoutActivity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old, live := imagePublisher(1), imagePublisher(2)
+		f := newPublisherFixture(t, old)
+		f.hideActivity = true
+		f.announce(old, live, imagePublisher(3), imagePublisher(4))
+		done := make(chan func(), 1)
+		go func() { done <- f.manager.PrepareContainer(t.Context()) }()
+		time.Sleep(800 * time.Millisecond)
+		synctest.Wait()
+		f.publish(live, f.frame)
+		if len(done) != 1 || f.writer.frames != 1 {
+			t.Fatal("startup skipped the first scheduled backup without activity hints")
+		}
+		(<-done)()
+		f.checkSubscriptions(t)
+	})
+}

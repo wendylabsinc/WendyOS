@@ -142,7 +142,7 @@ func (m *Manager) syncRecoveryLocked(cam *cameraState, matches []rtps.GUID) {
 // prepareBackupsLocked listens during the initial silence grace without
 // spending a turn in recovery. If all alternatives fit, keep both eligible
 // even when directed delivery gives us no activity hints. Larger sets need
-// rotation: try a recently active writer in the spare time, leaving the
+// rotation: preview the first choice in the spare time, leaving the
 // normal cursor and deadlines intact.
 func (m *Manager) prepareBackupsLocked(cam *cameraState) {
 	r := cam.recovery
@@ -157,13 +157,12 @@ func (m *Manager) prepareBackupsLocked(cam *cameraState) {
 func (m *Manager) fillStartupReadersLocked(cam *cameraState) {
 	r := cam.recovery
 	if len(r.writers) > 3 {
-		// A hint can guide an early read but must not count as an
-		// observation in the normal rotation.
-		preview := writerRecovery{writers: r.writers}
+		// Prefer a recent hint, falling back to the same writer the
+		// first turn would select without activity information.
 		if r.candidate == nil {
-			if active, _ := preview.activeBackup(cam, false); active != (rtps.GUID{}) {
-				r.candidate = m.subscribeTrialLocked(cam, active)
-			}
+			preview := writerRecovery{writers: r.writers}
+			guid, _ := preview.nextProbe(cam, rtps.GUID{})
+			r.candidate = m.subscribeTrialLocked(cam, guid)
 		}
 		return
 	}
