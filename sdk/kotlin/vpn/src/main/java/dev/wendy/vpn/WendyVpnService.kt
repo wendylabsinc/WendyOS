@@ -88,7 +88,8 @@ class WendyVpnService : VpnService() {
                         try {
                             nativeCancellation?.join()
                             backend.call("StopVPN")
-                            if (!(application as WendyApplication).visible) backend.call("SetMobileState", false, "", "")
+                            val app = application as WendyApplication
+                            app.mobileRuntime.pauseAfterVpn { app.visible }
                         } catch (e: Exception) { _failure.value = e.message ?: "VPN cleanup failed" }
                         _activeRoutes.value = emptyList()
                         _internetBackup.value = false
