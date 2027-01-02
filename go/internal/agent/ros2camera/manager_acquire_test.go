@@ -436,3 +436,93 @@ func TestPrepareContainerFirstTurnWithoutActivity(t *testing.T) {
 		f.checkSubscriptions(t)
 	})
 }
+
+func TestPrepareContainerDiscoveryAfterGrace(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		cancel   bool
+		live     int
+		join, at time.Duration
+	}{
+		{"first turn", false, 1, 4 * time.Second, 5 * time.Second},
+		{"second turn", false, 2, 4 * time.Second, 8 * time.Second},
+		{"canceled start", true, 1, 4 * time.Second, 5 * time.Second},
+		{"later announcement", false, 2, 10 * time.Second, 11600 * time.Millisecond},
+		{"no announcement", false, 1, 0, 9100 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				writers := []rtps.Endpoint{imagePublisher(1), imagePublisher(2), imagePublisher(3), imagePublisher(4)}
+				f := newPublisherFixture(t, writers[0])
+				f.announce(writers[:3]...)
+				start := time.Now()
+				view := f.open(t.Context())
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tc.cancel {
+					time.AfterFunc(time.Second, cancel)
+				}
+				release := f.manager.PrepareContainer(ctx)
+				if !tc.cancel {
+					f.manager.SetContainerConsumers([]string{"app"})
+				}
+				release()
+
+				// Keep both backups listening while they fit. A fourth writer
+				// must leave the scheduled reader its original window.
+				if tc.join != 0 {
+					time.Sleep(tc.join - time.Since(start))
+					f.announce(writers...)
+				}
+				time.Sleep(tc.at - time.Since(start))
+				f.publish(writers[tc.live], f.frame)
+				f.requireView(t, view)()
+				f.manager.SetContainerConsumers(nil)
+				f.checkSubscriptions(t)
+			})
+		})
+	}
+}
+
+func TestPrepareContainerEarlyDamage(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		count  int
+		badMS  []int
+		goodMS int
+	}{
+		{"rejections", 2, []int{800, 900, 3100}, 3300},
+		{"rate limit", 3, []int{2990}, 3010},
+		{"rotating readers", 4, []int{900, 2000, 3100}, 4200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				writers := []rtps.Endpoint{imagePublisher(1), imagePublisher(2), imagePublisher(3), imagePublisher(4)}
+				f := newPublisherFixture(t, writers[0])
+				f.hideActivity = true
+				f.announce(writers[:tc.count]...)
+				start := time.Now()
+				view := f.open(t.Context())
+				go func() {
+					release := f.manager.PrepareContainer(t.Context())
+					f.manager.SetContainerConsumers([]string{"app"})
+					release()
+				}()
+				synctest.Wait()
+				publish := func(ms int, sample []byte) {
+					time.Sleep(time.Duration(ms)*time.Millisecond - time.Since(start))
+					synctest.Wait()
+					f.publish(writers[1], sample)
+				}
+				bad := compressedSample([]byte{0xff, 0xd8})
+				for _, ms := range tc.badMS {
+					publish(ms, bad)
+				}
+				publish(tc.goodMS, f.frame)
+				f.requireView(t, view)()
+				f.manager.SetContainerConsumers(nil)
+				f.checkSubscriptions(t)
+			})
+		})
+	}
+}

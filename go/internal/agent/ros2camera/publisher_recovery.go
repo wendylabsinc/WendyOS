@@ -47,6 +47,7 @@ type publisherTrial struct {
 	waitingForKeyframe bool
 	check              validationSlot
 	finishing          bool
+	spare              bool // listening alongside the scheduled reader
 	failures           int
 	h264               h264Probe
 }
@@ -89,6 +90,15 @@ func (m *Manager) syncRecoveryLocked(cam *cameraState, matches []rtps.GUID) {
 			m.fillStartupReadersLocked(cam)
 			return
 		}
+		// Once the set no longer fits, return the spare slot to the normal
+		// rotation. A picture already in validation can still finish.
+		if len(matches) > 3 && r.overlap != nil && r.overlap.spare {
+			if r.overlap.check == nil {
+				m.unsubscribeTrialLocked(cam, r.overlap)
+			} else {
+				r.overlap.finishing = true
+			}
+		}
 		// When the sole backup is listening, new writers can be
 		// announced together or in separate snapshots. Fill the second
 		// slot in either case. Preserve an existing rotation unless all
@@ -109,7 +119,7 @@ func (m *Manager) syncRecoveryLocked(cam *cameraState, matches []rtps.GUID) {
 				return
 			}
 		}
-		if r.overlap != nil && len(matches) > 3 {
+		if r.overlap != nil && !r.overlap.spare && len(matches) > 3 {
 			// Two trials are already listening. Advance the older slot
 			// first so an announcement cannot evict both readers.
 			left := min(writerProbe/2, r.probeWindow(cam))
@@ -391,12 +401,29 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 			}
 		}
 		r.timer = nil
-		// When every backup is already listening, rotation can only
-		// lose a keyframe. Discovery or rejection restarts the timer if
-		// another writer needs a slot. A finishing trial must still exit.
-		if r.candidate != nil && (len(r.writers) == 2 ||
-			(len(r.writers) == 3 && r.overlap != nil && !r.overlap.finishing)) {
-			r.preparing = false
+		// When both backups fit, keep listening to both. Record which
+		// one owns each turn in case another writer joins.
+		if len(r.writers) == 3 && r.overlap != nil && !r.overlap.finishing {
+			if r.preparing || (r.overlap.spare && r.attempts < len(r.writers)-1) {
+				guid, window := r.nextProbe(cam, late)
+				if guid == r.overlap.GUID {
+					r.candidate, r.overlap = r.overlap, r.candidate
+				}
+				r.candidate.resetBudget()
+				r.candidate.spare = false
+				if r.preparing {
+					r.overlap.resetBudget()
+				}
+				r.overlap.spare = true
+				r.preparing = false
+				r.attempts++
+				m.scheduleProbeLocked(cam, window)
+			} else {
+				r.overlap.spare = false
+			}
+			return
+		}
+		if !r.preparing && len(r.writers) == 2 && r.candidate != nil {
 			return
 		}
 		m.startNextProbeLocked(cam, late)
@@ -433,6 +460,13 @@ func (r *writerRecovery) continuingTrial(cam *cameraState, next *publisherTrial)
 	return r.overlap
 }
 
+// Keep decoder state and pending work, but charge only samples received
+// during the scheduled turn against its failure and frame-rate limits.
+func (p *publisherTrial) resetBudget() {
+	p.failures = 0
+	p.lastFrame = time.Time{}
+}
+
 func (m *Manager) startNextProbeLocked(cam *cameraState, late rtps.GUID) {
 	r := cam.recovery
 	// A picture received before rotation may still be in the decoder.
@@ -466,6 +500,10 @@ func (m *Manager) startNextProbeLocked(cam *cameraState, late rtps.GUID) {
 		}
 	}
 	if next != nil {
+		if r.preparing || next.spare {
+			next.resetBudget()
+			next.spare = false
+		}
 		r.detach(next)
 		next.finishing = false
 	}
