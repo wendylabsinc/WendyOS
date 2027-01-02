@@ -2612,12 +2612,14 @@ func installFakeAMDDevTree(t *testing.T, kfd [2]int64, renderNodes map[string][2
 	}
 
 	origKFD := kfdDevicePath
+	origNvidiaGlobs := nvidiaDeviceGlobs
 	origRenderGlobs := renderDeviceGlobs
 	origStatChar := statCharDevice
 	origStatNode := statDeviceNode
 	origRender := lookupRenderGID
 	t.Cleanup(func() {
 		kfdDevicePath = origKFD
+		nvidiaDeviceGlobs = origNvidiaGlobs
 		renderDeviceGlobs = origRenderGlobs
 		statCharDevice = origStatChar
 		statDeviceNode = origStatNode
@@ -2625,6 +2627,8 @@ func installFakeAMDDevTree(t *testing.T, kfd [2]int64, renderNodes map[string][2
 	})
 
 	kfdDevicePath = kfdPath
+	// No NVIDIA card unless the test adds one, whatever the test host has.
+	nvidiaDeviceGlobs = []string{filepath.Join(dev, "nvidia*")}
 	renderDeviceGlobs = []string{filepath.Join(dev, "dri", "renderD*")}
 	statCharDevice = func(p string) (int64, int64, error) {
 		if nums, ok := renderNums[p]; ok {
@@ -2693,6 +2697,59 @@ func TestApplyGPU_AMDExposesKFDAndRenderNode(t *testing.T) {
 	for _, e := range spec.Process.Env {
 		if strings.HasPrefix(e, "NVIDIA_") {
 			t.Errorf("AMD host must not get NVIDIA env vars, got %q", e)
+		}
+	}
+}
+
+// WDY-4630 B07: an x86 PC with AMD graphics and an NVIDIA card has /dev/kfd,
+// so the AMD grant applies. It must not stop there: without the NVIDIA nodes
+// the app starts and then fails at its first CUDA call.
+func TestApplyGPU_AMDAndNvidiaHostExposesBoth(t *testing.T) {
+	dev := installFakeAMDDevTree(t,
+		[2]int64{511, 0},
+		map[string][2]int64{"renderD128": {226, 128}},
+	)
+	nvidia := map[string][2]int64{
+		filepath.Join(dev, "nvidia0"):    {195, 0},
+		filepath.Join(dev, "nvidiactl"):  {195, 255},
+		filepath.Join(dev, "nvidia-uvm"): {508, 0},
+	}
+	for p := range nvidia {
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	statRender := statCharDevice
+	statCharDevice = func(p string) (int64, int64, error) {
+		if nums, ok := nvidia[p]; ok {
+			return nums[0], nums[1], nil
+		}
+		return statRender(p)
+	}
+
+	spec := gpuSpec(t)
+
+	if !hasMountDest(spec, filepath.Join(dev, "kfd")) || !hasExactDeviceRule(spec, 226, 128) {
+		t.Error("the AMD grant was lost beside an NVIDIA card")
+	}
+	for p, nums := range nvidia {
+		if d, ok := deviceForPath(spec, p); !ok || d.Major != nums[0] || d.Minor != nums[1] {
+			t.Errorf("NVIDIA node %s missing or wrong: %+v", filepath.Base(p), d)
+		}
+		if !hasExactDeviceRule(spec, nums[0], nums[1]) {
+			t.Errorf("NVIDIA node %s has no exact device rule", filepath.Base(p))
+		}
+	}
+	if !hasGID(spec, nvidiaGroupGID) {
+		t.Error("NVIDIA group missing beside AMD graphics")
+	}
+	if !slices.Contains(spec.Process.Env, "NVIDIA_VISIBLE_DEVICES=all") {
+		t.Errorf("NVIDIA env missing beside AMD graphics: %v", spec.Process.Env)
+	}
+	// Live nodes only: never the whole-major rule of the no-driver fallback.
+	for _, rule := range spec.Linux.Resources.Devices {
+		if rule.Major != nil && *rule.Major == 195 && rule.Minor == nil {
+			t.Error("mixed host got the whole-major 195 fallback rule")
 		}
 	}
 }
