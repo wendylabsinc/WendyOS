@@ -1,5 +1,7 @@
 package commands
 
+import "github.com/wendylabsinc/wendy/go/osimage"
+
 import "testing"
 
 func TestGetOTAUpdateURLPicksTheNVMeArtifactOnlyForNVMe(t *testing.T) {
@@ -29,12 +31,12 @@ func TestGetOTAUpdateURLPicksTheNVMeArtifactOnlyForNVMe(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := getOTAUpdateURL(tc.dm, ver, tc.medium)
+			got, err := osimage.OTAURL(tc.dm, ver, tc.medium)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if want := gcsBaseURL + "/" + tc.want; got != want {
-				t.Fatalf("getOTAUpdateURL(%q) = %q, want %q", tc.medium, got, want)
+				t.Fatalf("osimage.OTAURL(%q) = %q, want %q", tc.medium, got, want)
 			}
 		})
 	}
@@ -44,10 +46,10 @@ func TestGetOTAUpdateURLErrors(t *testing.T) {
 	dm := &deviceManifest{Versions: map[string]deviceVersion{
 		"0.20.1": {NVMEOTAUpdatePath: "nvme.wendy"},
 	}}
-	if _, err := getOTAUpdateURL(dm, "0.19.0", "nvme"); err == nil {
+	if _, err := osimage.OTAURL(dm, "0.19.0", "nvme"); err == nil {
 		t.Fatal("unknown version: want an error")
 	}
-	if _, err := getOTAUpdateURL(dm, "0.20.1", "sd"); err == nil {
+	if _, err := osimage.OTAURL(dm, "0.20.1", "sd"); err == nil {
 		t.Fatal("no default artifact for a non-nvme medium: want an error")
 	}
 }

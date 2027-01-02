@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashpack"
+	"github.com/wendylabsinc/wendy/go/osimage"
 )
 
 // installsFromFlashpack reports whether `wendy os install` flashes this version
@@ -136,7 +137,7 @@ func downloadThorFlashpack(cacheDir string, dev deviceInfo, version string, over
 // downloadT234Flashpack returns where it cached the flashpack, or "" when it
 // kept the cached one.
 func downloadT234Flashpack(cacheDir string, dev deviceInfo, deviceKey, version, storage string, overwrite bool, detail func(string)) (string, error) {
-	info, err := getRecoveryFlashpackInfo(dev.Manifest, deviceKey, version, storage)
+	info, err := osimage.ResolveFlashpack(dev.Manifest, deviceKey, version, storage)
 	if err != nil {
 		return "", err
 	}

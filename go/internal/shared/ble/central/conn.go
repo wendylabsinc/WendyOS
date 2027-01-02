@@ -3,7 +3,7 @@
 //
 // Nothing here is specific to any device or protocol — every method takes plain
 // service/characteristic UUIDs and PSMs. The Wendy protocol clients live in
-// internal/cli/ble; peripheral discovery lives beside this package in
+// internal/shared/ble; peripheral discovery lives beside this package in
 // internal/shared/ble/scan, which yields the address Connect takes.
 //
 // The API is blocking, with whole-second timeouts, and Connection is not

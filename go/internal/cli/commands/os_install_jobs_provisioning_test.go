@@ -8,15 +8,14 @@ import (
 	"debug/elf"
 	"encoding/json"
 	"errors"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashpack"
+	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
+	"github.com/wendylabsinc/wendy/go/onboarding"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/wendylabsinc/wendy/go/internal/cli/onboarding"
-	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashpack"
-	"github.com/wendylabsinc/wendy/go/internal/shared/wendyconf"
 )
 
 const jobTestPassword = "hunter2-job-secret"

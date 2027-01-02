@@ -20,6 +20,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/version"
+	"github.com/wendylabsinc/wendy/go/osimage"
 )
 
 func TestNewOSInstallCmd_Flags(t *testing.T) {
@@ -1487,13 +1488,13 @@ func TestFlashRetryAction_CancellationNeverRetries(t *testing.T) {
 
 func TestSupportedInstallMode(t *testing.T) {
 	for _, mode := range []string{"", "recovery"} {
-		if !supportedInstallMode(mode) {
-			t.Errorf("supportedInstallMode(%q) = false, want true", mode)
+		if !osimage.SupportedInstallMode(mode) {
+			t.Errorf("osimage.SupportedInstallMode(%q) = false, want true", mode)
 		}
 	}
 	for _, mode := range []string{"edl", "something-new"} {
-		if supportedInstallMode(mode) {
-			t.Errorf("supportedInstallMode(%q) = true, want false", mode)
+		if osimage.SupportedInstallMode(mode) {
+			t.Errorf("osimage.SupportedInstallMode(%q) = true, want false", mode)
 		}
 	}
 }

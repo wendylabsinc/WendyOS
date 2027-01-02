@@ -9,8 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/analytics"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -36,10 +34,19 @@ type Verification struct {
 	Problems     []string `json:"problems"`
 }
 
+// Connection contains the two services needed for boot verification.
+// Close releases the caller-supplied connection after the probe.
+type Connection struct {
+	AgentService        agentpb.WendyAgentServiceClient
+	ProvisioningService agentpb.WendyProvisioningServiceClient
+	Close               func() error
+}
+type Dial func(context.Context, string) (*Connection, error)
+
 // Verify checks an explicit endpoint once with a bounded deadline. Callers may
 // repeat it during first boot; it never substitutes a default or scans for a
 // different device. An optional public key pins a previously recorded identity.
-func Verify(ctx context.Context, opts VerifyOptions, connect func(context.Context, string) (*grpcclient.AgentConnection, error)) (*Verification, error) {
+func Verify(ctx context.Context, opts VerifyOptions, connect Dial) (*Verification, error) {
 	address, err := verificationAddress(opts.Address)
 	if err != nil {
 		return nil, err
@@ -58,7 +65,15 @@ func Verify(ctx context.Context, opts VerifyOptions, connect func(context.Contex
 		out.Problems = append(out.Problems, err.Error())
 		return out, nil
 	}
-	defer conn.Close()
+	if conn == nil {
+		return nil, fmt.Errorf("device connector returned no connection")
+	}
+	if conn.Close != nil {
+		defer conn.Close()
+	}
+	if conn.AgentService == nil || conn.ProvisioningService == nil {
+		return nil, fmt.Errorf("missing boot verification service")
+	}
 	v, err := conn.AgentService.GetAgentVersion(ctx, &agentpb.GetAgentVersionRequest{})
 	if err != nil {
 		out.Problems = append(out.Problems, err.Error())
@@ -92,9 +107,6 @@ func Verify(ctx context.Context, opts VerifyOptions, connect func(context.Contex
 		out.Problems = append(out.Problems, "cloud enrollment is not verified")
 	}
 	out.Verified = len(out.Problems) == 0
-	if out.Verified {
-		analytics.TrackStage(ctx, "device_boot_verified", "wendy install verify", "completed", "", map[string]string{"step": "first_boot", "device_reachable": "true"})
-	}
 	return out, nil
 }
 

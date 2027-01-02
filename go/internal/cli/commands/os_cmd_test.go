@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"github.com/wendylabsinc/wendy/go/osupdate"
 	"net"
 	"os"
 	"path/filepath"
@@ -233,8 +234,8 @@ func TestOSAlreadyCurrent(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := osAlreadyCurrent(tc.current, tc.build, tc.latest, tc.nightly); got != tc.want {
-				t.Fatalf("osAlreadyCurrent(%q,%+v,%q,%v) = %v, want %v", tc.current, tc.build, tc.latest, tc.nightly, got, tc.want)
+			if got := osupdate.AlreadyCurrent(tc.current, tc.build.label, tc.latest, tc.nightly); got != tc.want {
+				t.Fatalf("osupdate.AlreadyCurrent(%q,%+v,%q,%v) = %v, want %v", tc.current, tc.build, tc.latest, tc.nightly, got, tc.want)
 			}
 		})
 	}
@@ -262,9 +263,9 @@ func TestRequireReflashableOSVersion(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := requireReflashableOSVersion(tc.osVersion)
+			err := osupdate.RequireReflashableVersion(tc.osVersion)
 			if tc.wantErr != (err != nil) {
-				t.Fatalf("requireReflashableOSVersion(%q) err = %v, wantErr = %v", tc.osVersion, err, tc.wantErr)
+				t.Fatalf("osupdate.RequireReflashableVersion(%q) err = %v, wantErr = %v", tc.osVersion, err, tc.wantErr)
 			}
 			if err != nil && !strings.Contains(err.Error(), "wendy os install") {
 				t.Errorf("error message should point to `wendy os install`, got: %v", err)
@@ -278,7 +279,7 @@ func TestRequireReflashableOSVersion(t *testing.T) {
 // rebuilds, so before this fix a second `update --pr N` after pushing a new
 // commit to the same PR would compare "pr-N" == "pr-N" and silently no-op with
 // "already at latest" instead of re-flashing. The non-PR path (prNumber == 0)
-// must keep deferring entirely to osAlreadyCurrent.
+// must keep deferring entirely to osupdate.AlreadyCurrent.
 func TestOSUpdateShouldSkipAlreadyCurrent(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -368,8 +369,8 @@ func TestValidateOSUpdateIdentityAllowsWendyOSBeforeBackendCheck(t *testing.T) {
 		{Os: "linux", OsVersion: &osVersion, Featureset: []string{"wendyos-update"}},
 	}
 	for _, resp := range cases {
-		if err := validateOSUpdateIdentity(resp); err != nil {
-			t.Fatalf("validateOSUpdateIdentity(%+v) error = %v, want nil", resp, err)
+		if err := osupdate.ValidateIdentity(resp); err != nil {
+			t.Fatalf("osupdate.ValidateIdentity(%+v) error = %v, want nil", resp, err)
 		}
 	}
 }
@@ -385,8 +386,8 @@ func TestValidateOSUpdateIdentityAcceptsWendyOSReportedAsDistroID(t *testing.T) 
 		{Os: "edgeos", DeviceType: strp("jetson-orin-nano")},
 	}
 	for _, resp := range cases {
-		if err := validateOSUpdateIdentity(resp); err != nil {
-			t.Fatalf("validateOSUpdateIdentity(%+v) error = %v, want nil", resp, err)
+		if err := osupdate.ValidateIdentity(resp); err != nil {
+			t.Fatalf("osupdate.ValidateIdentity(%+v) error = %v, want nil", resp, err)
 		}
 	}
 }
@@ -402,32 +403,32 @@ func TestValidateOSUpdateTarget(t *testing.T) {
 		{
 			name: "generic setup is not compatible",
 			resp: &agentpb.GetAgentVersionResponse{Os: "darwin"},
-			want: osUpdateUnsupportedMessage,
+			want: osupdate.UnsupportedMessage,
 		},
 		{
 			name: "macOS version does not imply WendyOS",
 			resp: &agentpb.GetAgentVersionResponse{Os: "darwin", OsVersion: strp("14.4.1")},
-			want: osUpdateUnsupportedMessage,
+			want: osupdate.UnsupportedMessage,
 		},
 		{
 			name: "linux host with agent is not WendyOS",
 			resp: &agentpb.GetAgentVersionResponse{Os: "linux"},
-			want: linuxOSUpdateUnsupportedMessage,
+			want: osupdate.LinuxUnsupportedMessage,
 		},
 		{
 			name: "linux host with an update backend is still not WendyOS",
 			resp: &agentpb.GetAgentVersionResponse{Os: "linux", Featureset: []string{"wendyos-update"}},
-			want: linuxOSUpdateUnsupportedMessage,
+			want: osupdate.LinuxUnsupportedMessage,
 		},
 		{
 			name: "linux OS version does not imply WendyOS",
 			resp: &agentpb.GetAgentVersionResponse{Os: "linux", OsVersion: strp("22.04")},
-			want: linuxOSUpdateUnsupportedMessage,
+			want: osupdate.LinuxUnsupportedMessage,
 		},
 		{
 			name: "WendyOS without an update backend is unsupported",
 			resp: &agentpb.GetAgentVersionResponse{Os: "linux", OsVersion: strp("WendyOS-0.10.4")},
-			want: wendyOSMissingUpdaterMessage,
+			want: osupdate.MissingUpdaterMessage,
 		},
 		{
 			name: "WendyOS version with wendyos-update is supported",
@@ -448,24 +449,24 @@ func TestValidateOSUpdateTarget(t *testing.T) {
 		{
 			name: "generic distro id host still gets the Linux guidance",
 			resp: &agentpb.GetAgentVersionResponse{Os: "ubuntu"},
-			want: linuxOSUpdateUnsupportedMessage,
+			want: osupdate.LinuxUnsupportedMessage,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := validateOSUpdateTarget(tc.resp)
+			err := osupdate.ValidateTarget(tc.resp)
 			if tc.want == "" {
 				if err != nil {
-					t.Fatalf("validateOSUpdateTarget() error = %v, want nil", err)
+					t.Fatalf("osupdate.ValidateTarget() error = %v, want nil", err)
 				}
 				return
 			}
 			if err == nil {
-				t.Fatalf("validateOSUpdateTarget() error = nil, want %q", tc.want)
+				t.Fatalf("osupdate.ValidateTarget() error = nil, want %q", tc.want)
 			}
 			if err.Error() != tc.want {
-				t.Fatalf("validateOSUpdateTarget() error = %q, want %q", err.Error(), tc.want)
+				t.Fatalf("osupdate.ValidateTarget() error = %q, want %q", err.Error(), tc.want)
 			}
 		})
 	}
@@ -507,8 +508,8 @@ func TestHasOTABackend(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := hasOTABackend(tc.resp); got != tc.want {
-				t.Fatalf("hasOTABackend() = %v, want %v", got, tc.want)
+			if got := osupdate.HasBackend(tc.resp); got != tc.want {
+				t.Fatalf("osupdate.HasBackend() = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -548,15 +549,15 @@ func TestOSUpdateStackMismatch(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			resp := &agentpb.GetAgentVersionResponse{Featureset: tc.features}
-			err := osUpdateStackMismatch(resp, tc.artifactURL)
+			err := osupdate.StackMismatch(resp, tc.artifactURL)
 			if !tc.wantErr {
 				if err != nil {
-					t.Fatalf("osUpdateStackMismatch() = %v, want nil", err)
+					t.Fatalf("osupdate.StackMismatch() = %v, want nil", err)
 				}
 				return
 			}
 			if err == nil {
-				t.Fatal("osUpdateStackMismatch() = nil, want error")
+				t.Fatal("osupdate.StackMismatch() = nil, want error")
 			}
 			if !strings.Contains(err.Error(), tc.wantSubstr) {
 				t.Fatalf("error %q should contain %q", err, tc.wantSubstr)
