@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"maps"
 	"sort"
 	"sync"
 	"time"
@@ -120,7 +119,7 @@ type cameraState struct {
 	grace         time.Duration
 	recovery      *writerRecovery
 	check         validationSlot
-	recoveredH264 *h264Probe
+	selectedH264  *h264Probe
 }
 
 // Manager owns DDS discovery and the frame pumps feeding ROS 2 loopback nodes.
@@ -517,10 +516,10 @@ func (m *Manager) unsubscribeLocked(cam *cameraState) {
 	}
 	cam.subscribed = false
 	cam.check.cancel()
-	if cam.recoveredH264 != nil {
+	if cam.selectedH264 != nil {
 		// Reopening this publisher still needs split packet assembly.
 		// Never carry encoder settings across subscriptions.
-		cam.recoveredH264 = &h264Probe{}
+		cam.selectedH264 = &h264Probe{original: cam.selectedH264.original}
 		cam.lastFrame = time.Time{}
 	}
 }
@@ -589,7 +588,7 @@ func (m *Manager) registerEndpoint(p *participantState, endpoint rtps.Endpoint) 
 	}
 	m.unsubscribeLocked(cam)
 	cam.recovery = nil
-	cam.recoveredH264 = nil
+	cam.selectedH264 = nil
 	cam.lastFrame = time.Time{}
 	cam.endpoint, cam.participant = endpoint, p.participant
 	cam.Type, cam.Interface = endpoint.Type, p.iface
@@ -649,6 +648,11 @@ func (m *Manager) ensureSubscribedLocked(cam *cameraState) error {
 		return err
 	}
 	cam.subscribed = true
+	if isGo2Video(cam.Type) && cam.selectedH264 == nil {
+		// The initial publisher uses the same split-packet assembly as a
+		// replacement, without requiring a native decoder for pass-through.
+		cam.selectedH264 = &h264Probe{original: true}
+	}
 	cam.selectedReady = false
 	cam.lastSuccess = time.Now()
 	cam.grace = writerSilence
@@ -687,7 +691,7 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 	// The trial writer has its own rate limit. A malformed backup must
 	// never delay a picture from the returning original.
 	var probe *publisherTrial
-	lastFrame, h264 := &cam.lastFrame, cam.recoveredH264
+	lastFrame, h264 := &cam.lastFrame, cam.selectedH264
 	if cam.endpoint.GUID != sample.Writer {
 		probe = cam.recovery.trial(sample.Writer)
 		if probe == nil {
@@ -716,6 +720,11 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 		sample.SN > 0 && sample.SN < h264.pending.firstSN && sample.SN > h264.lastSN
 	if h264 != nil && !fallback && !h264.acceptSequence(sample.SN) {
 		m.mu.Unlock()
+		// An older picture must never play backwards, but it can be the
+		// only definition of a parameter ID used by a later keyframe.
+		if frame, ok, err := decodeGo2H264Frame(sample.Payload); ok && err == nil {
+			_, _ = h264.accessUnit(frame.Data, sample.SN, true)
+		}
 		return
 	}
 	if limited && (h264 == nil || (h264.pending == nil && len(sample.Payload) > camera.H264ParameterSetCacheBytes)) {
@@ -731,20 +740,12 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 	m.mu.Unlock()
 
 	frame, err := DecodeFrame(typeName, sample.Payload)
-	if fallback && (err != nil || !isKeyframe(frame)) {
+	if fallback && (err != nil || frame.Codec != CodecH264) {
 		return
 	}
 	if err == nil && h264 != nil && frame.Codec == CodecH264 {
-		// Keep assembling this publisher's settings after promotion. A
-		// separate SPS/PPS can precede its picture by less than a millisecond.
-		settings := h264
-		if fallback {
-			// Assemble the older picture without rolling back settings
-			// that the pending newer picture's references may need.
-			settings = &h264Probe{sps: maps.Clone(h264.sps), pps: maps.Clone(h264.pps), size: h264.size}
-		}
-		frame.Data, err = settings.accessUnit(frame)
-		if fallback && err != nil {
+		frame.Data, err = h264.accessUnit(frame.Data, sample.SN, false)
+		if fallback && (err != nil || !isKeyframe(frame)) {
 			return
 		}
 		if err == nil && len(frame.Data) == 0 {
@@ -780,7 +781,7 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 		}
 		return
 	}
-	restarting := frame.Codec == CodecH264 && h264 != nil && !h264.inSync
+	restarting := frame.Codec == CodecH264 && h264 != nil && !h264.original && !h264.inSync
 	if restarting || (probe != nil && frame.Codec != CodecH264 && !isRawImageType(typeName)) {
 		if frame.Codec != CodecH264 {
 			// Rule out incomplete scans before attempting the expensive check.
@@ -809,7 +810,7 @@ func (m *Manager) writeFrame(cam *cameraState, key writerKey, probe *publisherTr
 		cam.writer = m.newWriter(path)
 	}
 	w := cam.writer
-	selected := cam.recoveredH264
+	selected := cam.selectedH264
 	m.mu.Unlock()
 	if err := w.WriteFrame(frame); err != nil {
 		// A refused early format belongs to the same turn as its
@@ -870,10 +871,10 @@ func (m *Manager) acceptWriterLocked(cam *cameraState, probe *publisherTrial, no
 		delete(m.byWriter, writerKey{cam.participant, cam.endpoint.GUID})
 		cam.participant.Unsubscribe(cam.endpoint.GUID)
 		cam.endpoint = probe.Endpoint
-		cam.recoveredH264 = nil
+		cam.selectedH264 = nil
 		cam.check.cancel()
 		if h264 {
-			cam.recoveredH264 = &probe.h264
+			cam.selectedH264 = &probe.h264
 			// A good preview can promote the writer before its scheduled
 			// keyframe is validated. Keep that check and its references
 			// with the same stream so playback can continue.
@@ -888,8 +889,8 @@ func (m *Manager) acceptWriterLocked(cam *cameraState, probe *publisherTrial, no
 		cam.recovery.detach(probe)
 		cam.lastFrame = now
 	}
-	if cam.recoveredH264 != nil && h264 {
-		cam.recoveredH264.inSync = true
+	if cam.selectedH264 != nil && h264 {
+		cam.selectedH264.inSync = true
 	}
 	cam.lastSuccess = success
 	m.watchWriterLocked(cam)
@@ -1039,9 +1040,9 @@ func (m *Manager) releaseDemand(cam *cameraState, preparation bool) {
 	if cam.viewRefs > 0 {
 		cam.viewRefs--
 	}
-	// If the last viewer leaves during startup the bridge can commit
-	// the picture that already opened the node for the container.
-	if r := cam.recovery; !preparation && cam.viewRefs == cam.preparing && cam.preparing > 0 && cam.readyClosed &&
+	// Only commit the preview when startup holds are the sole demand.
+	// An existing app still needs the selected publisher's full grace.
+	if r := cam.recovery; !preparation && !m.containerUse && cam.viewRefs == cam.preparing && cam.preparing > 0 && cam.readyClosed &&
 		r != nil && r.attempts == 0 && len(r.previews) == 1 {
 		p := r.previews[0]
 		m.acceptWriterLocked(cam, p, p.lastFrame, p.h264.inSync)

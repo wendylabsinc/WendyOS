@@ -101,7 +101,7 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 	var pending *h264Pending
 	var prior validationSlot
 	if frame.Codec == CodecH264 {
-		stream = cam.recoveredH264
+		stream = cam.selectedH264
 		if probe != nil {
 			stream = &probe.h264
 		}
@@ -178,12 +178,15 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 		current := cam.recovery.trial(key.guid) == probe
 		if probe == nil {
 			// Reopening a recovered stream uses the same first-picture check.
-			current = stream != nil && cam.recoveredH264 == stream
+			current = stream != nil && cam.selectedH264 == stream
 		}
 		latePreview := preview && probe != nil && !probe.preview
 		m.mu.Unlock()
 		if !subscribed || !current || job.bytes == 0 {
 			return
+		}
+		if latePreview && stream != nil {
+			stream.finishPreview(sn, err == nil)
 		}
 		if err != nil {
 			if latePreview {
@@ -203,14 +206,14 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 		stream.lastSN = pending.lastSN
 		if pending.bytes != 0 {
 			m.mu.Lock()
-			active := cam.recoveredH264 == stream
+			active := cam.selectedH264 == stream
 			m.mu.Unlock()
 			if active {
 				probe = nil
 			}
 			m.writeFrame(cam, key, probe, path, pending.next, pending.at, false)
 			m.mu.Lock()
-			if cam.recoveredH264 == stream {
+			if cam.selectedH264 == stream {
 				cam.lastFrame = pending.at
 				if pending.at.Sub(now) < minFrameInterval {
 					cam.lastFrame = now.Add(minFrameInterval)
