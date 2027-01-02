@@ -13,9 +13,9 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/wendylabsinc/wendy/go/hardware"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
-	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
 func newAudioCmd() *cobra.Command {
@@ -119,16 +119,16 @@ func runAudioTUI(cmd *cobra.Command) error {
 	}
 	defer conn.Close()
 
-	resp, err := conn.AudioServiceV2.ListAudioDevices(ctx, &agentpbv2.ListAudioDevicesRequest{})
+	devices, err := hardware.AudioDevices(ctx, conn.AudioServiceV2)
 	if err != nil {
 		return fmt.Errorf("listing audio devices: %w", err)
 	}
-	if len(resp.GetDevices()) == 0 {
+	if len(devices) == 0 {
 		fmt.Fprintln(cmd.OutOrStdout(), "No audio devices found.")
 		return nil
 	}
 
-	model := newAudioTUIModel(resp.GetDevices(), &audioRPCHandler{ctx: ctx, client: conn.AudioServiceV2, streamClient: conn.AudioService})
+	model := newAudioTUIModel(devices, &audioRPCHandler{ctx: ctx, client: conn.AudioServiceV2, streamClient: conn.AudioService})
 	model.ctx = ctx
 	if _, err := tui.RunProgram(tea.NewProgram(model, tea.WithContext(ctx))); err != nil {
 		return fmt.Errorf("audio TUI: %w", err)

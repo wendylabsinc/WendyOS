@@ -9,9 +9,9 @@ import (
 	"os/exec"
 	"syscall"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"github.com/wendylabsinc/wendy/go/internal/cli/swifttoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/sessionbroker"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -63,6 +63,12 @@ func ExecutionErrorClass(err error) string {
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "context_deadline"
+	}
+	// Preserve the established exit and retry policy of rendered camera
+	// diagnostics. In particular a camera login is not a cloud login.
+	var diagnostic *cameraDiagnosticError
+	if errors.As(err, &diagnostic) {
+		return "other"
 	}
 	st, isGRPC := status.FromError(err)
 	if isGRPC {

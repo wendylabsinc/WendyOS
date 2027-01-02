@@ -5,12 +5,10 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/agent/sensorlink"
+	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
-	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/shared/models"
-	"github.com/wendylabsinc/wendy/go/proto/gen/sensorlinkpb"
 )
 
 var desktopConnectLite = func(ctx context.Context, provider *providers.MicroWendyProvider, device models.ExternalDevice) (*liteclient.WendyLiteClient, error) {
@@ -66,20 +64,4 @@ func DesktopConnectTarget(ctx context.Context, selector string) (*grpcclient.Age
 	}
 	client, err := desktopConnectLite(ctx, provider, *picked.External)
 	return nil, client, err
-}
-
-// DesktopLiteCamera reuses the CLI's bounded SensorLink assembler, frame-drop
-// handling and subscription cleanup with the desktop's existing connection.
-type DesktopLiteCamera interface {
-	Recv() (*sensorlink.SensorFrame, error)
-	Close()
-}
-
-func DesktopSubscribeLiteCamera(ctx context.Context, client liteCameraClient, channel *sensorlinkpb.SensorDescriptor) (DesktopLiteCamera, error) {
-	switch channel.GetVideo().GetCodec() {
-	case sensorlinkpb.VideoFormat_H264, sensorlinkpb.VideoFormat_MJPEG:
-		return subscribeLiteCamera(ctx, client, channel)
-	default:
-		return nil, errors.New("this SensorLink camera uses an unsupported video codec")
-	}
 }

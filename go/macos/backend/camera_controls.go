@@ -2,9 +2,8 @@ package backend
 
 import (
 	"errors"
+	cameraclient "github.com/wendylabsinc/wendy/go/camera"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 // CameraControls uses the selected session and inventory identity so a stale
@@ -32,33 +31,5 @@ func (b *Backend) CameraControls(session uint64, camera uint32, stableID string,
 	if err != nil {
 		return nil, err
 	}
-	if name != "" {
-		available, err := conn.VideoService.GetCameraControls(ctx, &pb.GetCameraControlsRequest{DeviceId: camera})
-		if err != nil {
-			return nil, err
-		}
-		valid := false
-		for _, c := range available.GetControls() {
-			step := max(int64(1), int64(c.Step))
-			if c.Name == name && c.Mutable && value >= c.Minimum && value <= c.Maximum && (int64(value)-int64(c.Minimum))%step == 0 {
-				valid = true
-				break
-			}
-		}
-		if !valid {
-			return nil, errors.New("camera control is unavailable or value is outside its supported range")
-		}
-		_, err = conn.VideoService.SetCameraControls(ctx, &pb.SetCameraControlsRequest{DeviceId: camera, Controls: []*pb.CameraControlSetting{{Name: name, Value: value}}})
-		if err != nil {
-			return nil, err
-		}
-	}
-	response, err := conn.VideoService.GetCameraControls(ctx, &pb.GetCameraControlsRequest{DeviceId: camera})
-	if name == "" && status.Code(err) == codes.Unimplemented {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return response.GetControls(), nil
+	return cameraclient.Controls(ctx, conn.VideoService, camera, name, value)
 }

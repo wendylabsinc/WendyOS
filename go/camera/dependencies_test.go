@@ -9,7 +9,7 @@ import (
 // Check the production graph, including transitive imports through shared
 // helpers. A caller with a connection should not pull in the CLI or an app.
 func TestCameraLibraryDependencies(t *testing.T) {
-	cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", ".", "../thermal", "../deviceclient")
+	cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", ".", "../thermal", "../deviceclient", "../viewer")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("listing dependencies: %v\n%s", err, output)
