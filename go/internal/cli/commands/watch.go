@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/deploy"
 	"io"
 	"io/fs"
 	"os"
@@ -19,8 +20,8 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/spf13/cobra"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	collogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
 )
@@ -510,36 +511,13 @@ func watchCommand(ctx context.Context, opts runOptions, debounce time.Duration) 
 type debouncedDeployer struct {
 	opts      runOptions
 	stopWatch context.CancelFunc
-	mu        sync.Mutex
-	cancelCur context.CancelFunc
-	doneCur   chan struct{}
+	cycles    deploy.Watch
 }
 
 var watchRunCommand = runCommand
 
 func (d *debouncedDeployer) trigger(parent context.Context) {
-	d.mu.Lock()
-	if d.cancelCur != nil {
-		d.cancelCur()
-	}
-	previousDone := d.doneCur
-	runCtx, cancel := context.WithCancel(parent)
-	done := make(chan struct{})
-	d.cancelCur = cancel
-	d.doneCur = done
-	d.mu.Unlock()
-
-	go func() {
-		defer close(done)
-		if previousDone != nil {
-			// Always preserve the completion chain, even when this queued cycle is
-			// itself superseded. Otherwise A may still be unwinding while canceled
-			// B exits early and lets C mutate the same containers concurrently.
-			<-previousDone
-		}
-		if runCtx.Err() != nil {
-			return
-		}
+	d.cycles.Trigger(parent, func(runCtx context.Context) {
 		start := time.Now()
 		cliLogln("↻ change detected — redeploying...")
 		if err := watchRunCommand(runCtx, d.opts); err != nil {
@@ -561,20 +539,10 @@ func (d *debouncedDeployer) trigger(parent context.Context) {
 		if runCtx.Err() == nil {
 			cliLogln("✓ redeployed in %s", time.Since(start).Round(time.Millisecond))
 		}
-	}()
+	})
 }
 
-func (d *debouncedDeployer) stop() {
-	d.mu.Lock()
-	cancel, done := d.cancelCur, d.doneCur
-	d.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	if done != nil {
-		<-done
-	}
-}
+func (d *debouncedDeployer) stop() { d.cycles.Stop() }
 
 // addDirsRecursive adds root and all of its non-ignored subdirectories to the
 // watcher. fsnotify watches a directory non-recursively, so every directory

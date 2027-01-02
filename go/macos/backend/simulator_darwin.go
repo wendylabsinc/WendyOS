@@ -10,7 +10,7 @@ import (
 	"math"
 	"net/http"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+	"github.com/wendylabsinc/wendy/go/simulator"
 )
 
 type SimulatorBody struct {
@@ -51,7 +51,7 @@ type SimulatorPose struct {
 }
 
 func readSimulator(ctx context.Context, name, path string, result any) error {
-	response, err := commands.DesktopSimulatorRequest(ctx, name, path)
+	response, err := simulator.Request(ctx, name, path)
 	if err != nil {
 		return err
 	}
