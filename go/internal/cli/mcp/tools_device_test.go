@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -756,5 +757,34 @@ func TestDeviceConnect_CallsConnectFn(t *testing.T) {
 	}
 	if !called {
 		t.Fatal("connectFn was not called")
+	}
+}
+
+// WDY-4630 B09: a board that was reached but has no WendyOS agent, such as a
+// Wendy Lite board, is not a connection failure: trying again cannot help.
+func TestDeviceConnectReportsATargetWithoutAnAgentAsUnsupported(t *testing.T) {
+	connect := func(err error) map[string]any {
+		t.Helper()
+		srv := New(&config.Config{}, func(context.Context, string) (*grpcclient.AgentConnection, error) { return nil, err })
+		r, callErr := srv.handleDeviceConnect(context.Background(), callToolReq("device_connect", map[string]any{"device": "board"}))
+		if callErr != nil || !r.IsError {
+			t.Fatalf("got %v %v", r, callErr)
+		}
+		return structuredMap(t, r)
+	}
+
+	lite := connect(grpcclient.NoAgentError("Desk C6 is a Wendy Lite device; this command needs a WendyOS agent"))
+	if lite["error_code"] != string(errCodeUnsupported) || lite["retryable"] != false {
+		t.Errorf("Lite target: code %v retryable %v, want %s and false", lite["error_code"], lite["retryable"], errCodeUnsupported)
+	}
+	if steps := fmt.Sprint(lite["next_steps"]); strings.Contains(steps, "Check the connection") {
+		t.Errorf("Lite target is told to check the connection: %s", steps)
+	}
+	if msg := fmt.Sprint(lite["message"]); !strings.Contains(msg, "Desk C6 is a Wendy Lite device") {
+		t.Errorf("message lost the reason: %s", msg)
+	}
+
+	if down := connect(errors.New("dial tcp: connection refused")); down["error_code"] != string(errCodeDeviceUnreachable) {
+		t.Errorf("unreachable device: code %v, want %s", down["error_code"], errCodeDeviceUnreachable)
 	}
 }

@@ -261,7 +261,7 @@ func (s *mcpServer) handleDeviceConnect(ctx context.Context, req mcpgo.CallToolR
 		if errors.Is(err, certs.ErrExpectedDeviceIdentity) {
 			hint = "; for first-boot Wi-Fi setup of an unenrolled device, pass this selector as device to the Wi-Fi tools instead"
 		}
-		return errResultf(errCodeDeviceUnreachable, "connecting to %s: %s%s", address, err.Error(), hint), nil
+		return errResultf(connectErrCode(err), "connecting to %s: %s%s", address, err.Error(), hint), nil
 	}
 	return okText(fmt.Sprintf("connected to %s", address)), nil
 }
