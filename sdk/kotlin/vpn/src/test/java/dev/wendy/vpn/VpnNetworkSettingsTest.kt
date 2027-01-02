@@ -8,6 +8,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VpnNetworkSettingsTest {
+    @Test fun activeTunnelDistinguishesWaitingForDevicesFromConnected() {
+        assertEquals("VPN on · Waiting for devices", connectedVpnStatus(false, false))
+        assertEquals("Connected", connectedVpnStatus(true, false))
+    }
+    @Test fun activeInternetBackupIsReportedEvenWithoutDeviceRoutes() {
+        for (hasRoutes in listOf(false, true)) {
+            assertEquals("Connected · Using mesh internet backup", connectedVpnStatus(hasRoutes, true))
+        }
+    }
+
     @Test fun emptyMeshStillInstallsDnsWithoutTakingInternet() {
         val settings = VpnNetworkSettings.parse(JSONObject("""{"routes":[]}"""))
         assertEquals(listOf("100.64.0.53" to 32), settings.routes)

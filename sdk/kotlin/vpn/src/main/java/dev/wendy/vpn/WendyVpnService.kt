@@ -22,6 +22,13 @@ import org.json.JSONObject
 enum class VpnPhase { Disconnected, Connecting, Connected, Disconnecting }
 data class VpnRoute(val name: String, val address: String, val host: String)
 
+// Android can establish a DNS-only tunnel before the first peer is discovered.
+internal fun connectedVpnStatus(hasDeviceRoutes: Boolean, internetBackup: Boolean): String = when {
+    internetBackup -> "Connected · Using mesh internet backup"
+    !hasDeviceRoutes -> "VPN on · Waiting for devices"
+    else -> "Connected"
+}
+
 /** The same automatic mesh controller and internet backup policy as iOS. */
 class WendyVpnService : VpnService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -69,7 +76,7 @@ class WendyVpnService : VpnService() {
                         _internetBackup.value = settings.internetBackup
                         _phase.value = VpnPhase.Connected
                         _alwaysOn.value = isAlwaysOn(); _lockdown.value = isLockdownEnabled()
-                        startForeground(1, notification(if (settings.internetBackup) "Connected · Using mesh internet backup" else "Connected to mesh"))
+                        startForeground(1, notification(connectedVpnStatus(_activeRoutes.value.isNotEmpty(), settings.internetBackup)))
                         config = awaitConfiguration(next)
                     }
                 } catch (e: CancellationException) { throw e }

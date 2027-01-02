@@ -98,8 +98,7 @@ import org.json.JSONObject
                 pending != null -> "Waiting for VPN permission…"
                 starting || phase == VpnPhase.Connecting -> "Connecting…"
                 phase == VpnPhase.Disconnecting -> "Disconnecting…"
-                phase == VpnPhase.Connected && internetBackup -> "Connected · Using mesh internet backup"
-                phase == VpnPhase.Connected -> "Connected"
+                phase == VpnPhase.Connected -> connectedVpnStatus(routes.isNotEmpty(), internetBackup)
                 else -> "Off"
             }, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (changing) LinearProgressIndicator(Modifier.fillMaxWidth())
