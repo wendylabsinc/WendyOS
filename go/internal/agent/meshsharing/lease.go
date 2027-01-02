@@ -2,17 +2,14 @@ package meshsharing
 
 import (
 	"errors"
+	"github.com/wendylabsinc/wendy/go/internal/shared/meshwire"
 	"net/netip"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshid"
 )
 
-// Leases belong to a gateway control connection, not to a truncated identity.
-// Neither pool is advertised in Babel. The second ULA is private tunnel
-// plumbing, deliberately outside the device identity /48. Separate gateways
-// may reuse these addresses because a borrower uses only one gateway at once.
-const leaseIPv4Pool = "10.88.0.0/16"
-const leaseIPv6Pool = "fd2b:677a:9d11::/112"
+const leaseIPv4Pool = meshwire.IPv4Pool
+const leaseIPv6Pool = meshwire.IPv6Pool
 
 type tunnelLease struct {
 	Slot       uint16 `json:"slot"`
@@ -20,17 +17,9 @@ type tunnelLease struct {
 	generation uint64
 }
 
-func (l tunnelLease) address4() netip.Addr {
-	return netip.AddrFrom4([4]byte{10, 88, byte(l.Slot >> 8), byte(l.Slot)})
-}
-
-func (l tunnelLease) address6() netip.Addr {
-	b := netip.MustParsePrefix(leaseIPv6Pool).Addr().As16()
-	b[14], b[15] = byte(l.Slot>>8), byte(l.Slot)
-	return netip.AddrFrom16(b)
-}
-
-func (l tunnelLease) valid() bool { return l.Slot != 0 && l.Slot != 65535 }
+func (l tunnelLease) address4() netip.Addr { return meshwire.Slot(l.Slot).Address4() }
+func (l tunnelLease) address6() netip.Addr { return meshwire.Slot(l.Slot).Address6() }
+func (l tunnelLease) valid() bool          { return meshwire.Slot(l.Slot).Valid() }
 
 // The caller serializes allocation and releases only after its tunnel and
 // conntrack state have been removed. A failed cleanup keeps the slot reserved.

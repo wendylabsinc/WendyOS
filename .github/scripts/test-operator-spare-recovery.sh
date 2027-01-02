@@ -4,7 +4,7 @@ set -euo pipefail
 [[ $# == 1 ]] || { echo 'usage: test-operator-spare-recovery.sh NEW_OUTPUT_DIRECTORY' >&2; exit 2; }
 mkdir "$1"
 output=$(realpath "$1")
-package=./go/internal/cli/sessionbroker
+package=./go/internal/shared/sessionbroker
 regression=TestOperatorColdFailureRecoversWithSpareCarrierTraffic
 export WENDY_E2E_OPERATOR_SPARE=1
 # Production carrier/Babel timers remain unchanged. Cold caller deadline is 4s;
@@ -28,13 +28,13 @@ def overlay(name, source, before, after):
     mutant.write_text(original.replace(before, after))
     (out / (name + '.json')).write_text(json.dumps({'Replace': {str(source): str(mutant)}}))
 
-overlay('lost-cold-diagnostic', 'go/internal/cli/sessionbroker/operator_attachment.go',
+overlay('lost-cold-diagnostic', 'go/internal/shared/sessionbroker/operator_attachment.go',
         'options.ReportCarrierFailure = operatorCarrierReporter(ctx)',
         'options.ReportCarrierFailure = nil')
 # Restore the pre-2676 policy: cancel a verified slower carrier as soon as a
 # cheaper route forwards, even while physical carrier slots remain available.
 before = '\tplan := func(now time.Time) {\n\t\tview := snapshot()\n'
-overlay('retired-spare', 'go/internal/cli/netmesh/carriers/run.go', before,
+overlay('retired-spare', 'go/internal/shared/netmesh/carriers/run.go', before,
         before + '''\t\tfor _, a := range active {
 \t\t\tif a.verified && !a.canceled && view.HasCheaperLink(a.peer, a.candidate.Cost) {
 \t\t\t\ta.canceled = true

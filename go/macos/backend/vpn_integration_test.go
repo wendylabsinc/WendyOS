@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/macos/vpn"
+	"github.com/wendylabsinc/wendy/go/vpn"
 	"golang.org/x/net/icmp"
 	"golang.org/x/net/ipv4"
 	"gvisor.dev/gvisor/pkg/tcpip/checksum"

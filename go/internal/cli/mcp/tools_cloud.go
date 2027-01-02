@@ -17,13 +17,14 @@ import (
 	"github.com/google/uuid"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
+	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudenroll"
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
-	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/datagram"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/meshname"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
@@ -39,7 +40,7 @@ type mcpCloudTunnel struct {
 	cancel     context.CancelFunc
 	listener   net.Listener
 	udpConn    *net.UDPConn
-	session    interface{ close() }
+	session    interface{ Close() }
 	brokerConn *grpc.ClientConn
 	brokerURL  string
 	agent      *grpcclient.AgentConnection // management channel for the TCP feature probe
@@ -61,7 +62,7 @@ func (t *mcpCloudTunnel) Close() error {
 			errs = append(errs, t.udpConn.Close())
 		}
 		if t.session != nil {
-			t.session.close()
+			t.session.Close()
 		}
 		if t.brokerConn != nil {
 			errs = append(errs, t.brokerConn.Close())
@@ -434,7 +435,7 @@ func (s *mcpServer) handleCloudTunnel(ctx context.Context, req mcpgo.CallToolReq
 
 		go func() {
 			defer s.removeCloudTunnel(key, tunnel)
-			_ = mcpServeUDPForward(tunnelCtx, pc, session, uint32(remotePort), mcpUDPFlowIdleTimeout)
+			_ = datagram.Forward(tunnelCtx, pc, session, uint32(remotePort), datagram.IdleTimeout)
 		}()
 
 		return okResult(info), nil
@@ -508,7 +509,7 @@ func (s *mcpServer) handleCloudPing(ctx context.Context, req mcpgo.CallToolReque
 			return cloudErrResult(err), nil
 		}
 		defer conn.Close()
-		stats := mcpRunPingLoop(ctx, newMCPAgentRPCPingSession(ctx, conn), device.GetName(), count, time.Second, io.Discard)
+		stats := datagram.Ping(ctx, datagram.Agent(ctx, conn), device.GetName(), count, time.Second, io.Discard)
 		return mcpPingResult(stats, device.GetName()), nil
 	}
 
@@ -526,9 +527,9 @@ func (s *mcpServer) handleCloudPing(ctx context.Context, req mcpgo.CallToolReque
 	if err != nil {
 		return errResult(errCodeDeviceUnreachable, mcpDatagramOpenError(err, asset.GetName()).Error()), nil
 	}
-	defer session.close()
+	defer session.Close()
 
-	stats := mcpRunPingLoop(ctx, session, asset.GetName(), count, time.Second, io.Discard)
+	stats := datagram.Ping(ctx, session, asset.GetName(), count, time.Second, io.Discard)
 	return mcpPingResult(stats, asset.GetName()), nil
 }
 
@@ -536,7 +537,7 @@ func (s *mcpServer) handleCloudPing(ctx context.Context, req mcpgo.CallToolReque
 // datagram and v2 agent-RPC arms. On zero replies it surfaces the transport
 // error (mcpDatagramOpenError folds DeadlineExceeded/Unavailable into the
 // offline/old-agent hint) or, for a silent device, the generic hint.
-func mcpPingResult(stats mcpPingStats, name string) *mcpgo.CallToolResult {
+func mcpPingResult(stats datagram.Stats, name string) *mcpgo.CallToolResult {
 	if stats.Received == 0 {
 		if stats.Err != nil {
 			return errResult(codeFromGRPC(stats.Err), mcpDatagramOpenError(stats.Err, name).Error())

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/datagram"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 )
 
@@ -29,7 +30,7 @@ type fakePingSession struct {
 func newFakePingSession(ctx context.Context) *fakePingSession {
 	return &fakePingSession{ctx: ctx, replies: make(chan *cloudpb.TunnelData, 16)}
 }
-func (f *fakePingSession) sendEcho(req *cloudpb.IcmpEchoRequest) error {
+func (f *fakePingSession) SendEcho(req *cloudpb.IcmpEchoRequest) error {
 	f.mu.Lock()
 	drop := f.drop
 	f.mu.Unlock()
@@ -50,7 +51,7 @@ func (f *fakePingSession) sendEcho(req *cloudpb.IcmpEchoRequest) error {
 		return f.ctx.Err()
 	}
 }
-func (f *fakePingSession) recv() (*cloudpb.TunnelData, error) {
+func (f *fakePingSession) Recv() (*cloudpb.TunnelData, error) {
 	select {
 	case d, ok := <-f.replies:
 		if !ok {
@@ -62,7 +63,7 @@ func (f *fakePingSession) recv() (*cloudpb.TunnelData, error) {
 	}
 }
 
-// failingPingSession never delivers a reply; its recv() returns recvErr once
+// failingPingSession never delivers a reply; its Recv() returns recvErr once
 // a request has been sent, simulating a genuine transport failure
 // (PermissionDenied, Unauthenticated, mesh-disabled, ...) rather than silence.
 type failingPingSession struct {
@@ -75,11 +76,11 @@ type failingPingSession struct {
 func newFailingPingSession(ctx context.Context, recvErr error) *failingPingSession {
 	return &failingPingSession{ctx: ctx, recvErr: recvErr, sent: make(chan struct{})}
 }
-func (f *failingPingSession) sendEcho(*cloudpb.IcmpEchoRequest) error {
+func (f *failingPingSession) SendEcho(*cloudpb.IcmpEchoRequest) error {
 	f.once.Do(func() { close(f.sent) })
 	return nil
 }
-func (f *failingPingSession) recv() (*cloudpb.TunnelData, error) {
+func (f *failingPingSession) Recv() (*cloudpb.TunnelData, error) {
 	select {
 	case <-f.sent:
 		return nil, f.recvErr
@@ -90,7 +91,7 @@ func (f *failingPingSession) recv() (*cloudpb.TunnelData, error) {
 
 func TestRunPingLoopCountsReplies(t *testing.T) {
 	var out bytes.Buffer
-	stats := runPingLoop(context.Background(), newFakePingSession(t.Context()), "device-1", 3, time.Millisecond, &out)
+	stats := datagram.Ping(context.Background(), newFakePingSession(t.Context()), "device-1", 3, time.Millisecond, &out)
 	if stats.Sent != 3 || stats.Received != 3 {
 		t.Fatalf("stats = %+v, want 3 sent / 3 received", stats)
 	}
@@ -110,8 +111,8 @@ type delayedReturnPingSession struct {
 	once     sync.Once
 }
 
-func (s *delayedReturnPingSession) sendEcho(req *cloudpb.IcmpEchoRequest) error {
-	if err := s.fakePingSession.sendEcho(req); err != nil {
+func (s *delayedReturnPingSession) SendEcho(req *cloudpb.IcmpEchoRequest) error {
+	if err := s.fakePingSession.SendEcho(req); err != nil {
 		return err
 	}
 	select {
@@ -127,8 +128,8 @@ func (s *delayedReturnPingSession) sendEcho(req *cloudpb.IcmpEchoRequest) error 
 	}
 }
 
-func (s *delayedReturnPingSession) recv() (*cloudpb.TunnelData, error) {
-	reply, err := s.fakePingSession.recv()
+func (s *delayedReturnPingSession) Recv() (*cloudpb.TunnelData, error) {
+	reply, err := s.fakePingSession.Recv()
 	if err == nil {
 		s.once.Do(func() { close(s.received) })
 	}
@@ -137,7 +138,7 @@ func (s *delayedReturnPingSession) recv() (*cloudpb.TunnelData, error) {
 
 func TestPingRTTExcludesReplyQueueDelay(t *testing.T) {
 	session := &delayedReturnPingSession{fakePingSession: newFakePingSession(t.Context()), received: make(chan struct{})}
-	stats := runPingLoop(t.Context(), session, "device", 1, time.Second, io.Discard)
+	stats := datagram.Ping(t.Context(), session, "device", 1, time.Second, io.Discard)
 	if stats.Sent != 1 || stats.Received != 1 || stats.Err != nil {
 		t.Fatalf("unexpected stats: %+v", stats)
 	}
@@ -149,7 +150,7 @@ func TestPingRTTExcludesReplyQueueDelay(t *testing.T) {
 // TestRunPingLoopCountsLoss exercises the real "no replies" exit path: a
 // finite count against a session that swallows every echo must return on its
 // own once the grace window after the last send elapses — no ctx cancel
-// backstop involved. runPingLoop is given context.Background() (never
+// backstop involved. datagram.Ping is given context.Background() (never
 // cancelled); only the safety net around the test itself has a deadline, and
 // it fails the test (rather than silently making it pass) if the loop hangs.
 func TestRunPingLoopCountsLoss(t *testing.T) {
@@ -157,9 +158,9 @@ func TestRunPingLoopCountsLoss(t *testing.T) {
 	session.drop = true
 	var out bytes.Buffer
 
-	statsCh := make(chan pingStats, 1)
+	statsCh := make(chan datagram.Stats, 1)
 	go func() {
-		statsCh <- runPingLoop(context.Background(), session, "device-1", 2, 10*time.Millisecond, &out)
+		statsCh <- datagram.Ping(context.Background(), session, "device-1", 2, 10*time.Millisecond, &out)
 	}()
 
 	select {
@@ -171,12 +172,12 @@ func TestRunPingLoopCountsLoss(t *testing.T) {
 			t.Fatalf("stats.Err = %v, want nil (recv never errored, it just went silent)", stats.Err)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("runPingLoop did not return within 3s of the last send + grace window; the grace timer likely hung")
+		t.Fatal("datagram.Ping did not return within 3s of the last send + grace window; the grace timer likely hung")
 	}
 }
 
 // TestRunPingLoopSurfacesTransportError covers I6: a genuine transport error
-// out of recv() (PermissionDenied, Unauthenticated, mesh-disabled, ...) must
+// out of Recv() (PermissionDenied, Unauthenticated, mesh-disabled, ...) must
 // be captured in stats.Err distinctly from silence, so callers can surface it
 // instead of always printing the generic "may need a WendyOS update" hint.
 func TestRunPingLoopSurfacesTransportError(t *testing.T) {
@@ -184,9 +185,9 @@ func TestRunPingLoopSurfacesTransportError(t *testing.T) {
 	session := newFailingPingSession(t.Context(), wantErr)
 	var out bytes.Buffer
 
-	statsCh := make(chan pingStats, 1)
+	statsCh := make(chan datagram.Stats, 1)
 	go func() {
-		statsCh <- runPingLoop(context.Background(), session, "device-1", 1, 10*time.Millisecond, &out)
+		statsCh <- datagram.Ping(context.Background(), session, "device-1", 1, 10*time.Millisecond, &out)
 	}()
 
 	select {
@@ -198,7 +199,7 @@ func TestRunPingLoopSurfacesTransportError(t *testing.T) {
 			t.Fatalf("stats.Err = %v, want %v", stats.Err, wantErr)
 		}
 	case <-time.After(3 * time.Second):
-		t.Fatal("runPingLoop did not return within 3s")
+		t.Fatal("datagram.Ping did not return within 3s")
 	}
 }
 
@@ -207,12 +208,12 @@ type sendErrorPing struct {
 	err error
 }
 
-func (s *sendErrorPing) sendEcho(*cloudpb.IcmpEchoRequest) error { return s.err }
+func (s *sendErrorPing) SendEcho(*cloudpb.IcmpEchoRequest) error { return s.err }
 func TestPingFirstRequestFailureIsReported(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	expected := errors.New("RPC unavailable")
-	stats := runPingLoop(ctx, &sendErrorPing{newFakePingSession(ctx), expected}, "device", 1, time.Millisecond, io.Discard)
+	stats := datagram.Ping(ctx, &sendErrorPing{newFakePingSession(ctx), expected}, "device", 1, time.Millisecond, io.Discard)
 	if !errors.Is(stats.Err, expected) || stats.Sent != 0 || stats.Received != 0 {
 		t.Fatalf("first request failure lost: %+v", stats)
 	}

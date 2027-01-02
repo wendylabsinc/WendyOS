@@ -1302,14 +1302,14 @@
       "evidence": [
         {
           "tests": [
-            "go/internal/cli/sessionbroker/operator_spare_recovery_test.go",
+            "go/internal/shared/sessionbroker/operator_spare_recovery_test.go",
             ".github/scripts/test-operator-spare-recovery.sh"
           ],
           "result": "A cold TLS EOF leaves no admissions or RPCs and records a bounded private diagnostic. Production stop/re-enable advances its durable generation, then the same TCP connection survives slow-to-fast carrier selection and fallback through retained standby; management RPCs work in every phase. Local race and isolated capability-free Linux execution pass; missing-diagnostic and eager-standby-retirement controls fail. Required hosted execution remains pending."
         },
         {
           "tests": [
-            "go/internal/cli/sessionbroker/operator_spare_recovery_test.go",
+            "go/internal/shared/sessionbroker/operator_spare_recovery_test.go",
             ".github/scripts/test-operator-spare-recovery.sh"
           ],
           "url": "https://github.com/wendylabsinc/WendyOS/actions/runs/43320403707/job/131539277189",
@@ -1376,7 +1376,7 @@
       "evidence": [
         {
           "tests": [
-            "go/internal/cli/sessionbroker/operator_native_restart_test.go",
+            "go/internal/shared/sessionbroker/operator_native_restart_test.go",
             ".github/scripts/test-operator-native-restart.sh"
           ],
           "result": "Five independent native processes preserve profile identity and explicit disconnect intent through actual broker IPC, authenticated loopback routing and management RPC. The normal journey and omission control pass locally under the race detector; required hosted execution remains pending."
@@ -1449,7 +1449,7 @@
       "evidence": [
         {
           "tests": [
-            "go/internal/cli/sessionbroker/operator_test.go",
+            "go/internal/shared/sessionbroker/operator_test.go",
             ".github/scripts/test-management-lifetime.sh"
           ],
           "result": "Real TLS management RPC is held across carrier loss. The request and remote handler must cancel, retired gRPC connection must reach Shutdown, and the same IPC client recovers with a fresh management client. Final broker teardown closes the replacement too. Three native race runs passed; omitting retired-client Close fails its Shutdown assertion."
@@ -1845,7 +1845,7 @@
       "required_follow_up": "Completed; preserve the real namespace and negative-control checks in the shared Linux networking job.",
       "evidence": [
         {
-          "path": "go/internal/cli/netmesh/backend_contract_linux_test.go",
+          "path": "go/internal/shared/netmesh/backend_contract_linux_test.go",
           "result": "Added one identical packet scenario for userspace and real kernel TUN backends. It uses cross-tenant identities with the same IPv6 address, rejects invalid principals, reuses the refused link ID, and checks exact IPv6 transit bytes and hop limits. Absent, withdrawn and explicitly unreachable routes must drop packets while a control route on the same carrier remains usable; both restorations must forward again. Userspace passes locally under the Linux race detector. A required isolated Linux CI job runs both backends without skips and requires removal of the kernel tenant guard and retention of a withdrawn userspace route to fail their respective assertions. Kernel execution and mutation checks remain pending CI."
         },
         {
@@ -2229,7 +2229,7 @@
             ".github/scripts/test-chunk-stall-ownership.sh",
             ".github/scripts/chunk_stall_ownership_test.py",
             "go/internal/cli/commands/chunk_stall_ownership_linux_test.go",
-            "go/internal/cli/sessionbroker/ownership_process_linux_test.go"
+            "go/internal/shared/sessionbroker/ownership_process_linux_test.go"
           ],
           "result": "Hosted-only fixture compiles race binaries as the runner, then confines root writes and child UID/GID changes to fresh scratch paths. Cases require root-created cache data to be readable and lockable/updateable by the real runner, elevated Start/Run to reject foreign-owned broker configuration without artifacts or upstream traffic, and a real ordinary-user mTLS/IPC RPC round trip with socket cleanup. Two offline admission tests, ShellCheck, normal/four-control Linux builds and the ordinary-user Linux broker round trip pass. Root cases and the four named regression controls await hosted execution. Registered in the existing Linux network job without another runner."
         },

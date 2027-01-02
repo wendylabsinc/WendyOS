@@ -4,60 +4,28 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 	"strconv"
-	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/enrollment"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/enrollflow"
 	"github.com/wendylabsinc/wendy/go/internal/shared/failure"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 
-// A failed or incomplete status read must never become an unenrolled device.
-type DesktopEnrollment struct {
-	Enrolled                         bool
-	OrganizationID, OrganizationName string
-	DeviceID                         string
-}
+type DesktopEnrollment = enrollment.Status
 
 type DesktopEnrollmentOrganization struct {
 	Account, ID, Name, Email string
 }
 
 func DesktopDeviceEnrollment(ctx context.Context, conn *grpcclient.AgentConnection) (*DesktopEnrollment, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	response, err := deviceProvisioning(ctx, conn)
-	if err != nil {
-		return nil, err
+	if conn == nil {
+		return nil, errors.New("device provisioning service is unavailable")
 	}
-	if response.GetNotProvisioned() != nil {
-		return &DesktopEnrollment{}, nil
-	}
-	if response.GetProvisioned() == nil {
-		return nil, errors.New("the device did not report its enrollment status")
-	}
-	// Keep enrolled true even when an older agent omits its organization identity.
-	result := &DesktopEnrollment{Enrolled: true}
-	provisioned := response.GetProvisioned()
-	if principal := provisioned.GetPrincipalUri(); principal != "" {
-		if identity, err := certs.ParsePrincipal(principal); err == nil {
-			result.OrganizationID = identity.TenantUUID
-			if identity.EntityType == certs.EntityAsset {
-				result.DeviceID = identity.EntityID
-			}
-		}
-	} else if provisioned.GetOrganizationId() > 0 {
-		result.OrganizationID = strconv.FormatInt(int64(provisioned.GetOrganizationId()), 10)
-	}
-	if result.OrganizationID != "" {
-		result.OrganizationName = deviceOrganizationName(ctx, provisioned.GetCloudHost(), result.OrganizationID)
-	}
-	return result, nil
+	return enrollment.Read(ctx, conn.Conn, deviceOrganizationName)
 }
 
 // Each option is a saved organization-scoped identity, not the global default.
@@ -131,7 +99,7 @@ func verifyAndSaveEnrollment(ctx context.Context, prior *grpcclient.AgentConnect
 	if organization == "" {
 		organization = strconv.FormatInt(int64(identity.OrgID), 10)
 	}
-	verified, err := desktopEnrollmentConnection(ctx, prior, auth, identity, organization)
+	verified, err := enrollflow.Reconnect(ctx, prior, auth, identity, organization, openPinStore)
 	if err != nil {
 		return nil, fmt.Errorf("enrollment was sent, but could not be verified; reconnect and check its status: %w", err)
 	}
@@ -163,31 +131,7 @@ func saveEnrollmentBinding(prior *grpcclient.AgentConnection, auth *config.AuthC
 	}
 	keys := []string{name, selectedKey}
 	err := config.Update(func(cfg *config.Config) (bool, error) {
-		for _, key := range keys {
-			if key == "" {
-				continue
-			}
-			if pin, ok := cfg.DevicePinFor(key); ok {
-				expected := expectedIdentityForPin(pin)
-				if expected != nil && !expected.SameEntity(*identity) {
-					return false, fmt.Errorf("saved binding for %q belongs to another device; clear that binding explicitly before replacing it", key)
-				}
-			}
-		}
-		changed := false
-		for _, key := range keys {
-			if key == "" {
-				continue
-			}
-			if pin, ok := cfg.DevicePinFor(key); ok {
-				if expected := expectedIdentityForPin(pin); expected != nil && expected.SameEntity(*identity) {
-					continue
-				}
-			}
-			cfg.SetDevicePin(key, int(identity.OrgID), auth.CloudGRPC, identity.EntityID, identity.Principal)
-			changed = true
-		}
-		return changed, nil
+		return enrollflow.BindVerified(cfg, auth.CloudGRPC, *identity, keys...)
 	})
 	if err != nil {
 		return err
@@ -202,69 +146,4 @@ func saveEnrollmentBinding(prior *grpcclient.AgentConnection, auth *config.AuthC
 		return pins.ForgetLocal(spki, keys...)
 	}
 	return nil
-}
-
-// TCP enrollment closes the plaintext listener. Use the selected account and
-// the identity returned by enrollment, never the global account or a new picker.
-// The caller owns the returned connection; the original remains caller-owned.
-func desktopEnrollmentConnection(ctx context.Context, prior *grpcclient.AgentConnection, auth *config.AuthConfig, identity *certs.WendyIdentity, organization string) (*grpcclient.AgentConnection, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	next := prior
-	if prior.Addr != "" {
-		host, portText, err := net.SplitHostPort(prior.Addr)
-		if err != nil {
-			return nil, err
-		}
-		port, err := strconv.Atoi(portText)
-		if err != nil || port < 1 || port >= 65535 {
-			return nil, errors.New("invalid enrollment endpoint port")
-		}
-		if !prior.IsMTLS {
-			port++
-		}
-		next, err = grpcclient.ConnectWithTLSExpecting(ctx, net.JoinHostPort(host, strconv.Itoa(port)), &auth.Certificates[0], openPinStore(), identity)
-		if err != nil {
-			return nil, err
-		}
-		next.SimulatorName = prior.SimulatorName
-		next.DevicePinKey = prior.DevicePinKey
-	}
-	// Unix sockets and existing authenticated transports keep their connection.
-	closeFailed := func() {
-		if next != prior {
-			next.Close()
-		}
-	}
-	var err error
-	for {
-		var enrolled *DesktopEnrollment
-		enrolled, err = DesktopDeviceEnrollment(ctx, next)
-		if err == nil {
-			if !enrolled.Enrolled || enrolled.OrganizationID != organization {
-				err = errors.New("the device did not confirm enrollment in the selected organization")
-				break
-			}
-			return next, nil
-		}
-		if mismatch, ok := next.IdentityMismatch(); ok {
-			err = mismatch
-			break
-		}
-		if mismatch, ok := next.PinMismatch(); ok {
-			err = mismatch
-			break
-		}
-		if ctx.Err() != nil || (status.Code(err) != codes.Unavailable && status.Code(err) != codes.DeadlineExceeded) {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			closeFailed()
-			return nil, ctx.Err()
-		case <-time.After(250 * time.Millisecond):
-		}
-	}
-	closeFailed()
-	return nil, err
 }

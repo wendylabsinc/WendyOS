@@ -7,11 +7,12 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/vm"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/devicepin"
+	"github.com/wendylabsinc/wendy/go/internal/shared/enrollflow"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 )
 
 // dialTarget carries what the ladder needs to know about *who* it is dialing,
@@ -381,24 +382,8 @@ func expectedIdentityFor(pinKey string) *certs.WendyIdentity {
 	return expectedIdentityForPin(pin)
 }
 
-// expectedIdentityForPin turns a stored pin into the identity a handshake must
-// match, or nil when the pin names no device.
-//
-// A recorded tenant SPIFFE principal is preferred over the (org, asset) pair:
-// certs.WendyIdentity.SameEntity compares principals when both sides carry one,
-// and a pki-core-issued leaf carries no org at all, so comparing the pair alone
-// would compare an id against a blank org and refuse the very device the pin
-// was written from.
 func expectedIdentityForPin(pin config.DevicePin) *certs.WendyIdentity {
-	if pin.Principal != "" {
-		if id, err := certs.ParsePrincipal(pin.Principal); err == nil {
-			return &id
-		}
-	}
-	if pin.AssetID == "" {
-		return nil
-	}
-	return &certs.WendyIdentity{OrgID: int32(pin.OrgID), EntityType: certs.EntityAsset, EntityID: pin.AssetID}
+	return enrollflow.ExpectedIdentityForPin(pin)
 }
 
 // pinCandidateKeys returns the selected name and discovery-cache alias hints
