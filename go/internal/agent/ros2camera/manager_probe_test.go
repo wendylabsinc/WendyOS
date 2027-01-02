@@ -108,7 +108,7 @@ func TestManagerDiscardsJPEGTrialAfterOriginalReturns(t *testing.T) {
 		// Hold the pump until the original has written. The decode may finish
 		// but its result must not displace the publisher that just recovered.
 		cam.pumpMu.Lock()
-		f.manager.checkReplacement(cam, writerKey{f.lease, next.GUID}, cam.recovery.candidate, cam.Path, frame, time.Now(), cap(frame.Data))
+		f.manager.checkReplacement(cam, writerKey{f.lease, next.GUID}, cam.recovery.candidate, cam.Path, frame, time.Now(), cap(frame.Data), 0)
 		original, err := DecodeFrame(old.Type, f.frame)
 		if err != nil {
 			cam.pumpMu.Unlock()
@@ -153,9 +153,9 @@ func TestManagerConcurrentJPEGTrials(t *testing.T) {
 		x.pumpMu.Lock()
 		y.pumpMu.Lock()
 		for range 2 {
-			f.manager.checkReplacement(x, first, x.recovery.candidate, f.camera.Path, frame, time.Now(), len(f.frame))
+			f.manager.checkReplacement(x, first, x.recovery.candidate, f.camera.Path, frame, time.Now(), len(f.frame), 0)
 		}
-		f.manager.checkReplacement(y, second, y.recovery.candidate, "other", frame, time.Now(), len(f.frame))
+		f.manager.checkReplacement(y, second, y.recovery.candidate, "other", frame, time.Now(), len(f.frame), 0)
 		if got := f.manager.probeBytes; got != 2*len(f.frame) {
 			t.Errorf("retained %d bytes for two pictures", got)
 		}

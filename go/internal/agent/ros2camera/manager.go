@@ -112,6 +112,7 @@ type cameraState struct {
 	loggedError   bool
 	active        bool
 	viewRefs      int
+	preparing     int // subset of viewRefs held through container startup
 	lastFrame     time.Time
 	lastSuccess   time.Time
 	grace         time.Duration
@@ -147,6 +148,7 @@ type Manager struct {
 	containerUse    bool
 	probeSlot       chan struct{}
 	probeBytes      int
+	queuedPreviews  map[validationSlot]*validation
 	started         bool
 	wg              sync.WaitGroup
 
@@ -705,7 +707,11 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 		charge = lastFrame.Add(interval)
 		limited = false
 	}
-	if h264 != nil && !h264.acceptSequence(sample.SN) {
+	// An older fragmented keyframe may finish after a speculative
+	// picture. Only a confirmed picture can make it obsolete.
+	fallback := checkAfterPreview && h264 != nil && h264.pending != nil &&
+		sample.SN > 0 && sample.SN < h264.pending.firstSN && sample.SN > h264.lastSN
+	if h264 != nil && !fallback && !h264.acceptSequence(sample.SN) {
 		m.mu.Unlock()
 		return
 	}
@@ -722,6 +728,9 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 	m.mu.Unlock()
 
 	frame, err := DecodeFrame(typeName, sample.Payload)
+	if fallback && (err != nil || !isKeyframe(frame)) {
+		return
+	}
 	if err == nil && h264 != nil && frame.Codec == CodecH264 {
 		// Keep assembling this publisher's settings after promotion. A
 		// separate SPS/PPS can precede its picture by less than a millisecond.
@@ -760,7 +769,7 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 		return
 	}
 	restarting := frame.Codec == CodecH264 && h264 != nil && !h264.inSync
-	if restarting || (probe != nil && !isRawImageType(typeName)) {
+	if restarting || (probe != nil && frame.Codec != CodecH264 && !isRawImageType(typeName)) {
 		if frame.Codec != CodecH264 {
 			// Rule out incomplete scans before attempting the expensive check.
 			if _, whole := camera.JPEGFrameInBuffer(frame.Data); !whole {
@@ -768,10 +777,7 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 				return
 			}
 		}
-		if restarting {
-			h264.lastSN = sample.SN
-		}
-		m.checkReplacement(cam, key, probe, path, frame, now, max(cap(sample.Payload), cap(frame.Data)))
+		m.checkReplacement(cam, key, probe, path, frame, now, max(cap(sample.Payload), cap(frame.Data)), sample.SN)
 		return
 	}
 	m.writeFrame(cam, key, probe, path, frame, now, false)
@@ -819,21 +825,47 @@ func (m *Manager) writeFrame(cam *cameraState, key writerKey, probe *publisherTr
 	if !cam.active || m.byWriter[key] != cam {
 		return
 	}
+	// During the selected writer's initial grace a startup picture
+	// can open the loopback, but must not take over a viewer's stream.
+	// Keep serving this preview until the original returns or the
+	// unchanged recovery timer gives a backup its scheduled turn.
+	if candidate && probe.preview && cam.recovery.attempts == 0 && (cam.viewRefs > cam.preparing || m.containerUse) {
+		if frame.Codec == CodecH264 {
+			probe.h264.inSync = true
+		}
+		if !cam.readyClosed {
+			close(cam.ready)
+			cam.readyClosed = true
+			cam.recovery.detach(probe)
+			m.stopPreviewsLocked(cam, 0)
+			cam.recovery.previews = append(cam.recovery.previews, probe)
+		}
+		return
+	}
+	m.acceptWriterLocked(cam, probe, now, frame.Codec == CodecH264)
+}
+
+func (m *Manager) acceptWriterLocked(cam *cameraState, probe *publisherTrial, now time.Time, h264 bool) {
+	candidate := probe != nil
 	success := time.Now()
 	cam.grace = cam.nextGrace(success, candidate)
 	if candidate {
 		// Promote only after a usable frame reached the existing loopback.
 		// Keep the camera identity, writer and pending readiness signal.
-		delete(m.byWriter, writerKey{key.lease, cam.endpoint.GUID})
-		key.lease.Unsubscribe(cam.endpoint.GUID)
+		delete(m.byWriter, writerKey{cam.participant, cam.endpoint.GUID})
+		cam.participant.Unsubscribe(cam.endpoint.GUID)
 		cam.endpoint = probe.Endpoint
 		cam.recoveredH264 = nil
 		cam.check.cancel()
-		if frame.Codec == CodecH264 {
+		if h264 {
 			cam.recoveredH264 = &probe.h264
 			// A good preview can promote the writer before its scheduled
 			// keyframe is validated. Keep that check and its references
 			// with the same stream so playback can continue.
+			if probe.h264.pending != nil && probe.h264.pending.fallback {
+				probe.check.cancel()
+				probe.h264.pending = nil
+			}
 			cam.check, probe.check = probe.check, nil
 		}
 		probe.previewCheck.cancel()
@@ -841,7 +873,7 @@ func (m *Manager) writeFrame(cam *cameraState, key writerKey, probe *publisherTr
 		cam.recovery.detach(probe)
 		cam.lastFrame = now
 	}
-	if cam.recoveredH264 != nil && frame.Codec == CodecH264 {
+	if cam.recoveredH264 != nil && h264 {
 		cam.recoveredH264.inSync = true
 	}
 	cam.lastSuccess = success
@@ -976,11 +1008,31 @@ func (m *Manager) Acquire(ctx context.Context, id uint32) (Camera, func(), error
 }
 
 func (m *Manager) release(cam *cameraState) {
+	m.releaseDemand(cam, false, false)
+}
+
+func (m *Manager) releaseDemand(cam *cameraState, preparation, canceled bool) {
 	cam.pumpMu.Lock()
 	defer cam.pumpMu.Unlock()
 	m.mu.Lock()
+	if preparation {
+		cam.preparing--
+		// An explicit cancellation withdraws startup-only readers. A
+		// normal wait expiring still allows the viewer to use a pending
+		// picture through the handoff to scheduled recovery.
+		if canceled && cam.preparing == 0 && !m.containerUse && cam.recovery != nil {
+			m.stopPreviewsLocked(cam, 0)
+		}
+	}
 	if cam.viewRefs > 0 {
 		cam.viewRefs--
+	}
+	// If the last viewer leaves during startup the bridge can commit
+	// the picture that already opened the node for the container.
+	if r := cam.recovery; !preparation && cam.viewRefs == cam.preparing && cam.preparing > 0 && cam.readyClosed &&
+		r != nil && r.attempts == 0 && len(r.previews) == 1 {
+		p := r.previews[0]
+		m.acceptWriterLocked(cam, p, p.lastFrame, p.h264.inSync)
 	}
 	wanted := cam.viewRefs > 0 || m.containerUse
 	if !wanted {
@@ -1004,11 +1056,11 @@ func (m *Manager) EnsureNodes(ctx context.Context) {
 // PrepareContainer holds demand through handoff, even when the first-frame
 // wait expires. Dropping the last reference would cancel publisher recovery
 // and wait for an in-flight write on the container start path.
-func (m *Manager) PrepareContainer(ctx context.Context) func() {
+func (m *Manager) PrepareContainer(parent context.Context) func() {
 	if m.loopback == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, containerWait)
+	ctx, cancel := context.WithTimeout(parent, containerWait)
 	defer cancel()
 
 	// Discovery and container creation provision nodes. Start all existing
@@ -1029,6 +1081,7 @@ func (m *Manager) PrepareContainer(ctx context.Context) func() {
 			m.logger.Debug("subscribing to ROS 2 camera before start failed", zap.Uint32("camera_id", cam.ID), zap.Error(err))
 			continue
 		}
+		cam.preparing++
 		held = append(held, cam)
 	}
 	m.mu.Unlock()
@@ -1037,7 +1090,7 @@ func (m *Manager) PrepareContainer(ctx context.Context) func() {
 	}
 	release := sync.OnceFunc(func() {
 		for _, cam := range held {
-			m.release(cam)
+			m.releaseDemand(cam, true, parent.Err() != nil)
 		}
 	})
 

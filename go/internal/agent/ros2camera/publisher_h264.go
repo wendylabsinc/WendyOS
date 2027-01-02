@@ -28,11 +28,15 @@ type h264Probe struct {
 // one before the manager sees it. Count settings as well as pictures.
 // Never append a late reference to a newer stream.
 func (p *h264Probe) acceptSequence(sn rtps.SequenceNumber) bool {
-	if sn > 0 && p.lastSN > 0 {
-		if sn <= p.lastSN {
+	last := &p.lastSN
+	if p.pending != nil {
+		last = &p.pending.lastSN
+	}
+	if sn > 0 && *last > 0 {
+		if sn <= *last {
 			return false
 		}
-		if sn != p.lastSN+1 {
+		if sn != *last+1 {
 			p.inSync = false
 			if p.pending != nil {
 				p.pending.lost = true
@@ -45,7 +49,7 @@ func (p *h264Probe) acceptSequence(sn rtps.SequenceNumber) bool {
 	// Once a gap breaks the pending chain, a later dependent picture
 	// cannot advance the sequence past an unfinished keyframe.
 	if p.inSync || (p.pending != nil && !p.pending.lost) {
-		p.lastSN = sn
+		*last = sn
 	}
 	return true
 }
@@ -183,11 +187,14 @@ func h264PicturePPS(slice []byte) (int, bool) {
 // DDS lease. Retain one until the keyframe has been checked. If more are
 // lost, no further dependent pictures are safe until the next keyframe.
 type h264Pending struct {
-	preview bool
-	next    Frame
-	at      time.Time
-	bytes   int
-	lost    bool
+	preview         bool
+	firstSN, lastSN rtps.SequenceNumber
+	fallback        bool
+	discarded       bool
+	next            Frame
+	at              time.Time
+	bytes           int
+	lost            bool
 }
 
 func isKeyframe(frame Frame) bool {
@@ -197,7 +204,9 @@ func isKeyframe(frame Frame) bool {
 
 // Caller holds pumpMu. The reference shares the manager's validation budget.
 func (m *Manager) holdReference(p *h264Pending, frame Frame, err error, now time.Time, size int) {
-	if p.lost {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p.lost || p.discarded {
 		return
 	}
 	if err != nil || p.bytes != 0 || frame.Codec != CodecH264 {
@@ -210,8 +219,6 @@ func (m *Manager) holdReference(p *h264Pending, frame Frame, err error, now time
 		p.lost = true
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if !m.canReserveProbeLocked(size, p.preview) {
 		p.lost = true
 		return

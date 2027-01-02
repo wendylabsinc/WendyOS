@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/camera"
+	"github.com/wendylabsinc/wendy/go/internal/rtps"
 )
 
 // UVC MJPEG can omit the standard Huffman tables. Obtain their DHT segment
@@ -33,14 +34,36 @@ var defaultHuffmanTables = sync.OnceValue(func() []byte {
 
 const maxProbeBytes = 64 << 20 // Match the RTPS fragment budget.
 
-// Keep space for one maximum-size fragmented RTPS sample from a
-// scheduled reader. Early keyframes and their references share this cap.
+// Keep queued buffers under the manager lock until the decoder takes
+// ownership. Scheduled samples can reclaim speculative memory immediately.
+// Never evict a running decode or another scheduled reader.
+type validation struct {
+	frame   Frame
+	bytes   int
+	pending *h264Pending
+}
+
 func (m *Manager) canReserveProbeLocked(size int, preview bool) bool {
-	limit := maxProbeBytes
 	if preview {
-		limit -= 16 << 20
+		// Leave room for one full RTPS sample even during a native call.
+		return size <= maxProbeBytes-(16<<20)-m.probeBytes
 	}
-	return size <= limit-m.probeBytes
+	if size > maxProbeBytes {
+		return false
+	}
+	for done, job := range m.queuedPreviews {
+		if size <= maxProbeBytes-m.probeBytes {
+			break
+		}
+		delete(m.queuedPreviews, done)
+		m.probeBytes -= job.bytes
+		job.frame, job.bytes = Frame{}, 0
+		if p := job.pending; p != nil {
+			m.probeBytes -= p.bytes
+			p.next, p.bytes, p.discarded = Frame{}, 0, true
+		}
+	}
+	return size <= maxProbeBytes-m.probeBytes
 }
 
 // Each turn owns one check. Closing the slot cancels queued
@@ -58,7 +81,7 @@ func (slot *validationSlot) cancel() {
 // A complete header is no guarantee of a picture. Check one compressed
 // replacement at a time off the DDS reader. A damaged picture on one
 // H.264 trial must not discard the only keyframe on the other one.
-func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publisherTrial, path string, frame Frame, now time.Time, sampleBytes int) {
+func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publisherTrial, path string, frame Frame, now time.Time, sampleBytes int, sn rtps.SequenceNumber) {
 	m.mu.Lock()
 	slot := &cam.check
 	preview := probe != nil && probe.preview
@@ -76,13 +99,19 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 	}
 	var stream *h264Probe
 	var pending *h264Pending
+	var prior validationSlot
 	if frame.Codec == CodecH264 {
 		stream = cam.recoveredH264
 		if probe != nil {
 			stream = &probe.h264
 		}
-		pending = &h264Pending{preview: preview}
-		if stream.pending != nil {
+		pending = &h264Pending{preview: preview, firstSN: sn, lastSN: sn}
+		if older := stream.pending; older != nil && sn > 0 && sn < older.firstSN && older.preview {
+			// Validate the earlier sequence only if the higher sequence
+			// fails. A successful preview cancels this fallback.
+			pending.fallback = true
+			prior = probe.previewCheck
+		} else if stream.pending != nil {
 			// A later keyframe has its own chain of reference pictures.
 			stream.pending.lost = true
 		}
@@ -90,15 +119,35 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 	}
 	done := make(validationSlot)
 	*slot = done
+	job := &validation{frame: frame, bytes: sampleBytes, pending: pending}
+	if preview {
+		if m.queuedPreviews == nil {
+			m.queuedPreviews = make(map[validationSlot]*validation)
+		}
+		m.queuedPreviews[done] = job
+	}
 	m.probeBytes += sampleBytes
 	m.mu.Unlock()
 	m.wg.Go(func() {
 		// Queued checks can release their buffers on shutdown without
 		// waiting for a native decoder call on another camera to return.
+		if prior != nil {
+			select {
+			case <-prior:
+			case <-done:
+			case <-m.ctx.Done():
+			}
+		}
 		var err error
 		select {
 		case m.probeSlot <- struct{}{}:
-			err = m.validateReplacement(frame)
+			m.mu.Lock()
+			delete(m.queuedPreviews, done)
+			current := (*slot == done || cam.check == done) && job.bytes != 0
+			m.mu.Unlock()
+			if current {
+				err = m.validateReplacement(job.frame)
+			}
 			<-m.probeSlot
 		case <-done:
 			// A released subscription cannot deliver a picture.
@@ -114,10 +163,11 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 			slot, probe = &cam.check, nil
 		}
 		subscribed := *slot == done
+		delete(m.queuedPreviews, done)
 		if subscribed {
-			*slot = nil
+			slot.cancel()
 		}
-		m.probeBytes -= sampleBytes
+		m.probeBytes -= job.bytes
 		if pending != nil {
 			if stream.pending == pending {
 				stream.pending = nil
@@ -131,7 +181,7 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 		}
 		latePreview := preview && probe != nil && !probe.preview
 		m.mu.Unlock()
-		if !subscribed || !current {
+		if !subscribed || !current || job.bytes == 0 {
 			return
 		}
 		if err != nil {
@@ -145,12 +195,19 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 			}
 			return
 		}
-		m.writeFrame(cam, key, probe, path, frame, now, latePreview)
+		m.writeFrame(cam, key, probe, path, job.frame, now, latePreview)
 		if pending == nil || !stream.inSync {
 			return
 		}
+		stream.lastSN = pending.lastSN
 		if pending.bytes != 0 {
-			m.writeFrame(cam, key, nil, path, pending.next, pending.at, false)
+			m.mu.Lock()
+			active := cam.recoveredH264 == stream
+			m.mu.Unlock()
+			if active {
+				probe = nil
+			}
+			m.writeFrame(cam, key, probe, path, pending.next, pending.at, false)
 			m.mu.Lock()
 			if cam.recoveredH264 == stream {
 				cam.lastFrame = pending.at
