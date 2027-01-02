@@ -1,17 +1,18 @@
-package commands
+package accountops
 
 import (
 	"context"
 	"errors"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc"
 )
 
 // DesktopPushRegistration binds this installation's APNs token to the explicitly
 // selected signed-in human account. Cloud derives the recipient from authentication.
-func DesktopPushRegistration(ctx context.Context, account string, token []byte, topic string, environment int32, enabled bool) error {
+func (svc Services) PushRegistration(ctx context.Context, account string, token []byte, topic string, environment int32, enabled bool) error {
 	if err := validateDesktopPush(token, topic, environment); err != nil {
 		return err
 	}
@@ -21,7 +22,7 @@ func DesktopPushRegistration(ctx context.Context, account string, token []byte, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	return withCloud(ctx, auth, func(ctx context.Context, conn grpc.ClientConnInterface) error {
+	return cloudsession.With(ctx, auth, svc.Refresh, func(ctx context.Context, conn grpc.ClientConnInterface) error {
 		return setDesktopPushRegistration(ctx, conn, token, topic, environment, enabled)
 	})
 }

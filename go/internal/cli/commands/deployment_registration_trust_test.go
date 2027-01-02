@@ -13,9 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
+
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -108,7 +110,7 @@ func TestDeploymentEnrollmentBindsClaimsBeforeConfigOrCloudAccess(t *testing.T) 
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			loaded, cloudCalls := 0, 0
-			err := registerDeviceApps(ctx, deploymentProvisioningService{conn}, []string{"app"}, func() (*config.Config, error) {
+			err := registerDeviceApps(ctx, deploymentProvisioningService{Conn: conn}, []string{"app"}, func() (*config.Config, error) {
 				loaded++
 				other := config.CertificateInfo{PrincipalURI: strings.Replace(operator.PrincipalURI, deploymentTenant, otherTenant, 1)}
 				return &config.Config{Auth: []config.AuthConfig{{CloudGRPC: device.CloudHost, Certificates: []config.CertificateInfo{operator, other}}}}, nil
@@ -137,7 +139,7 @@ func TestDeploymentEnrollmentAcceptsVerifiedDirectAndTunnelPeer(t *testing.T) {
 				conn.IsMTLS = true
 				conn.CertInfo = &config.CertificateInfo{PrincipalURI: "spiffe://wendy.sh/tenant/" + deploymentTenant + "/operator/test"}
 			}
-			response, err := (deploymentProvisioningService{conn}).IsProvisioned(context.Background(), &agentpb.IsProvisionedRequest{})
+			response, err := (deploymentProvisioningService{Conn: conn}).IsProvisioned(context.Background(), &agentpb.IsProvisionedRequest{})
 			if err != nil || response.GetProvisioned().GetPrincipalUri() != device.PrincipalUri {
 				t.Fatalf("verified peer rejected: %v %v", response, err)
 			}
@@ -179,7 +181,7 @@ func TestDeploymentEnrollmentSessionProxyRetainsPinnedIdentityAndTenant(t *testi
 			}
 			defer conn.Close()
 			reported := &agentpb.ProvisionedResponse{PrincipalUri: tc.reported}
-			err = validateDeploymentEnrollment(conn, nil, reported)
+			err = accountops.ValidateDeploymentEnrollment(conn, nil, reported)
 			if (err != nil) != tc.wantError {
 				t.Fatalf("proxy enrollment validation: %v, wantError=%v", err, tc.wantError)
 			}
@@ -209,7 +211,7 @@ func TestDeploymentEnrollmentBindsLegacyClaimsBeforeConfigOrCloudAccess(t *testi
 			}
 			conn.CertInfo = &config.CertificateInfo{OrganizationID: int(tc.operatorOrg)}
 			loaded, cloudCalls := 0, 0
-			err := registerDeviceApps(context.Background(), deploymentProvisioningService{conn}, []string{"app"}, func() (*config.Config, error) {
+			err := registerDeviceApps(context.Background(), deploymentProvisioningService{Conn: conn}, []string{"app"}, func() (*config.Config, error) {
 				loaded++
 				return &config.Config{Auth: []config.AuthConfig{{CloudGRPC: device.CloudHost, Certificates: []config.CertificateInfo{{OrganizationID: int(tc.org), UserID: "operator"}}}}}, nil
 			}, func(context.Context, *config.AuthConfig, *agentpb.ProvisionedResponse, []string) error {

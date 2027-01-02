@@ -12,9 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
+
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	cloudpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -59,7 +61,7 @@ func registrationConfig() *config.Config {
 }
 
 func TestDeploymentAuthUsesOnlyDeviceOrganizationAndTrustedHost(t *testing.T) {
-	auth, err := deploymentAuth(registrationConfig(), registrationDevice())
+	auth, err := accountops.DeploymentAuth(registrationConfig(), registrationDevice())
 	if err != nil || len(auth.Certificates) != 1 || auth.Certificates[0].UserID != "operator" {
 		t.Fatalf("wrong operator selection: %v, %v", auth, err)
 	}
@@ -70,13 +72,13 @@ func TestDeploymentAuthUsesOnlyDeviceOrganizationAndTrustedHost(t *testing.T) {
 	} {
 		device := registrationDevice()
 		modify(device)
-		if _, err := deploymentAuth(registrationConfig(), device); err == nil {
+		if _, err := accountops.DeploymentAuth(registrationConfig(), device); err == nil {
 			t.Fatal("accepted unmatched or incomplete enrollment")
 		}
 	}
 	cfg := registrationConfig()
 	cfg.Auth[0].Certificates = []config.CertificateInfo{{OrganizationID: 42, AssetID: 9}}
-	if _, err := deploymentAuth(cfg, registrationDevice()); err == nil {
+	if _, err := accountops.DeploymentAuth(cfg, registrationDevice()); err == nil {
 		t.Fatal("used device credentials for operator registration")
 	}
 }
@@ -228,13 +230,13 @@ func TestDeploymentAuthMatchesTenantDeviceToOperatorSession(t *testing.T) {
 	operator := tenantOperatorSession(t, device.GetCloudHost())
 	operator.Certificates = append([]config.CertificateInfo{deviceCert, otherTenant}, operator.Certificates...)
 	cfg := &config.Config{Auth: []config.AuthConfig{operator}}
-	auth, err := deploymentAuth(cfg, device)
+	auth, err := accountops.DeploymentAuth(cfg, device)
 	if err != nil || len(auth.Certificates) != 1 || auth.OrganizationKey() != testOperatorTenant || !strings.Contains(auth.Certificates[0].PrincipalURI, "/operator/") {
 		t.Fatalf("wrong operator selection: %v, %v", auth, err)
 	}
 	moved := registrationTenantDevice()
 	moved.CloudHost = "attacker.example:443"
-	if _, err := deploymentAuth(cfg, moved); err == nil {
+	if _, err := accountops.DeploymentAuth(cfg, moved); err == nil {
 		t.Fatal("device chose the Cloud host for an operator session")
 	}
 }
@@ -250,7 +252,7 @@ func TestDeploymentAuthRejectsExpiredTenantOperator(t *testing.T) {
 			PrincipalURI: principal, PemCertificate: leaf,
 		}},
 	}}}
-	if _, err := deploymentAuth(cfg, device); err == nil {
+	if _, err := accountops.DeploymentAuth(cfg, device); err == nil {
 		t.Fatal("expired operator certificate selected for Cloud registration")
 	}
 }

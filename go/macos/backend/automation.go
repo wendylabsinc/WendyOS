@@ -4,7 +4,8 @@ import (
 	"errors"
 	"github.com/wendylabsinc/wendy/go/hardware"
 	"github.com/wendylabsinc/wendy/go/internal/shared/pairing"
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+
+	"github.com/wendylabsinc/wendy/go/campaign"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
 
@@ -46,7 +47,7 @@ func (b *Backend) PairIPCamera(session uint64, id uint32, username, password str
 	}
 	return pairing.PairCamera(ctx, conn, id, username, password, remove)
 }
-func (b *Backend) Campaigns(session uint64) ([]commands.DesktopCampaign, error) {
+func (b *Backend) Campaigns(session uint64) ([]campaign.Campaign, error) {
 	ctx, done := b.begin()
 	defer done()
 	if session == 0 {
@@ -56,7 +57,7 @@ func (b *Backend) Campaigns(session uint64) ([]commands.DesktopCampaign, error) 
 	if err != nil {
 		return nil, err
 	}
-	return commands.DesktopCampaigns(ctx, conn)
+	return campaign.List(ctx, conn.DataService)
 }
 func (b *Backend) CampaignSources(session uint64) ([]*pb.DataSource, error) {
 	ctx, done := b.begin()
@@ -74,7 +75,7 @@ func (b *Backend) CampaignSources(session uint64) ([]*pb.DataSource, error) {
 	}
 	return r.GetSources(), nil
 }
-func (b *Backend) DeployCampaign(session uint64, input commands.DesktopCampaignInput) error {
+func (b *Backend) DeployCampaign(session uint64, input campaign.Input) error {
 	ctx, done := b.begin()
 	defer done()
 	if session == 0 {
@@ -84,5 +85,5 @@ func (b *Backend) DeployCampaign(session uint64, input commands.DesktopCampaignI
 	if err != nil {
 		return err
 	}
-	return commands.DesktopDeployCampaign(ctx, conn, input)
+	return campaign.Deploy(ctx, conn.DataService, conn.AgentService, savedAccounts().CampaignRegistration(conn), input)
 }

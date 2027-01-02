@@ -9,8 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/accountops"
+
+	"github.com/wendylabsinc/wendy/go/campaign"
+
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	legacy "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -115,7 +119,7 @@ func TestCampaignCloudNotificationGrant(t *testing.T) {
 				if scenario == "cancelled" {
 					cancel()
 				}
-				err := setCampaignCloudGrant(ctx, stub, auth, device, "sh.wendy.campaign.people", scenario != "turn off")
+				err := campaign.SetCloudGrant(ctx, stub, accountops.SignedCampaignCall(auth), device, "sh.wendy.campaign.people", scenario != "turn off")
 				if scenario == "allow" || scenario == "already enabled" || scenario == "turn off" {
 					if err != nil {
 						t.Fatal(err)
@@ -155,7 +159,7 @@ func TestCampaignNotificationGrantRequiresExistingNotifyingCampaign(t *testing.T
 	} {
 		// No provisioning client: these cases must fail before any Cloud access.
 		conn := &grpcclient.AgentConnection{DataService: notificationCampaignDevice{campaigns: campaigns}}
-		err := DesktopEnableCampaignNotifications(context.Background(), conn, "people")
+		err := (accountops.Services{Refresh: EnsureCloudAccessToken}).EnableCampaignNotifications(context.Background(), conn, "people")
 		if err == nil || strings.Contains(err.Error(), "provisioning") {
 			t.Fatalf("campaign validation was skipped: %v", err)
 		}

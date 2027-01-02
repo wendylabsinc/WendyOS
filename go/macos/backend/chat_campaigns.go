@@ -7,8 +7,10 @@ import (
 	"errors"
 	"io"
 
+	"github.com/wendylabsinc/wendy/go/campaign"
+
 	"github.com/wendylabsinc/wendy/go/internal/cli/chat"
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
+
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
@@ -34,7 +36,7 @@ func (t *deviceCampaignTools) ListTools(ctx context.Context) ([]chat.Tool, error
 	}
 	return append(all, campaignChatTools...), nil
 }
-func personCampaignInput(raw []byte) (commands.DesktopCampaignInput, error) {
+func personCampaignInput(raw []byte) (campaign.Input, error) {
 	var args struct {
 		Name      string   `json:"name"`
 		Camera    string   `json:"camera"`
@@ -48,20 +50,20 @@ func personCampaignInput(raw []byte) (commands.DesktopCampaignInput, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&args); err != nil {
-		return commands.DesktopCampaignInput{}, err
+		return campaign.Input{}, err
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
-		return commands.DesktopCampaignInput{}, errors.New("expected one campaign object")
+		return campaign.Input{}, errors.New("expected one campaign object")
 	}
 	if args.Notify == nil || args.Upload == nil || args.Threshold == nil || args.Cooldown == nil || args.Before == nil || args.After == nil {
-		return commands.DesktopCampaignInput{}, errors.New("include every campaign review field")
+		return campaign.Input{}, errors.New("include every campaign review field")
 	}
 	if *args.Cooldown > 86400 {
-		return commands.DesktopCampaignInput{}, errors.New("cooldown cannot exceed one day")
+		return campaign.Input{}, errors.New("cooldown cannot exceed one day")
 	}
-	in := commands.DesktopCampaignInput{Name: args.Name, Camera: args.Camera, Notify: *args.Notify, Upload: *args.Upload,
+	in := campaign.Input{Name: args.Name, Camera: args.Camera, Notify: *args.Notify, Upload: *args.Upload,
 		RunInference: true, Threshold: *args.Threshold, Cooldown: *args.Cooldown, Before: *args.Before, After: *args.After}
-	_, err := commands.DesktopCampaignYAML(in)
+	_, err := campaign.YAML(in)
 	return in, err
 }
 func (t *deviceCampaignTools) Execute(ctx context.Context, call chat.ToolCall) (string, error) {
@@ -95,7 +97,7 @@ func (t *deviceCampaignTools) Execute(ctx context.Context, call chat.ToolCall) (
 		}
 		enable := t.enableNotifications
 		if enable == nil {
-			enable = commands.DesktopEnableCampaignNotifications
+			enable = savedAccounts().EnableCampaignNotifications
 		}
 		if err := enable(ctx, t.conn, args.Campaign); err != nil {
 			return "", err
@@ -109,7 +111,7 @@ func (t *deviceCampaignTools) Execute(ctx context.Context, call chat.ToolCall) (
 		}
 		result = sources.GetSources()
 	case "device_campaign_list":
-		campaigns, err := commands.DesktopCampaigns(ctx, t.conn)
+		campaigns, err := campaign.List(ctx, t.conn.DataService)
 		if err != nil {
 			return "", err
 		}
@@ -132,7 +134,7 @@ func (t *deviceCampaignTools) Execute(ctx context.Context, call chat.ToolCall) (
 		if !found {
 			return "", errors.New("the selected camera is not currently healthy; refresh campaign sources")
 		}
-		if err := commands.DesktopDeployCampaign(ctx, t.conn, input); err != nil {
+		if err := campaign.Deploy(ctx, t.conn.DataService, t.conn.AgentService, savedAccounts().CampaignRegistration(t.conn), input); err != nil {
 			return "", err
 		}
 		outcome := map[string]any{"created": input.Name, "notification_delivery_verified": false,
@@ -178,7 +180,7 @@ func (t *deviceCampaignTools) requestCreatedCampaignNotifications(ctx context.Co
 	}
 	enable := t.enableNotifications
 	if enable == nil {
-		enable = commands.DesktopEnableCampaignNotifications
+		enable = savedAccounts().EnableCampaignNotifications
 	}
 	if err := enable(ctx, t.conn, name); err != nil {
 		return map[string]any{"status": "failed", "reason": err.Error(), "next_step": "Explain the failure. The campaign was created but notification permission was not enabled."}

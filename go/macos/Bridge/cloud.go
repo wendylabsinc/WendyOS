@@ -6,10 +6,13 @@ package main
 import "C"
 import (
 	"context"
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
-	pb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
+	"github.com/wendylabsinc/wendy/go/macos/backend"
 	"time"
 	"unsafe"
+
+	"github.com/wendylabsinc/wendy/go/fleet"
+
+	pb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 )
 
 func cloudContext() (context.Context, context.CancelFunc) {
@@ -33,7 +36,7 @@ func freeCloudStrings(p **C.char, n C.size_t) {
 func WDOrganizations(account *C.char) *C.WDOrganizationsResult {
 	ctx, cancel := cloudContext()
 	defer cancel()
-	items, e := commands.DesktopOrganizations(ctx, C.GoString(account))
+	items, e := backend.SavedFleet().Organizations(ctx, C.GoString(account))
 	p := alloc[C.WDOrganizationsResult](1)
 	p.status = status(e)
 	p.items, p.count = alloc[C.WDOrganization](len(items)), C.size_t(len(items))
@@ -61,10 +64,10 @@ func WDOrganizationsFree(p *C.WDOrganizationsResult) {
 func WDOrganizationOverview(account, org *C.char) *C.WDOrganizationResult {
 	ctx, cancel := cloudContext()
 	defer cancel()
-	result, e := commands.DesktopOrganizationOverview(ctx, C.GoString(account), C.GoString(org))
+	result, e := backend.SavedFleet().OrganizationOverview(ctx, C.GoString(account), C.GoString(org))
 	return organizationResult(result, e)
 }
-func organizationResult(r *commands.DesktopOrganization, e error) *C.WDOrganizationResult {
+func organizationResult(r *fleet.Organization, e error) *C.WDOrganizationResult {
 	p := alloc[C.WDOrganizationResult](1)
 	p.status = status(e)
 	if e != nil || r == nil {
@@ -165,28 +168,28 @@ func WDOrganizationFree(p *C.WDOrganizationResult) {
 func WDAddMember(account, org, email, role *C.char) *C.WDStatus {
 	ctx, cancel := cloudContext()
 	defer cancel()
-	return statusResult(commands.DesktopAddMember(ctx, C.GoString(account), C.GoString(org), C.GoString(email), C.GoString(role)))
+	return statusResult(backend.SavedFleet().AddMember(ctx, C.GoString(account), C.GoString(org), C.GoString(email), C.GoString(role)))
 }
 
 //export WDSetMemberRole
 func WDSetMemberRole(account, org, user, role *C.char) *C.WDStatus {
 	ctx, cancel := cloudContext()
 	defer cancel()
-	return statusResult(commands.DesktopSetMemberRole(ctx, C.GoString(account), C.GoString(org), C.GoString(user), C.GoString(role)))
+	return statusResult(backend.SavedFleet().SetMemberRole(ctx, C.GoString(account), C.GoString(org), C.GoString(user), C.GoString(role)))
 }
 
 //export WDRemoveMember
 func WDRemoveMember(account, org, user *C.char) *C.WDStatus {
 	ctx, cancel := cloudContext()
 	defer cancel()
-	return statusResult(commands.DesktopRemoveMember(ctx, C.GoString(account), C.GoString(org), C.GoString(user)))
+	return statusResult(backend.SavedFleet().RemoveMember(ctx, C.GoString(account), C.GoString(org), C.GoString(user)))
 }
 
 //export WDCreateInvite
 func WDCreateInvite(account, org, role *C.char, expires C.int64_t) *C.WDInviteLinkResult {
 	ctx, cancel := cloudContext()
 	defer cancel()
-	link, e := commands.DesktopCreateInvite(ctx, C.GoString(account), C.GoString(org), C.GoString(role), int64(expires))
+	link, e := backend.SavedFleet().CreateInvite(ctx, C.GoString(account), C.GoString(org), C.GoString(role), int64(expires))
 	p := alloc[C.WDInviteLinkResult](1)
 	p.status = status(e)
 	p.link = C.CString(link)
@@ -207,27 +210,27 @@ func WDInviteLinkFree(p *C.WDInviteLinkResult) {
 func WDRevokeInvite(account, org, id *C.char) *C.WDStatus {
 	ctx, cancel := cloudContext()
 	defer cancel()
-	return statusResult(commands.DesktopRevokeInvite(ctx, C.GoString(account), C.GoString(org), C.GoString(id)))
+	return statusResult(backend.SavedFleet().RevokeInvite(ctx, C.GoString(account), C.GoString(org), C.GoString(id)))
 }
 
 //export WDCreateAccess
 func WDCreateAccess(account, org, user, device *C.char, effect C.WDAccessEffect) *C.WDStatus {
 	ctx, cancel := cloudContext()
 	defer cancel()
-	return statusResult(commands.DesktopCreateAccess(ctx, C.GoString(account), C.GoString(org), C.GoString(user), C.GoString(device), pb.AccessEffect(effect)))
+	return statusResult(backend.SavedFleet().CreateAccess(ctx, C.GoString(account), C.GoString(org), C.GoString(user), C.GoString(device), pb.AccessEffect(effect)))
 }
 
 //export WDDeleteAccess
 func WDDeleteAccess(account, org, id *C.char) *C.WDStatus {
 	ctx, cancel := cloudContext()
 	defer cancel()
-	return statusResult(commands.DesktopDeleteAccess(ctx, C.GoString(account), C.GoString(org), C.GoString(id)))
+	return statusResult(backend.SavedFleet().DeleteAccess(ctx, C.GoString(account), C.GoString(org), C.GoString(id)))
 }
 
 //export WDDeviceAccess
 func WDDeviceAccess(account, org, device *C.char) *C.WDOrganizationResult {
 	ctx, cancel := cloudContext()
 	defer cancel()
-	entries, e := commands.DesktopDeviceAccess(ctx, C.GoString(account), C.GoString(org), C.GoString(device))
-	return organizationResult(&commands.DesktopOrganization{Access: entries}, e)
+	entries, e := backend.SavedFleet().DeviceAccess(ctx, C.GoString(account), C.GoString(org), C.GoString(device))
+	return organizationResult(&fleet.Organization{Access: entries}, e)
 }

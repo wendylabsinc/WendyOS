@@ -1,23 +1,25 @@
-package commands
+// Package campaign validates and deploys typed recording rules on a supplied agent.
+package campaign
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"slices"
 	"strings"
 
+	agentpb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
+
 	"github.com/wendylabsinc/wendy/go/internal/agent/data"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 	"gopkg.in/yaml.v3"
 )
 
 // The native editor intentionally offers a bounded, validated subset of v1.
 // YAML and wire plan_json stay behind this typed API.
-type DesktopCampaignInput struct {
+type Input struct {
 	Model, ModelRevision         string
 	Labels                       []string
 	Audio, ROS2                  []string
@@ -28,12 +30,12 @@ type DesktopCampaignInput struct {
 	Threshold                    float64
 	Cooldown, Before, After      uint32
 }
-type DesktopCampaign struct {
+type Campaign struct {
 	Name, State, Revision, Summary, InferenceState, Problem string
 	Warnings                                                []string
 }
 
-func DesktopCampaignYAML(in DesktopCampaignInput) ([]byte, error) {
+func YAML(in Input) ([]byte, error) {
 	if in.Classification && (!in.RunInference || in.Model == "") {
 		return nil, errors.New("choose an image-classification model")
 	}
@@ -100,8 +102,8 @@ func DesktopCampaignYAML(in DesktopCampaignInput) ([]byte, error) {
 	return raw, err
 }
 
-func desktopCampaign(p *pb.DataCampaign) DesktopCampaign {
-	out := DesktopCampaign{Name: p.GetName(), State: p.GetState(), Revision: p.GetRevision(), Warnings: p.GetWarnings()}
+func summarize(p *pb.DataCampaign) Campaign {
+	out := Campaign{Name: p.GetName(), State: p.GetState(), Revision: p.GetRevision(), Warnings: p.GetWarnings()}
 	var plan data.Campaign
 	if err := json.Unmarshal(p.GetPlanJson(), &plan); err != nil {
 		out.Problem = "The Agent did not return a readable campaign plan."
@@ -152,21 +154,26 @@ func desktopCampaign(p *pb.DataCampaign) DesktopCampaign {
 	return out
 }
 
-func DesktopCampaigns(ctx context.Context, conn *grpcclient.AgentConnection) ([]DesktopCampaign, error) {
-	r, err := conn.DataService.Campaigns(ctx, &pb.DataCampaignsRequest{})
+func List(ctx context.Context, service pb.DataServiceClient) ([]Campaign, error) {
+	r, err := service.Campaigns(ctx, &pb.DataCampaignsRequest{})
 	if err != nil {
 		return nil, err
 	}
-	out := make([]DesktopCampaign, 0, len(r.GetCampaigns()))
+	out := make([]Campaign, 0, len(r.GetCampaigns()))
 	for _, p := range r.GetCampaigns() {
-		out = append(out, desktopCampaign(p))
+		out = append(out, summarize(p))
 	}
 	return out, nil
 }
 
-func DesktopDeployCampaign(ctx context.Context, conn *grpcclient.AgentConnection, in DesktopCampaignInput) error {
+// Deploy checks classification support and name conflicts before registering the
+// runtime identity with the caller and deploying the approved plan.
+func Deploy(ctx context.Context, service pb.DataServiceClient, agent agentpb.WendyAgentServiceClient, register func(context.Context, string) error, in Input) error {
+	if register == nil || service == nil || (in.Classification && agent == nil) {
+		return errors.New("missing campaign deployment service")
+	}
 	if in.Classification {
-		info, err := conn.AgentService.GetAgentVersion(ctx, &agentpb.GetAgentVersionRequest{})
+		info, err := agent.GetAgentVersion(ctx, &agentpb.GetAgentVersionRequest{})
 		if err != nil {
 			return err
 		}
@@ -174,12 +181,12 @@ func DesktopDeployCampaign(ctx context.Context, conn *grpcclient.AgentConnection
 			return errors.New("image classification requires an updated Wendy Agent on this device; object detection is available on the current Agent")
 		}
 	}
-	raw, err := DesktopCampaignYAML(in)
+	raw, err := YAML(in)
 	if err != nil {
 		return err
 	}
 	// Creating a new rule must not silently replace an existing campaign.
-	current, err := conn.DataService.Campaigns(ctx, &pb.DataCampaignsRequest{})
+	current, err := service.Campaigns(ctx, &pb.DataCampaignsRequest{})
 	if err != nil {
 		return err
 	}
@@ -188,9 +195,9 @@ func DesktopDeployCampaign(ctx context.Context, conn *grpcclient.AgentConnection
 			return errors.New("a campaign with this name already exists; choose a different name")
 		}
 	}
-	if err := registerCloudApps(ctx, conn, []string{data.CampaignAppID(strings.TrimSpace(in.Name))}, false); err != nil {
+	if err := register(ctx, data.CampaignAppID(strings.TrimSpace(in.Name))); err != nil {
 		return err
 	}
-	_, err = conn.DataService.CampaignDeploy(ctx, &pb.DataCampaignDeployRequest{CampaignYaml: raw})
+	_, err = service.CampaignDeploy(ctx, &pb.DataCampaignDeployRequest{CampaignYaml: raw})
 	return err
 }
