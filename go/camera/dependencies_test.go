@@ -9,7 +9,7 @@ import (
 // Check the production graph, including transitive imports through shared
 // helpers. A caller with a connection should not pull in the CLI or an app.
 func TestCameraLibraryDependencies(t *testing.T) {
-	cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", ".", "../thermal")
+	cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", ".", "../thermal", "../deviceclient")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("listing dependencies: %v\n%s", err, output)
@@ -20,9 +20,9 @@ func TestCameraLibraryDependencies(t *testing.T) {
 		if !ok {
 			continue
 		}
-		for _, prefix := range []string{"go/internal/cli", "go/cmd", "go/macos", "go/android", "apps", "sdk"} {
+		for _, prefix := range []string{"go/internal/cli", "go/internal/agent", "go/internal/native", "go/cmd", "go/macos", "go/android", "apps", "sdk", "go/internal/shared/liteclient", "go/internal/shared/ble"} {
 			if path == prefix || strings.HasPrefix(path, prefix+"/") {
-				t.Errorf("camera or thermal depends on %s", path)
+				t.Errorf("client library depends on %s", path)
 			}
 		}
 	}

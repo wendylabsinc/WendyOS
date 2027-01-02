@@ -13,9 +13,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/mldsa"
-	"crypto/sha256"
+
 	"crypto/x509"
-	"encoding/hex"
+
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -28,6 +28,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/atomicfile"
+	"github.com/wendylabsinc/wendy/go/internal/shared/keyid"
 )
 
 // FileName is the access file inside the agent's config directory.
@@ -127,11 +128,8 @@ type Store struct {
 	file *fileFormat // nil: Open
 }
 
-// Fingerprint returns "sha256:<hex>" of a SubjectPublicKeyInfo DER.
-func Fingerprint(spki []byte) string {
-	sum := sha256.Sum256(spki)
-	return "sha256:" + hex.EncodeToString(sum[:])
-}
+// Fingerprint returns the shared public key identifier.
+func Fingerprint(spki []byte) string { return keyid.Fingerprint(spki) }
 
 // ParsePublicKey accepts a SubjectPublicKeyInfo as PEM ("PUBLIC KEY") or DER
 // and returns the DER after checking it parses.

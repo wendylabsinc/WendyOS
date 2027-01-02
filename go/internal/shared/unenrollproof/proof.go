@@ -26,7 +26,7 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"golang.org/x/crypto/ocsp"
 )

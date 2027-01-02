@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 )
 
 func TestLitePathUsesOnlyInstalledAnchors(t *testing.T) {

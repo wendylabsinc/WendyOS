@@ -12,13 +12,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/clouddefaults"
-	"github.com/wendylabsinc/wendy/go/internal/cli/cloudunenroll"
-	"github.com/wendylabsinc/wendy/go/internal/cli/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudsession"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudunenroll"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
@@ -36,6 +36,10 @@ type Client struct {
 
 // newClient takes an immutable snapshot for gRPC's per-call token callback.
 func newClient(auth config.AuthConfig, tenant string) (*Client, error) {
+	return newClientWithIssuer(auth, tenant, "")
+}
+
+func newClientWithIssuer(auth config.AuthConfig, tenant, relayIssuer string) (*Client, error) {
 	auth.Certificates = append([]config.CertificateInfo(nil), auth.Certificates...)
 	if tenant == "" || len(auth.Certificates) == 0 || auth.Certificates[0].TenantUUID() != tenant {
 		return nil, errors.New("Wendy login belongs to a different tenant or lacks a certificate")
@@ -56,14 +60,14 @@ func newClient(auth config.AuthConfig, tenant string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	issuer, err := cloudrelay.Issuer(auth.CloudGRPC, "")
+	issuer, err := cloudrelay.Issuer(auth.CloudGRPC, relayIssuer)
 	if err != nil {
 		return nil, err
 	}
 	cloud, err := cloudsession.Dial(&auth, func(ctx context.Context, a *config.AuthConfig) error {
 		expires, err := time.Parse(time.RFC3339, a.OAuthExpiresAt)
 		if err != nil || !time.Now().Before(expires) {
-			return errors.New("Wendy access token has expired")
+			return ErrSignIn
 		}
 		return ctx.Err()
 	})
@@ -90,7 +94,7 @@ func (c *Client) openPort(ctx context.Context, asset string, port uint32) (net.C
 	return cloudrelay.OpenTCP(ctx, ctx, c.cloud, c.verifier, asset, service, c.sign)
 }
 
-// agentOptions keeps one TLS session ticket per device and allows a slow
+// agentOptions uses an identity-specific target and allows a slow
 // uplink the same connection setup time as the CLI.
 func agentOptions(identity *certs.WendyIdentity, open func(context.Context) (net.Conn, error)) (string, []grpc.DialOption) {
 	target := fmt.Sprintf("passthrough:///cloud-agent-%x", sha256.Sum256([]byte(identity.IdentityKey())))
@@ -105,6 +109,18 @@ func (c *Client) Agent(ctx context.Context, asset string) (*grpc.ClientConn, err
 
 // AgentPort opens an authenticated agent on its configured service port.
 func (c *Client) AgentPort(ctx context.Context, asset string, port uint32) (*grpc.ClientConn, error) {
+	identity, err := c.agentIdentity(ctx, asset)
+	if err != nil {
+		return nil, err
+	}
+	agent, err := c.tunnelAgent(ctx, asset, port, identity)
+	if err != nil {
+		return nil, err
+	}
+	return agent.Conn, nil
+}
+
+func (c *Client) agentIdentity(ctx context.Context, asset string) (*certs.WendyIdentity, error) {
 	record, err := cloudpb.NewAssetServiceClient(c.cloud).GetAsset(ctx, &cloudpb.GetAssetRequest{Id: asset})
 	if err != nil {
 		return nil, fmt.Errorf("get cloud asset: %w", err)
@@ -113,10 +129,10 @@ func (c *Client) AgentPort(ctx context.Context, asset string, port uint32) (*grp
 	if err != nil {
 		return nil, err
 	}
+	return identity, nil
+}
+
+func (c *Client) tunnelAgent(ctx context.Context, asset string, port uint32, identity *certs.WendyIdentity) (*grpcclient.AgentConnection, error) {
 	target, options := agentOptions(identity, func(dialCtx context.Context) (net.Conn, error) { return c.openPort(dialCtx, asset, port) })
-	agent, err := grpcclient.ConnectWithTLSExpecting(ctx, target, &c.certificate, nil, identity, options...)
-	if err != nil {
-		return nil, err
-	}
-	return agent.Conn, nil
+	return grpcclient.ConnectIsolated(ctx, target, &c.certificate, identity, options...)
 }

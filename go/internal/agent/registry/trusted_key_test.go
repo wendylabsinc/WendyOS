@@ -15,7 +15,7 @@ import (
 
 	"github.com/wendylabsinc/wendy/go/internal/agent/mtls"
 	"github.com/wendylabsinc/wendy/go/internal/agent/trustedkeys"
-	"github.com/wendylabsinc/wendy/go/internal/cli/localkey"
+	"github.com/wendylabsinc/wendy/go/internal/shared/localkey"
 	"go.uber.org/zap"
 )
 

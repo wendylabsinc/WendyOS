@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest/cloudrequesttest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest/cloudrequesttest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"golang.org/x/crypto/ocsp"
 )

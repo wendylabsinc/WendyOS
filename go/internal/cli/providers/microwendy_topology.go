@@ -3,7 +3,7 @@ package providers
 import (
 	"context"
 	"crypto/x509"
-	"github.com/wendylabsinc/wendy/go/internal/cli/liteclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
 	"time"
 
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"

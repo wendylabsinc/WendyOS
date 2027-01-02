@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/browserauth"
-	"github.com/wendylabsinc/wendy/go/internal/cli/cloudrequest"
+	"github.com/wendylabsinc/wendy/go/internal/shared/browserauth"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 )
 
 func TestRejectsUICertificateConnections(t *testing.T) {

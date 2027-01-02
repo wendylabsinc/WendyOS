@@ -11,8 +11,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/liteclient"
-	"github.com/wendylabsinc/wendy/go/internal/cli/liteenroll"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteclient"
+	"github.com/wendylabsinc/wendy/go/internal/shared/liteenroll"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"

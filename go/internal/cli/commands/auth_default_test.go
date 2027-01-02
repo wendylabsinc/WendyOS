@@ -188,3 +188,51 @@ func TestPersistSessionDefaultSetsContext(t *testing.T) {
 		t.Fatal("persistSessionDefault should error on an unknown key")
 	}
 }
+
+// A picker may stay open across a session refresh or logout in another process.
+func TestAuthUseRechecksSavedAccount(t *testing.T) {
+	for _, change := range []string{"refreshed", "removed", "organization", "endpoint", "principal", "service"} {
+		t.Run(change, func(t *testing.T) {
+			t.Setenv("WENDY_CONFIG_DIR", t.TempDir())
+			t.Setenv("WENDY_SECRET_STORE", "file")
+			stubInteractive(t)
+			seed := sharedEndpointConfig()
+			seed.CurrentContext = "org-9"
+			load := seedConfig(t, seed)
+			initial := load().CurrentContext
+			previous := pickAuthSessionFn
+			t.Cleanup(func() { pickAuthSessionFn = previous })
+			pickAuthSessionFn = func(stale *config.Config) (*config.AuthConfig, error) {
+				err := config.Update(func(current *config.Config) (bool, error) {
+					switch change {
+					case "removed":
+						current.Auth = current.Auth[:1]
+					case "organization":
+						current.Auth[1].Certificates[0].OrganizationID = 76
+					case "endpoint":
+						current.Auth[1].CloudGRPC = "other.example:443"
+					case "principal":
+						current.Auth[1].Certificates[0].UserID = "other"
+					case "service":
+						current.Auth[1].ServiceAccount = "other"
+					case "refreshed":
+						current.Auth[1].OAuthExpiresAt = "2036-01-01T00:00:00Z"
+					}
+					return true, nil
+				})
+				return &stale.Auth[1], err
+			}
+			cmd := newAuthUseCmd()
+			cmd.SetArgs([]string{})
+			err := cmd.Execute()
+			cfg := load()
+			if change != "refreshed" {
+				if err == nil || cfg.CurrentContext != initial {
+					t.Fatalf("stale session selected: err=%v, accounts=%d, current=%q", err, len(cfg.Auth), cfg.CurrentContext)
+				}
+			} else if err != nil || cfg.CurrentContext != "org-75" || cfg.Auth[1].OAuthExpiresAt != "2036-01-01T00:00:00Z" {
+				t.Fatalf("selection lost concurrent refresh: err=%v, current=%q", err, cfg.CurrentContext)
+			}
+		})
+	}
+}

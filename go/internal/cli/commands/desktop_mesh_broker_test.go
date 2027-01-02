@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"github.com/wendylabsinc/wendy/go/internal/shared/savedaccount"
 	"testing"
 	"time"
 
@@ -57,14 +58,14 @@ func TestMobileAccountSelectionIsExactAndPreservesOtherProfiles(t *testing.T) {
 	if err := config.Save(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := MobileUseAccount("second", tenant); err != nil {
+	if err := savedaccount.SelectMobile("second", tenant); err != nil {
 		t.Fatal(err)
 	}
 	current, err := config.Load()
 	if err != nil || current.CurrentContext != "second" || len(current.Auth) != 2 {
 		t.Fatalf("selection: %+v %v", current, err)
 	}
-	if err := MobileUseAccount("first", tenant); err == nil {
+	if err := savedaccount.SelectMobile("first", tenant); err == nil {
 		t.Fatal("silently selected an account outside this tenant")
 	}
 	current, _ = config.Load()

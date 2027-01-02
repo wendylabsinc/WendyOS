@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/clouddefaults"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 

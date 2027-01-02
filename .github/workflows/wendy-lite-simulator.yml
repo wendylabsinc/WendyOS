@@ -18,8 +18,8 @@ on:
       - 'go/proto/gen/wcomrelaypb/**'
       - 'go/proto/gen/sensorlinkpb/**'
       # Host-side WendyCom client and transports (serial, USB, BLE, Cloud relay)
-      - 'go/internal/cli/liteclient/**'
-      - 'go/internal/cli/liteenroll/**'
+      - 'go/internal/shared/liteclient/**'
+      - 'go/internal/shared/liteenroll/**'
       - 'go/internal/shared/literelay/**'
       - 'go/internal/shared/litetopology/**'
       - 'go/internal/shared/liteusb/**'
@@ -28,7 +28,7 @@ on:
       - 'go/internal/shared/discovery/serial_*'
       - 'go/internal/shared/discovery/*lite*'
       - 'go/internal/cli/sessionbroker/operator_lite*'
-      - 'go/internal/cli/browserauth/lite_topology*'
+      - 'go/internal/shared/browserauth/lite_topology*'
       # Wendy Lite build, provider and simulator
       - 'go/internal/cli/litebuild/**'
       - 'go/internal/cli/espidftoolchain/**'

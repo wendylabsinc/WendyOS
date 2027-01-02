@@ -204,8 +204,8 @@ def main():
     with zipfile.ZipFile(archive) as bundle:
         dll.write_bytes(bundle.read('wintun/bin/amd64/wintun.dll'))
     (output/'signature.json').write_text(powershell('VerifySignature', dll=dll))
-    original = ROOT/'go/internal/cli/linklocal/bind_windows.go'
-    listener_source = ROOT/'go/internal/cli/linklocal/linklocal.go'
+    original = ROOT/'go/internal/shared/linklocal/bind_windows.go'
+    listener_source = ROOT/'go/internal/shared/linklocal/linklocal.go'
     variants = {'normal': None,
         'unbound-dials': (original, 'ipUnicastIF, int(bits.ReverseBytes32(uint32(ifi.Index))))', 'ipUnicastIF, int(bits.ReverseBytes32(uint32(0))))'),
         'unbound-listeners': (listener_source, 'lc := net.ListenConfig{Control: pinTo(l)}', 'lc := net.ListenConfig{}'),
@@ -225,7 +225,7 @@ def main():
             overlay=current/'overlay.json'
             overlay.write_text(json.dumps({'Replace':{str(source):str(replacement)}}))
             command+=['-overlay',str(overlay)]
-        subprocess.run(command+['./go/internal/cli/linklocal'],cwd=ROOT,check=True,timeout=180)
+        subprocess.run(command+['./go/internal/shared/linklocal'],cwd=ROOT,check=True,timeout=180)
         nonce=uuid.uuid4().hex
         plan=current/'plan.json'
         plan.write_text(json.dumps({'nonce':nonce,'dll':str(dll),'network_script':str(NETWORK),
