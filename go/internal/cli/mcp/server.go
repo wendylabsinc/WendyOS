@@ -70,9 +70,13 @@ type mcpServer struct {
 	loginMu              sync.Mutex   // guards login and loginStarter
 	login                LoginSession // the latest auth_login session, pending or ended
 	loginStarter         LoginStarter
-	binding              *BindingPolicy // set by wendy cloud mcp; nil for the local stdio server
-	relay                bool           // serving a hosted chat through the relay: the published manifest only
-	relayProfile         *relayManifestProfile
+	// What wendy_status knows about the saved sessions beyond their
+	// certificates (cloud_session_state.go), guarded by loginMu.
+	loginReplaces   map[string]struct{} // sessions saved when the latest auth_login started
+	refusedSessions map[string]struct{} // sessions Wendy Cloud last refused
+	binding         *BindingPolicy      // set by wendy cloud mcp; nil for the local stdio server
+	relay           bool                // serving a hosted chat through the relay: the published manifest only
+	relayProfile    *relayManifestProfile
 	// The device certificate watch (device_certificate.go), guarded by mu.
 	transientConnectErrFn func(error) bool
 	renewLoginFn          func(context.Context, config.CertificateInfo) error

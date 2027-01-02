@@ -94,7 +94,7 @@ the stored one; call `auth_login` to sign in again.
 The link must be opened in a browser on the machine running Wendy; from another
 machine, forward the port in the link's `redirect_uri` over SSH first. If the
 user abandons the sign-in or the five minutes pass, `auth` leaves `pending`
-(back to `logged_out` or `expired`) and `wendy_status` shows `auth_login_error`.
+and `wendy_status` shows `auth_login_error`.
 Calling `auth_login` again starts a fresh link.
 
 ## Device selection
