@@ -72,6 +72,15 @@ suspend fun <T> PreviewTransport.withPreview(
 /** Select by stable [id]. A display [name] may be shared by several cameras. */
 data class PreviewCamera(val id: String, val name: String, val thermal: Boolean, val topic: String?)
 
+/** Local setup time precedes the HTTP request and is independent of the viewer payload. */
+class PreviewThermalRead internal constructor(val frames: JSONObject, val setupMillis: Long) {
+    /** Use elapsed times from one monotonic clock. Keep all transport and delivery delays. */
+    fun requestStart(callStart: Long, callEnd: Long): Long {
+        require(callStart <= callEnd && setupMillis in 0..(callEnd - callStart)) { "Invalid thermal read timing" }
+        return callStart + setupMillis
+    }
+}
+
 /** One item from a batch returned by [PreviewSession.frames]. Treat its contents as read-only. */
 sealed interface PreviewFrame {
     /** Annex B data may split or combine pictures. Deliver in order to CameraPlayer. */
@@ -117,6 +126,12 @@ class PreviewSession internal constructor(
 
     /** Reads a single snapshot from the device's thermal viewer app. */
     suspend fun thermalFrames(): JSONObject = request("ThermalFrames") as? JSONObject ?: JSONObject()
+
+    /** Reads one snapshot with locally measured setup time for freshness-sensitive displays. */
+    suspend fun thermalRead(): PreviewThermalRead {
+        val result = request("ThermalRead") as JSONObject
+        return PreviewThermalRead(result.getJSONObject("Frames"), result.getLong("SetupMillis"))
+    }
 
     /**
      * Starts playback of [cameraId] on collection. Collect once per preview, keeping

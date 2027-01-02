@@ -93,6 +93,7 @@ func New(services backend.Services) *Client {
 		"PreviewPlay": b.PreviewPlay, "PreviewPoll": b.PreviewPoll, "PreviewWait": b.PreviewWait,
 		"PreviewCancel": b.PreviewCancel, "PreviewClose": b.PreviewClose,
 		"PreviewApps": b.PreviewApps, "ThermalFrames": b.PreviewThermalFrames,
+		"ThermalRead":           b.PreviewThermalRead,
 		"PreviewSensorPairings": b.PreviewSensorPairings,
 		"GalleryMetadata":       b.GalleryMetadataAt, "GalleryMedia": b.GalleryMediaAt,
 		"RecordingMediaLibrary": b.RecordingMediaLibrary,

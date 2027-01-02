@@ -16,17 +16,36 @@ import (
 // plain HTTP to the device for a direct LAN connection. Callers cannot supply
 // a URL, port, app identity or redirect target.
 func (b *Backend) PreviewThermalFrames(id uint64) (json.RawMessage, error) {
+	read, err := b.PreviewThermalRead(id)
+	return read.Frames, err
+}
+
+// ThermalRead keeps local timing separate from untrusted viewer JSON.
+type ThermalRead struct {
+	Frames      json.RawMessage
+	SetupMillis int64
+}
+
+// PreviewThermalRead measures only setup that completes before the frame
+// request starts. The caller still accounts for transport and delivery time.
+func (b *Backend) PreviewThermalRead(id uint64) (ThermalRead, error) {
 	p := b.preview(id)
 	if p == nil {
-		return nil, errors.New("camera preview is closed")
+		return ThermalRead{}, errors.New("camera preview is closed")
 	}
+	started := time.Now()
 	address, err := b.PreviewOpenApp(id, "dev.wendy.thermal-viewer")
 	if err != nil {
-		return nil, err
+		return ThermalRead{}, err
 	}
+	setup := time.Since(started).Milliseconds()
 	ctx, cancel := context.WithTimeout(p.ctx, 5*time.Second)
 	defer cancel()
-	return readPreviewThermal(ctx, strings.TrimRight(address, "/")+"/api/frames")
+	frames, err := readPreviewThermal(ctx, strings.TrimRight(address, "/")+"/api/frames")
+	if err != nil {
+		return ThermalRead{}, err
+	}
+	return ThermalRead{Frames: frames, SetupMillis: setup}, nil
 }
 
 func readPreviewThermal(ctx context.Context, address string) (json.RawMessage, error) {

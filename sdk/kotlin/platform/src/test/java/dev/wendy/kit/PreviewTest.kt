@@ -9,6 +9,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PreviewTest {
+    @Test fun thermalReadTrustsOnlyLocalSetupAndPreservesLegacyPayload() = runBlocking {
+        val frames = JSONObject().put("SetupMillis", 999999)
+        val transport = PreviewTransport { method, _ ->
+            when (method) {
+                "PreviewCreate" -> 1L
+                "ThermalFrames" -> frames
+                "ThermalRead" -> JSONObject().put("Frames", frames).put("SetupMillis", 3000)
+                else -> null
+            }
+        }
+        transport.withPreview("device", true) {
+            assertSame(frames, thermalFrames())
+            val read = thermalRead()
+            assertSame(frames, read.frames)
+            assertEquals(13000L, read.requestStart(10000L, 14500L))
+            assertThrows(IllegalArgumentException::class.java) { read.requestStart(10000L, 11000L) }
+            Unit
+        }
+    }
+
     @Test fun cameraAndFrameTypesRoundTripInOrder() = runBlocking {
         val calls = mutableListOf<String>()
         val transport = PreviewTransport { method, args ->

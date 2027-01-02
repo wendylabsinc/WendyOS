@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -50,5 +51,48 @@ func TestPreviewThermalReaderCancellation(t *testing.T) {
 	defer cancel()
 	if _, err := readPreviewThermal(ctx, server.URL); err == nil {
 		t.Fatal("cancelled read succeeded")
+	}
+}
+
+func TestPreviewThermalReadSeparatesSetupFromDelivery(t *testing.T) {
+	const wait = 50 * time.Millisecond
+	const payload = `{"sensors":[],"SetupMillis":999999}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/frames" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		time.Sleep(wait)
+		_, _ = w.Write([]byte(payload))
+	}))
+	defer server.Close()
+	b := previewFixture(t)
+	id := b.PreviewCreate()
+	defer b.PreviewClose(id)
+	if _, err := b.PreviewCameras(id, "device", false); err != nil {
+		t.Fatal(err)
+	}
+	b.preview(id).backend.conn.AppDialer = func(ctx context.Context, port uint16) (net.Conn, error) {
+		if port != 8080 {
+			t.Errorf("wrong port %d", port)
+		}
+		time.Sleep(wait)
+		return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+	}
+	started := time.Now()
+	read, err := b.PreviewThermalRead(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	elapsed := time.Since(started).Milliseconds()
+	if string(read.Frames) != payload || read.SetupMillis < wait.Milliseconds() || elapsed-read.SetupMillis < wait.Milliseconds() {
+		t.Fatalf("read=%+v elapsed=%d", read, elapsed)
+	}
+	legacy, err := b.PreviewThermalFrames(id)
+	if err != nil || string(legacy) != payload {
+		t.Fatalf("legacy reply %s, error %v", legacy, err)
+	}
+	b.PreviewCancel(id)
+	if _, err := b.PreviewThermalRead(id); err == nil {
+		t.Fatal("cancelled preview returned a snapshot")
 	}
 }
