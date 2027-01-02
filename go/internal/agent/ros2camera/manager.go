@@ -459,11 +459,11 @@ func (m *Manager) syncEndpoints(p *participantState) {
 		// A coalesced disposal and announcement can reuse a GUID for a
 		// different topic. Release the old subscription before registering it.
 		if r := cam.recovery; r != nil {
-			for _, trial := range []*publisherTrial{r.candidate, r.overlap} {
+			for _, trial := range append([]*publisherTrial{r.candidate, r.overlap}, r.previews...) {
 				if trial != nil && present[trial.GUID] != topic {
 					m.unsubscribeTrialLocked(cam, trial)
-					if r.candidate == nil {
-						m.stopProbeLocked(cam)
+					if !trial.preview && r.candidate == nil {
+						m.stopRotationLocked(cam)
 					}
 				}
 			}
@@ -697,6 +697,7 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 	interval := frameInterval(typeName, len(sample.Payload), probe != nil)
 	charge := now
 	limited := now.Sub(*lastFrame) < interval
+	checkAfterPreview := probe != nil && !probe.preview && probe.previewCheck != nil && probe.check == nil
 	if limited && h264 != nil && h264.inSync && !now.Before(*lastFrame) {
 		// A late reference picture can arrive just before every IDR.
 		// Allow one early picture and charge it to the next slot so
@@ -733,7 +734,9 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 		}
 	}
 	if h264 != nil {
-		if h264.pending != nil {
+		// An independent scheduled keyframe needs its own validation
+		// even if an earlier keyframe is still waiting for the decoder.
+		if h264.pending != nil && !(checkAfterPreview && err == nil && isKeyframe(frame)) {
 			m.holdReference(h264.pending, frame, err, now, max(cap(sample.Payload), cap(frame.Data)))
 			return
 		}
@@ -822,8 +825,12 @@ func (m *Manager) writeFrame(cam *cameraState, key writerKey, probe *publisherTr
 		cam.recoveredH264 = nil
 		if frame.Codec == CodecH264 {
 			cam.recoveredH264 = &probe.h264
+			// Only the winning check may forward dependent pictures.
+			probe.h264.pending = nil
 		}
 		cam.check.cancel()
+		probe.previewCheck.cancel()
+		probe.check.cancel()
 		cam.recovery.detach(probe)
 		cam.lastFrame = now
 	}

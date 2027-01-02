@@ -187,6 +187,11 @@ type h264Pending struct {
 	lost  bool
 }
 
+func isKeyframe(frame Frame) bool {
+	h, ok := camera.H264FirstSlice(frame.Data)
+	return ok && frame.Data[h]&31 == 5
+}
+
 // Caller holds pumpMu. The reference shares the manager's validation budget.
 func (m *Manager) holdReference(p *h264Pending, frame Frame, err error, now time.Time, size int) {
 	if p.lost {

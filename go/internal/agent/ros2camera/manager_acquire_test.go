@@ -1,6 +1,7 @@
 package ros2camera
 
 import (
+	"bytes"
 	"context"
 	"path/filepath"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/wendylabsinc/wendy/go/internal/rtps"
+	"github.com/wendylabsinc/wendy/go/internal/testfixture/go2video"
 )
 
 func TestManagerAcquireAcrossPublisherReplacement(t *testing.T) {
@@ -522,6 +524,114 @@ func TestPrepareContainerEarlyDamage(t *testing.T) {
 				f.requireView(t, view)()
 				f.manager.SetContainerConsumers(nil)
 				f.checkSubscriptions(t)
+			})
+		})
+	}
+}
+
+// The first scheduled reader can leave early, either by disappearing
+// or by exhausting its allowance of damaged frames.
+func TestPrepareContainerEarlyTurnChange(t *testing.T) {
+	for _, tc := range []string{"replacement", "rejection", "rate limit"} {
+		t.Run(tc, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, first, live := imagePublisher(1), imagePublisher(2), imagePublisher(3)
+				f := newPublisherFixture(t, old)
+				f.announce(old, first, live)
+				start := time.Now()
+				view := f.open(t.Context())
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				f.manager.PrepareContainer(ctx)()
+				at := func(ms int) {
+					time.Sleep(time.Duration(ms)*time.Millisecond - time.Since(start))
+					synctest.Wait()
+				}
+				if tc == "replacement" {
+					at(3200)
+					f.announce(old, live, imagePublisher(4))
+					at(4000)
+					f.announce(old, live, imagePublisher(4), imagePublisher(5))
+					at(5200)
+				} else {
+					bad := compressedSample([]byte{0xff, 0xd8})
+					for _, ms := range []int{3100, 3200, 3300} {
+						at(ms)
+						f.publish(first, bad)
+						if tc == "rejection" && ms < 3300 {
+							f.publish(live, bad)
+						}
+					}
+					// The third rejection moves the next turn to 3.5 s.
+					if tc == "rejection" {
+						at(3600)
+						f.publish(live, bad)
+						at(3700)
+					} else {
+						at(3490)
+						f.publish(live, bad)
+						at(3510)
+					}
+				}
+				f.publish(live, f.frame)
+				f.requireView(t, view)()
+				f.checkSubscriptions(t)
+			})
+		})
+	}
+}
+
+func TestPrepareContainerPendingPreview(t *testing.T) {
+	for _, tc := range []string{"busy decoder", "late rejection", "keyframe"} {
+		t.Run(tc, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, live := imagePublisher(1), imagePublisher(2)
+				if tc == "keyframe" {
+					old.Type, live.Type = TypeGo2FrontVideo, TypeGo2FrontVideo
+				}
+				f := newPublisherFixture(t, old)
+				f.announce(old, live)
+				view := f.open(t.Context())
+				release := f.manager.PrepareContainer(t.Context())
+				f.manager.SetContainerConsumers([]string{"app"})
+				release()
+				// The picture passes header inspection and fails full decode.
+				pic := testJPEG(t, 8, 6)
+				pic[bytes.Index(pic, []byte{0xff, 0xc0})+12] = 3
+				bad, good := compressedSample(pic), f.frame
+				if tc == "keyframe" {
+					sps, pps, idr, _ := probeH264Stream(t)
+					full := bytes.Join([][]byte{sps, pps, idr}, nil)
+					bad = go2video.Payload(append(bytes.Clone(full), 1), 1)
+					good = go2video.Payload(full, 2)
+					f.manager.h264Decoder = func() h264Decoder {
+						return func(data []byte) bool { return bytes.Equal(data, full) }
+					}
+				}
+				time.Sleep(990 * time.Millisecond)
+				f.manager.probeSlot <- struct{}{}
+				f.publish(live, bad)
+				time.Sleep(20 * time.Millisecond)
+				synctest.Wait()
+				if tc == "late rejection" {
+					<-f.manager.probeSlot
+					synctest.Wait()
+					for range 2 {
+						time.Sleep(100 * time.Millisecond)
+						f.publish(live, bad)
+					}
+					time.Sleep(100 * time.Millisecond)
+					f.publish(live, good)
+				} else {
+					f.publish(live, good)
+					<-f.manager.probeSlot
+				}
+				f.requireView(t, view)()
+				f.manager.SetContainerConsumers(nil)
+				f.checkSubscriptions(t)
+				if f.writer.frames != 1 || f.manager.probeBytes != 0 {
+					t.Fatalf("frames = %d, reserved bytes = %d", f.writer.frames, f.manager.probeBytes)
+				}
 			})
 		})
 	}

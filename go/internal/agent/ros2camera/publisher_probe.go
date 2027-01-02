@@ -33,7 +33,7 @@ var defaultHuffmanTables = sync.OnceValue(func() []byte {
 
 const maxProbeBytes = 64 << 20 // Match the RTPS fragment budget.
 
-// Each subscription owns one check. Closing the slot cancels queued
+// Each turn owns one check. Closing the slot cancels queued
 // work. An already running decoder releases its own byte reservation
 // on return, but its result cannot enter a newer subscription.
 type validationSlot chan struct{}
@@ -53,18 +53,29 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 	slot := &cam.check
 	if probe != nil {
 		slot = &probe.check
+		// A pending preview can still deliver a valid picture. It cannot
+		// occupy the scheduled check or spend its failure allowance.
+		if probe.preview {
+			slot = &probe.previewCheck
+		}
 	}
 	if *slot != nil || sampleBytes > maxProbeBytes-m.probeBytes || m.ctx.Err() != nil {
 		m.mu.Unlock()
 		return
 	}
 	var stream *h264Probe
+	var pending *h264Pending
 	if frame.Codec == CodecH264 {
 		stream = cam.recoveredH264
 		if probe != nil {
 			stream = &probe.h264
 		}
-		stream.pending = &h264Pending{}
+		pending = &h264Pending{}
+		if stream.pending != nil {
+			// A later keyframe has its own chain of reference pictures.
+			stream.pending.lost = true
+		}
+		stream.pending = pending
 	}
 	done := make(validationSlot)
 	*slot = done
@@ -91,9 +102,10 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 			*slot = nil
 		}
 		m.probeBytes -= sampleBytes
-		var pending *h264Pending
-		if stream != nil {
-			pending, stream.pending = stream.pending, nil
+		if pending != nil {
+			if stream.pending == pending {
+				stream.pending = nil
+			}
 			m.probeBytes -= pending.bytes
 		}
 		current := cam.recovery.trial(key.guid) == probe
@@ -101,11 +113,15 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 			// Reopening a recovered stream uses the same first-picture check.
 			current = stream != nil && cam.recoveredH264 == stream
 		}
+		latePreview := probe != nil && slot == &probe.previewCheck && !probe.preview
 		m.mu.Unlock()
 		if !subscribed || !current {
 			return
 		}
 		if err != nil {
+			if latePreview {
+				return
+			}
 			if probe != nil {
 				m.rejectProbeFrame(cam, key, err)
 			} else {
