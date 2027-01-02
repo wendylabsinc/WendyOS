@@ -91,7 +91,7 @@ func New() *Client {
 		"PreviewCreate": b.PreviewCreate, "PreviewCameras": b.PreviewCameras,
 		"PreviewPlay": b.PreviewPlay, "PreviewPoll": b.PreviewPoll,
 		"PreviewCancel": b.PreviewCancel, "PreviewClose": b.PreviewClose,
-		"PreviewApps": b.PreviewApps, "ThermalFrames": b.PreviewThermalFrames,
+		"PreviewApps": b.PreviewApps, "ThermalFrames": b.PreviewThermalFrames, "Detections": b.PreviewDetections,
 		"PreviewSensorPairings": b.PreviewSensorPairings,
 		"GalleryMetadata":       b.GalleryMetadataAt, "GalleryMedia": b.GalleryMediaAt,
 		"RecordingMediaLibrary": b.RecordingMediaLibrary,
