@@ -25,6 +25,9 @@ const (
 // Only cameras with multiple matching publishers need recovery state. The
 // timer waits for silence or rotates among multiple potential replacements.
 type writerRecovery struct {
+	// Early listeners share the two physical trial slots but have no
+	// place in the rotation until selected by the normal scheduler.
+	previews      []*publisherTrial
 	candidate     *publisherTrial
 	overlap       *publisherTrial
 	writers       []rtps.GUID
@@ -45,13 +48,15 @@ type publisherTrial struct {
 	lastFrame          time.Time
 	waitingForKeyframe bool
 	check              validationSlot
+	preview            bool
+	previewCheck       validationSlot
 	finishing          bool
 	failures           int
 	h264               h264Probe
 }
 
 func (cam *cameraState) nextGrace(success time.Time, candidate bool) time.Duration {
-	if !cam.readyClosed || candidate {
+	if !cam.selectedReady || candidate {
 		// One picture tells us nothing about cadence. Give the second one
 		// twice the startup grace, leaving four seconds to find a backup.
 		return 2 * writerSilence
@@ -82,6 +87,12 @@ func (m *Manager) syncRecoveryLocked(cam *cameraState, matches []rtps.GUID) {
 		backingOff := r.candidate == nil && r.attempts > 0
 		r.writers = matches
 		r.resetPass()
+		if len(r.previews) > 0 && r.candidate == nil && !backingOff {
+			m.prepareBackupsLocked(cam)
+		}
+		if len(matches) > 3 && r.candidate != nil {
+			m.stopPreviewsLocked(cam, 1)
+		}
 		// When the sole backup is listening, new writers can be
 		// announced together or in separate snapshots. Fill the second
 		// slot in either case. Preserve an existing rotation unless all
@@ -123,16 +134,68 @@ func (m *Manager) syncRecoveryLocked(cam *cameraState, matches []rtps.GUID) {
 			r.timer = nil
 		}
 	}
-	if r.timer == nil {
+	if r.timer == nil && cam.subscribed {
 		if r.candidate == nil {
-			m.watchWriterLocked(cam)
+			// A coalesced removal can leave an early listener but no
+			// scheduled reader. Restart from the original silence deadline.
+			m.scheduleProbeLocked(cam, time.Until(cam.lastSuccess.Add(cam.grace)))
 		} else if len(matches) > 2 {
 			m.scheduleProbeLocked(cam, r.probeWindow(cam))
 		}
 	}
 }
 
+// Listen during the silence grace. With more than two alternatives,
+// preview just the likely first choice without advancing the real cursor.
+func (m *Manager) prepareBackupsLocked(cam *cameraState) {
+	r := cam.recovery
+	if !cam.active || !cam.subscribed || cam.readyClosed || r == nil ||
+		r.attempts != 0 || r.candidate != nil || r.timer == nil {
+		return
+	}
+	writers := r.writers
+	if len(writers) > 3 {
+		if len(r.previews) != 0 {
+			return
+		}
+		preview := writerRecovery{writers: writers}
+		guid, _ := preview.nextProbe(cam, rtps.GUID{})
+		writers = []rtps.GUID{guid}
+	}
+	for _, guid := range writers {
+		if guid == cam.endpoint.GUID || r.trial(guid) != nil {
+			continue
+		}
+		if p := m.openTrialLocked(cam, guid); p != nil {
+			p.preview = true
+			r.previews = append(r.previews, p)
+		}
+	}
+}
+
+// Return slots to rotation, allowing a pending picture to finish only
+// when a physical slot remains. Do not start a new check on that slot.
+func (m *Manager) stopPreviewsLocked(cam *cameraState, available int) {
+	r := cam.recovery
+	for i := len(r.previews) - 1; i >= 0; i-- {
+		p := r.previews[i]
+		if available > 0 && p.previewCheck != nil {
+			p.finishing = true
+			available--
+		} else {
+			m.unsubscribeTrialLocked(cam, p)
+		}
+	}
+}
+
 func (m *Manager) stopProbeLocked(cam *cameraState) {
+	if cam.recovery != nil {
+		m.stopPreviewsLocked(cam, 0)
+		m.stopRotationLocked(cam)
+	}
+}
+
+func (m *Manager) stopRotationLocked(cam *cameraState) {
 	r := cam.recovery
 	if r == nil {
 		return
@@ -148,6 +211,11 @@ func (m *Manager) stopProbeLocked(cam *cameraState) {
 
 func (r *writerRecovery) trial(guid rtps.GUID) *publisherTrial {
 	if r != nil {
+		for _, p := range r.previews {
+			if p.GUID == guid {
+				return p
+			}
+		}
 		if r.candidate != nil && r.candidate.GUID == guid {
 			return r.candidate
 		}
@@ -161,6 +229,11 @@ func (r *writerRecovery) trial(guid rtps.GUID) *publisherTrial {
 // Remove a trial from recovery without disturbing the other one. Promotion
 // keeps its subscription and only detaches it from the trial set.
 func (r *writerRecovery) detach(probe *publisherTrial) {
+	if probe.preview {
+		i := slices.Index(r.previews, probe)
+		r.previews = slices.Delete(r.previews, i, i+1)
+		return
+	}
 	if probe == r.candidate {
 		r.candidate = r.overlap
 	}
@@ -169,6 +242,7 @@ func (r *writerRecovery) detach(probe *publisherTrial) {
 
 func (m *Manager) unsubscribeTrialLocked(cam *cameraState, probe *publisherTrial) {
 	probe.check.cancel()
+	probe.previewCheck.cancel()
 	delete(m.byWriter, writerKey{cam.participant, probe.GUID})
 	cam.participant.Unsubscribe(probe.GUID)
 	cam.recovery.detach(probe)
@@ -176,12 +250,12 @@ func (m *Manager) unsubscribeTrialLocked(cam *cameraState, probe *publisherTrial
 
 // A silent backup might just be slow. A repeatedly malformed one consumes
 // the shared lease's work budget, so unsubscribe until the next probe.
-func (m *Manager) rejectProbeFrame(cam *cameraState, key writerKey, err error) {
+func (m *Manager) rejectProbeFrame(cam *cameraState, key writerKey, probe *publisherTrial, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r := cam.recovery
-	probe := r.trial(key.guid)
-	if m.byWriter[key] != cam || probe == nil {
+	// Do not charge a replacement reader for a prior trial's failure.
+	if m.byWriter[key] != cam || r.trial(key.guid) != probe {
 		return
 	}
 	probe.failures++
@@ -190,6 +264,10 @@ func (m *Manager) rejectProbeFrame(cam *cameraState, key writerKey, err error) {
 	}
 	m.logger.Debug("pausing malformed ROS 2 camera publisher", zap.String("topic", cam.Topic),
 		zap.Stringer("writer", key.guid), zap.Error(err))
+	if probe.preview {
+		m.unsubscribeTrialLocked(cam, probe)
+		return
+	}
 	// A rejected source cannot immediately reclaim its slot. Keep a
 	// count across subscriptions so two damaged writers cannot take
 	// turns displacing one another indefinitely.
@@ -202,7 +280,7 @@ func (m *Manager) rejectProbeFrame(cam *cameraState, key writerKey, err error) {
 		// A competing writer's next picture can precede the next timer.
 		// Refill the freed slot without cutting the other trial short.
 		if r.attempts > 1 && len(r.hints) > 0 && m.ctx.Err() == nil {
-			if active, _ := activeBackup(cam, false); active != (rtps.GUID{}) {
+			if active, _ := r.activeBackup(cam, false); active != (rtps.GUID{}) {
 				r.overlap = m.subscribeTrialLocked(cam, active)
 			}
 		}
@@ -228,7 +306,7 @@ func (m *Manager) watchWriterLocked(cam *cameraState) {
 		return
 	}
 	r.resetPass()
-	if r.candidate == nil && r.timer != nil && r.timer.Stop() {
+	if len(r.previews) == 0 && r.candidate == nil && r.timer != nil && r.timer.Stop() {
 		r.timer.Reset(cam.grace)
 		return
 	}
@@ -298,7 +376,7 @@ func (m *Manager) scheduleProbeLocked(cam *cameraState, delay time.Duration) {
 		}
 		var late rtps.GUID
 		if checkLate && r.candidate != nil {
-			active, confirmed := activeBackup(cam, true)
+			active, confirmed := r.activeBackup(cam, true)
 			ok := active != (rtps.GUID{})
 			// After the initial turn, a first hint can be the only
 			// chance to hear a returning writer. Keep the current reader
@@ -400,6 +478,17 @@ func (m *Manager) startNextProbeLocked(cam *cameraState, late rtps.GUID) {
 	// can still decode a keyframe received just after it.
 	guid, window := r.nextProbe(cam, late)
 	next := r.trial(guid)
+	if next != nil && next.preview {
+		// With two backups keep the previous reader listening without
+		// spending another turn. It may have the only usable keyframe.
+		if len(r.writers) == 3 && r.candidate != nil && pending == nil {
+			previous := r.candidate
+			r.detach(previous)
+			previous.preview = true
+			r.previews = append(r.previews, previous)
+		}
+		next = nil // subscribeTrialLocked transfers the existing reader.
+	}
 	// With two active trials and more writers waiting, rotate one
 	// slot per half-window. Each new reader normally gets a full
 	// window, and a silent arrival cannot monopolize both slots.
@@ -417,8 +506,12 @@ func (m *Manager) startNextProbeLocked(cam *cameraState, late rtps.GUID) {
 	}
 	if keep != nil && keep != next {
 		r.detach(keep)
+		// The pending trial will need the second slot.
+		if len(r.previews) > 0 && r.previews[0].GUID != guid {
+			m.stopPreviewsLocked(cam, 0)
+		}
 	}
-	m.stopProbeLocked(cam)
+	m.stopRotationLocked(cam)
 	if next == nil {
 		next = m.subscribeTrialLocked(cam, guid)
 	}
@@ -440,6 +533,30 @@ func (m *Manager) startNextProbeLocked(cam *cameraState, late rtps.GUID) {
 }
 
 func (m *Manager) subscribeTrialLocked(cam *cameraState, guid rtps.GUID) *publisherTrial {
+	r := cam.recovery
+	// Transfer an existing reader without losing its subscription or
+	// codec settings. A scheduled turn gets its own validation budget.
+	p := r.trial(guid)
+	if p != nil && p.preview {
+		r.detach(p)
+		p.preview = false
+		p.finishing = false
+		p.failures = 0
+		p.lastFrame = time.Time{}
+	}
+	// Retain the other early listener only while both backups fit.
+	if r.candidate != nil {
+		m.stopPreviewsLocked(cam, 0)
+	} else if len(r.writers) > 3 {
+		m.stopPreviewsLocked(cam, 1)
+	}
+	if p != nil {
+		return p
+	}
+	return m.openTrialLocked(cam, guid)
+}
+
+func (m *Manager) openTrialLocked(cam *cameraState, guid rtps.GUID) *publisherTrial {
 	ep := rtps.Endpoint{GUID: guid, Topic: cam.endpoint.Topic, Type: cam.endpoint.Type}
 	if err := cam.participant.Subscribe(ep); err != nil {
 		return nil
@@ -475,7 +592,7 @@ func (r *writerRecovery) nextProbe(cam *cameraState, late rtps.GUID) (rtps.GUID,
 	// before starting the longer second pass.
 	restart := r.candidate == nil && r.attempts == len(r.writers)-1
 	if len(r.writers) > 2 && (r.attempts < 2 || restart) {
-		if active, _ := activeBackup(cam, false); active != (rtps.GUID{}) && (r.attempts == 0 || active != r.cursor) {
+		if active, _ := r.activeBackup(cam, false); active != (rtps.GUID{}) && (r.attempts == 0 || active != r.cursor) {
 			guid = active
 			if r.attempts == 0 {
 				// Give a sparse source extra time, but leave at least
@@ -494,9 +611,8 @@ func (r *writerRecovery) nextProbe(cam *cameraState, late rtps.GUID) (rtps.GUID,
 // Look for other active writers in stable order. The current trial may
 // receive only setup or dependent pictures while another has usable video.
 // Traffic only guides scheduling. A valid picture is still required.
-func activeBackup(cam *cameraState, recheck bool) (active rtps.GUID, confirmed bool) {
+func (r *writerRecovery) activeBackup(cam *cameraState, recheck bool) (active rtps.GUID, confirmed bool) {
 	var at time.Time
-	r := cam.recovery
 	// A packet can arrive after the endpoint copy but before Endpoints
 	// returns. Start the next interval before the read, including the
 	// first lookup. A rotation must not discard an interval in progress.
@@ -509,7 +625,7 @@ func activeBackup(cam *cameraState, recheck bool) (active rtps.GUID, confirmed b
 	busy := 0
 	recent := now.Add(-writerSilence)
 	for _, ep := range cam.participant.Endpoints() {
-		if r.trial(ep.GUID) != nil {
+		if p := r.trial(ep.GUID); p != nil && !p.preview {
 			if ep.LastData.After(recent) && ep.LastData.After(cam.lastSuccess) {
 				busy++
 			}

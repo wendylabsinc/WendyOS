@@ -2085,6 +2085,14 @@ func (s *VideoService) EnsureCameraNodes(ctx context.Context) error {
 	return nil
 }
 
+// PrepareROS2Cameras returns a temporary hold on discovered camera writers.
+func (s *VideoService) PrepareROS2Cameras(ctx context.Context) func() {
+	if s.ros2Cameras == nil {
+		return nil
+	}
+	return s.ros2Cameras.PrepareContainer(ctx)
+}
+
 // RequestROS2CameraRefresh wakes discovery when a new ROS 2 graph may be available.
 func (s *VideoService) RequestROS2CameraRefresh() {
 	if s.ros2Cameras != nil {

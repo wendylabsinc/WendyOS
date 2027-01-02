@@ -24,6 +24,9 @@ type CameraLoopbackProvider interface {
 	// containers entitled to camera access, so the loopback manager can
 	// start or stop its pumps to match.
 	SetCameraContainerConsumers(ctx context.Context, containerIDs []string)
+	// PrepareROS2Cameras holds ready loopbacks until start fails or the
+	// post-start consumer sync completes. It may return nil.
+	PrepareROS2Cameras(ctx context.Context) func()
 	// RequestROS2CameraRefresh schedules discovery without waiting for it.
 	RequestROS2CameraRefresh()
 }
@@ -107,6 +110,10 @@ func (c *Client) SyncCameraLoopbacks(ctx context.Context) {
 	if c.cameraLoopbackProvider == nil && c.cameraShareProvider == nil {
 		return
 	}
+	// Apply snapshots in order. A pre-start snapshot finishing after the
+	// post-start handoff would close the writer under the new consumer.
+	c.cameraSyncMu.Lock()
+	defer c.cameraSyncMu.Unlock()
 	ctx = c.withNamespace(ctx)
 
 	ctrs, err := c.client.Containers(ctx, fmt.Sprintf("labels.%q", labelKeyAppID))

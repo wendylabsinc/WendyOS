@@ -146,6 +146,7 @@ type Client struct {
 	// as "camera sync unavailable, skip silently", mirroring
 	// systemAPISocketProvider's nil-tolerant treatment above.
 	cameraLoopbackProvider CameraLoopbackProvider
+	cameraSyncMu           sync.Mutex
 
 	// cameraShareProvider is the camera share manager, injected via
 	// SetCameraShareProvider (camera_share_wiring.go). Nil means no sharing:
@@ -3296,6 +3297,20 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 			}()
 		}
 	}
+	// Warm discovered ROS camera writers outside c.mu while the entrypoint
+	// is still held. A failed start must drop the temporary demand as well.
+	var releaseCameras func()
+	if c.cameraLoopbackProvider != nil && shouldEnsureCameraNodes(&appconfig.AppConfig{Entitlements: entitlements}) {
+		releaseCameras = c.cameraLoopbackProvider.PrepareROS2Cameras(ctx)
+		if releaseCameras != nil {
+			defer func() {
+				if !taskStarted {
+					// Draining a pending frame must not delay a canceled start.
+					go releaseCameras()
+				}
+			}()
+		}
+	}
 	// Order the release of the entrypoint against whole-app StopContainer's
 	// appStopping marker. Per-container stop/delete also holds our keyed lock.
 	// The IO context survives RPC disconnect, but a request canceled during
@@ -3391,7 +3406,12 @@ func (c *Client) startContainer(ctx context.Context, appName string, stdin io.Re
 	// canceled by the caller returning before the sync goroutine runs; `go`
 	// because a loopback problem must never delay or fail container start
 	// (see SyncCameraLoopbacks).
-	go c.SyncCameraLoopbacks(context.WithoutCancel(ctx))
+	go func() {
+		if releaseCameras != nil {
+			defer releaseCameras()
+		}
+		c.SyncCameraLoopbacks(context.WithoutCancel(ctx))
+	}()
 
 	return outputCh, nil
 }
