@@ -72,7 +72,13 @@ func newJSONValidateCmd() *cobra.Command {
 				return err
 			}
 
-			if err := cfg.Validate(); err != nil {
+			// Beside a Compose file the manifest is a companion: Compose owns
+			// the build contexts and dependencies, as it does for a deployment.
+			validate := cfg.Validate
+			if projectType, err := resolveRunProjectType(filepath.Dir(path), ""); err == nil && projectType == "compose" {
+				validate = cfg.ValidateComposeCompanion
+			}
+			if err := validate(); err != nil {
 				return err
 			}
 
