@@ -42,7 +42,9 @@ func (p *h264Probe) acceptSequence(sn rtps.SequenceNumber) bool {
 	// While looking for a keyframe, a small dependent picture can
 	// finish before that earlier fragmented keyframe. Discarding the
 	// dependent picture must not make the keyframe look stale.
-	if p.inSync || p.pending != nil {
+	// Once a gap breaks the pending chain, a later dependent picture
+	// cannot advance the sequence past an unfinished keyframe.
+	if p.inSync || (p.pending != nil && !p.pending.lost) {
 		p.lastSN = sn
 	}
 	return true
@@ -181,10 +183,11 @@ func h264PicturePPS(slice []byte) (int, bool) {
 // DDS lease. Retain one until the keyframe has been checked. If more are
 // lost, no further dependent pictures are safe until the next keyframe.
 type h264Pending struct {
-	next  Frame
-	at    time.Time
-	bytes int
-	lost  bool
+	preview bool
+	next    Frame
+	at      time.Time
+	bytes   int
+	lost    bool
 }
 
 func isKeyframe(frame Frame) bool {
@@ -209,7 +212,7 @@ func (m *Manager) holdReference(p *h264Pending, frame Frame, err error, now time
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if size > maxProbeBytes-m.probeBytes {
+	if !m.canReserveProbeLocked(size, p.preview) {
 		p.lost = true
 		return
 	}

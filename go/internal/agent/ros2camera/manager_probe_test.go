@@ -114,7 +114,7 @@ func TestManagerDiscardsJPEGTrialAfterOriginalReturns(t *testing.T) {
 			cam.pumpMu.Unlock()
 			t.Fatal(err)
 		}
-		f.manager.writeFrame(cam, writerKey{f.lease, old.GUID}, nil, cam.Path, original, time.Now())
+		f.manager.writeFrame(cam, writerKey{f.lease, old.GUID}, nil, cam.Path, original, time.Now(), false)
 		cam.pumpMu.Unlock()
 		defer f.requireView(t, view)()
 		f.checkSubscriptions(t, old)

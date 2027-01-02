@@ -774,12 +774,12 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 		m.checkReplacement(cam, key, probe, path, frame, now, max(cap(sample.Payload), cap(frame.Data)))
 		return
 	}
-	m.writeFrame(cam, key, probe, path, frame, now)
+	m.writeFrame(cam, key, probe, path, frame, now, false)
 }
 
 // Caller holds pumpMu. A trial can finish after the old camera resumed,
 // the viewer left or the same GUID was selected for a different attempt.
-func (m *Manager) writeFrame(cam *cameraState, key writerKey, probe *publisherTrial, path string, frame Frame, now time.Time) {
+func (m *Manager) writeFrame(cam *cameraState, key writerKey, probe *publisherTrial, path string, frame Frame, now time.Time, latePreview bool) {
 	m.mu.Lock()
 	candidate := probe != nil
 	if m.ctx.Err() != nil || !cam.active || m.byWriter[key] != cam || (cam.viewRefs == 0 && !m.containerUse) ||
@@ -794,6 +794,11 @@ func (m *Manager) writeFrame(cam *cameraState, key writerKey, probe *publisherTr
 	selected := cam.recoveredH264
 	m.mu.Unlock()
 	if err := w.WriteFrame(frame); err != nil {
+		// A refused early format belongs to the same turn as its
+		// validation, even when the write completes after selection.
+		if latePreview {
+			return
+		}
 		if !candidate && selected != nil {
 			selected.inSync = false
 		}
@@ -823,12 +828,14 @@ func (m *Manager) writeFrame(cam *cameraState, key writerKey, probe *publisherTr
 		key.lease.Unsubscribe(cam.endpoint.GUID)
 		cam.endpoint = probe.Endpoint
 		cam.recoveredH264 = nil
+		cam.check.cancel()
 		if frame.Codec == CodecH264 {
 			cam.recoveredH264 = &probe.h264
-			// Only the winning check may forward dependent pictures.
-			probe.h264.pending = nil
+			// A good preview can promote the writer before its scheduled
+			// keyframe is validated. Keep that check and its references
+			// with the same stream so playback can continue.
+			cam.check, probe.check = probe.check, nil
 		}
-		cam.check.cancel()
 		probe.previewCheck.cancel()
 		probe.check.cancel()
 		cam.recovery.detach(probe)

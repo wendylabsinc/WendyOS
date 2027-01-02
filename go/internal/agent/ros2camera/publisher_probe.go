@@ -33,6 +33,16 @@ var defaultHuffmanTables = sync.OnceValue(func() []byte {
 
 const maxProbeBytes = 64 << 20 // Match the RTPS fragment budget.
 
+// Keep space for one maximum-size fragmented RTPS sample from a
+// scheduled reader. Early keyframes and their references share this cap.
+func (m *Manager) canReserveProbeLocked(size int, preview bool) bool {
+	limit := maxProbeBytes
+	if preview {
+		limit -= 16 << 20
+	}
+	return size <= limit-m.probeBytes
+}
+
 // Each turn owns one check. Closing the slot cancels queued
 // work. An already running decoder releases its own byte reservation
 // on return, but its result cannot enter a newer subscription.
@@ -51,15 +61,16 @@ func (slot *validationSlot) cancel() {
 func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publisherTrial, path string, frame Frame, now time.Time, sampleBytes int) {
 	m.mu.Lock()
 	slot := &cam.check
+	preview := probe != nil && probe.preview
 	if probe != nil {
 		slot = &probe.check
 		// A pending preview can still deliver a valid picture. It cannot
 		// occupy the scheduled check or spend its failure allowance.
-		if probe.preview {
+		if preview {
 			slot = &probe.previewCheck
 		}
 	}
-	if *slot != nil || sampleBytes > maxProbeBytes-m.probeBytes || m.ctx.Err() != nil {
+	if *slot != nil || !m.canReserveProbeLocked(sampleBytes, preview) || m.ctx.Err() != nil {
 		m.mu.Unlock()
 		return
 	}
@@ -70,7 +81,7 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 		if probe != nil {
 			stream = &probe.h264
 		}
-		pending = &h264Pending{}
+		pending = &h264Pending{preview: preview}
 		if stream.pending != nil {
 			// A later keyframe has its own chain of reference pictures.
 			stream.pending.lost = true
@@ -97,6 +108,11 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 		cam.pumpMu.Lock()
 		defer cam.pumpMu.Unlock()
 		m.mu.Lock()
+		// Promotion can transfer a scheduled keyframe check to the
+		// active stream while the decoder is running.
+		if stream != nil && cam.check == done {
+			slot, probe = &cam.check, nil
+		}
 		subscribed := *slot == done
 		if subscribed {
 			*slot = nil
@@ -113,7 +129,7 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 			// Reopening a recovered stream uses the same first-picture check.
 			current = stream != nil && cam.recoveredH264 == stream
 		}
-		latePreview := probe != nil && slot == &probe.previewCheck && !probe.preview
+		latePreview := preview && probe != nil && !probe.preview
 		m.mu.Unlock()
 		if !subscribed || !current {
 			return
@@ -129,12 +145,12 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 			}
 			return
 		}
-		m.writeFrame(cam, key, probe, path, frame, now)
+		m.writeFrame(cam, key, probe, path, frame, now, latePreview)
 		if pending == nil || !stream.inSync {
 			return
 		}
 		if pending.bytes != 0 {
-			m.writeFrame(cam, key, nil, path, pending.next, pending.at)
+			m.writeFrame(cam, key, nil, path, pending.next, pending.at, false)
 			m.mu.Lock()
 			if cam.recoveredH264 == stream {
 				cam.lastFrame = pending.at

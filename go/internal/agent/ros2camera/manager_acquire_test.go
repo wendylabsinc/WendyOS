@@ -582,7 +582,7 @@ func TestPrepareContainerEarlyTurnChange(t *testing.T) {
 }
 
 func TestPrepareContainerPendingPreview(t *testing.T) {
-	for _, tc := range []string{"busy decoder", "late rejection", "keyframe"} {
+	for _, tc := range []string{"busy decoder", "late rejection", "late write refusal", "keyframe"} {
 		t.Run(tc, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				old, live := imagePublisher(1), imagePublisher(2)
@@ -599,6 +599,11 @@ func TestPrepareContainerPendingPreview(t *testing.T) {
 				pic := testJPEG(t, 8, 6)
 				pic[bytes.Index(pic, []byte{0xff, 0xc0})+12] = 3
 				bad, good := compressedSample(pic), f.frame
+				if tc == "late write refusal" {
+					w := &formatRejectingWriter{fakeWriter: &f.writer}
+					f.manager.newWriter = func(string) cameraWriter { return w }
+					bad = compressedSample(testJPEG(t, 16, 12))
+				}
 				if tc == "keyframe" {
 					sps, pps, idr, _ := probeH264Stream(t)
 					full := bytes.Join([][]byte{sps, pps, idr}, nil)
@@ -613,7 +618,7 @@ func TestPrepareContainerPendingPreview(t *testing.T) {
 				f.publish(live, bad)
 				time.Sleep(20 * time.Millisecond)
 				synctest.Wait()
-				if tc == "late rejection" {
+				if tc == "late rejection" || tc == "late write refusal" {
 					<-f.manager.probeSlot
 					synctest.Wait()
 					for range 2 {
@@ -635,4 +640,126 @@ func TestPrepareContainerPendingPreview(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestPrepareContainerH264Handoff(t *testing.T) {
+	key, ref, dep := colorSequence(t)
+	for _, tc := range []string{"fragmented keyframe", "queued reference", "later reference", "damaged second keyframe"} {
+		t.Run(tc, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old, live := imagePublisher(1), imagePublisher(2)
+				old.Type, live.Type = TypeGo2FrontVideo, TypeGo2FrontVideo
+				f := newPublisherFixture(t, old)
+				var out h264Recorder
+				f.manager.newWriter = func(string) cameraWriter { return &out }
+				f.manager.h264Decoder = func() h264Decoder {
+					return func(data []byte) bool { return bytes.Equal(data, key) }
+				}
+				f.announce(old, live)
+				view := f.open(t.Context())
+				release := f.manager.PrepareContainer(t.Context())
+				f.manager.SetContainerConsumers([]string{"app"})
+				release()
+				send := func(sn rtps.SequenceNumber, data []byte) {
+					f.lease.samples <- rtps.Sample{Writer: live.GUID, SN: sn, Payload: go2video.Payload(data, uint64(sn))}
+					synctest.Wait()
+				}
+				time.Sleep(990 * time.Millisecond)
+				f.checkSubscriptions(t, old, live)
+				f.manager.probeSlot <- struct{}{}
+				first, second := key, key
+				if tc == "fragmented keyframe" {
+					first = key[:len(key)-40]
+				}
+				if tc == "damaged second keyframe" {
+					second = key[:len(key)-40]
+				}
+				send(9, first)
+				time.Sleep(40 * time.Millisecond)
+				synctest.Wait()
+				if tc == "fragmented keyframe" {
+					// The small dependent picture finishes ahead of the
+					// last fragment of the first scheduled keyframe.
+					send(11, ref)
+					time.Sleep(time.Millisecond)
+				}
+				send(10, second)
+				if tc == "queued reference" {
+					send(11, ref)
+				}
+				if out.Len() != 0 {
+					t.Fatal("unverified picture reached the loopback")
+				}
+				<-f.manager.probeSlot
+				synctest.Wait()
+				if tc == "later reference" || tc == "damaged second keyframe" {
+					time.Sleep(40 * time.Millisecond)
+					send(11, ref)
+				}
+				time.Sleep(40 * time.Millisecond)
+				send(12, dep)
+				f.requireView(t, view)()
+				f.manager.SetContainerConsumers(nil)
+				f.checkSubscriptions(t)
+				want := key
+				if tc == "queued reference" || tc == "later reference" {
+					want = bytes.Join([][]byte{key, ref, dep}, nil)
+				}
+				// A validated preview may have been written first.
+				if !bytes.Equal(out.Bytes(), want) && !(len(want) > len(key) && bytes.Equal(out.Bytes(), bytes.Join([][]byte{key, want}, nil))) {
+					t.Fatalf("unexpected picture sequence, wrote %d bytes", out.Len())
+				}
+				if f.manager.probeBytes != 0 {
+					t.Fatalf("still holding %d bytes", f.manager.probeBytes)
+				}
+			})
+		})
+	}
+}
+
+// Use small pictures with the capacity of full transport buffers.
+// No decoder work should start before the shared slot becomes free.
+func TestPrepareContainerLeavesRoomForScheduledFrame(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old, live := imagePublisher(1), imagePublisher(2)
+		f := newPublisherFixture(t, old)
+		a, b, c := imagePublisher(3), imagePublisher(4), imagePublisher(5)
+		d, e, g := imagePublisher(6), imagePublisher(7), imagePublisher(8)
+		a.Topic, b.Topic, c.Topic = "rt/left", "rt/left", "rt/left"
+		d.Topic, e.Topic, g.Topic = "rt/right", "rt/right", "rt/right"
+		f.announce(old, a, d)
+		f.announce(old, live, a, b, c, d, e, g)
+		view := f.open(t.Context())
+		release := f.manager.PrepareContainer(t.Context())
+		f.manager.SetContainerConsumers([]string{"app"})
+		release()
+		time.Sleep(990 * time.Millisecond)
+		f.manager.probeSlot <- struct{}{}
+		pic := testJPEG(t, 8, 6)
+		pic[bytes.Index(pic, []byte{0xff, 0xc0})+12] = 3
+		const size = 16 << 20
+		buf := make([]byte, size)
+		bad := buf[:copy(buf, compressedSample(pic))]
+		for _, ep := range []rtps.Endpoint{b, c, e, g} {
+			f.publish(ep, bad)
+		}
+		if f.manager.probeBytes != 3*size {
+			t.Fatalf("previews reserved %d bytes", f.manager.probeBytes)
+		}
+		time.Sleep(40 * time.Millisecond)
+		synctest.Wait()
+		good := make([]byte, len(f.frame), size)
+		copy(good, f.frame)
+		f.publish(live, good)
+		if f.manager.probeBytes != maxProbeBytes {
+			t.Fatalf("scheduled picture missing, reserved %d bytes", f.manager.probeBytes)
+		}
+		<-f.manager.probeSlot
+		f.requireView(t, view)()
+		f.manager.SetContainerConsumers(nil)
+		f.checkSubscriptions(t)
+		if f.writer.frames != 1 || f.manager.probeBytes != 0 {
+			t.Fatalf("frames=%d reserved=%d", f.writer.frames, f.manager.probeBytes)
+		}
+	})
 }
