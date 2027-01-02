@@ -189,7 +189,6 @@ func h264PicturePPS(slice []byte) (int, bool) {
 type h264Pending struct {
 	preview         bool
 	firstSN, lastSN rtps.SequenceNumber
-	fallback        bool
 	discarded       bool
 	next            Frame
 	at              time.Time

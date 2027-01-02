@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"sync"
 	"time"
@@ -108,6 +109,7 @@ type cameraState struct {
 	subscribed    bool
 	ready         chan struct{}
 	readyClosed   bool
+	selectedReady bool // the selected publisher itself has delivered a picture
 	writer        cameraWriter
 	loggedError   bool
 	active        bool
@@ -647,6 +649,7 @@ func (m *Manager) ensureSubscribedLocked(cam *cameraState) error {
 		return err
 	}
 	cam.subscribed = true
+	cam.selectedReady = false
 	cam.lastSuccess = time.Now()
 	cam.grace = writerSilence
 	m.watchWriterLocked(cam)
@@ -734,7 +737,16 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 	if err == nil && h264 != nil && frame.Codec == CodecH264 {
 		// Keep assembling this publisher's settings after promotion. A
 		// separate SPS/PPS can precede its picture by less than a millisecond.
-		frame.Data, err = h264.accessUnit(frame)
+		settings := h264
+		if fallback {
+			// Assemble the older picture without rolling back settings
+			// that the pending newer picture's references may need.
+			settings = &h264Probe{sps: maps.Clone(h264.sps), pps: maps.Clone(h264.pps), size: h264.size}
+		}
+		frame.Data, err = settings.accessUnit(frame)
+		if fallback && err != nil {
+			return
+		}
 		if err == nil && len(frame.Data) == 0 {
 			if probe != nil {
 				probe.waitingForKeyframe = true
@@ -762,7 +774,7 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 	}
 	if err != nil {
 		if probe != nil {
-			m.rejectProbeFrame(cam, key, err)
+			m.rejectProbeFrame(cam, key, probe, err)
 		} else {
 			m.logCameraErrorOnce(cam, "decoding ROS 2 camera frame failed", err)
 		}
@@ -773,7 +785,7 @@ func (m *Manager) handleSample(p discoveryLease, sample rtps.Sample) {
 		if frame.Codec != CodecH264 {
 			// Rule out incomplete scans before attempting the expensive check.
 			if _, whole := camera.JPEGFrameInBuffer(frame.Data); !whole {
-				m.rejectProbeFrame(cam, key, errors.New("incomplete MJPEG scan"))
+				m.rejectProbeFrame(cam, key, probe, errors.New("incomplete MJPEG scan"))
 				return
 			}
 		}
@@ -809,7 +821,7 @@ func (m *Manager) writeFrame(cam *cameraState, key writerKey, probe *publisherTr
 			selected.inSync = false
 		}
 		if candidate {
-			m.rejectProbeFrame(cam, key, err)
+			m.rejectProbeFrame(cam, key, probe, err)
 		} else {
 			m.logCameraErrorOnce(cam, "writing ROS 2 camera loopback failed", err)
 		}
@@ -822,7 +834,9 @@ func (m *Manager) writeFrame(cam *cameraState, key writerKey, probe *publisherTr
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !cam.active || m.byWriter[key] != cam {
+	// Discovery can replace a trial while WriteFrame is blocked. A
+	// returning publisher can reuse the same key with a different reader.
+	if !cam.active || m.byWriter[key] != cam || (candidate && cam.recovery.trial(key.guid) != probe) {
 		return
 	}
 	// During the selected writer's initial grace a startup picture
@@ -849,6 +863,7 @@ func (m *Manager) acceptWriterLocked(cam *cameraState, probe *publisherTrial, no
 	candidate := probe != nil
 	success := time.Now()
 	cam.grace = cam.nextGrace(success, candidate)
+	cam.selectedReady = true
 	if candidate {
 		// Promote only after a usable frame reached the existing loopback.
 		// Keep the camera identity, writer and pending readiness signal.
@@ -862,11 +877,11 @@ func (m *Manager) acceptWriterLocked(cam *cameraState, probe *publisherTrial, no
 			// A good preview can promote the writer before its scheduled
 			// keyframe is validated. Keep that check and its references
 			// with the same stream so playback can continue.
-			if probe.h264.pending != nil && probe.h264.pending.fallback {
-				probe.check.cancel()
-				probe.h264.pending = nil
+			// Only a newer pending chain follows the winning picture.
+			// Any older fallback is canceled with the remaining checks.
+			if probe.h264.pending != nil {
+				cam.check, probe.check = probe.check, nil
 			}
-			cam.check, probe.check = probe.check, nil
 		}
 		probe.previewCheck.cancel()
 		probe.check.cancel()

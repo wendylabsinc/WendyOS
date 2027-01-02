@@ -3,6 +3,7 @@ package ros2camera
 import (
 	"bytes"
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"testing/synctest"
@@ -824,7 +825,11 @@ func TestPrepareContainerPreservesSelectedWriter(t *testing.T) {
 				time.Sleep(700 * time.Millisecond)
 				f.publish(a, f.frame)
 				defer f.requireView(t, view)()
-				time.Sleep(5 * time.Second)
+				// A preview cannot establish the selected writer's cadence.
+				// Its second picture still gets the full six seconds.
+				time.Sleep(3100 * time.Millisecond)
+				f.publish(b, compressedSample(testJPEG(t, 16, 12)))
+				time.Sleep(1900 * time.Millisecond)
 				f.publish(a, f.frame)
 				if f.writer.frames != before+2 || !bytes.Equal(f.writer.data, testJPEG(t, 8, 6)) {
 					t.Fatal("startup displaced selected publisher")
@@ -836,13 +841,15 @@ func TestPrepareContainerPreservesSelectedWriter(t *testing.T) {
 }
 
 func TestPrepareContainerReorderedKeyframes(t *testing.T) {
-	key, _, _ := colorSequence(t)
-	for _, mode := range []string{"failed", "pending", "valid"} {
+	key, ref, dep := colorSequence(t)
+	for _, mode := range []string{"failed", "pending", "valid", "queued reference"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				a, b := imagePublisher(1), imagePublisher(2)
 				a.Type, b.Type = TypeGo2FrontVideo, TypeGo2FrontVideo
 				f := newPublisherFixture(t, a)
+				var out h264Recorder
+				f.manager.newWriter = func(string) cameraWriter { return &out }
 				f.announce(a, b)
 				view := f.open(t.Context())
 				release := f.manager.PrepareContainer(t.Context())
@@ -852,7 +859,7 @@ func TestPrepareContainerReorderedKeyframes(t *testing.T) {
 				newer := append(bytes.Clone(key), 0)
 				f.manager.h264Decoder = func() h264Decoder {
 					return func(data []byte) bool {
-						return bytes.Equal(data, key) || mode == "valid" && bytes.Equal(data, newer)
+						return bytes.Equal(data, key) || (mode == "valid" || mode == "queued reference") && bytes.Equal(data, newer)
 					}
 				}
 				send := func(sn rtps.SequenceNumber, data []byte) {
@@ -867,17 +874,85 @@ func TestPrepareContainerReorderedKeyframes(t *testing.T) {
 				time.Sleep(20 * time.Millisecond)
 				synctest.Wait()
 				send(10, key)
+				if mode == "queued reference" {
+					time.Sleep(20 * time.Millisecond)
+					send(12, ref)
+				}
 				if mode != "failed" {
 					<-f.manager.probeSlot
 				}
 				synctest.Wait()
-				f.requireView(t, view)()
+				defer f.requireView(t, view)()
 				want := key
 				if mode == "valid" {
 					want = newer
 				}
-				if f.writer.frames != 1 || !bytes.Equal(f.writer.data, want) || f.manager.probeBytes != 0 {
-					t.Fatalf("frames=%d bytes=%d reserved=%d", f.writer.frames, len(f.writer.data), f.manager.probeBytes)
+				if mode == "queued reference" {
+					time.Sleep(40 * time.Millisecond)
+					send(13, dep)
+					want = bytes.Join([][]byte{newer, ref, dep}, nil)
+				}
+				if !bytes.Equal(out.Bytes(), want) || f.manager.probeBytes != 0 {
+					t.Fatalf("wrote %d bytes, want %d, reserved %d", out.Len(), len(want), f.manager.probeBytes)
+				}
+			})
+		})
+	}
+}
+
+type rejoiningWriter struct {
+	fakeWriter
+	started, resume chan struct{}
+	calls           int
+	refuseFirst     bool
+}
+
+func (w *rejoiningWriter) WriteFrame(frame Frame) error {
+	w.calls++
+	if w.calls == 1 {
+		close(w.started)
+		<-w.resume
+	}
+	// Only the last two failures belong to the replacement.
+	if w.calls <= 3 && (w.calls != 1 || w.refuseFirst) {
+		return errors.New("frame refused")
+	}
+	return w.fakeWriter.WriteFrame(frame)
+}
+
+func TestPrepareContainerPublisherRejoinsDuringWrite(t *testing.T) {
+	for _, mode := range []string{"accepted", "refused"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				a, b, c := imagePublisher(1), imagePublisher(2), imagePublisher(3)
+				f := newPublisherFixture(t, a)
+				f.announce(a, b, c)
+				w := &rejoiningWriter{started: make(chan struct{}), resume: make(chan struct{}), refuseFirst: mode == "refused"}
+				f.manager.newWriter = func(string) cameraWriter { return w }
+				view := f.open(t.Context())
+				done := make(chan func(), 1)
+				go func() { done <- f.manager.PrepareContainer(t.Context()) }()
+				time.Sleep(800 * time.Millisecond)
+				f.publish(b, compressedSample(testJPEG(t, 16, 12)))
+				<-w.started
+				// The surviving backup keeps the preview window open.
+				f.announce(a, c)
+				f.checkSubscriptions(t, a, c)
+				f.announce(a, b, c)
+				f.checkSubscriptions(t, a, b, c)
+				close(w.resume)
+				synctest.Wait()
+				if len(done) != 0 || len(view) != 0 {
+					t.Fatal("obsolete write signaled readiness")
+				}
+				for range 3 {
+					time.Sleep(100 * time.Millisecond)
+					f.publish(b, f.frame)
+				}
+				defer (<-done)()
+				defer f.requireView(t, view)()
+				if w.calls != 4 || !bytes.Equal(w.data, testJPEG(t, 8, 6)) {
+					t.Fatal("missing replacement picture")
 				}
 			})
 		})

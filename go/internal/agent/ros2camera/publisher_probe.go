@@ -93,7 +93,7 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 			slot = &probe.previewCheck
 		}
 	}
-	if *slot != nil || !m.canReserveProbeLocked(sampleBytes, preview) || m.ctx.Err() != nil {
+	if (probe != nil && cam.recovery.trial(key.guid) != probe) || *slot != nil || !m.canReserveProbeLocked(sampleBytes, preview) || m.ctx.Err() != nil {
 		m.mu.Unlock()
 		return
 	}
@@ -106,16 +106,17 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 			stream = &probe.h264
 		}
 		pending = &h264Pending{preview: preview, firstSN: sn, lastSN: sn}
-		if older := stream.pending; older != nil && sn > 0 && sn < older.firstSN && older.preview {
-			// Validate the earlier sequence only if the higher sequence
-			// fails. A successful preview cancels this fallback.
-			pending.fallback = true
+		if current := stream.pending; current != nil && current.preview && sn > 0 && sn < current.firstSN {
+			// The higher sequence still owns the reference buffer. Keep
+			// this older keyframe only as a fallback if validation fails.
 			prior = probe.previewCheck
-		} else if stream.pending != nil {
-			// A later keyframe has its own chain of reference pictures.
-			stream.pending.lost = true
+		} else {
+			if current != nil {
+				// A later keyframe has its own chain of reference pictures.
+				current.lost = true
+			}
+			stream.pending = pending
 		}
-		stream.pending = pending
 	}
 	done := make(validationSlot)
 	*slot = done
@@ -189,7 +190,7 @@ func (m *Manager) checkReplacement(cam *cameraState, key writerKey, probe *publi
 				return
 			}
 			if probe != nil {
-				m.rejectProbeFrame(cam, key, err)
+				m.rejectProbeFrame(cam, key, probe, err)
 			} else {
 				m.logCameraErrorOnce(cam, "decoding ROS 2 camera keyframe failed", err)
 			}

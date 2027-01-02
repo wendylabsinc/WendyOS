@@ -56,7 +56,7 @@ type publisherTrial struct {
 }
 
 func (cam *cameraState) nextGrace(success time.Time, candidate bool) time.Duration {
-	if !cam.readyClosed || candidate {
+	if !cam.selectedReady || candidate {
 		// One picture tells us nothing about cadence. Give the second one
 		// twice the startup grace, leaving four seconds to find a backup.
 		return 2 * writerSilence
@@ -250,12 +250,12 @@ func (m *Manager) unsubscribeTrialLocked(cam *cameraState, probe *publisherTrial
 
 // A silent backup might just be slow. A repeatedly malformed one consumes
 // the shared lease's work budget, so unsubscribe until the next probe.
-func (m *Manager) rejectProbeFrame(cam *cameraState, key writerKey, err error) {
+func (m *Manager) rejectProbeFrame(cam *cameraState, key writerKey, probe *publisherTrial, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r := cam.recovery
-	probe := r.trial(key.guid)
-	if m.byWriter[key] != cam || probe == nil {
+	// Do not charge a replacement reader for a prior trial's failure.
+	if m.byWriter[key] != cam || r.trial(key.guid) != probe {
 		return
 	}
 	probe.failures++
