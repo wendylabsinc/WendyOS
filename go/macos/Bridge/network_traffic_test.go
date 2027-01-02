@@ -2,16 +2,17 @@ package main
 
 import (
 	"errors"
-	"github.com/wendylabsinc/wendy/go/internal/cli/commands"
 	"math"
 	"testing"
 	"unsafe"
+
+	"github.com/wendylabsinc/wendy/go/telemetry"
 )
 
 func TestNetworkTrafficBridgePreservesAvailabilityAndOwnership(t *testing.T) {
 	rate := 12.5
-	input := &commands.NetworkTraffic{Interfaces: []commands.NetworkTrafficRow{{Name: "eth0", Index: 2, ReceivedBytes: math.MaxUint64 - 1, ReceiveBytesPerSecond: &rate}},
-		Agent: &commands.NetworkTrafficRow{Name: "Wendy agent service", SentBytes: 23}}
+	input := &telemetry.NetworkTraffic{Interfaces: []telemetry.NetworkTrafficRow{{Name: "eth0", Index: 2, ReceivedBytes: math.MaxUint64 - 1, ReceiveBytesPerSecond: &rate}},
+		Agent: &telemetry.NetworkTrafficRow{Name: "Wendy agent service", SentBytes: 23}}
 	result := networkTrafficResult(input, nil)
 	defer WDNetworkTrafficFree(result)
 	input.Interfaces[0].Name = "changed"

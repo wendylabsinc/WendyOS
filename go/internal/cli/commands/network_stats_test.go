@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wendylabsinc/wendy/go/telemetry"
+
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/protobuf/proto"
 )
@@ -19,7 +21,7 @@ func networkFixture(at uint64, rx, tx uint64) *pb.NetworkStats {
 func TestNetworkTrafficRatesAndResets(t *testing.T) {
 	old := networkFixture(1e9, 1000, 2000)
 	cur := networkFixture(3e9, 3000, 6000)
-	traffic := NetworkTrafficBetween(old, cur)
+	traffic := telemetry.NetworkTrafficBetween(old, cur)
 	if *traffic.Interfaces[0].ReceiveBytesPerSecond != 1000 || *traffic.Interfaces[0].SendBytesPerSecond != 2000 || *traffic.Agent.SendBytesPerSecond != 1000 {
 		t.Fatalf("bad rates: %+v", traffic)
 	}
@@ -40,7 +42,7 @@ func TestNetworkTrafficRatesAndResets(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sample := proto.Clone(cur).(*pb.NetworkStats)
 			tc.change(sample)
-			out := NetworkTrafficBetween(old, sample)
+			out := telemetry.NetworkTrafficBetween(old, sample)
 			if (out.Interfaces[0].ReceiveBytesPerSecond == nil) != tc.iface || (out.Agent.SendBytesPerSecond == nil) != tc.agent {
 				t.Fatalf("invalid rates: %+v %+v", out.Interfaces[0], out.Agent)
 			}
@@ -49,14 +51,14 @@ func TestNetworkTrafficRatesAndResets(t *testing.T) {
 }
 
 func TestNetworkTrafficUnknownAndVirtualInterfaces(t *testing.T) {
-	if NetworkTrafficBetween(nil, nil) != nil {
+	if telemetry.NetworkTrafficBetween(nil, nil) != nil {
 		t.Fatal("old agent should have no network stats")
 	}
 	cur := networkFixture(1e9, 1000, 2000)
 	cur.Interfaces = append(cur.Interfaces, &pb.NetworkInterfaceStats{Name: "veth0", Index: 3, Virtual: true, ReceivedBytes: 1000})
 	cur.Agent = nil
 	cur.AgentUnavailableReason = "unsupported"
-	traffic := NetworkTrafficBetween(nil, cur)
+	traffic := telemetry.NetworkTrafficBetween(nil, cur)
 	if traffic.Agent != nil || traffic.Interfaces[0].ReceiveBytesPerSecond != nil {
 		t.Fatal("missing sample reported as zero")
 	}
@@ -74,8 +76,8 @@ func TestNetworkTrafficUnknownAndVirtualInterfaces(t *testing.T) {
 }
 
 func TestTopNetworkPlainAndJSON(t *testing.T) {
-	prev := topSample{host: &pb.HostStats{Network: networkFixture(1e9, 1000, 2000)}}
-	cur := topSample{host: &pb.HostStats{Network: networkFixture(3e9, 3000, 6000)}}
+	prev := telemetry.Sample{Host: &pb.HostStats{Network: networkFixture(1e9, 1000, 2000)}}
+	cur := telemetry.Sample{Host: &pb.HostStats{Network: networkFixture(3e9, 3000, 6000)}}
 	out := buildTopJSON(prev, cur, nil)
 	if out.Host.Network == nil || *out.Host.Network.Agent.ReceiveBytesPerSecond != 500 {
 		t.Fatal("top JSON lost network rates")

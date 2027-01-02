@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/telemetry"
+
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
@@ -52,7 +54,7 @@ func TestTopStartWaitsForConfirmation(t *testing.T) {
 			}
 			client := &topStartClient{stream: stream}
 			m := newTopModel(context.Background(), &grpcclient.AgentConnection{ContainerService: client}, time.Second)
-			m.rows = []topRow{{name: "app", state: agentpb.AppRunningState_STOPPED}}
+			m.rows = []telemetry.Row{{Name: "app", State: agentpb.AppRunningState_STOPPED}}
 			model, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("s")})
 			m = model.(topModel)
 			if m.startingApp != "app" || cmd == nil {
@@ -98,7 +100,7 @@ func (*topLogStream) Recv() (*agentpb.StreamLogsResponse, error) { return nil, i
 func TestTopLogsEscapeCancelsAndReturnsToSelection(t *testing.T) {
 	client := &topLogClient{stream: &topLogStream{}}
 	m := newTopModel(context.Background(), &grpcclient.AgentConnection{TelemetryService: client}, time.Second)
-	m.rows = []topRow{{name: "app", state: agentpb.AppRunningState_RUNNING}, {isSubrow: true}}
+	m.rows = []telemetry.Row{{Name: "app", State: agentpb.AppRunningState_RUNNING}, {IsSubrow: true}}
 	m.cursor = 1
 	model, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	m = model.(topModel)
@@ -144,7 +146,7 @@ func TestTopLogsEscapeCancelsAndReturnsToSelection(t *testing.T) {
 
 func TestTopLogsBufferIsBoundedAndResizes(t *testing.T) {
 	m := newTopModel(context.Background(), nil, time.Second)
-	m.rows = []topRow{{name: "app"}}
+	m.rows = []telemetry.Row{{Name: "app"}}
 	model, _ := m.openLogs()
 	m = model.(topModel)
 	defer m.logsCancel()
@@ -205,13 +207,13 @@ func TestTopStorageShownInDashboardAndSnapshots(t *testing.T) {
 	if !strings.Contains(model.(topModel).View(), "(stale)") {
 		t.Fatal("failed refresh was not marked stale")
 	}
-	sample := topSample{storage: storage}
-	output := buildTopJSON(topSample{}, sample, nil)
+	sample := telemetry.Sample{Storage: storage}
+	output := buildTopJSON(telemetry.Sample{}, sample, nil)
 	if output.Host.ContainerStorage == nil || output.Host.ContainerStorage.Mountpoint != "/data" {
 		t.Fatalf("missing JSON storage: %+v", output)
 	}
 	var out bytes.Buffer
-	if err := writeTopPlainSnapshot(&out, topSample{}, sample, nil); err != nil {
+	if err := writeTopPlainSnapshot(&out, telemetry.Sample{}, sample, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "DISK /data:") {
@@ -235,7 +237,7 @@ func TestTopPruneKeyAndCompletion(t *testing.T) {
 
 func TestTopLogsSanitizeRemoteTerminalControls(t *testing.T) {
 	m := newTopModel(context.Background(), nil, time.Second)
-	m.rows = []topRow{{name: "app"}}
+	m.rows = []telemetry.Row{{Name: "app"}}
 	model, _ := m.openLogs()
 	m = model.(topModel)
 	defer m.logsCancel()
@@ -258,7 +260,7 @@ func TestTopLogsSanitizeRemoteTerminalControls(t *testing.T) {
 
 func TestTopLogsSanitizeTitleAndStatus(t *testing.T) {
 	m := newTopModel(context.Background(), nil, time.Second)
-	m.rows = []topRow{{name: "robot\x1b[2J\r\n\u202eforged"}}
+	m.rows = []telemetry.Row{{Name: "robot\x1b[2J\r\n\u202eforged"}}
 	model, _ := m.openLogs()
 	m = model.(topModel)
 	defer m.logsCancel()

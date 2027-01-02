@@ -7,10 +7,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wendylabsinc/wendy/go/telemetry"
+
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 	"google.golang.org/grpc"
 )
@@ -60,28 +62,11 @@ func (m topModel) startAppCmd(app string, seq uint64) tea.Cmd {
 }
 
 func fetchTopStorage(ctx context.Context, conn *grpcclient.AgentConnection) (*agentpb.DiskPartition, error) {
-	if conn == nil || conn.AgentService == nil {
+	if conn == nil {
 		return nil, fmt.Errorf("agent service unavailable")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	resp, err := conn.AgentService.GetAgentVersion(ctx, &agentpb.GetAgentVersionRequest{})
-	if err != nil {
-		return nil, err
-	}
-	if storage := resp.GetContainerStorage(); storage != nil {
-		return storage, nil
-	}
-	// Older WendyOS agents report /data in the partition list but do not
-	// identify container storage separately. Never substitute the root partition.
-	for _, partition := range resp.GetPartitions() {
-		if partition.GetMountpoint() == "/data" {
-			return partition, nil
-		}
-	}
-	return nil, fmt.Errorf("agent does not report container storage")
+	return telemetry.Storage(ctx, conn.AgentService)
 }
-
 func (m topModel) fetchStorageCmd() tea.Cmd {
 	return func() tea.Msg {
 		storage, err := fetchTopStorage(m.ctx, m.conn)
