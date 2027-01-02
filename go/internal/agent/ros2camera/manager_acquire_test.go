@@ -644,7 +644,7 @@ func TestPrepareContainerPendingPreview(t *testing.T) {
 
 func TestPrepareContainerH264Handoff(t *testing.T) {
 	key, ref, dep := colorSequence(t)
-	for _, tc := range []string{"fragmented keyframe", "queued reference", "later reference", "damaged second keyframe"} {
+	for _, tc := range []string{"fragmented keyframe", "queued reference", "later reference", "damaged second keyframe", "canceled start"} {
 		t.Run(tc, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				old, live := imagePublisher(1), imagePublisher(2)
@@ -657,21 +657,28 @@ func TestPrepareContainerH264Handoff(t *testing.T) {
 				}
 				f.announce(old, live)
 				view := f.open(t.Context())
-				release := f.manager.PrepareContainer(t.Context())
-				f.manager.SetContainerConsumers([]string{"app"})
-				release()
+				start := time.Now()
+				if tc == "canceled start" {
+					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+					defer cancel()
+					f.manager.PrepareContainer(ctx)()
+				} else {
+					release := f.manager.PrepareContainer(t.Context())
+					f.manager.SetContainerConsumers([]string{"app"})
+					release()
+				}
 				send := func(sn rtps.SequenceNumber, data []byte) {
 					f.lease.samples <- rtps.Sample{Writer: live.GUID, SN: sn, Payload: go2video.Payload(data, uint64(sn))}
 					synctest.Wait()
 				}
-				time.Sleep(990 * time.Millisecond)
+				time.Sleep(2990*time.Millisecond - time.Since(start))
 				f.checkSubscriptions(t, old, live)
 				f.manager.probeSlot <- struct{}{}
 				first, second := key, key
 				if tc == "fragmented keyframe" {
 					first = key[:len(key)-40]
 				}
-				if tc == "damaged second keyframe" {
+				if tc == "damaged second keyframe" || tc == "canceled start" {
 					second = key[:len(key)-40]
 				}
 				send(9, first)
@@ -692,7 +699,7 @@ func TestPrepareContainerH264Handoff(t *testing.T) {
 				}
 				<-f.manager.probeSlot
 				synctest.Wait()
-				if tc == "later reference" || tc == "damaged second keyframe" {
+				if tc == "later reference" || tc == "damaged second keyframe" || tc == "canceled start" {
 					time.Sleep(40 * time.Millisecond)
 					send(11, ref)
 				}
@@ -810,8 +817,8 @@ func TestPrepareContainerPreservesSelectedWriter(t *testing.T) {
 					}
 					f.manager.SetContainerConsumers([]string{"app"})
 					(<-ready)()
-				} else if f.writer.frames != 0 {
-					t.Fatal("canceled preparation still writing")
+				} else if f.writer.frames != 1 {
+					t.Fatal("cancellation lost the viewer's backup picture")
 				}
 				before := f.writer.frames
 				time.Sleep(700 * time.Millisecond)

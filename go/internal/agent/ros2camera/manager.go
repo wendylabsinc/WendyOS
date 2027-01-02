@@ -1008,21 +1008,18 @@ func (m *Manager) Acquire(ctx context.Context, id uint32) (Camera, func(), error
 }
 
 func (m *Manager) release(cam *cameraState) {
-	m.releaseDemand(cam, false, false)
+	m.releaseDemand(cam, false)
 }
 
-func (m *Manager) releaseDemand(cam *cameraState, preparation, canceled bool) {
+func (m *Manager) releaseDemand(cam *cameraState, preparation bool) {
 	cam.pumpMu.Lock()
 	defer cam.pumpMu.Unlock()
 	m.mu.Lock()
 	if preparation {
 		cam.preparing--
-		// An explicit cancellation withdraws startup-only readers. A
-		// normal wait expiring still allows the viewer to use a pending
-		// picture through the handoff to scheduled recovery.
-		if canceled && cam.preparing == 0 && !m.containerUse && cam.recovery != nil {
-			m.stopPreviewsLocked(cam, 0)
-		}
+		// A remaining viewer can still use the early reader, including
+		// a keyframe just before recovery takes over. The original
+		// publisher keeps its full grace even after a canceled start.
 	}
 	if cam.viewRefs > 0 {
 		cam.viewRefs--
@@ -1056,11 +1053,11 @@ func (m *Manager) EnsureNodes(ctx context.Context) {
 // PrepareContainer holds demand through handoff, even when the first-frame
 // wait expires. Dropping the last reference would cancel publisher recovery
 // and wait for an in-flight write on the container start path.
-func (m *Manager) PrepareContainer(parent context.Context) func() {
+func (m *Manager) PrepareContainer(ctx context.Context) func() {
 	if m.loopback == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(parent, containerWait)
+	ctx, cancel := context.WithTimeout(ctx, containerWait)
 	defer cancel()
 
 	// Discovery and container creation provision nodes. Start all existing
@@ -1090,7 +1087,7 @@ func (m *Manager) PrepareContainer(parent context.Context) func() {
 	}
 	release := sync.OnceFunc(func() {
 		for _, cam := range held {
-			m.releaseDemand(cam, true, parent.Err() != nil)
+			m.releaseDemand(cam, true)
 		}
 	})
 
