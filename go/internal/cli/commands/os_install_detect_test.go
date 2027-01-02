@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/rcm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/rcm"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 )
 

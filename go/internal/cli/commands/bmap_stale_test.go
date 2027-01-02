@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/t234"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/t234"
 )
 
 // A Jetson-like image whose `data` partition ships empty, as the WendyOS

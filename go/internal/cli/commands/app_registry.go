@@ -1,7 +1,6 @@
 package commands
 
 import (
-	"bytes"
 	"context"
 	"crypto/hpke"
 	"crypto/sha256"
@@ -21,9 +20,9 @@ import (
 	"time"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
-	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
+	"github.com/wendylabsinc/wendy/go/release"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -31,12 +30,12 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
-	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/cli/swifttoolchain"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
 	"github.com/wendylabsinc/wendy/go/internal/shared/certs"
+	"github.com/wendylabsinc/wendy/go/internal/shared/clouddefaults"
 	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrelay"
+	"github.com/wendylabsinc/wendy/go/internal/shared/cloudrequest"
 	"github.com/wendylabsinc/wendy/go/internal/shared/config"
 	"github.com/wendylabsinc/wendy/go/internal/shared/registrycrypto"
 	cloudpb "github.com/wendylabsinc/wendy/go/proto/gen/cloudpb/v2"
@@ -50,8 +49,6 @@ import (
 // device gets one operator-signed DeviceAssignment carrying its own wrap.
 // Device keys are trusted only after their signed registration verifies up
 // to a CA of this operator's own pki-core chain; cloud is a courier.
-
-const putBlobChunk = 1 << 20
 
 func newAppPublishCmd() *cobra.Command {
 	var p publishArgs
@@ -259,60 +256,19 @@ func releaseDefaults(cfg *appconfig.AppConfig) string {
 	return string(b)
 }
 
-// appConfigLabel carries the release's app definition to the device
-// (agent services.AppConfigLabel), at most maxAppDefinition bytes.
-const (
-	appConfigLabel   = "sh.wendy/app-config"
-	maxAppDefinition = 64 << 10
-)
+const appConfigLabel = release.AppConfigLabel
 
-// appDefinition is wendy.json as a release carries it: compact JSON holding
-// only the fields AppConfig knows. What the device would refuse is refused
-// here, in its words, before anything is built or uploaded.
 func appDefinition(raw []byte, app string) (*appconfig.AppConfig, []byte, error) {
-	cfg, err := appconfig.LoadFromBytes(raw)
-	if err != nil {
-		return nil, nil, err
+	cfg, def, err := release.Definition(raw, app)
+	var mismatch *release.AppMismatch
+	if errors.As(err, &mismatch) {
+		return nil, nil, usageErrorf("--app must match appId in wendy.json (%s).", mismatch.Actual)
 	}
-	if app != "" && app != cfg.AppID {
-		return nil, nil, usageErrorf("--app must match appId in wendy.json (%s).", cfg.AppID)
-	}
-	if len(cfg.Services) > 0 || cfg.ServiceName != "" {
-		return nil, nil, errors.New("apps with several services cannot be deployed yet; deploy each service as its own app")
-	}
-	if err := validateNewAppID(cfg.AppID); err != nil {
-		return nil, nil, err
-	}
-	if err := appconfig.ValidateRequiredEnv(cfg.RequiredEnv, cfg.Env); err != nil {
-		return nil, nil, fmt.Errorf("wendy.json: %w", err)
-	}
-	def, err := json.Marshal(cfg)
-	if err != nil {
-		return nil, nil, err
-	}
-	if warnings := append(appconfig.ValidateJSON(raw), appconfig.ValidateJSON(def)...); len(warnings) > 0 {
-		return nil, nil, fmt.Errorf("%s. A device refuses an app with warnings; fix wendy.json first", strings.Join(warnings, "; "))
-	}
-	if len(def) > maxAppDefinition {
-		return nil, nil, fmt.Errorf("wendy.json is %d bytes as published, over the %d a device accepts", len(def), maxAppDefinition)
-	}
-	return cfg, def, nil
+	return cfg, def, err
 }
 
-// withAppDefinition labels img's config with def; the manifest digest the
-// operator signs covers it.
 func withAppDefinition(img v1.Image, def []byte) (v1.Image, error) {
-	cf, err := img.ConfigFile()
-	if err != nil {
-		return nil, err
-	}
-	cfg := cf.Config
-	cfg.Labels = maps.Clone(cfg.Labels)
-	if cfg.Labels == nil {
-		cfg.Labels = map[string]string{}
-	}
-	cfg.Labels[appConfigLabel] = string(def)
-	return mutate.Config(img, cfg)
+	return release.WithDefinition(img, def)
 }
 
 // gitBranch is the branch checked out in dir.
@@ -638,98 +594,29 @@ func (op *registryOp) addWraps(ctx context.Context, wraps []*cloudpb.KeyWrap, se
 	return nil
 }
 
-// imageBlob is one OCI blob: the descriptor digest and its plaintext.
-type imageBlob struct {
-	digest string
-	open   func() (io.ReadCloser, error)
-}
-
-// imageBlobs lists the config and layer blobs of img, each digest once (one
-// content key gives equal plaintexts equal ciphertexts, which the registry
-// refuses twice in one artifact).
-func imageBlobs(img v1.Image) ([]imageBlob, error) {
-	configName, err := img.ConfigName()
-	if err != nil {
-		return nil, err
-	}
-	rawConfig, err := img.RawConfigFile()
-	if err != nil {
-		return nil, err
-	}
-	blobs := []imageBlob{{configName.String(), func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(rawConfig)), nil }}}
-	layers, err := img.Layers()
-	if err != nil {
-		return nil, err
-	}
-	for _, l := range layers {
-		d, err := l.Digest()
-		if err != nil {
-			return nil, err
-		}
-		if !slices.ContainsFunc(blobs, func(b imageBlob) bool { return b.digest == d.String() }) {
-			blobs = append(blobs, imageBlob{d.String(), l.Compressed})
-		}
-	}
-	return blobs, nil
-}
-
 // publish encrypts img into work, opens the artifact for releaseID, uploads
 // the ciphertext Cloud is missing and wraps the content key to this machine,
 // the custodian and every auto-grant key that verifies.
 func (op *registryOp) publish(ctx context.Context, releaseID string, img v1.Image, work string) (*cloudpb.ArtifactManifest, error) {
-	rawManifest, err := img.RawManifest()
-	if err != nil {
-		return nil, err
+	publisher := release.Publisher{
+		Registry: cloudpb.NewArtifactRegistryServiceClient(op.reg),
+		PublishManifest: func(ctx context.Context, request *cloudpb.PublishArtifactRequest) (*cloudpb.PublishArtifactResponse, error) {
+			var resp cloudpb.PublishArtifactResponse
+			err := cloudrequest.Invoke(ctx, op.reg, op.auth, cloudpb.ArtifactRegistryService_PublishArtifact_FullMethodName, request, &resp)
+			return &resp, err
+		},
+		Grant: op.grantRelease,
 	}
-	blobs, err := imageBlobs(img)
-	if err != nil {
-		return nil, err
-	}
-	contentKey := registrycrypto.NewKey()
-	defer clear(contentKey)
-	sum := sha256.Sum256(rawManifest)
-	manifest := &cloudpb.ArtifactManifest{
-		ManifestDigest: "sha256:" + hex.EncodeToString(sum[:]), OciManifest: rawManifest, Kind: cloudpb.ReleaseType_CONTAINER,
-		ContentKeyId: registrycrypto.KeyID(contentKey), Aead: cloudpb.AeadSuite_AEAD_SUITE_AES_256_GCM_CHUNKED,
-		// Always 64 KiB: the manifest digest does not cover chunk_size, so the
-		// agent refuses chunks below 4 KiB (T14) and nothing here varies it.
-		ChunkSize: registrycrypto.DefaultChunkSize,
-	}
-	files := map[string]string{} // ciphertext digest -> encrypted file
-	for i, b := range blobs {
-		path := filepath.Join(work, fmt.Sprintf("blob-%d", i))
-		enc, err := encryptBlobFile(path, b, contentKey)
-		if err != nil {
-			return nil, fmt.Errorf("encrypting %s: %w", b.digest, err)
-		}
-		files[enc.CiphertextDigest] = path
-		manifest.Blobs = append(manifest.Blobs, &cloudpb.EncryptedBlob{
-			PlaintextDigest: enc.PlaintextDigest, CiphertextDigest: enc.CiphertextDigest,
-			PlaintextSize: enc.PlaintextSize, CiphertextSize: enc.CiphertextSize,
-		})
-	}
+	return publisher.Publish(ctx, op.org, releaseID, img, work)
+}
 
-	var resp cloudpb.PublishArtifactResponse
-	if err := cloudrequest.Invoke(ctx, op.reg, op.auth, cloudpb.ArtifactRegistryService_PublishArtifact_FullMethodName,
-		&cloudpb.PublishArtifactRequest{OrganizationId: op.org, AppReleaseId: releaseID, Manifest: manifest}, &resp); err != nil {
-		return nil, fmt.Errorf("publishing the artifact: %w", err)
-	}
-	for _, digest := range resp.GetMissingCiphertextDigests() {
-		i := slices.IndexFunc(manifest.Blobs, func(b *cloudpb.EncryptedBlob) bool { return b.CiphertextDigest == digest })
-		if i < 0 {
-			return nil, fmt.Errorf("Cloud asked for blob %s, which is not in this artifact", digest)
-		}
-		if err := op.putBlob(ctx, resp.GetUploadId(), manifest.Blobs[i], files[digest]); err != nil {
-			return nil, err
-		}
-	}
-
+func (op *registryOp) grantRelease(ctx context.Context, releaseID string, contentKey []byte, autoGrant []*cloudpb.RecipientKey) error {
 	wraps, err := op.ownWraps(registrycrypto.ScopeRelease, releaseID, contentKey)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	granted := map[string]bool{op.keyID: true}
-	for _, k := range resp.GetAutoGrantKeys() {
+	for _, k := range autoGrant {
 		pub, err := op.verified([]*cloudpb.RecipientKey{k}, k.GetPrincipal())
 		if err != nil {
 			cliLogln("Not granting %s: %v", k.GetPrincipal(), err)
@@ -739,75 +626,14 @@ func (op *registryOp) publish(ctx context.Context, releaseID string, img v1.Imag
 			continue
 		}
 		granted[registrycrypto.KeyID(pub)] = true
-		w, err := op.wrap(registrycrypto.ScopeRelease, releaseID, manifest.ContentKeyId, contentKey, cloudpb.RecipientKind_RECIPIENT_KIND_USER, k.GetPrincipal(), pub)
+		w, err := op.wrap(registrycrypto.ScopeRelease, releaseID, registrycrypto.KeyID(contentKey), contentKey, cloudpb.RecipientKind_RECIPIENT_KIND_USER, k.GetPrincipal(), pub)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		wraps = append(wraps, w)
 	}
-	if err := op.addWraps(ctx, wraps, nil); err != nil {
-		return nil, err
-	}
-	return manifest, nil
-}
 
-// encryptBlobFile writes b's ciphertext to path.
-func encryptBlobFile(path string, b imageBlob, contentKey []byte) (registrycrypto.Blob, error) {
-	src, err := b.open()
-	if err != nil {
-		return registrycrypto.Blob{}, err
-	}
-	defer func() { _ = src.Close() }()
-	dst, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return registrycrypto.Blob{}, err
-	}
-	enc, err := registrycrypto.EncryptBlob(dst, src, contentKey, b.digest, registrycrypto.DefaultChunkSize)
-	if closeErr := dst.Close(); err == nil {
-		err = closeErr
-	}
-	return enc, err
-}
-
-// putBlob streams one encrypted blob under the upload.
-func (op *registryOp) putBlob(ctx context.Context, uploadID string, blob *cloudpb.EncryptedBlob, path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
-	stream, err := cloudpb.NewArtifactRegistryServiceClient(op.reg).PutBlob(ctx)
-	if err != nil {
-		return fmt.Errorf("uploading %s: %w", blob.CiphertextDigest, err)
-	}
-	err = stream.Send(&cloudpb.PutBlobRequest{Part: &cloudpb.PutBlobRequest_Header{Header: &cloudpb.PutBlobHeader{
-		UploadId: uploadID, CiphertextDigest: blob.CiphertextDigest, CiphertextSize: blob.CiphertextSize,
-	}}})
-	buf := make([]byte, putBlobChunk)
-	for err == nil {
-		var n int
-		n, err = f.Read(buf)
-		if n > 0 {
-			if sendErr := stream.Send(&cloudpb.PutBlobRequest{Part: &cloudpb.PutBlobRequest_Data{Data: buf[:n]}}); sendErr != nil {
-				err = sendErr
-			}
-		}
-	}
-	if err != io.EOF {
-		// A failed Send is explained by the stream's status.
-		if _, recvErr := stream.CloseAndRecv(); recvErr != nil {
-			err = recvErr
-		}
-		return fmt.Errorf("uploading %s: %w", blob.CiphertextDigest, err)
-	}
-	resp, err := stream.CloseAndRecv()
-	if err != nil {
-		return fmt.Errorf("uploading %s: %w", blob.CiphertextDigest, err)
-	}
-	if resp.GetCiphertextDigest() != blob.CiphertextDigest {
-		return fmt.Errorf("Cloud stored %q for blob %s", resp.GetCiphertextDigest(), blob.CiphertextDigest)
-	}
-	return nil
+	return op.addWraps(ctx, wraps, nil)
 }
 
 // artifact is the release's manifest, checked against its own digest (the

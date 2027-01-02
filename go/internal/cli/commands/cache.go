@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/internal/shared/buildcache"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -169,7 +170,7 @@ func newCacheListCmd() *cobra.Command {
 						// Per-row size is per-link: after dedup a layer shared by N apps
 						// shows in each of their rows, so rows can sum past the real
 						// on-disk total reported in the summary below.
-						sz, mt := dirSizeAndMtime(cp)
+						sz, mt := buildcache.DirSizeAndMtime(cp)
 						// blobs/, ingest/ and the top-level index files are the shared
 						// store, not a per-app cache: fold them into the summary rather
 						// than list a row that can't be deleted without taking the app
@@ -206,7 +207,7 @@ func newCacheListCmd() *cobra.Command {
 			// accounting the size cap is enforced against — so "over cap" here
 			// means the next build's maintenance pass will evict something.
 			buildCacheSummary := ""
-			if onDisk := scanBuildCache(nil, buildRoots...).total; onDisk > 0 {
+			if onDisk := buildcache.Size(buildRoots...); onDisk > 0 {
 				buildCacheSummary = fmt.Sprintf("Build cache: %s on disk (%s shared) · cap %s",
 					formatSize(onDisk), formatSize(sharedBytes), formatSize(buildCacheMaxBytes()))
 			}

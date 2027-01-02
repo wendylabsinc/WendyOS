@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/vm"
+	"github.com/wendylabsinc/wendy/go/internal/shared/vm"
 	so101bundle "github.com/wendylabsinc/wendy/go/simulator/so101"
 )
 

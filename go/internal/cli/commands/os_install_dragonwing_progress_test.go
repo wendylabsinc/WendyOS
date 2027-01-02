@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/qdl"
+	"github.com/wendylabsinc/wendy/go/internal/shared/qdl"
 )
 
 // The actual Firehose session streams payloads and parses these device replies.

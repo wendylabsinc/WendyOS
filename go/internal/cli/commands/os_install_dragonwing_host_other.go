@@ -2,6 +2,6 @@
 
 package commands
 
-import "github.com/wendylabsinc/wendy/go/internal/cli/qdl"
+import "github.com/wendylabsinc/wendy/go/internal/shared/qdl"
 
 func prepareDragonwingHost(qdl.DeviceInfo) error { return nil }

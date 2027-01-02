@@ -3,12 +3,13 @@ package commands
 import (
 	"context"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/remotebuild"
 	"io"
 	"path/filepath"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/stagefile"
 	agentpbv2 "github.com/wendylabsinc/wendy/go/proto/gen/agentpb/v2"
 )
@@ -100,11 +101,11 @@ func buildServicesRemote(
 		// repo is; buildServicesParallelCore has already done that compile by
 		// the time it calls us, and the ignore file is keyed on the resolved
 		// name it passes.
-		tarBytes, err := packBuildContext(contextDir, filepath.Join(contextDir, dockerfile))
+		tarBytes, err := remotebuild.Pack(ctx, contextDir, filepath.Join(contextDir, dockerfile))
 		if err != nil {
 			return err
 		}
-		manifest, err := pushBuildContext(ctx, builder.ContainerService, tarBytes)
+		manifest, err := remotebuild.Push(ctx, builder.ContainerService, tarBytes)
 		if err != nil {
 			return classifyRemoteBuildError(host, err)
 		}
@@ -114,7 +115,7 @@ func buildServicesRemote(
 		if err := authorizeRemoteBuild(ctx, builder, spec, map[string]*grpcclient.AgentConnection{base.GetAssetUuid(): conn}); err != nil {
 			return err
 		}
-		result, err := streamRemoteBuild(ctx, builder, spec, buildOut)
+		result, err := remotebuild.Image(ctx, builder.BuildService, spec, buildOut)
 		if err != nil {
 			return classifyRemoteBuildError(host, err)
 		}
@@ -122,7 +123,7 @@ func buildServicesRemote(
 		// status, so a service whose image never reached the device must not
 		// read as built — the deploy below would otherwise create a container
 		// from whatever older image still holds this :latest name.
-		if err := reportedDeliveryError(result, spec.GetPushTarget().GetAssetUuid()); err != nil {
+		if err := remotebuild.CheckDelivery(result, spec.GetPushTarget().GetAssetUuid()); err != nil {
 			fmt.Fprintf(logOut, "delivery to the device failed: %v\n", err)
 			return fmt.Errorf("image built on %s but could not be delivered to the device: %w", host, err)
 		}

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wendylabsinc/wendy/go/internal/cli/tegraflash/flashpack"
+	"github.com/wendylabsinc/wendy/go/internal/shared/tegraflash/flashpack"
 )
 
 // pinUserCache keeps downloads and temp files out of the real user cache.

@@ -28,6 +28,7 @@ import (
 // device connections that may still need to redial through it.
 type Client struct {
 	cloud       *grpc.ClientConn
+	releases    *cloudsession.ReleaseCatalog
 	tenant      string
 	certificate config.CertificateInfo
 	sign        func([]byte) ([]byte, error)
@@ -74,8 +75,15 @@ func newClientWithIssuer(auth config.AuthConfig, tenant, relayIssuer string) (*C
 	if err != nil {
 		return nil, err
 	}
-	return &Client{cloud: cloud, tenant: tenant, certificate: cert, sign: sign, verifier: &cloudrelay.Verifier{Issuer: issuer}}, nil
+	return &Client{cloud: cloud, releases: cloudsession.NewReleaseCatalog(cloud, &auth, tenant), tenant: tenant, certificate: cert, sign: sign, verifier: &cloudrelay.Verifier{Issuer: issuer}}, nil
 }
+
+// ReleaseCatalog provides signed release creation and digest recording.
+type ReleaseCatalog = cloudsession.ReleaseCatalog
+
+// Releases uses this client's tenant and credentials. The returned catalog
+// shares the Cloud connection and must not outlive its owner.
+func (c *Client) Releases() *ReleaseCatalog { return c.releases }
 
 func (c *Client) Close() error { return c.cloud.Close() }
 

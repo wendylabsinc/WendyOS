@@ -5,14 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wendylabsinc/wendy/go/containerops"
 	"io"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/internal/cli/modelhub"
 	"github.com/wendylabsinc/wendy/go/internal/shared/appconfig"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	pb "github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -168,7 +169,7 @@ func DesktopEnsureModelRuntime(ctx context.Context, conn *grpcclient.AgentConnec
 				return errors.New("this port is already in use; choose another port or use the existing server")
 			}
 			progress("Starting the installed Ollama runtime")
-			return DesktopStartApp(ctx, conn, req.AppName)
+			return containerops.Start(ctx, conn.ContainerService, req.AppName)
 		}
 	}
 	if !upgrade && portOccupied() {
@@ -207,7 +208,7 @@ func DesktopEnsureModelRuntime(ctx context.Context, conn *grpcclient.AgentConnec
 		return err
 	}
 	progress("Starting Ollama on the device")
-	return DesktopStartApp(ctx, conn, req.AppName)
+	return containerops.Start(ctx, conn.ContainerService, req.AppName)
 }
 
 func DesktopVerifyModelRuntime(ctx context.Context, conn *grpcclient.AgentConnection, port uint32) error {

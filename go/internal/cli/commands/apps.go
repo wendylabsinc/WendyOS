@@ -18,9 +18,10 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
+	"github.com/wendylabsinc/wendy/go/containerops"
 	"github.com/wendylabsinc/wendy/go/internal/cli/providers"
 	"github.com/wendylabsinc/wendy/go/internal/cli/tui"
+	"github.com/wendylabsinc/wendy/go/internal/shared/grpcclient"
 	"github.com/wendylabsinc/wendy/go/proto/gen/agentpb"
 )
 
@@ -743,9 +744,7 @@ func newAppsStopCmd() *cobra.Command {
 			}
 
 			if target.Agent != nil {
-				_, err = target.Agent.ContainerService.StopContainer(ctx, &agentpb.StopContainerRequest{
-					AppName: appName,
-				})
+				err = containerops.Stop(ctx, target.Agent.ContainerService, appName)
 				if err != nil {
 					return fmt.Errorf("stopping container: %w", err)
 				}
@@ -861,11 +860,7 @@ func newAppsRemoveCmd() *cobra.Command {
 			}
 
 			if target.Agent != nil {
-				_, err = target.Agent.ContainerService.DeleteContainer(ctx, &agentpb.DeleteContainerRequest{
-					AppName:       appName,
-					DeleteImage:   cleanup,
-					DeleteVolumes: deleteVolumes,
-				})
+				err = containerops.Delete(ctx, target.Agent.ContainerService, appName, containerops.DeleteOptions{Image: cleanup, Volumes: deleteVolumes})
 				if err != nil {
 					return fmt.Errorf("removing container: %w", err)
 				}
